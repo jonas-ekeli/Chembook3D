@@ -79,6 +79,7 @@ def _projection(
         "bond_projection": projection,
         "alignment": alignment,
         "bond_share": share,
+        "resolved": abs(projection) > resolution,  # D273: the stretch is more than rounding
         "eligible": abs(projection) > resolution
         and alignment >= MIN_ALIGNMENT
         and share >= MIN_BOND_SHARE,
