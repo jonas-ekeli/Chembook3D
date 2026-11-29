@@ -523,8 +523,13 @@ def _saga_path(session: Session, path: object) -> str:
         raise Outside("Use a path inside the enrolled directory without '..'.")
     target = posixpath.normpath(target)
     root = session.saga_work
-    if root is None or (target != root and not target.startswith(root + "/")):
+    if root is None:
         raise Outside("This path is outside the pilot's approved results directory.")
+    if target != root and not target.startswith(root + "/"):
+        raise Outside(
+            f"{target} is outside the enrolled Saga pilot directory {root}. Use full paths "
+            f"inside it; new XYZ files go in {root}/geometries."
+        )
     return target
 
 
@@ -1470,6 +1475,8 @@ class Keeper:
                 "x11_ready": answers,
                 "writes": session.writes,  # D126
                 "written": session.written,
+                # the enrolled Saga pilot directory, the fixed scope of Claude's file tools
+                "pilot_directory": session.saga_work,
             }
             for session, answers in zip(sessions, ready, strict=True)
         ]

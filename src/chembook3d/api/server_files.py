@@ -289,6 +289,10 @@ class ServerReadable(BaseModel):
     readable: bool
     reason: str | None = None  # why not, when not
     writes: bool = False  # D126: the user lets Claude write new files there in this login
+    # An enrolled Saga pilot: the fixed scope of the file tools, whatever the terminal's
+    # directory, and where new XYZ files go
+    pilot_directory: str | None = None
+    geometries: str | None = None
 
 
 class ServersReadable(BaseModel):
@@ -306,6 +310,9 @@ async def list_servers(request: Request) -> ServersReadable:
     for server in servers.load():
         session = sessions.get(server.id)
         cwd = session.get("cwd") if session else None
+        pilot = session.get("pilot_directory") if session else None
+        if not isinstance(pilot, str) or not pilot.startswith("/"):
+            pilot = None
         reason = None
         if session is None:
             reason = f"Not logged in; the user logs in in the app's {server.name} tab."
@@ -324,6 +331,8 @@ async def list_servers(request: Request) -> ServersReadable:
                 readable=reason is None,
                 reason=reason,
                 writes=bool(reason is None and session and session.get("writes")),
+                pilot_directory=pilot,
+                geometries=f"{pilot}/geometries" if pilot else None,
             )
         )
     return ServersReadable(servers=result)

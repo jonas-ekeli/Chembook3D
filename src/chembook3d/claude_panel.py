@@ -179,7 +179,8 @@ remains, report it. After a verified TS or minimum, prepare_saga_node_sp prepare
 point (D272f). When a Saga node job ends without importing, get_saga_node_failure says why
 (D272c); only after a wall-time stop or an unconverged optimization, retry_saga_node_job
 prepares its one retry. Never resubmit any other job yourself: report it and stop the node.
-Use full paths inside the enrolled pilot for file tools. Its geometries directory accepts new
+Use full paths inside the enrolled pilot for file tools; list_servers names it
+(`pilot_directory`) and its `geometries` directory, which accepts new
 XYZ files when the user enables writing. The scope stays fixed when the terminal changes directory.
 For the configured local HPC pilot, prepare_gaussian_job returns the input for review.
 For a constrained pre-optimization, select the five-step project minimum and pass freeze_distance
