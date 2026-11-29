@@ -1,11 +1,13 @@
 """Standalone Linux helper for Saga. Run setup manually with a verified .inp path."""
 
 import base64
+import calendar
 import gzip
 import hashlib
 import hmac
 import io
 import json
+import math
 import os
 import re
 import secrets
@@ -1997,6 +1999,11 @@ def node_failure(control, root, record):
     if outcome is None or outcome["state"] != "submitted":
         return {"class": "uncertain", "evidence": "No Slurm receipt is recorded.",
                 "retry": False}  # fmt: skip
+    stop = stopped_by_person(control, record["attempt"])
+    if stop is not None and stop.get("job_id") == outcome["job_id"]:
+        return {"class": "cancelled", "evidence": "Stopped in Chembook at " + str(stop["at"])
+                + " (scancel " + outcome["job_id"] + ").", "retry": False,
+                "job_id": outcome["job_id"]}  # fmt: skip
     files = attempt_results(root, record)
     try:
         log = files[".log"].decode("utf-8")
@@ -2160,6 +2167,278 @@ def prepare_node_retry(request, policy, enabled, control):
     return node_preview(folder, record)
 
 
+# ---------- D272a-b: the standing budget of node submissions ----------
+
+BUDGET_FILE = ".node-budget.json"  # private to the operator; the helper keeps its ledger here
+DEFAULT_BUDGET = {"jobs": 4, "core_hours": 4000}  # D272b
+CORES = RESOURCES["nodes"] * RESOURCES["cores"]
+ALLOCATION = CORES * RESOURCES["hours"]  # core-hours a node job may use
+IN_FLIGHT = {"PENDING", "RUNNING", "REQUEUED", "RESIZING", "SUSPENDED", "CONFIGURING",
+             "COMPLETING", "STAGE_OUT", "SIGNALING", "REQUEUE_HOLD", "REQUEUE_FED"}  # fmt: skip
+SLURM_TIME = "%Y-%m-%dT%H:%M:%S"
+BUDGET_FIELDS = {"work_root", "minimum_attempt", "jobs", "core_hours", "renewed", "ledger"}
+WRAPPER_START = re.compile(
+    r"^Starting job [0-9]+ on \S+ on Saga at \w+ (\w+) +(\d+) (\d\d:\d\d:\d\d) (CET|CEST) "
+    r"(\d{4})$",
+    re.M,
+)
+
+
+def now_stamp():
+    return time.strftime(SLURM_TIME, time.localtime())
+
+
+def parse_local(text):
+    """A Slurm or ledger time, in Saga's local time, as a timestamp; None when unknown."""
+    try:
+        return time.mktime(time.strptime(text, SLURM_TIME))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def budget_command(jobs, core_hours):
+    return (
+        "python3 ~/.local/lib/chembook3d/saga_prepare.py set-budget "
+        + str(jobs) + " " + str(core_hours)
+    )  # fmt: skip
+
+
+def set_budget(jobs=None, core_hours=None):
+    """Operator command: set or renew the standing budget (D272a-b). Jobs still in flight carry
+    over with what is left of their allocation; the ledger keeps its lines and gains a renewal
+    line."""
+    jobs = DEFAULT_BUDGET["jobs"] if jobs is None else int(jobs)
+    core_hours = DEFAULT_BUDGET["core_hours"] if core_hours is None else int(core_hours)
+    if not 1 <= jobs <= 100 or not ALLOCATION <= core_hours <= 10_000_000:
+        raise ValueError(
+            "Give 1 to 100 jobs at once and at least " + str(ALLOCATION) + " core-hours."
+        )
+    control = checked_control()
+    with policy_lock(control, ".submit-node.lock"):
+        policy = json.loads(private_read(control / MARKER))
+        node_policy(control, policy)  # the project job descriptions are enrolled
+        budget = read_budget(control)
+        if budget is None:
+            budget = {"work_root": policy["work_root"], "minimum_attempt": policy["attempt"],
+                      "ledger": []}  # fmt: skip
+        elif (budget["work_root"], budget["minimum_attempt"]) != (
+            policy["work_root"],
+            policy["attempt"],
+        ):
+            raise ValueError("The budget belongs to a different pilot directory.")
+        at = now_stamp()
+        budget.update(jobs=jobs, core_hours=core_hours, renewed=at)
+        budget["ledger"].append(
+            {"type": "renewal", "at": at, "jobs": jobs, "core_hours": core_hours}
+        )
+        atomic_write(control / BUDGET_FILE, json.dumps(budget).encode())
+    return budget
+
+
+def read_budget(control):
+    """The operator's budget with its ledger, or None when none was set."""
+    try:
+        budget = json.loads(
+            private_read(control / BUDGET_FILE, FILE_LIMIT), object_pairs_hook=distinct_fields
+        )
+    except FileNotFoundError:
+        return None
+    if (
+        not isinstance(budget, dict)
+        or set(budget) != BUDGET_FIELDS
+        or type(budget["jobs"]) is not int
+        or type(budget["core_hours"]) is not int
+        or not isinstance(budget["ledger"], list)
+        or not all(isinstance(line, dict) for line in budget["ledger"])
+        or parse_local(budget["renewed"]) is None
+    ):
+        raise ValueError("Invalid node budget. Ask the operator to run set-budget again.")
+    return budget
+
+
+def slurm(command):
+    """A Slurm query's output; "" when Slurm does not know the job; None when it could not
+    answer."""
+    try:
+        done = subprocess.run(
+            command, timeout=30, stdin=subprocess.DEVNULL, capture_output=True, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if done.returncode:
+        return "" if b"Invalid job id" in done.stderr else None
+    return done.stdout.decode("utf-8", errors="replace")
+
+
+def wrapper_start(text):
+    """The start on the wrapper log's first line (Saga's CET or CEST) as a timestamp."""
+    match = WRAPPER_START.search(text)
+    if not match:
+        return None
+    month, day, clock, zone, year = match.groups()
+    try:
+        parsed = time.strptime(" ".join((year, month, day, clock)), "%Y %b %d %H:%M:%S")
+    except ValueError:
+        return None
+    return calendar.timegm(parsed) - (3600 if zone == "CET" else 7200)
+
+
+def wrapper_log(root, record):
+    """The attempt's wrapper log and when it last changed, or None."""
+    try:
+        with open_directory(root / ("node-" + record["attempt"]) / "submission") as directory:
+            path = Path("/proc/self/fd") / str(directory) / (record["input_name"][:-4] + ".log")
+            return read_file(path, FILE_LIMIT).decode("utf-8", errors="replace"), os.stat(
+                path
+            ).st_mtime
+    except OSError:
+        return None
+
+
+def job_times(root, record, job_id):
+    """D272a: (in_flight, start, end) of a submitted job, from Slurm accounting first, then the
+    queue, then the wrapper log; in flight when nothing can tell."""
+    out = slurm(["sacct", "-j", job_id, "-X", "-n", "-P", "-o", "State,Start,End"])
+    if out and out.strip():
+        fields = (out.strip().splitlines()[0].split("|") + ["", "", ""])[:3]
+        state = (fields[0].split() or [""])[0].rstrip("+")
+        if state in IN_FLIGHT:
+            return True, parse_local(fields[1]), None
+        if state:
+            return False, parse_local(fields[1]), parse_local(fields[2])
+    queued = slurm(["squeue", "-h", "-j", job_id, "-o", "%T"])
+    if queued:
+        return True, None, None
+    log = wrapper_log(root, record)
+    if log is None:
+        return queued is None, None, None
+    start = wrapper_start(log[0]) if STARTED.findall(log[0]) == [job_id] else None
+    if log_ending(log[0], job_id)[0] in ("running", "unknown"):
+        return queued is None, start, None
+    return False, start, log[1]
+
+
+def line_charge(control, root, line, since):
+    """What one ledger charge counts in the period from `since`, and whether its job is in
+    flight: in flight, the rest of its allocation; ended, 40 cores times its elapsed hours,
+    rounded up; uncertain, the whole allocation. `line` gains the times once the job ended."""
+    paths = node_paths(control, line["attempt"])
+    outcome = saved_outcome(paths["receipt"], paths["submit_claim"])
+    if outcome is None or outcome["state"] == "rejected":
+        return 0, False
+    if outcome["state"] != "submitted":  # until the operator reconciles it
+        return ALLOCATION, True
+    if "ended" in line:
+        in_flight, (start, end) = False, line["ended"]
+    else:
+        record = prepared_node(control, line["attempt"])
+        in_flight, start, end = job_times(root, record, outcome["job_id"])
+        if not in_flight:
+            line["ended"] = [start, end]
+    if in_flight:
+        used = 0 if start is None else max(0.0, since - start) / 3600
+        return max(0, ALLOCATION - math.floor(CORES * used)), True
+    if start is None or end is None:  # ended, times unknown: its whole allocation, once
+        return (ALLOCATION if parse_local(line["at"]) >= since else 0), False
+    hours = math.ceil(max(0.0, end - max(start, since)) / 3600)
+    return min(ALLOCATION, CORES * hours), False
+
+
+def budget_state(control, root, budget):
+    """What is spent and left in the current period and the jobs in flight (D272a-b)."""
+    since = parse_local(budget["renewed"])
+    spent, flying, charges = 0, 0, []
+    for line in budget["ledger"]:
+        if line.get("type") != "charge":
+            continue
+        cost, in_flight = line_charge(control, root, line, since)
+        spent += cost
+        flying += in_flight
+        charges.append({"attempt": line["attempt"], "at": line["at"], "charged": cost,
+                        "in_flight": in_flight})  # fmt: skip
+    return {
+        "jobs": budget["jobs"],
+        "core_hours": budget["core_hours"],
+        "renewed": budget["renewed"],
+        "spent": spent,
+        "left": max(0, budget["core_hours"] - spent),
+        "in_flight": flying,
+        "allocation": ALLOCATION,
+        "charges": charges[-20:],
+        "renew": budget_command(budget["jobs"], budget["core_hours"]),
+    }
+
+
+def charge_budget(control, root, budget, attempt):
+    """Inside the submit lock: refuse a node submission past the budget, saying what is spent
+    and left and how to renew it; else add its charge to the ledger before the claim."""
+    if any(line.get("attempt") == attempt for line in budget["ledger"]):
+        return  # charged already; the claim decides what happened
+    found = budget_state(control, root, budget)
+    atomic_write(control / BUDGET_FILE, json.dumps(budget).encode())  # ended jobs' times
+    renew = "The operator renews it on Saga with: " + found["renew"] + "."
+    if found["in_flight"] >= budget["jobs"]:
+        raise ValueError(
+            "The standing budget allows " + str(budget["jobs"]) + " node jobs at once and "
+            + str(found["in_flight"]) + " are in flight (D272b). Wait for one to end. " + renew
+        )  # fmt: skip
+    if found["spent"] + ALLOCATION > budget["core_hours"]:
+        raise ValueError(
+            "The standing budget is spent: " + str(found["spent"]) + " of "
+            + str(budget["core_hours"]) + " core-hours used or held by jobs in flight since "
+            + budget["renewed"] + ", " + str(found["left"]) + " left, and a node job holds "
+            + str(ALLOCATION) + " while it runs (D272b). " + renew
+        )  # fmt: skip
+    budget["ledger"].append({"type": "charge", "at": now_stamp(), "attempt": attempt,
+                             **RESOURCES})  # fmt: skip
+    atomic_write(control / BUDGET_FILE, json.dumps(budget).encode())
+
+
+def node_budget(control, policy):
+    """D272a-b: the budget as it stands, or None when the operator set none."""
+    with policy_lock(control, ".submit-node.lock"):
+        budget = read_budget(control)
+        if budget is None:
+            return {"budget": None}
+        root = Path(policy["work_root"])
+        check_root(root)
+        found = budget_state(control, root, budget)
+        atomic_write(control / BUDGET_FILE, json.dumps(budget).encode())
+    return {"budget": found}
+
+
+def cancel_node(control, root, record, policy):
+    """D272b: the person's Stop of an unattended job: scancel on its Slurm receipt's job ID
+    only, after a stopped marker, so the job counts as cancelled and is never retried."""
+    paths = node_paths(control, record["attempt"])
+    outcome = saved_outcome(paths["receipt"], paths["submit_claim"])
+    if outcome is None or outcome["state"] != "submitted":
+        raise ValueError("This attempt has no Slurm receipt to stop.")
+    stopped = control / ("node-" + record["attempt"] + ".stopped")
+    atomic_write(stopped, json.dumps({"job_id": outcome["job_id"], "at": now_stamp()}).encode())
+    try:
+        done = subprocess.run(
+            ["scancel", outcome["job_id"]],
+            timeout=SUBMIT_TIMEOUT,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+        )
+        detail = (done.stderr or done.stdout)[:OUTPUT_LIMIT].decode("utf-8", errors="replace")
+        detail = detail.strip() or ("scancel exited with " + str(done.returncode))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        detail = "scancel did not run: " + str(exc)
+    return {"attempt": record["attempt"], "revision": record["revision"],
+            "job_id": outcome["job_id"], "state": "stopped", "detail": detail}  # fmt: skip
+
+
+def stopped_by_person(control, attempt):
+    try:
+        return json.loads(private_read(control / ("node-" + attempt + ".stopped")))
+    except FileNotFoundError:
+        return None
+
+
 def node_preview(folder, record):
     with open_directory(folder) as directory:
         data = read_file(Path("/proc/self/fd") / str(directory) / record["input_name"])
@@ -2188,9 +2467,15 @@ def node_operation(request, policy):
         return prepare_node_sp(request, policy, enabled, control)
     if operation == "prepare_node_retry":
         return prepare_node_retry(request, policy, enabled, control)
+    if operation == "node_budget":
+        if set(request) != {"operation"}:
+            raise ValueError("Unexpected fields for node_budget.")
+        return node_budget(control, policy)
     keys = {"operation", "attempt", "revision"}
     if operation == "submit_node":
         keys = keys.union(RESOURCES, {"signature"})
+    elif operation == "cancel_node":
+        keys = keys | {"signature"}
     elif operation not in ("node_status", "node_failure"):
         raise ValueError("Unsupported node operation.")
     if set(request) != keys:
@@ -2208,10 +2493,12 @@ def node_operation(request, policy):
         )
     ):
         raise ValueError("Request must match the prepared node attempt and resources.")
-    if operation == "submit_node":
+    if operation in ("submit_node", "cancel_node"):
         verify_signature(request, enabled["key"])
     root = Path(policy["work_root"])
     folder = root / ("node-" + attempt)
+    if operation == "cancel_node":
+        return cancel_node(control, root, record, policy)
     if operation == "node_failure":
         check_root(root)
         return {"attempt": attempt, "revision": record["revision"],
@@ -2251,16 +2538,20 @@ def node_operation(request, policy):
         kind = record["kind"]
         if state is None or state["attempts"].get(attempt) != kind:
             raise ValueError("This attempt is not part of its node request.")
-        if attempt not in state["started"]:
-            # D272c: the one retry of a job is not counted toward D271c's starts
-            if not record.get("retry_of") and started(state, kind) >= START_LIMITS[kind]:
-                raise ValueError(
-                    "This node request has already started "
-                    + str(START_LIMITS[kind])
-                    + " "
-                    + PLURAL[kind]
-                    + " (D271c)."
-                )
+        first = attempt not in state["started"]
+        # D272c: the one retry of a job is not counted toward D271c's starts
+        if first and not record.get("retry_of") and started(state, kind) >= START_LIMITS[kind]:
+            raise ValueError(
+                "This node request has already started "
+                + str(START_LIMITS[kind])
+                + " "
+                + PLURAL[kind]
+                + " (D271c)."
+            )
+        budget = read_budget(control)
+        if budget is not None:  # D272b: once set, every node submission is charged to it
+            charge_budget(control, root, budget, attempt)
+        if first:
             # Count the start before the claim, so a crash cannot free the slot.
             state["started"][attempt] = kind
             atomic_write(state_path, json.dumps(state).encode())
@@ -2525,11 +2816,18 @@ def main():
         for kind, job in jobs.items():
             print("Enrolled", kind, "job description", job["name"], job["sha256"])
         return
+    if len(sys.argv) in (2, 3, 4) and sys.argv[1] == "set-budget":
+        budget = set_budget(*sys.argv[2:])
+        print(
+            "Standing budget for unattended node jobs (D272b):", budget["jobs"], "at once,",
+            budget["core_hours"], "core-hours from", budget["renewed"],
+        )  # fmt: skip
+        return
     if len(sys.argv) != 1:
         raise ValueError(
             "Usage: python3 saga_prepare.py [setup /path/to/min-test-.../NAME.inp "
             "| check-wrapper | enable-submit | enroll-ts /path/to/review-bundle [--replace] "
-            "| enroll-jobs MINIMUM.jd TS.jd [SP.jd]]"
+            "| enroll-jobs MINIMUM.jd TS.jd [SP.jd] | set-budget [JOBS] [CORE_HOURS]]"
         )
     request = parse_request(sys.stdin.buffer.read(JSON_LIMIT + 1))
     policy = json.loads(read_file(control_dir() / MARKER, 4096))
@@ -2554,6 +2852,8 @@ def main():
         "submit_node",
         "node_status",
         "node_failure",
+        "node_budget",
+        "cancel_node",
     ):
         result = node_operation(request, policy)
     else:

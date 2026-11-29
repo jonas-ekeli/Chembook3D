@@ -92,9 +92,10 @@ def _write(path: Path, entry: dict, exclusive: bool = False) -> bool:
     return True
 
 
-def follow(attempt: str, record: dict, job_id: str) -> None:
+def follow(attempt: str, record: dict, job_id: str, *, unattended: bool = False) -> None:
     """D272g: follow a Saga node attempt the helper reports submitted with `job_id`. Repeating
-    (a status read of the same attempt) leaves the entry as it is."""
+    (a status read of the same attempt) leaves the entry as it is. `unattended` (D272b):
+    Claude submitted it without the person's dialog."""
     _write(
         _path(attempt),
         {
@@ -107,6 +108,8 @@ def follow(attempt: str, record: dict, job_id: str) -> None:
             "node_label": record.get("node_label"),
             "kind": record.get("kind", "parent"),
             "retry_of": record.get("retry_of"),  # D272c
+            "unattended": unattended,  # D272b: listed in the panel with a Stop
+            "stopped": None,  # D272b: when the person stopped it
             "input_name": record["input_name"],
             "submitted": _stamp(_now()),
             "checked": None,
@@ -153,6 +156,25 @@ def mark_reported(attempts: list[str]) -> None:
         update(entry, reported=True)
 
 
+def mark_stopped(attempt: str, job_id: str) -> None:
+    """D272b: the person stopped this job from the panel; the watcher still sees it end."""
+    try:
+        entry = json.loads(_path(attempt).read_text("utf-8"))
+    except (OSError, ValueError):
+        return
+    if entry.get("job_id") == job_id:
+        update(entry, stopped=_stamp(_now()))
+
+
+# D272b: the standing budget as the app last read it from Saga, by server
+_budgets: dict[str, dict] = {}
+
+
+def keep_budget(server_id: str, budget: dict | None) -> None:
+    _budgets[server_id] = {"server": _server_name(server_id), "read": _stamp(_now()),
+                           "budget": budget}  # fmt: skip
+
+
 def unreported(folder: Path | str) -> list[dict]:
     return [e for e in entries(folder) if e["state"] == "ended" and not e.get("reported")]
 
@@ -189,6 +211,11 @@ def ended_text(entry: dict) -> str:
         return (
             f"{job} completed, but the app could not import it: {entry.get('import_error')} "
             "Import it with import_saga_node_result, with the choices that message asks for"
+        )
+    if entry.get("stopped"):
+        return (
+            f"{job} was stopped by the person from the panel at {entry['stopped']}. It is not "
+            "retried (D272b): do not resubmit it; report it and stop this node"
         )
     what = {
         "timed_out": "stopped at its wall-time limit",
@@ -247,7 +274,19 @@ def summary(folder: Path | str) -> dict:
         for e in active
         if (when := _when(e.get("checked") or e.get("submitted"))) is not None
     ]
+    servers = {e["server_id"] for e in entries(folder)} or set(_budgets)
+    budgets = [_budgets[s] for s in sorted(servers) if s in _budgets]
     return {
+        "unattended": [
+            {
+                k: e.get(k)
+                for k in ("attempt", "server_id", "job_id", "kind", "submitted", "state", "stopped")
+            }  # fmt: skip
+            | {"name": name(e)}
+            for e in active
+            if e.get("unattended")
+        ],
+        "budget": budgets[0] if budgets else None,
         "following": len(active),
         "running": sum(1 for e in active if e["state"] == "running"),
         "paused": [_server_name(s) for s in _paused.get(str(folder), [])] if active else [],

@@ -6,6 +6,17 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Claude can submit Saga node jobs without asking you each time, within a standing budget you
+  set on Saga (D272a–b, the last part of D272). Run `saga_prepare.py set-budget 4 4000` on
+  Saga (jobs at once and core-hours, Chembook's own limit, not the project's quota), then tick
+  the new *Also submit Saga node jobs without asking* box when you turn on "Work on its own".
+  Without a budget every submission still asks. The helper refuses anything past the budget
+  and says how to renew it. Each job submitted this way is listed in the Claude panel with a
+  Stop, which cancels it on Saga, and a stopped job is never retried. The tick is cleared when
+  you turn the switch off. The Saga helper and the keeper change: after pulling, transfer and
+  reinstall `saga_prepare.py`, run `set-budget` once, then log out of Saga, close the app and
+  start it again (05 §9). The details are A198, awaiting your confirmation.
+
 - Saga node jobs that end badly are classified, and two kinds get one retry (D272c, third
   part of D272). When a job the app follows ends without importing, the Saga helper reads its
   wrapper log and output and says what ended it: wall-time stop, cancellation, unconverged

@@ -193,7 +193,9 @@ def _alone(request: Request, folder: Path) -> claude_panel.Alone | None:
     state: autonomy.Autonomy = request.app.state.live.autonomy
     if not state.on_for(folder):
         return None
-    return claude_panel.Alone(limit=autonomy.limit_text(state.job_limit), cloud=state.cloud)
+    return claude_panel.Alone(
+        limit=autonomy.limit_text(state.job_limit), cloud=state.cloud, saga_jobs=state.saga_jobs
+    )
 
 
 class SagaWatchOut(BaseModel):
@@ -202,6 +204,9 @@ class SagaWatchOut(BaseModel):
     paused: list[str]  # servers with no login: the app waits for the person to log in again
     checked: str | None = None  # when the app last looked
     next_check: str | None = None
+    # D272b: the jobs Claude submitted without the dialog, still followed; each has a Stop
+    unattended: list[dict] = Field(default_factory=list)
+    budget: dict | None = None  # the standing budget as the app last read it from Saga
 
 
 class AutonomyOut(BaseModel):
@@ -209,6 +214,7 @@ class AutonomyOut(BaseModel):
     job_limit: int  # seconds: the longest local job Claude may start on its own
     job_limits: list[int]  # what the dialog offers
     cloud: bool  # Claude may also start cloud sessions without asking
+    saga_jobs: bool = False  # D272b: and submit Saga node jobs within the standing budget
     since: str | None = None
     backup: str | None = None  # the copy of the database made when it was turned on
     saga: SagaWatchOut | None = None  # D272g: the Saga jobs the app follows, while on
@@ -218,6 +224,7 @@ class AutonomyIn(BaseModel):
     on: bool
     job_limit: int = Field(autonomy.DEFAULT_JOB_LIMIT, ge=60, le=14 * 24 * 3600)
     cloud: bool = False
+    saga_jobs: bool = False  # D272b: only from this page; no MCP tool sets it
 
 
 def _autonomy_out(request: Request) -> AutonomyOut:
@@ -229,6 +236,7 @@ def _autonomy_out(request: Request) -> AutonomyOut:
         job_limit=state.job_limit if on else autonomy.DEFAULT_JOB_LIMIT,
         job_limits=list(autonomy.JOB_LIMITS),
         cloud=state.cloud if on else False,
+        saga_jobs=state.saga_jobs if on else False,
         since=state.since if on else None,
         backup=state.backup if on else None,
         saga=SagaWatchOut(**saga_watch.summary(investigation.folder)) if on else None,
@@ -263,7 +271,13 @@ def set_autonomy(body: AutonomyIn, request: Request) -> AutonomyOut:
     if body.on:
         # D235i: a playground needs no backup; its base and its original are the copy
         playground = playgrounds.describe(investigation) is not None
-        state.turn_on(investigation.folder, body.job_limit, body.cloud, backup=not playground)
+        state.turn_on(
+            investigation.folder,
+            body.job_limit,
+            body.cloud,
+            backup=not playground,
+            saga_jobs=body.saga_jobs,
+        )
     else:
         state.turn_off()
     _panel(request.app).close_all()

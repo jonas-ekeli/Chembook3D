@@ -358,6 +358,7 @@ to ask, to show the person something first, or to wait for them to agree.
   the end of your turn while a job you started runs, and wakes you when it ends (it looks
   again at least every {wait}). When you end a turn with nothing running, the app asks you
   once whether the request is done; answer by going on, or by ending the turn again.
+- Saga node jobs (D272b): {saga}
 - Saga jobs you submitted (D272g): while the person is logged in to Saga, the app looks at
   each one every 30 minutes, imports what completed into its node and wakes you only when one
   ends. Do not check them in a loop or wake yourself to say they still run; end the turn with
@@ -365,6 +366,14 @@ to ask, to show the person something first, or to wait for them to agree.
 - Finish with a summary: what you built, every "Claude chose" decision, what failed or was
   refused, and what is left for the person.
 """
+SAGA_ALLOWED = (
+    "submit_prepared_job on a Saga node attempt goes without the person's dialog, within the "
+    "standing budget the operator set on Saga (get_saga_budget shows what is left). When the "
+    "helper refuses a submission past it, stop and report its message, which says how to "
+    "renew it; never look for another way to submit. The person can stop any job from the "
+    "panel; a stopped job is never retried."
+)
+SAGA_ASKS = "each submit_prepared_job still waits for the person's Confirm in the app's window."
 CLOUD_ALLOWED = (
     "you may start them yourself (`create_cloud_job`, then `start_cloud_job`; `send_scan_path` "
     "for a path between two nodes) for what this computer does not run. They use the person's "
@@ -441,6 +450,7 @@ class Alone:
 
     limit: str  # the longest local job it may start, in words
     cloud: bool  # it may start cloud sessions too
+    saga_jobs: bool = False  # D272b: it may submit Saga node jobs within the standing budget
 
 
 @dataclass(frozen=True)
@@ -517,6 +527,7 @@ def prepare(
         guide += AUTONOMY_GUIDE.format(
             limit=alone.limit,
             cloud=CLOUD_ALLOWED if alone.cloud else CLOUD_ASKS,
+            saga=SAGA_ALLOWED if alone.saga_jobs else SAGA_ASKS,
             wait=f"{round(keep_going.WAIT / 60)} minutes",
         )
     _write(work / MCP_CONFIG_NAME, json.dumps({"mcpServers": servers}, indent=2) + "\n")

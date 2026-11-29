@@ -5,7 +5,7 @@ import { browserKey, openXterm, socketUrl, type Xterm } from '../terminal'
 import { LaunchQuestion } from './LaunchQuestion'
 import { Modal } from './Modal'
 import { MoreMenu } from './MoreMenu'
-import { errorText, limitText, sagaWatchText } from '../util'
+import { errorText, limitText, sagaBudgetText, sagaWatchText } from '../util'
 
 // D92: the Claude tab of the side panel (SidePanel.tsx), a terminal running the official
 // Claude Code CLI on this computer (src/chembook3d/claude_panel.py). It stays mounted while
@@ -39,14 +39,16 @@ export function AutonomyDialog({
   /** D235i: the open investigation is a playground. */
   playground: boolean
   onCancel: () => void
-  onTurnOn: (jobLimit: number, cloud: boolean) => void
+  onTurnOn: (jobLimit: number, cloud: boolean, sagaJobs: boolean) => void
   /** D235i: make a playground of this investigation and turn it on there instead. */
-  onPlaygroundFirst?: (jobLimit: number, cloud: boolean) => Promise<void>
+  onPlaygroundFirst?: (jobLimit: number, cloud: boolean, sagaJobs: boolean) => Promise<void>
   /** D263a: the build's own job limit, chosen in its start dialog. */
   build?: { jobLimit: number }
 }) {
   const [limit, setLimit] = useState(build?.jobLimit ?? autonomy.job_limit)
   const [cloud, setCloud] = useState(false)
+  // D272b: unticked each time; kept only while the switch stays on
+  const [sagaJobs, setSagaJobs] = useState(false)
   const [making, setMaking] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const first = !playground ? onPlaygroundFirst : undefined
@@ -56,7 +58,7 @@ export function AutonomyDialog({
     if (!first || making) return
     setMaking(true)
     setError(null)
-    first(limit, cloud).then(
+    first(limit, cloud, sagaJobs).then(
       () => setMaking(false),
       (err: unknown) => {
         setMaking(false)
@@ -82,7 +84,7 @@ export function AutonomyDialog({
             </button>
           )}
           {!(build && first) && (
-            <button className="danger" disabled={making} onClick={() => onTurnOn(limit, cloud)}>
+            <button className="danger" disabled={making} onClick={() => onTurnOn(limit, cloud, sagaJobs)}>
               {build ? 'Turn on and start' : first ? 'Turn on here' : 'Turn on'}
             </button>
           )}
@@ -142,6 +144,13 @@ export function AutonomyDialog({
         <input type="checkbox" checked={cloud} onChange={(event) => setCloud(event.target.checked)} /> Also start
         cloud sessions (uses your Claude usage)
       </label>
+      {!build && (
+        <label className="check">
+          <input type="checkbox" checked={sagaJobs} onChange={(event) => setSagaJobs(event.target.checked)} /> Also
+          submit Saga node jobs without asking, within the standing budget set on Saga (each one is listed here
+          with a Stop)
+        </label>
+      )}
       {error && <p role="alert">{error}</p>}
     </Modal>
   )
@@ -268,6 +277,23 @@ export function ClaudePanel({
     }
   }, [usable, open, alone])
   const saga = sagaWatchText(autonomy?.on ? autonomy.saga : null)
+  // D272b: the jobs Claude submitted without the dialog, each with the person's Stop
+  const unattended = (autonomy?.on && autonomy.saga?.unattended) || []
+  const budget = autonomy?.saga_jobs ? sagaBudgetText(autonomy.saga?.budget) : null
+  const [stopping, setStopping] = useState<string | null>(null)
+  const [stopError, setStopError] = useState<string | null>(null)
+  const stopSaga = async (serverId: string, attempt: string) => {
+    setStopping(attempt)
+    setStopError(null)
+    try {
+      await api.stopSagaJob(serverId, attempt)
+      setAutonomy(await api.claudeAutonomy())
+    } catch (err) {
+      setStopError(errorText(err))
+    } finally {
+      setStopping(null)
+    }
+  }
 
   // Stop Claude Code when the panel goes away (another investigation, or closing it).
   useEffect(
@@ -395,13 +421,13 @@ export function ClaudePanel({
   // D223: the app stops every Claude terminal when the switch changes, because a session's
   // permissions are written when it starts. Turning it on starts Claude again in the same
   // conversation; turning it off leaves it stopped, which is what Stop is for.
-  const switchAutonomy = async (on: boolean, jobLimit?: number, cloud?: boolean) => {
+  const switchAutonomy = async (on: boolean, jobLimit?: number, cloud?: boolean, sagaJobs?: boolean) => {
     const current = session.current
     const wasRunning = phase.kind === 'running' || phase.kind === 'starting'
     if (current) current.ended = true
     setAsking(false)
     try {
-      setAutonomy(await api.setClaudeAutonomy({ on, job_limit: jobLimit, cloud }))
+      setAutonomy(await api.setClaudeAutonomy({ on, job_limit: jobLimit, cloud, saga_jobs: sagaJobs }))
     } catch (err) {
       if (current) current.ended = false
       setPhase({ kind: 'ended', message: errorText(err) })
@@ -508,11 +534,33 @@ export function ClaudePanel({
           <span>
             <strong>Claude is working on its own.</strong> It changes this {playground ? 'playground' : 'investigation'}{' '}
             without asking, and starts local jobs of up to {limitText(autonomy.job_limit)}
-            {autonomy.cloud ? ' and cloud sessions' : ''}. Jobs it started keep running when you stop it; cancel them
-            in Local jobs.{saga && ` ${saga}`}
+            {autonomy.cloud ? ' and cloud sessions' : ''}
+            {autonomy.saga_jobs ? ', and submits Saga node jobs within the standing budget' : ''}. Jobs it started
+            keep running when you stop it; cancel them in Local jobs.{saga && ` ${saga}`}
+            {budget && ` ${budget}`}
           </span>
           <button onClick={() => void switchAutonomy(false)}>Stop and turn off</button>
         </div>
+      )}
+      {autonomy?.on && unattended.length > 0 && (
+        <ul className="claude-unattended" aria-label="Saga jobs submitted without asking">
+          {unattended.map((job) => (
+            <li key={job.attempt}>
+              <span>
+                {job.name}, Slurm job {job.job_id}
+                {job.stopped ? ' (stopped)' : ''}
+              </span>
+              <button
+                disabled={Boolean(job.stopped) || stopping === job.attempt}
+                title="Cancel this job on Saga (scancel). A stopped job is not retried."
+                onClick={() => void stopSaga(job.server_id, job.attempt)}
+              >
+                {stopping === job.attempt ? 'Stopping…' : 'Stop'}
+              </button>
+            </li>
+          ))}
+          {stopError && <li role="alert">{stopError}</li>}
+        </ul>
       )}
       {asking &&
         autonomy &&
@@ -522,7 +570,7 @@ export function ClaudePanel({
             autonomy={autonomy}
             playground={playground}
             onCancel={() => setAsking(false)}
-            onTurnOn={(jobLimit, cloud) => void switchAutonomy(true, jobLimit, cloud)}
+            onTurnOn={(jobLimit, cloud, sagaJobs) => void switchAutonomy(true, jobLimit, cloud, sagaJobs)}
             onPlaygroundFirst={onPlaygroundFirst}
           />,
           document.body,

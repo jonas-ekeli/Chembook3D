@@ -3198,3 +3198,118 @@ def test_saga_node_job_that_did_not_converge_is_retried_once(at_work, saga, monk
             )
 
     anyio.run(exercise)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
+def test_saga_node_jobs_go_unattended_within_the_budget_and_the_person_stops_them(
+    at_work, saga, monkeypatch, tmp_path
+):
+    """D272a-b, T-SSH-48: with "Saga node jobs" ticked and a standing budget set on Saga, the
+    agent's Submit job goes without the dialog; the helper refuses past the budget; the panel
+    lists the job with a Stop that only the page can press, and a stopped job is not retried."""
+    from chembook3d import saga_watch
+    from chembook3d.api.live import AGENT, CLIENT_HEADER
+    from chembook3d.remote import saga_prepare
+
+    calls = tmp_path / "scancel-calls"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "scancel").write_text(f'#!/bin/sh\necho "$*" >> {calls}\n')
+    (bin_dir / "scancel").chmod(0o700)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    monkeypatch.setattr(saga_prepare, "slurm", lambda command: None)  # Slurm cannot tell
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=at_work.app), base_url=APP
+        ) as http:
+            bridge = Bridge(APP, http=http)
+
+            async def result(name, **params):
+                answer = await bridge.call(name, {"server_id": "saga", **params})
+                assert not answer.is_error, answer.content
+                return json.loads(answer.content[0].text)
+
+            work = _enroll_saga(saga, install_helper=True)
+            enable_saga_node(saga, SAGA_WORK, monkeypatch)
+            response = await http.post(
+                "/api/nodes", json={"label": "TS1", "charge": 0, "multiplicity": 1}, headers=ORIGIN
+            )
+            ts1 = response.json()["id"]
+            (work / "geometries/guess.xyz").write_text(
+                "3\nwater guess\nO 0 0 0\nH 0.76 0.59 0\nH -0.76 0.59 0\n"
+            )
+            seed = {"source": "built with build_ts_guess", "reason": "no frame fits"}
+            parent = await result(
+                "prepare_saga_node_parent", node_id=ts1, geometry="guess.xyz", seed=seed
+            )
+            on = {"on": True, "job_limit": 3600, "cloud": False, "saga_jobs": True}
+            response = await http.put("/api/claude/autonomy", json=on, headers=ORIGIN)
+            assert response.json()["saga_jobs"] is True
+            assert (await result("get_saga_budget"))["budget"] is None
+            # No budget on Saga: the dialog, as before.
+            status, _ = await _review_saga_node(http, bridge, parent, False, ["Unconstrained"])
+            assert status == "refused"
+
+            saga_prepare.set_budget(1, 4000)
+            params = {"server_id": "saga", "attempt": parent["attempt"]}
+            with anyio.fail_after(30):
+                answer = await bridge.call("submit_prepared_job", params)
+            assert not answer.is_error, answer.content
+            assert answer.content[0].text.startswith("Submitted without asking, within the ")
+            assert (await http.get("/api/live")).json()["confirmations"] == []
+            found = await result("get_saga_budget")
+            assert found["budget"]["in_flight"] == 1 and found["budget"]["spent"] == 960
+            assert "3040 of 4000 core-hours left" in found["text"]
+            panel = (await http.get("/api/claude/autonomy")).json()["saga"]
+            [listed] = panel["unattended"]
+            assert listed["attempt"] == parent["attempt"] and listed["job_id"] == "72412"
+            assert panel["budget"]["budget"]["left"] == 3040
+
+            # One at once: the helper refuses the next, with the operator's renewal.
+            more = {"node_id": ts1, "geometry": "guess.xyz", "request_id": parent["request"],
+                    "seed": seed}  # fmt: skip
+            second = await result("prepare_saga_node_parent", **more)
+            with anyio.fail_after(30):
+                answer = await bridge.call(
+                    "submit_prepared_job", {"server_id": "saga", "attempt": second["attempt"]}
+                )
+            text = answer.content[0].text
+            assert "allows 1 node jobs at once and 1 are in flight" in text, text
+            assert "set-budget 1 4000" in text
+
+            # Stop: the page's own; neither the agent nor a request without origin.
+            stop = f"/api/hpc-jobs/saga/attempts/{parent['attempt']}/stop"
+            assert (await http.post(stop)).status_code == 403
+            agent = {**ORIGIN, CLIENT_HEADER: AGENT}
+            assert (await http.post(stop, headers=agent)).status_code == 403
+            assert not calls.exists()
+            response = await http.post(stop, headers=ORIGIN)
+            assert response.is_success, response.text
+            assert response.json()["job_id"] == "72412"
+            assert calls.read_text() == "72412\n"
+            stage = saga.root / parent["directory"].lstrip("/") / "submission"
+            (stage / "guess.log").write_text(
+                "Starting job 72412 on pilot-node on Saga at Tue Nov 24 09:00:00 CET 2026\n"
+                "JobName: guess\nslurmstepd: *** JOB 72412 ON c1-2 CANCELLED AT noon ***\n",
+                encoding="ascii",
+            )
+            [looked] = [
+                e
+                for e in await saga_watch.check(at_work.app, force=True)
+                if e["attempt"] == parent["attempt"]
+            ]
+            assert looked["failure"]["class"] == "cancelled", looked
+            assert looked["failure"]["retry"] is False
+            assert "stopped by the person from the panel" in saga_watch.ended_text(looked)
+            answer = await bridge.call("retry_saga_node_job", params)
+            assert answer.is_error and "cancelled" in answer.content[0].text
+
+            # Turning the switch off clears the tick; on again, it is unticked.
+            off = {"on": False}
+            assert (await http.put("/api/claude/autonomy", json=off, headers=ORIGIN)).is_success
+            plain = {"on": True, "job_limit": 3600, "cloud": False}
+            response = await http.put("/api/claude/autonomy", json=plain, headers=ORIGIN)
+            assert response.json()["saga_jobs"] is False
+
+    anyio.run(exercise)

@@ -797,7 +797,7 @@ function App() {
     name: string | null,
     force = false,
     upgradeConfirmed = false,
-    alone?: { job_limit: number; cloud: boolean },
+    alone?: { job_limit: number; cloud: boolean; saga_jobs?: boolean },
     then?: (made: Investigation) => void,
   ): Promise<void> => {
     setLockPrompt(null)
@@ -3367,8 +3367,8 @@ function App() {
             onScanEditor={openScanEditor}
             onCwd={followCwd}
             playground={investigation.playground != null}
-            onPlaygroundFirst={(job_limit, cloud) =>
-              makePlayground(investigation.folder, null, false, false, { job_limit, cloud })
+            onPlaygroundFirst={(job_limit, cloud, saga_jobs) =>
+              makePlayground(investigation.folder, null, false, false, { job_limit, cloud, saga_jobs })
             }
             build={buildRun?.folder === investigation.folder ? buildRun : null}
             onBuildTaken={() => setBuildRun(null)}

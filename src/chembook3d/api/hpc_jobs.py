@@ -1006,8 +1006,10 @@ async def _action(request: Request, server_id: str, attempt: str, operation: str
     if record.get("pilot") == _SAGA_NODE and result.get("state") == "submitted":
         from chembook3d import saga_watch
 
-        # D272g: the app follows each submitted node attempt (also one found by a status read)
-        saga_watch.follow(attempt, record, result["job_id"])
+        # D272g: the app follows each submitted node attempt (also one found by a status read);
+        # D272b: one Claude submitted without the dialog is listed with a Stop in the panel
+        unattended = approval is not None and getattr(approval, "unasked", False)
+        saga_watch.follow(attempt, record, result["job_id"], unattended=unattended)
     return result
 
 
@@ -1812,3 +1814,111 @@ def _retry_text(record: dict) -> str:
         f"({record['retry_evidence']}); from {record['retry_from']}, with the same job "
         "description. Not counted toward the request's limits, and not retried again. "
     )
+
+
+# ---------- D272a-b: the standing budget, unattended submissions and their Stop ----------
+
+
+async def saga_budget(server_id: str, target: list) -> dict | None:
+    """The standing budget as the helper keeps it on Saga, or None when the operator set none.
+    The app keeps the last answer for the panel."""
+    from chembook3d import saga_watch
+
+    try:
+        response = await client.call(
+            "saga_node_budget", server=server_id, target=target, timeout=115
+        )
+    except client.KeeperError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    result = response.get("result")
+    if not isinstance(result, dict) or "budget" not in result:
+        raise HTTPException(409, "The helper did not return the budget.")
+    saga_watch.keep_budget(server_id, result["budget"])
+    return result["budget"]
+
+
+def _budget_text(budget: dict | None) -> str:
+    if budget is None:
+        return (
+            "No standing budget is set on Saga, so every node submission asks for the person's "
+            "Confirm. The operator sets one on Saga with: python3 "
+            "~/.local/lib/chembook3d/saga_prepare.py set-budget 4 4000"
+        )
+    return (
+        f"{budget['left']} of {budget['core_hours']} core-hours left since {budget['renewed']} "
+        f"({budget['spent']} used or held by jobs in flight; a node job holds "
+        f"{budget['allocation']} while it runs), {budget['in_flight']} of {budget['jobs']} jobs "
+        f"at once in flight. Chembook's own limit, not the project's quota. The operator renews "
+        f"it on Saga with: {budget['renew']}"
+    )
+
+
+@router.get("/{server_id}/budget")
+async def get_saga_budget(server_id: str, request: Request):
+    """D272a-b: the standing budget of node jobs Claude may submit without the dialog, as the
+    helper counts it on Saga. A read: setting or renewing it is the operator's, on Saga."""
+    _check(request, page_only=False)
+    target = _target(server_id)
+    budget = await saga_budget(server_id, target)
+    return {"budget": budget, "text": _budget_text(budget)}
+
+
+def unattended_submission(session, params: dict, saga_jobs: bool) -> bool:
+    """D272b: whether Claude's Submit job of this attempt goes without the dialog: the person
+    ticked Saga node jobs, the attempt is a Saga node one and a standing budget is set (the
+    helper enforces it at submission). Anything that cannot be told asks as before."""
+    import anyio
+
+    if not saga_jobs or params.keys() != {"server_id", "attempt"}:
+        return False
+    try:
+        folder = Path(session.get_bind().url.database).parent
+        info = session.get(InvestigationInfo, 1)
+        record, _key = _record(
+            params["server_id"], params["attempt"], folder, info.uuid if info else None
+        )
+        if record.get("pilot") != _SAGA_NODE:
+            return False
+        budget = anyio.from_thread.run(saga_budget, params["server_id"], record["target"])
+    except (HTTPException, OSError, ValueError, KeyError, RuntimeError):
+        return False
+    return budget is not None
+
+
+@router.post("/{server_id}/attempts/{attempt}/stop")
+async def stop_saga_node_job(server_id: str, attempt: str, request: Request):
+    """D272b: the person's Stop of a Saga node job, from the panel only: the helper runs
+    scancel on that attempt's own Slurm job ID and marks it stopped, so it is never retried.
+    Not an MCP tool (tests/test_mcp.py NOT_OFFERED)."""
+    from chembook3d import saga_watch
+    from chembook3d.api.live import AGENT, CLIENT_HEADER
+
+    _check(request, page_only=True)
+    if request.headers.get(CLIENT_HEADER) == AGENT:
+        raise HTTPException(403, "Only the person stops a Saga job, from the app's own page.")
+    await _no_arguments(request, "Only the server ID and the attempt are accepted.")
+    investigation = _investigation(request)
+    info = investigation.info()
+    record, _ = _record(
+        server_id, attempt, investigation.folder, info.uuid if info else None, require_identity=True
+    )
+    if record.get("pilot") != _SAGA_NODE:
+        raise HTTPException(409, "Only a Saga node job is stopped here (D272b).")
+    wire = {"operation": "cancel_node", "attempt": attempt, "revision": record["revision"]}
+    try:
+        response = await client.call(
+            "saga_node_job",
+            server=server_id,
+            target=record["target"],
+            key_id=record["key_id"],
+            request=wire,
+            directory=record["directory"],
+            timeout=115,
+        )
+    except client.KeeperError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    result = response.get("result")
+    if not isinstance(result, dict) or result.get("attempt") != attempt:
+        raise HTTPException(409, "The helper returned a different attempt.")
+    saga_watch.mark_stopped(attempt, result["job_id"])
+    return {"attempt": attempt, "job_id": result["job_id"], "detail": result["detail"]}

@@ -43,6 +43,7 @@ class AloneIn(BaseModel):
 
     job_limit: int = Field(autonomy.DEFAULT_JOB_LIMIT, ge=60, le=14 * 24 * 3600)
     cloud: bool = False
+    saga_jobs: bool = False  # D272b
 
 
 class PlaygroundIn(BaseModel):
@@ -145,7 +146,14 @@ def make_playground(body: PlaygroundIn, request: Request):
         # D235i: on in the playground, with no backup (its base and its original are the copy);
         # every panel terminal restarts, as when the switch changes.
         state: autonomy.Autonomy = request.app.state.live.autonomy
-        state.turn_on(investigation.folder, body.alone.job_limit, body.alone.cloud, backup=False)
+        alone = body.alone
+        state.turn_on(
+            investigation.folder,
+            alone.job_limit,
+            alone.cloud,
+            backup=False,
+            saga_jobs=alone.saga_jobs,
+        )
         _panel(request.app).close_all()
     return PlaygroundMadeOut(**out.model_dump(), notice=_notice(made, busy))
 

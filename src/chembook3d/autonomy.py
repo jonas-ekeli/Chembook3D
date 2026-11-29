@@ -54,6 +54,9 @@ class Autonomy:
     folder: str = ""  # the investigation it is on for; "" while off
     job_limit: int = DEFAULT_JOB_LIMIT
     cloud: bool = False  # Claude may also start cloud sessions without asking
+    # D272b: Claude may also submit Saga node jobs without the dialog, within the standing
+    # budget the operator set on Saga. Set only from the page; cleared with the switch.
+    saga_jobs: bool = False
     since: str | None = None
     backup: str | None = None  # the copy of the database made when it was turned on
     made: set[str] = field(default_factory=set)
@@ -61,13 +64,21 @@ class Autonomy:
     def on_for(self, folder: str | Path | None) -> bool:
         return bool(self.folder) and folder is not None and str(folder) == self.folder
 
-    def turn_on(self, folder: Path, job_limit: int, cloud: bool, backup: bool = True) -> None:
+    def turn_on(
+        self,
+        folder: Path,
+        job_limit: int,
+        cloud: bool,
+        backup: bool = True,
+        saga_jobs: bool = False,
+    ) -> None:
         """`backup` False in a playground (D235i): its base and its original are the copy."""
         copy = backup_database(folder) if backup else None
         with self.lock:
             self.folder = str(folder)
             self.job_limit = int(job_limit)
             self.cloud = bool(cloud)
+            self.saga_jobs = bool(saga_jobs)
             self.since = datetime.now(UTC).isoformat(timespec="seconds")
             self.backup = copy
 
@@ -75,6 +86,7 @@ class Autonomy:
         with self.lock:
             self.folder = ""
             self.since = None
+            self.saga_jobs = False  # D272b: asked again each time the switch is turned on
 
     # ---------- the ledger of what Claude made ----------
 
