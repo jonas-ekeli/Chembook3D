@@ -48,7 +48,10 @@ first = "%chk=" + stem + "\\n#p HF/Gen\\n# SP\\n\\nStart\\n\\n" + state + "\\n"
 first += "\\n".join(atoms) + "\\n\\nH O 0\\nS 1 1.0\\n 1.0 1.0\\n****\\n\\n"
 steps = [first]
 optimize = "Opt=(RecalcFC=30,MaxCycles=150,TS,NoLinear,NoEigenTest,Tight)"
-for job in ["SP", "Stable=(Opt,RRHF)", optimize if "TS" in words else "Opt=Tight", "Freq"]:
+jobs = ["SP", "Stable=(Opt,RRHF)", optimize if "TS" in words else "Opt=Tight", "Freq"]
+if "SP" in words:  # D272f: a single point and its stability check; "moving" adds a Freq
+    jobs = ["Stable=(Opt,RRHF)"] + (["Freq"] if "moving" in words else [])
+for job in jobs:
     steps.append(
         "%chk=" + stem + "\\n#p B3LYP/ChkBasis\\n# Geom=Check Guess=Read\\n# " + job
         + "\\n\\nContinue\\n\\n" + state + "\\n\\n"

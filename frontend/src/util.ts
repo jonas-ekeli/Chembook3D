@@ -162,7 +162,7 @@ export function sagaWatchText(
     return `Following ${jobs}${running}: paused until you log in to ${saga.paused.join(', ')} again.`
   }
   const next = saga.next_check ? ` Next look at ${clock(saga.next_check)}.` : ''
-  return `Following ${jobs}${running}; Claude is woken when one ends.${next}`
+  return `Following ${jobs}${running}; Claude is woken when one ends.${next} Type to Claude at any time.`
 }
 
 /** "just now", "5 min ago", "2 h ago", "yesterday", "4 days ago", then the date. */

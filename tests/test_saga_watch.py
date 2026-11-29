@@ -79,7 +79,8 @@ def test_only_saga_jobs_running_means_wait_without_waking_claude(local, monkeypa
     assert (
         "a job you started ended: “Saga parent of node TS1” (Slurm job 72412) completed" in reason
     )
-    assert "calculations c1, c2" in reason and "not yet checked as a verified TS" in reason
+    assert "calculations c1, c2" in reason
+    assert "a TS guess, not checked as a TS or minimum" in reason
     assert "get_prepared_job for a Saga job" in reason
     assert saga_watch.unreported(local.app.state.investigation.folder) == []
     assert local.get("/api/claude/autonomy").json()["saga"]["following"] == 0
@@ -172,3 +173,34 @@ def test_the_app_marks_the_watchers_keeper_requests(monkeypatch):
 
     anyio.run(exercise)
     assert "watch" not in lines[0] and lines[1]["watch"] is True
+
+
+def test_typing_in_the_panel_ends_a_wait_for_saga(local, monkeypatch):  # noqa: F811
+    """D272g: while the hook waits only for Saga jobs the person can still write to Claude:
+    a key typed in the panel ends the wait, and the turn, so it reaches Claude."""
+    from chembook3d.api import claude
+
+    monkeypatch.setattr(keep_going, "WAIT", 30.0)
+    monkeypatch.setattr(keep_going, "LOCAL_EVERY", 0.05)
+    _follow(local)
+    local.put("/api/claude/autonomy", json=ON, headers=ORIGIN)
+    live = local.app.state.live
+
+    def type_later() -> None:
+        time.sleep(0.3)
+        live.panel_typed += 1
+
+    threading.Thread(target=type_later).start()
+    started = time.monotonic()
+    answer = local.post(CHECK, json={"session_id": "s"}, headers=HOOK).json()
+    assert answer["decision"] == "stop" and time.monotonic() - started < 10
+
+    # Typed between two checks: the next one ends the turn at once.
+    monkeypatch.setattr(keep_going, "WAIT", 0.2)
+    assert local.post(CHECK, json={"session_id": "s"}, headers=HOOK).json()["decision"] == "wait"
+    live.panel_typed += 1
+    assert local.post(CHECK, json={"session_id": "s"}, headers=HOOK).json()["decision"] == "stop"
+    assert local.post(CHECK, json={"session_id": "s"}, headers=HOOK).json()["decision"] == "wait"
+
+    assert claude._typed("continue\r") and claude._typed("\x1b") and claude._typed("\r")
+    assert not claude._typed("\x1b[I") and not claude._typed("\x1b[A") and not claude._typed("")

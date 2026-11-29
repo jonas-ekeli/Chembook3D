@@ -155,9 +155,22 @@ def unreported(folder: Path | str) -> list[dict]:
     return [e for e in entries(folder) if e["state"] == "ended" and not e.get("reported")]
 
 
+KINDS = {"child": "TS child", "sp": "single point"}
+
+
 def name(entry: dict) -> str:
-    what = "TS child" if entry.get("kind") == "child" else "parent"
+    what = KINDS.get(entry.get("kind"), "parent")
     return f"Saga {what} of node {entry.get('node_label') or entry['node_id']}"
+
+
+def _verdict_text(entry: dict) -> str:
+    """D272d–f: the app's check of what it imported, and what it leaves to do."""
+    verdict = entry.get("verification")
+    if verdict:
+        return f". The app's check: {verdict['reason']}. Next: {verdict['follow_up']}"
+    if entry.get("kind") == "sp":
+        return "; its notes say how the SCF started (D272f)"
+    return "; as a constrained parent it is a TS guess, not checked as a TS or minimum"
 
 
 def ended_text(entry: dict) -> str:
@@ -168,7 +181,7 @@ def ended_text(entry: dict) -> str:
         ids = ", ".join(entry["imported"]["calculation_ids"])
         return (
             f"{job} completed, and the app imported its output into the node (calculations "
-            f"{ids}); it is not yet checked as a verified TS or minimum"
+            f"{ids}){_verdict_text(entry)}"
         )
     if ending == "completed":
         return (
@@ -283,7 +296,11 @@ async def _import(investigation, entry: dict) -> dict:
     with investigation.sessions.begin() as db:
         done = hpc_jobs._imported(db, entry["attempt"])
     if done:  # Claude imported it already
-        return {"imported": {"calculation_ids": done, "node_id": entry["node_id"]}}
+        verdict = hpc_jobs._shown((hpc_jobs._marker(entry["attempt"]) or {}).get("verification"))
+        return {
+            "imported": {"calculation_ids": done, "node_id": entry["node_id"]},
+            "verification": verdict,
+        }
     try:
         result = await hpc_jobs.import_node_result(
             investigation, entry["server_id"], entry["attempt"], hpc_jobs.SagaImportIn()
@@ -294,7 +311,8 @@ async def _import(investigation, entry: dict) -> dict:
             detail = detail.get("message") or json.dumps(detail)
         return {"import_error": str(detail)}
     return {
-        "imported": {"calculation_ids": result["calculation_ids"], "node_id": result["node_id"]}
+        "imported": {"calculation_ids": result["calculation_ids"], "node_id": result["node_id"]},
+        "verification": result.get("verification"),
     }
 
 

@@ -175,6 +175,10 @@ class LiveState:
     profiles_version: int = 0  # D227: counts Claude's changes to the saved energy profiles
     claude_requests: int = 0  # D231: requests Claude's notebook tools made, for its stop check
     stop_checks: dict[str, int] = field(default_factory=dict)  # session: claude_requests then
+    # D272g: keys the person typed into the panel's terminal, so a stop check waiting only for
+    # Saga jobs ends when they write to Claude; and the count when each session was told "wait"
+    panel_typed: int = 0
+    saga_waits: dict[str, int] = field(default_factory=dict)
 
     def profiles_changed(self) -> None:
         """Claude changed a saved energy profile: the tabs' polls answer, as for a confirmation."""

@@ -440,6 +440,13 @@ NODE_CHILD_FIELDS = (NODE_PREVIEW_FIELDS - {"xyz_sha256"}) | {
     "checkpoint_name",
     "checkpoint_sha256",
 }
+# D272f: the single point of a verified geometry
+NODE_SP_FIELDS = NODE_PREVIEW_FIELDS | {
+    "source_attempt",
+    "source_job_id",
+    "output_sha256",
+    "checkpoint_sha256",
+}
 NODE_JOB_FIELDS = {"request", "attempt", "revision", *RESOURCES, "directory", "job_id", "detail"}
 
 
@@ -462,7 +469,7 @@ async def node_policy(sftp) -> NodePolicy | None:
     try:
         jobs = policy["jobs"]
         if (
-            jobs.keys() != set(saga_prepare.NODE_KINDS.values())
+            jobs.keys() not in (saga_prepare.REQUIRED_JOBS, saga_prepare.REQUIRED_JOBS | {"sp"})
             or any(
                 job.keys() != {"name", "sha256"}
                 or not saga_prepare.JD_NAME.fullmatch(job["name"])
@@ -556,14 +563,46 @@ def check_child_preview(result: dict, root: str, policy: NodePolicy, request: di
         raise ValueError("The TS child must be unconstrained, with the node's charge and spin.")
 
 
+def check_sp_preview(result: dict, root: str, policy: NodePolicy, request: dict) -> None:
+    """D272f: the single point echoes its verified source and digests, keeps the node's state
+    in every step and moves nothing."""
+    contents = result["input"].encode("utf-8")
+    job = policy.jobs.get("sp")
+    if (
+        job is None
+        or result.keys() != NODE_SP_FIELDS
+        or result["kind"] != "sp"
+        or result["state"] != "prepared"
+        or any(type(result[k]) is not type(v) or result[k] != v for k, v in request.items())
+        or result["freeze_distance"] is not None
+        or result["job_file"] != job["name"]
+        or result["job_sha256"] != job["sha256"]
+        or result["limits"] != saga_prepare.NODE_LIMITS
+        or not saga_prepare.XYZ_NAME.fullmatch(result["geometry"])
+        or result["input_name"] != result["geometry"][:-4] + ".inp"
+        or result["directory"] != posixpath.join(root, "node-" + request["attempt"])
+        or not re.fullmatch(r"[1-9][0-9]{0,19}", result["source_job_id"])
+        or not 0 < len(contents) <= saga_prepare.LIMIT
+        or hashlib.sha256(contents).hexdigest() != result["revision"]
+        or not re.fullmatch(r"[0-9a-f]{64}", result["xyz_sha256"])
+        or not re.fullmatch(r"[0-9a-f]{64}", result["generator_sha256"])
+    ):
+        raise ValueError("The Saga helper returned an invalid single-point preparation.")
+    if set(electrons_in_steps(result["input"])) != {
+        (request["charge"], request["multiplicity"])
+    } or any(re.fullmatch(r"\s*[A-Z]\s.*\b[FS]\s*", line) for line in result["input"].splitlines()):
+        raise ValueError("The single point must keep the node's charge and spin and fix nothing.")
+
+
 async def prepare_node(connection, root: str, policy: NodePolicy, request: dict) -> dict:
     child = "parent_attempt" in request
-    operation = "prepare_node_child" if child else "prepare_node"
+    sp = "source_attempt" in request
+    operation = "prepare_node_sp" if sp else "prepare_node_child" if child else "prepare_node"
     answer = await _request(connection, {"operation": operation, **request})
     if not answer["ok"]:
         return answer
     try:
-        check = check_child_preview if child else check_node_preview
+        check = check_sp_preview if sp else check_child_preview if child else check_node_preview
         check(answer["result"], root, policy, request)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}

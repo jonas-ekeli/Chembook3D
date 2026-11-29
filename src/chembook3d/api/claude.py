@@ -302,6 +302,11 @@ async def stop_check(body: StopCheckIn, request: Request) -> StopCheckOut:
     if investigation is None or not state.on_for(investigation.folder):
         return stop
     folder = investigation.folder
+    # D272g: the person typed in the panel while the hook waited for Saga jobs, or since it was
+    # last told to wait: the turn ends, so what they wrote reaches Claude
+    typed = live.panel_typed
+    if live.saga_waits.pop(body.session_id, typed) != typed:
+        return stop
     from chembook3d.api.jobs import launcher
 
     cloud_launcher = launcher(request)
@@ -322,7 +327,12 @@ async def stop_check(body: StopCheckIn, request: Request) -> StopCheckOut:
 
     def still_on() -> bool:
         current = getattr(request.app.state, "investigation", None)
-        return current is not None and current.folder == folder and state.on_for(folder)
+        return (
+            current is not None
+            and current.folder == folder
+            and state.on_for(folder)
+            and live.panel_typed == typed
+        )
 
     # D272g: a Saga job that ended while no turn was ending is told at the next stop
     if told := await asyncio.to_thread(saga_watch.unreported, folder):
@@ -353,6 +363,7 @@ async def stop_check(body: StopCheckIn, request: Request) -> StopCheckOut:
         return StopCheckOut(decision="block", reason=keep_going.finished_reason(done, running))
     if running and all(job.kind == "saga" for job in running):
         # D272g: only Saga jobs are under way; the hook asks again without waking Claude
+        live.saga_waits[body.session_id] = typed
         return StopCheckOut(decision="wait")
     if running:
         return StopCheckOut(decision="block", reason=keep_going.waiting_reason(running, waited))
@@ -369,6 +380,12 @@ def _size(value: str | None, default: int) -> int:
         return int(value) if value is not None else default
     except ValueError:
         return default
+
+
+def _typed(data: str) -> bool:
+    """Whether terminal input is the person writing (or pressing Esc), not an escape sequence
+    the terminal sends by itself (focus, cursor reports) or a cursor key."""
+    return data == "\x1b" or (bool(data) and not data.startswith("\x1b"))
 
 
 @router.websocket("/terminal")
@@ -439,6 +456,8 @@ async def terminal(websocket: WebSocket) -> None:
             if not isinstance(message, dict):
                 continue
             if message.get("type") == "input" and isinstance(message.get("data"), str):
+                if _typed(message["data"]):
+                    websocket.app.state.live.panel_typed += 1  # D272g: ends a wait for Saga
                 process.write(message["data"])
             elif message.get("type") == "resize":
                 rows, cols = message.get("rows"), message.get("cols")

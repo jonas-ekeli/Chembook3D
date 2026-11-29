@@ -77,3 +77,71 @@ def write_completed_preopt(
     # UTC 09:00, an hour after the recorded CET start, independent of the CI clock.
     for name in (stem + ".out", checkpoint, log.name):
         os.utime(directory / name, (1795510800, 1795510800))
+
+
+def _modes_block(frequencies, pair, relevant=True, rows=None) -> list[str]:
+    """A frequency table whose imaginary columns move `pair` along its bond (or not), or each
+    atom by `rows`."""
+    i, j = (n - 1 for n in pair)
+    delta = tuple(b - a for a, b in zip(WATER[i][2:], WATER[j][2:], strict=True))
+    motion = delta if relevant else (0.0, 0.0, 0.75)
+    block = frequency_block(list(frequencies), len(WATER))
+    for n, atom in enumerate(WATER):
+        sign = -1 if n == i else int(n == j)
+        vectors = []
+        for f in frequencies:
+            if f < 0 and rows is not None:
+                vectors += list(rows[n])
+            elif f < 0:
+                vectors += [sign * 0.5 * component for component in motion]
+            else:
+                vectors += [0, 0.25, 0.2]
+        block[n - len(WATER)] = f" {n + 1:5d} {atom[1]:3d}" + "".join(f" {v:6.2f}" for v in vectors)
+    return block
+
+
+def ts_child_text(pair, *, frequencies=(-425.0, 1600.0, 3600.0), relevant=True,
+                  converged=True, constrained=False, rows=None) -> str:  # fmt: skip
+    """D272d: a TS child's output (steps 4 and 5 of the project TS input) at the water
+    geometry: an unconstrained TS optimization, then frequencies with their displacements."""
+    common = "#p B3LYP/ChkBasis Geom=Check Guess=Read"
+    body = [" The following ModRedundant input section has been read:",
+            f" B {pair[0]} {pair[1]} F", ""] if constrained else []  # fmt: skip
+    route = common + " Opt=(RecalcFC=30,MaxCycles=150,TS,NoEigenTest,Tight"
+    route += ",ModRedundant)" if constrained else ")"
+    return output(
+        step(route, [WATER], converged=converged, body=body),
+        step(common + " Freq", [WATER], after=_modes_block(frequencies, pair, relevant, rows)),
+    )
+
+
+def minimum_text(frequencies=(1600.0, 3600.0, 3700.0)) -> str:
+    """D272e: an unconstrained five-step project minimum at the water geometry."""
+    common = "#p B3LYP/ChkBasis Geom=Check Guess=Read"
+    return output(
+        step("#p HF/Gen SP", [WATER]),
+        step(common + " SP", [WATER]),
+        step(common + " Stable=(Opt,RRHF)", [WATER]),
+        step(common + " Opt=(Tight)", [WATER], converged=True),
+        step(common + " Freq", [WATER], after=_modes_block(frequencies, [1, 2])),
+    )
+
+
+def write_finished(directory: Path, stem: str, job_id: str, text: str) -> None:
+    """A finished job's copied-back output, checkpoint and wrapper log, as the wrapper leaves
+    them, timed as `write_completed_preopt` does."""
+    (directory / (stem + ".out")).write_text(text, encoding="ascii")
+    checkpoint = stem + ".fchk.gz"
+    (directory / checkpoint).write_bytes(gzip.compress(water_fchk(job_id), mtime=0))
+    log = directory / (stem + ".log")
+    log.write_text(
+        f"Starting job {job_id} on pilot-node on Saga at Tue Nov 24 09:00:00 CET 2026\n"
+        f"JobName: {stem}\n"
+        f"Checking normal termination:\n -> {stem}.out\n normally terminated\n"
+        f"Copying './{stem}.out' to submission folder...\n"
+        f"Copying './{checkpoint}' to submission folder...\n"
+        f"Job exited normally.\nJob {job_id} completed at noon\n",
+        encoding="ascii",
+    )
+    for name in (stem + ".out", checkpoint, log.name):
+        os.utime(directory / name, (1795510800, 1795510800))

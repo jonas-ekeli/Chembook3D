@@ -117,7 +117,7 @@ test('sagaWatchText says how the app follows Claude’s Saga jobs (D272g)', () =
   assert.equal(sagaWatchText({ following: 0, running: 0, paused: [], next_check: null }), null)
   assert.equal(
     sagaWatchText({ following: 2, running: 1, paused: [], next_check: '2026-11-29T13:30:00+00:00' }, clock),
-    'Following 2 Saga jobs (1 running); Claude is woken when one ends. Next look at 14:30.',
+    'Following 2 Saga jobs (1 running); Claude is woken when one ends. Next look at 14:30. Type to Claude at any time.',
   )
   assert.equal(
     sagaWatchText({ following: 1, running: 0, paused: ['Saga'], next_check: null }, clock),

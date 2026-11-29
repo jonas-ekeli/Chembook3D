@@ -6,6 +6,21 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- The app checks the agent's Saga TS children and minima, and the agent can run their single
+  points (D272d–f, second part of D272). As a TS child or unconstrained minimum imports, the
+  app checks it and writes the verdict and its reason into the calculations' notes: a TS needs
+  normal termination, an unconstrained converged optimization and exactly one imaginary mode
+  that moves the frozen bond (and any other bond the agent names for the step) enough; a
+  minimum needs no imaginary frequency, and with one the agent gets a displaced geometry for
+  one more try. A verified TS or minimum can then get its single point
+  (`prepare_saga_node_sp`) from your enrolled single-point job description on the geometry in
+  its own checkpoint, with **Submit job** as before, at most 2 per node request. While Claude
+  waits for Saga jobs, typing in the panel ends the wait so your message reaches it. The Saga
+  helper changes: after pulling, transfer and reinstall `saga_prepare.py`, enroll the
+  single-point job description as the third name of `enroll-jobs`, then log
+  out of Saga, close the app and start it again (05 §9). Before the first live single point,
+  run the generator once by hand with `nosub` and compare its input with the preview.
+
 - The app follows the agent's Saga jobs while Claude works on its own (D272g, first part of
   D272). While the app is open and you are logged in to Saga, it looks at each submitted node
   parent or TS child every 30 minutes with status reads only, imports what completed into its
