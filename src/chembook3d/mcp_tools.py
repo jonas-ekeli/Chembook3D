@@ -685,7 +685,9 @@ TOOLS: list[ToolSpec] = [
         "/api/server-files",
         "The SSH servers (Saga, ...) the app knows: whether the user is logged in and the "
         "current directory of the server's terminal in the app. Enrolled pilots have a fixed "
-        "read scope. Other servers allow reads in the current directory and below.",
+        "read scope: on Saga, `pilot_directory`, whatever the terminal's directory; use full "
+        "paths inside it, and write new XYZ files in `geometries`. Other servers allow reads "
+        "in the current directory and below.",
     ),
     T(
         "prepare_saga_minimum",
