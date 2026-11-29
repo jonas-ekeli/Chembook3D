@@ -15,6 +15,16 @@ MINIMUM = {"kind": "parent", "input": generated(), "freeze_distance": None}
 SWAP = [(0.0, 0.0, 0.0), (0.38, 0.30, 0.0), (0.38, -0.30, 0.0)]
 
 
+def sideways(along: float) -> list[tuple[float, float, float]]:
+    """D273: hydrogen 2 leaves the oxygen along its bond, while hydrogen 3 moves mostly across
+    its bond to the oxygen and only `along` Å towards it, as a migrating atom does."""
+    length = (0.76**2 + 0.59**2) ** 0.5
+    bond = (-0.76 / length, 0.59 / length)  # oxygen to hydrogen 3
+    across = (bond[1], -bond[0])
+    third = tuple(0.5 * c - along * b for c, b in zip(across, bond, strict=True))
+    return [(0.0, 0.0, 0.0), (0.5 * 0.76 / length, 0.5 * 0.59 / length, 0.0), (*third, 0.0)]
+
+
 def check(record, text, bonds=None):
     return saga_verify.verify(record, text.encode("ascii"), bonds)
 
@@ -74,6 +84,44 @@ def test_named_bonds_add_to_the_frozen_one_and_must_change_together():
     loose = check(CHILD, text, [{"atoms": [3, 2], "change": None}])
     assert [b["atoms"] for b in loose["bonds"]] == [[1, 2], [3, 2]]
     assert not loose["verified"] and "does not move atoms 3 and 2 enough" in loose["reason"]
+
+
+def test_a_further_bond_with_a_direction_needs_only_to_move_that_way():
+    """D273 (Q116a): the frozen bond meets the D269 floor; a further bond named with a change
+    only has to change that way, by at least a 0.1 bond share."""
+    text = preopt_fixture.ts_child_text([1, 2], rows=sideways(0.15))
+    breaks, forms = {"atoms": [1, 2], "change": "breaks"}, {"atoms": [1, 3], "change": "forms"}
+    verdict = check(CHILD, text, [breaks, forms])
+    assert verdict["verified"], verdict["reason"]
+    frozen, further = verdict["bonds"]
+    assert frozen["rule"] == "D269" and frozen["eligible"]
+    assert further["rule"] == "direction" and not further["eligible"]
+    assert further["alignment"] < 0.5 and further["bond_share"] >= saga_verify.DIRECTION_SHARE
+    assert "(direction, D273)" in verdict["reason"]
+    reverse = [{**breaks, "change": "forms"}, {**forms, "change": "breaks"}]
+    assert check(CHILD, text, reverse)["verified"]
+    wrong = check(CHILD, text, [breaks, {**forms, "change": "breaks"}])
+    assert not wrong["verified"] and "do not change together" in wrong["reason"]
+    # Without a second change there is no direction to check: the D269 floor applies.
+    alone = check(CHILD, text, [forms])
+    assert not alone["verified"] and "does not move atoms 1 and 3 enough" in alone["reason"]
+    unnamed = check(CHILD, text, [breaks, {**forms, "change": None}])
+    assert not unnamed["verified"] and "D269 needs" in unnamed["reason"]
+    # A bond that barely moves cannot show its direction.
+    still = check(CHILD, preopt_fixture.ts_child_text([1, 2], rows=sideways(0.03)), [breaks, forms])
+    assert not still["verified"]
+    assert "too little to tell whether their bond forms" in still["reason"]
+    assert "D273 needs 0.1" in still["reason"]
+
+
+def test_the_frozen_bond_always_meets_the_d269_floor():
+    """D273: a direction never stands in for the floor on the bond the parent froze."""
+    text = preopt_fixture.ts_child_text([1, 3], rows=sideways(0.15))
+    named = [{"atoms": [1, 2], "change": "breaks"}, {"atoms": [1, 3], "change": "forms"}]
+    verdict = check({**CHILD, "freeze_distance": [1, 3]}, text, named)
+    assert not verdict["verified"]
+    assert [b["atoms"] for b in verdict["bonds"]] == [[1, 3], [1, 2]]
+    assert "does not move atoms 1 and 3 enough" in verdict["reason"]
 
 
 def test_a_minimum_has_no_imaginary_frequency():

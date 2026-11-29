@@ -7,10 +7,15 @@ checked again rather than trusted.
 - A TS child (D272d) is verified when every step terminated normally, its optimization
   converged with nothing constrained, its frequency step at the converged geometry has exactly
   one imaginary frequency, and that mode passes the D269 floor (`preopt_modes.MIN_ALIGNMENT`,
-  `MIN_BOND_SHARE`) on the bond the parent froze and on every further bond the agent named.
-  Named bonds only add to what is checked: the frozen bond is always among them. When bonds
-  are named as forming or breaking, those that form must shorten along the mode while those
-  that break lengthen, or all the other way round (the mode's sign is arbitrary).
+  `MIN_BOND_SHARE`) on the bond the parent froze. Named bonds only add to what is checked: the
+  frozen bond is always among them. When bonds are named as forming or breaking, those that
+  form must shorten along the mode while those that break lengthen, or all the other way round
+  (the mode's sign is arbitrary).
+- D273 (Q116a): a further named bond with a change, when at least two named bonds carry one,
+  needs only that direction, with its stretch above the printed rounding and a bond share of at
+  least `DIRECTION_SHARE`; in a 1,2-shift the migrating atom moves mostly across the bond that
+  breaks, so the D269 alignment would refuse the right TS. A further bond named without a
+  change, or with the only change, has no direction to check and keeps the D269 floor.
 - An unconstrained parent is a minimum (D272e): verified with no imaginary frequency. With one,
   the verdict carries the geometry displaced along it, 0.1 Å for the atom moving most (as
   D261 starts), for one more minimum.
@@ -32,6 +37,7 @@ from chembook3d.remote.checkpoint_ts import LINK
 DISPLACEMENT = 0.1  # Å for the atom moving most along the imaginary mode (D261's first try)
 _NORMAL_END = re.compile(r"^ Normal termination of Gaussian [^\r\n]+", re.M)
 CHANGES = ("forms", "breaks")
+DIRECTION_SHARE = 0.1  # D273: a further bond checked by its direction must move this much
 
 
 def _bonds(record: dict, named: list[dict] | None) -> list[dict]:
@@ -153,16 +159,31 @@ def verify(record: dict, data: bytes, bonds: list[dict] | None = None) -> dict[s
         verdict["bonds"].append(
             {
                 **bond,
-                **{k: mode[k] for k in ("bond_projection", "alignment", "bond_share", "eligible")},
+                **{
+                    k: mode[k]
+                    for k in ("bond_projection", "alignment", "bond_share", "resolved", "eligible")
+                },
             }
         )
-    for bond in verdict["bonds"]:
-        if not bond["eligible"]:
-            first, second = bond["atoms"]
+    directed = sum(1 for b in verdict["bonds"] if b["change"] in CHANGES) >= 2
+    for n, bond in enumerate(verdict["bonds"]):
+        first, second = bond["atoms"]
+        # D273: the frozen bond (first) always meets the D269 floor; a further one with a
+        # direction to check needs only to move
+        bond["rule"] = "direction" if n and directed and bond["change"] in CHANGES else "D269"
+        if bond["rule"] == "D269" and not bond["eligible"]:
             return fail(
                 f"the imaginary mode ({listed}) does not move atoms {first} and {second} enough "
                 f"(alignment {_fmt(bond['alignment'])}, bond share {_fmt(bond['bond_share'])}; "
                 f"D269 needs {preopt_modes.MIN_ALIGNMENT:g} and {preopt_modes.MIN_BOND_SHARE:g})"
+            )
+        if bond["rule"] == "direction" and not (
+            bond["resolved"] and bond["bond_share"] >= DIRECTION_SHARE
+        ):
+            return fail(
+                f"the imaginary mode ({listed}) moves atoms {first} and {second} too little to "
+                f"tell whether their bond {bond['change'][:-1]}s (bond share "
+                f"{_fmt(bond['bond_share'])}; D273 needs {DIRECTION_SHARE:g})"
             )
     signs = {
         math.copysign(1.0, b["bond_projection"]) * (1 if b["change"] == "breaks" else -1)
@@ -188,6 +209,7 @@ def verify(record: dict, data: bytes, bonds: list[dict] | None = None) -> dict[s
             f"atoms {b['atoms'][0]} and {b['atoms'][1]}"
             + (f" ({b['change']})" if b["change"] else "")
             + f" alignment {_fmt(b['alignment'])}, bond share {_fmt(b['bond_share'])}"
+            + (" (direction, D273)" if b["rule"] == "direction" else "")
             for b in verdict["bonds"]
         )
     )

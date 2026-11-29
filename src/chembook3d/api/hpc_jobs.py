@@ -423,6 +423,7 @@ class _ModeEvidence(BaseModel):
     relative_displacement: float = Field(ge=0)
     alignment: float = Field(ge=0, le=1)
     bond_share: float | None = Field(default=None, ge=0)  # D269; absent in older records
+    resolved: bool | None = None  # D273; absent in older records
     eligible: bool
 
 

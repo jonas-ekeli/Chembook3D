@@ -6,6 +6,13 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- A Saga TS child for a migration can now be verified (D273, your answer to Q116). The frozen
+  bond still has to meet the D269 floor. When the agent names at least two bonds as forming or
+  breaking, a further bond only has to change that way, moving at least a 0.1 bond share,
+  since a migrating atom moves mostly across the bond it leaves. A further bond named without
+  a change still has to meet the floor. This is in the app only: the Saga helper is unchanged,
+  so pulling and restarting the app is enough.
+
 - Claude finds the Saga pilot folder by itself. `list_servers` now names the enrolled pilot
   directory and its `geometries` folder, and a file path outside the pilot is refused with
   that directory named, instead of "outside the pilot's approved results directory". The Saga
