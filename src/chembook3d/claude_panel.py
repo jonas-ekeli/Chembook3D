@@ -176,7 +176,9 @@ the app says so. For a step that forms or breaks more than the frozen bond, name
 (`bonds`) on prepare_ts_from_preoptimization, or check again with verify_saga_node_result. A
 minimum with one imaginary frequency gets one more minimum from its displaced_xyz; if one
 remains, report it. After a verified TS or minimum, prepare_saga_node_sp prepares its single
-point (D272f).
+point (D272f). When a Saga node job ends without importing, get_saga_node_failure says why
+(D272c); only after a wall-time stop or an unconverged optimization, retry_saga_node_job
+prepares its one retry. Never resubmit any other job yourself: report it and stop the node.
 Use full paths inside the enrolled pilot for file tools. Its geometries directory accepts new
 XYZ files when the user enables writing. The scope stays fixed when the terminal changes directory.
 For the configured local HPC pilot, prepare_gaussian_job returns the input for review.

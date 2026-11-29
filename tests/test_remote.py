@@ -3099,3 +3099,102 @@ def test_saga_node_ts_is_verified_then_its_single_point_prepared(at_work, saga, 
             assert "A TS guess" not in done["provenance"]
 
     anyio.run(exercise)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
+def test_saga_node_job_that_did_not_converge_is_retried_once(at_work, saga, monkeypatch):
+    """D272c, T-SSH-47: the watcher asks the helper what ended a job; an unconverged parent
+    gets one retry from its last point, reviewed, not counted toward the request's limits."""
+    from chembook3d import saga_watch
+    from tests.test_saga_retry import parent_output
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=at_work.app), base_url=APP
+        ) as http:
+            bridge = Bridge(APP, http=http)
+
+            async def result(name, **params):
+                answer = await bridge.call(name, {"server_id": "saga", **params})
+                assert not answer.is_error, answer.content
+                return json.loads(answer.content[0].text)
+
+            async def refused(name, **params):
+                answer = await bridge.call(name, {"server_id": "saga", **params})
+                assert answer.is_error
+                return answer.content[0].text
+
+            work = _enroll_saga(saga, install_helper=True)
+            enable_saga_node(saga, SAGA_WORK, monkeypatch)
+            response = await http.post(
+                "/api/nodes", json={"label": "TS1", "charge": 0, "multiplicity": 1}, headers=ORIGIN
+            )
+            ts1 = response.json()["id"]
+            (work / "geometries/guess.xyz").write_text(
+                "3\nwater guess\nO 0 0 0\nH 0.76 0.59 0\nH -0.76 0.59 0\n"
+            )
+            parent = await result(
+                "prepare_saga_node_parent",
+                node_id=ts1,
+                geometry="guess.xyz",
+                freeze_distance=[1, 2],
+                seed={"source": "built with build_ts_guess", "reason": "no frame fits"},
+            )
+            assert "uncertain" in await refused("retry_saga_node_job", attempt=parent["attempt"])
+            status, _ = await _review_saga_node(http, bridge, parent, True, ["atoms 1 and 2"])
+            assert status == "done"
+            stage = saga.root / parent["directory"].lstrip("/") / "submission"
+            (stage / "guess.log").write_text(
+                "Starting job 72412 on pilot-node on Saga at Tue Nov 24 09:00:00 CET 2026\n"
+                "JobName: guess\nJob 72412 completed at noon\n",
+                encoding="ascii",
+            )
+            (stage / "guess.out").write_text(parent_output(), encoding="ascii")
+
+            on = {"on": True, "job_limit": 3600, "cloud": False}
+            assert (await http.put("/api/claude/autonomy", json=on, headers=ORIGIN)).is_success
+            [looked] = await saga_watch.check(at_work.app, force=True)
+            assert looked["ending"] == "abnormal", looked
+            assert looked["failure"]["class"] == "unconverged", looked["failure"]
+            text = saga_watch.ended_text(looked)
+            assert "classes it as unconverged" in text and "retry_saga_node_job" in text
+
+            found = await result("get_saga_node_failure", attempt=parent["attempt"])
+            assert found["class"] == "unconverged" and found["retry"] is True
+            assert found["follow_up"].startswith("Retry it once with retry_saga_node_job")
+            again = await result("retry_saga_node_job", attempt=parent["attempt"])
+            assert again["retry_of"] == parent["attempt"] and again["node_id"] == ts1
+            assert again["retry_class"] == "unconverged" and "\nB 1 2 F\n" in again["input"]
+            expected = [
+                f"Retry (D272c) of attempt {parent['attempt']} (Slurm job 72412), which ended "
+                "with an unconverged optimization (Optimization stopped.",
+                "from the optimization step's last point, with the same job description",
+                "Not counted toward the request's limits, and not retried again.",
+                "freeze the distance between atoms 1 and 2",
+            ]
+            status, reply = await _review_saga_node(http, bridge, again, True, expected)
+            assert status == "done", reply.content
+            assert "retried already" in await refused(
+                "retry_saga_node_job", attempt=parent["attempt"]
+            )
+            assert "the retry already" in await refused(
+                "retry_saga_node_job", attempt=again["attempt"]
+            )
+            folder = str(at_work.app.state.investigation.folder)
+            [entry] = [e for e in saga_watch.entries(folder) if e["attempt"] == again["attempt"]]
+            assert saga_watch.name(entry) == "Saga parent retry of node TS1"
+            # The second parent still starts: the retry is not counted (D272c, A197).
+            more = {
+                "node_id": ts1,
+                "geometry": "guess.xyz",
+                "request_id": parent["request"],
+                "seed": {"source": "built with build_ts_guess", "reason": "no frame fits"},
+            }
+            second = await result("prepare_saga_node_parent", **more)
+            status, _ = await _review_saga_node(http, bridge, second, True, ["Unconstrained"])
+            assert status == "done"
+            assert "started its 2 constrained parents" in await refused(
+                "prepare_saga_node_parent", **more
+            )
+
+    anyio.run(exercise)

@@ -448,6 +448,21 @@ NODE_SP_FIELDS = NODE_PREVIEW_FIELDS | {
     "checkpoint_sha256",
 }
 NODE_JOB_FIELDS = {"request", "attempt", "revision", *RESOURCES, "directory", "job_id", "detail"}
+# D272c: what a retry adds to the preview of its kind
+RETRY_FIELDS = {"retry_of", "retry_class", "retry_evidence", "retry_job_id", "retry_from"}
+FAILURE_FIELDS = {"attempt", "revision", "class", "evidence", "retry", "job_id"}
+FAILURE_CLASSES = {
+    "completed",
+    "wall_time",
+    "wall_time_no_output",
+    "cancelled",
+    "unconverged",
+    "scf_failure",
+    "crash",
+    "unknown",
+    "running",
+    "uncertain",
+}
 
 
 @dataclass(frozen=True)
@@ -594,15 +609,66 @@ def check_sp_preview(result: dict, root: str, policy: NodePolicy, request: dict)
         raise ValueError("The single point must keep the node's charge and spin and fix nothing.")
 
 
+def check_retry_preview(result: dict, root: str, policy: NodePolicy, request: dict) -> None:
+    """D272c: the retry is a preview of its kind with the same checks, of the requested job,
+    for a class the helper retries."""
+    kind = result.get("kind")
+    if (
+        kind not in ("parent", "child", "sp")
+        or not RETRY_FIELDS <= result.keys()
+        or result["retry_of"] != request["retry_of"]
+        or result["request"] != request["request"]
+        or result["attempt"] != request["attempt"]
+        or result["retry_class"] not in saga_prepare.RETRYABLE[kind]
+        or not all(isinstance(result[k], str) for k in RETRY_FIELDS)
+        or not re.fullmatch(r"[1-9][0-9]{0,19}", result["retry_job_id"])
+    ):
+        raise ValueError("The Saga helper returned an invalid retry.")
+    base = {k: v for k, v in result.items() if k not in RETRY_FIELDS}
+    echoed = {
+        "parent": ("request", "attempt", "geometry", "charge", "multiplicity", "freeze_distance"),
+        "child": (
+            "request",
+            "attempt",
+            "parent_attempt",
+            "charge",
+            "multiplicity",
+            "mode_index",
+            "output_sha256",
+            "checkpoint_sha256",
+        ),
+        "sp": (
+            "request",
+            "attempt",
+            "source_attempt",
+            "charge",
+            "multiplicity",
+            "output_sha256",
+            "checkpoint_sha256",
+        ),
+    }[kind]
+    check = {"parent": check_node_preview, "child": check_child_preview, "sp": check_sp_preview}
+    check[kind](base, root, policy, {k: base[k] for k in echoed})
+
+
 async def prepare_node(connection, root: str, policy: NodePolicy, request: dict) -> dict:
     child = "parent_attempt" in request
     sp = "source_attempt" in request
-    operation = "prepare_node_sp" if sp else "prepare_node_child" if child else "prepare_node"
+    retry = "retry_of" in request
+    operation = {
+        (True, False, False): "prepare_node_retry",
+        (False, True, False): "prepare_node_sp",
+        (False, False, True): "prepare_node_child",
+    }.get((retry, sp, child), "prepare_node")
     answer = await _request(connection, {"operation": operation, **request})
     if not answer["ok"]:
         return answer
     try:
-        check = check_sp_preview if sp else check_child_preview if child else check_node_preview
+        check = {
+            "prepare_node_retry": check_retry_preview,
+            "prepare_node_sp": check_sp_preview,
+            "prepare_node_child": check_child_preview,
+        }.get(operation, check_node_preview)
         check(answer["result"], root, policy, request)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
@@ -616,9 +682,11 @@ async def node_job(connection, root: str, policy: NodePolicy, request: dict) -> 
     if not isinstance(request, dict) or request.get("operation") not in (
         "submit_node",
         "node_status",
+        "node_failure",
     ):
         return {"ok": False, "error": "Unknown Saga node job operation."}
     submitting = request["operation"] == "submit_node"
+    failure = request["operation"] == "node_failure"
     fields = {"operation", "attempt", "revision"}
     if submitting:
         fields.update(RESOURCES)
@@ -637,6 +705,20 @@ async def node_job(connection, root: str, policy: NodePolicy, request: dict) -> 
     if not answer["ok"]:
         return answer
     result = answer["result"]
+    if failure:  # D272c: a read of what ended the job
+        if (
+            not isinstance(result, dict)
+            or not {"attempt", "revision", "class", "evidence", "retry"} <= result.keys()
+            or not result.keys() <= FAILURE_FIELDS
+            or result["attempt"] != request["attempt"]
+            or result["revision"] != request["revision"]
+            or result["class"] not in FAILURE_CLASSES
+            or not isinstance(result["evidence"], str)
+            or type(result["retry"]) is not bool
+            or ("job_id" in result and not re.fullmatch(r"[1-9][0-9]{0,19}", result["job_id"]))
+        ):
+            return {"ok": False, "error": "The Saga helper returned an invalid failure report."}
+        return answer
     expected_dir = posixpath.join(root, "node-" + request["attempt"], "submission")
     try:
         state = result["state"]

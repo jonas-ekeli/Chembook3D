@@ -631,7 +631,7 @@ def _bonds_text(record: dict) -> str:
 
 def _summary(record: dict) -> str:
     if record.get("pilot") == _SAGA_NODE:
-        return _node_summary(record)
+        return _retry_text(record) + _node_summary(record)
     if record.get("pilot") in _SAGA_PILOTS:
         host, port, username = record["target"]
         summary = (
@@ -1305,7 +1305,12 @@ async def _saga_finished_output(
 
 
 def _provenance(attempt: str, job_id: str, record: dict) -> str:
-    """D271e: what the imported calculations record about where they came from."""
+    """D271e: what the imported calculations record about where they came from; a retry says
+    so first (D272c)."""
+    return _retry_text(record) + _origin(attempt, job_id, record)
+
+
+def _origin(attempt: str, job_id: str, record: dict) -> str:
     if record.get("kind") == "sp":
         stable = any(
             "STABLE" in {gaussian.keyword_of(w)[0] for w in gaussian.split_route_words(route)}
@@ -1667,3 +1672,143 @@ async def prepare_saga_node_sp(server_id: str, attempt: str, request: Request):
     }
     _store_record(new, record)
     return {**result, "node_id": source["node_id"]}
+
+
+# ---------- D272c: what ended a Saga node job, and its one retry ----------
+
+_RETRY_CLASSES = {"wall_time": "a wall-time stop", "unconverged": "an unconverged optimization",
+                  "wall_time_no_output": "a wall-time stop"}  # fmt: skip
+
+
+async def _node_failure(server_id: str, attempt: str, record: dict) -> dict:
+    """The helper's class of an ended node job, read from its wrapper log and output on Saga."""
+    request = {"operation": "node_failure", "attempt": attempt, "revision": record["revision"]}
+    try:
+        response = await client.call(
+            "saga_node_job",
+            server=server_id,
+            target=record["target"],
+            key_id=record["key_id"],
+            request=request,
+            directory=record["directory"],
+            timeout=115,
+        )
+    except client.KeeperError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    result = response.get("result")
+    if not isinstance(result, dict) or result.get("attempt") != attempt:
+        raise HTTPException(409, "The helper returned a different attempt.")
+    return {k: result[k] for k in ("class", "evidence", "retry") if k in result} | (
+        {"job_id": result["job_id"]} if "job_id" in result else {}
+    )
+
+
+def _failure_follow_up(failure: dict) -> str:
+    if failure["retry"]:
+        return (
+            "Retry it once with retry_saga_node_job (D272c): the helper resubmits the same job "
+            "description from the optimization's last point; the retry needs Submit job."
+        )
+    if failure["class"] in ("running", "completed"):
+        return "Nothing to retry."
+    return "Report it to the person and stop this node; do not resubmit it (D272c)."
+
+
+@router.get("/{server_id}/attempts/{attempt}/failure")
+async def saga_node_failure(server_id: str, attempt: str, request: Request):
+    """D272c: what ended a Saga node job, by the helper's markers on Saga, and whether its one
+    retry is allowed. Status reads only."""
+    _check(request, page_only=False)
+    investigation = _investigation(request)
+    info = investigation.info()
+    record, _ = _record(
+        server_id, attempt, investigation.folder, info.uuid if info else None, require_identity=True
+    )
+    if record.get("pilot") != _SAGA_NODE:
+        raise HTTPException(409, "Only a Saga node attempt is classified here (D272c).")
+    failure = await _node_failure(server_id, attempt, record)
+    return {"attempt": attempt, **failure, "follow_up": _failure_follow_up(failure)}
+
+
+@router.post("/{server_id}/attempts/{attempt}/retry")
+async def retry_saga_node_job(server_id: str, attempt: str, request: Request):
+    """D272c: prepare the one retry of a Saga node job that stopped at its wall time or whose
+    optimization did not converge. The helper classifies the job itself, reads the last point
+    from its own copied-back output and refuses anything else; the retry is reviewed with
+    Submit job."""
+    _check(request, page_only=False)
+    await _no_arguments(request, "Only the server ID and the attempt to retry are accepted.")
+    investigation = _investigation(request)
+    info = investigation.info()
+    source, _ = _record(
+        server_id, attempt, investigation.folder, info.uuid if info else None, require_identity=True
+    )
+    if source.get("pilot") != _SAGA_NODE:
+        raise HTTPException(409, "Only a Saga node attempt is retried here (D272c).")
+    if source.get("retry_of"):
+        raise HTTPException(409, "This attempt is the retry already; it is not retried again.")
+    new = secrets.token_hex(16)
+    wire = {"request": source["request_id"], "attempt": new, "retry_of": attempt}
+    try:
+        reply = await client.call(
+            "saga_prepare_node",
+            server=server_id,
+            target=source["target"],
+            request=wire,
+            timeout=115,
+        )
+    except client.KeeperError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    kind = source.get("kind", "parent")
+    try:
+        result = dict(reply["result"])
+        key_id = result.pop("key_id")
+        contents = result["input"]
+        if (
+            result["submission_enabled"] is not True
+            or reply.get("target") != source["target"]
+            or key_id != source["key_id"]
+            or any(result[k] != v for k, v in wire.items())
+            or result["kind"] != kind
+            or result["retry_class"] not in _RETRY_CLASSES
+            or result["job_sha256"] != source["job_sha256"]
+            or (result["charge"], result["multiplicity"])
+            != (source["charge"], source["multiplicity"])
+            or (kind == "parent" and result["freeze_distance"] != source["freeze_distance"])
+            or result["input_name"] != source["input_name"]
+            or result["directory"]
+            != source["directory"].removesuffix(f"node-{attempt}/submission") + f"node-{new}"
+            or hashlib.sha256(contents.encode()).hexdigest() != result["revision"]
+            or (kind != "parent" and contents != source["input"])
+            or set(saga_access.electrons_in_steps(contents))
+            != {(source["charge"], source["multiplicity"])}
+        ):
+            raise ValueError
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(409, "The keeper returned an invalid Saga retry.") from exc
+    record = {
+        **{k: v for k, v in source.items() if k not in ("revision", "input", "directory")},
+        "directory": result["directory"] + "/submission",
+        "input": contents,
+        "revision": result["revision"],
+        **{k: result[k] for k in saga_access.RETRY_FIELDS},
+        **{
+            k: result[k]
+            for k in ("xyz_sha256", "output_sha256", "checkpoint_sha256")
+            if k in result
+        },
+    }
+    _store_record(new, record)
+    return {**result, "node_id": source["node_id"]}
+
+
+def _retry_text(record: dict) -> str:
+    """D272c: what the review and the notes of a retry say first."""
+    if not record.get("retry_of"):
+        return ""
+    return (
+        f"Retry (D272c) of attempt {record['retry_of']} (Slurm job {record['retry_job_id']}), "
+        f"which ended with {_RETRY_CLASSES.get(record['retry_class'], record['retry_class'])} "
+        f"({record['retry_evidence']}); from {record['retry_from']}, with the same job "
+        "description. Not counted toward the request's limits, and not retried again. "
+    )

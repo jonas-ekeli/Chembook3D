@@ -795,6 +795,36 @@ TOOLS: list[ToolSpec] = [
         },
     ),
     T(
+        "get_saga_node_failure",
+        "read",
+        "GET",
+        "/api/hpc-jobs/{server_id}/attempts/{attempt}/failure",
+        "Say what ended a Saga node job (D272c), from its wrapper log and copied-back output "
+        "on Saga: completed, wall_time (stopped at its time limit), wall_time_no_output (the "
+        "same, with no output copied home), cancelled, unconverged (the optimization step "
+        "stopped at its step limit), scf_failure, crash, unknown, running, or uncertain (no "
+        "Slurm receipt). `retry` says whether its one retry is allowed: only after a wall-time "
+        "stop or an unconverged optimization (a single point after a wall-time stop), never "
+        "for a retry. Status reads only.",
+        help={"attempt": "Attempt ID of the Saga node parent, TS child or single point."},
+    ),
+    T(
+        "retry_saga_node_job",
+        "write",
+        "POST",
+        "/api/hpc-jobs/{server_id}/attempts/{attempt}/retry",
+        "Prepare the one retry of a Saga node job that stopped at its wall time or whose "
+        "optimization did not converge (D272c). The helper checks the ending itself and "
+        "resubmits the same enrolled job description: a parent from its optimization step's "
+        "last point (or its own start, when it stopped before the optimization), with the same "
+        "freeze; a TS child from its own copied-back checkpoint at that point; a single point "
+        "as it was. Refused after a cancellation, an SCF failure, a crash, without a Slurm "
+        "receipt, a second time, for a retry, or once the job description was enrolled again. "
+        "A retry is not counted toward the request's limits. Returns the complete input for "
+        "submit_prepared_job.",
+        help={"attempt": "Attempt ID of the ended job, from get_saga_node_failure."},
+    ),
+    T(
         "verify_saga_node_result",
         "write",
         "POST",
