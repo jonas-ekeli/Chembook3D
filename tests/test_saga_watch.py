@@ -1,0 +1,174 @@
+"""D272g (T-SSH-45): the app follows Claude's Saga jobs and wakes Claude only when one ends.
+
+The watcher's reads on the fake Saga are in `tests/test_remote.py`
+(`test_saga_watcher_follows_the_agents_node_jobs`); these tests cover the stop check, the hook
+and the keeper without a server."""
+
+import asyncio
+import io
+import json
+import threading
+import time
+from types import SimpleNamespace
+
+import anyio
+
+from chembook3d import keep_going, saga_watch
+from chembook3d.remote import client, keeper, servers
+from tests.test_claude_panel import ORIGIN, local  # noqa: F401 - the fixture
+
+HOOK = {"X-Chembook-Client": "claude-stop"}
+ON = {"on": True, "job_limit": 3600, "cloud": False}
+CHECK = "/api/claude/stop-check"
+ATTEMPT = "ab" * 16
+
+
+def _follow(local, attempt: str = ATTEMPT, kind: str = "parent") -> dict:  # noqa: F811
+    folder = local.app.state.investigation.folder
+    record = {
+        "server_id": "saga",
+        "folder": str(folder),
+        "investigation_id": "inv",
+        "node_id": "n1",
+        "node_label": "TS1",
+        "kind": kind,
+        "input_name": "guess.inp",
+    }
+    saga_watch.follow(attempt, record, "72412")
+    [entry] = [e for e in saga_watch.entries(folder) if e["attempt"] == attempt]
+    return entry
+
+
+def test_saga_jobs_are_waited_for_without_an_age_limit():
+    old = {"id": "s", "name": "Saga parent of node TS1", "status": "queued", "started_by": "claude"}
+    old["created"] = "2026-01-01T00:00:00+00:00"  # weeks in the queue: still followed
+    ended = {**old, "id": "t", "status": "“X” completed"}
+    found = keep_going.claude_jobs([], [], [old, ended])
+    assert set(found) == {("saga", "s")}
+    assert found[("saga", "s")].text() == "“Saga parent of node TS1” (Saga job, queued)"
+
+
+def test_only_saga_jobs_running_means_wait_without_waking_claude(local, monkeypatch):  # noqa: F811
+    """D272g: while only Saga jobs run the check answers "wait" (Claude is not woken to hear they
+    still run); once one ends Claude is told what the app saw, once."""
+    monkeypatch.setattr(keep_going, "WAIT", 0.3)
+    monkeypatch.setattr(keep_going, "LOCAL_EVERY", 0.05)
+    entry = _follow(local)
+    assert local.post(CHECK, json={"session_id": "s"}, headers=HOOK).json()["decision"] == "stop"
+    local.put("/api/claude/autonomy", json=ON, headers=ORIGIN)
+    answer = local.post(CHECK, json={"session_id": "s"}, headers=HOOK).json()
+    assert answer == {"decision": "wait", "reason": None}
+    out = local.get("/api/claude/autonomy").json()["saga"]
+    assert out["following"] == 1 and out["running"] == 0 and out["next_check"]
+
+    monkeypatch.setattr(keep_going, "WAIT", 30.0)
+
+    def end_later() -> None:
+        time.sleep(0.4)
+        saga_watch.update(
+            entry,
+            state="ended",
+            ending="completed",
+            imported={"calculation_ids": ["c1", "c2"], "node_id": "n1"},
+        )
+
+    threading.Thread(target=end_later).start()
+    answer = local.post(CHECK, json={"session_id": "s"}, headers=HOOK).json()
+    assert answer["decision"] == "block", answer
+    reason = answer["reason"]
+    assert (
+        "a job you started ended: “Saga parent of node TS1” (Slurm job 72412) completed" in reason
+    )
+    assert "calculations c1, c2" in reason and "not yet checked as a verified TS" in reason
+    assert "get_prepared_job for a Saga job" in reason
+    assert saga_watch.unreported(local.app.state.investigation.folder) == []
+    assert local.get("/api/claude/autonomy").json()["saga"]["following"] == 0
+
+
+def test_a_saga_job_that_ended_between_turns_is_told_at_the_next_stop(local):  # noqa: F811
+    local.put("/api/claude/autonomy", json=ON, headers=ORIGIN)
+    entry = _follow(local, kind="child")
+    saga_watch.update(entry, state="ended", ending="timed_out", evidence="DUE TO TIME LIMIT")
+    answer = local.post(CHECK, json={"session_id": "s"}, headers=HOOK).json()
+    assert answer["decision"] == "block"
+    assert (
+        "“Saga TS child of node TS1” (Slurm job 72412) stopped at its wall-time limit"
+        in (answer["reason"])
+    )
+    assert "do not resubmit it" in answer["reason"]
+    again = local.post(CHECK, json={"session_id": "s"}, headers=HOOK).json()
+    assert again == {"decision": "block", "reason": keep_going.GOAL_CHECK}  # told once
+
+
+def test_what_claude_is_told_names_the_next_step():
+    base = {"attempt": ATTEMPT, "node_id": "n1", "node_label": "TS1", "job_id": "7"}
+    failed = saga_watch.ended_text({**base, "ending": "completed", "import_error": "Pick one."})
+    assert "could not import it: Pick one. Import it with import_saga_node_result" in failed
+    assert "ended in a way the app could not tell" in saga_watch.ended_text(
+        {**base, "ending": "unknown"}
+    )
+
+
+def test_the_hook_asks_again_while_the_app_says_wait(monkeypatch, capsys):
+    answers = iter(
+        [{"decision": "wait"}, {"decision": "wait"}, {"decision": "block", "reason": "r"}]
+    )
+    asked = []
+
+    def post(url, **kwargs):
+        asked.append(url)
+        return SimpleNamespace(is_success=True, json=lambda: next(answers))
+
+    monkeypatch.setattr("httpx.post", post)
+    monkeypatch.setattr(keep_going, "AGAIN_AFTER", 0.0)
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"session_id": "s"})))
+    keep_going.hook_main(["--url", "http://127.0.0.1:8765"])
+    assert len(asked) == 3
+    assert json.loads(capsys.readouterr().out) == {"decision": "block", "reason": "r"}
+    assert keep_going.HOOK_TIMEOUT > saga_watch.STALE  # the hook outlasts a followed job
+
+
+def test_a_watch_request_is_not_use_of_the_login(tmp_path):
+    """A69: the watcher's reads leave the idle time as it was; other requests count."""
+    held = keeper.Keeper(tmp_path)
+    session = SimpleNamespace(used=5.0)
+    held.sessions["saga"] = session
+    seen = []
+
+    async def dispatch(op, msg):
+        seen.append(dict(msg))
+        session.used = 99.0
+        return {"ok": True}
+
+    held.dispatch = dispatch
+    anyio.run(held.quietly, "read", {"op": "read", "server": "saga", "watch": True})
+    assert session.used == 5.0 and "watch" not in seen[-1]
+    anyio.run(held.quietly, "read", {"op": "read", "server": "saga"})
+    assert session.used == 99.0
+
+
+def test_the_app_marks_the_watchers_keeper_requests(monkeypatch):
+    lines = []
+
+    async def exercise():
+        async def answer(reader, writer):
+            lines.append(json.loads(await reader.readline()))
+            writer.write(b'{"ok": true}\n')
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(answer, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        info = {"protocol": keeper.PROTOCOL, "port": port, "token": "t", "pid": 1}
+        servers.folder().mkdir(parents=True, exist_ok=True)
+        (servers.folder() / keeper.KEEPER_FILE).write_text(json.dumps(info))
+        async with server:
+            await client.call("status")
+            token = client.QUIET.set(True)
+            try:
+                await client.call("status")
+            finally:
+                client.QUIET.reset(token)
+
+    anyio.run(exercise)
+    assert "watch" not in lines[0] and lines[1]["watch"] is True

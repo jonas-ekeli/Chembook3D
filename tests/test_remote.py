@@ -2842,3 +2842,118 @@ def test_saga_node_ts_child_from_the_inspected_parent_mode(at_work, saga, monkey
             assert "imported already" in await refused(importing, attempt=child["attempt"])
 
     anyio.run(exercise)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
+def test_saga_watcher_follows_the_agents_node_jobs(at_work, saga, monkeypatch, tmp_path):
+    """D272g, T-SSH-45: each submitted node attempt is followed; while Claude works on its own
+    and the login is live, the app reads its status and wrapper log, imports what completed
+    into the node and tells Claude once; an ended job that did not complete is only reported.
+    With no login the watcher pauses; it never counts as use of the login (A69)."""
+    from chembook3d import saga_watch
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=at_work.app), base_url=APP
+        ) as http:
+            bridge = Bridge(APP, http=http)
+
+            async def result(name, **params):
+                answer = await bridge.call(name, {"server_id": "saga", **params})
+                assert not answer.is_error, answer.content
+                return json.loads(answer.content[0].text)
+
+            work = _enroll_saga(saga, install_helper=True)
+            enable_saga_node(saga, SAGA_WORK, monkeypatch)
+            response = await http.post(
+                "/api/nodes", json={"label": "TS1", "charge": 0, "multiplicity": 1}, headers=ORIGIN
+            )
+            ts1 = response.json()["id"]
+            (work / "geometries/guess.xyz").write_text(
+                "3\nwater guess\nO 0 0 0\nH 0.76 0.59 0\nH -0.76 0.59 0\n"
+            )
+            seed = {"source": "built with build_ts_guess", "reason": "no frame fits"}
+            first = await result(
+                "prepare_saga_node_parent",
+                node_id=ts1,
+                geometry="guess.xyz",
+                freeze_distance=[1, 2],
+                seed=seed,
+            )
+            folder = str(at_work.app.state.investigation.folder)
+            assert saga_watch.entries(folder) == []  # prepared, not submitted
+            status, _ = await _review_saga_node(http, bridge, first, True, ["atoms 1 and 2"])
+            assert status == "done"
+            [entry] = saga_watch.entries(folder)
+            assert entry["attempt"] == first["attempt"] and entry["job_id"] == "72412"
+            assert entry["state"] == "submitted" and entry["node_label"] == "TS1"
+            await result("get_prepared_job", attempt=first["attempt"])  # a status read again
+            assert saga_watch.entries(folder) == [entry]
+
+            app = at_work.app
+            assert await saga_watch.check(app, force=True) == []  # Work on its own is off
+            on = {"on": True, "job_limit": 3600, "cloud": False}
+            assert (await http.put("/api/claude/autonomy", json=on, headers=ORIGIN)).is_success
+            assert await saga_watch.check(app) == []  # not due yet: every 30 minutes
+            [looked] = await saga_watch.check(app, force=True)
+            assert looked["state"] == "queued" and looked["error"] is None
+            out = (await http.get("/api/claude/autonomy")).json()["saga"]
+            assert out["following"] == 1 and out["paused"] == [] and out["next_check"]
+
+            stage = saga.root / first["directory"].lstrip("/") / "submission"
+            (stage / "guess.log").write_text(
+                "Starting job 72412 on pilot-node on Saga at Tue Nov 24 09:00:00 CET 2026\n"
+                "JobName: guess\n",
+                encoding="ascii",
+            )
+            [looked] = await saga_watch.check(app, force=True)
+            assert looked["state"] == "running"
+            assert saga_watch.jobs(folder)[0]["status"] == "running"
+
+            write_completed_preopt(stage, "guess", "72412", [1, 2])
+            [looked] = await saga_watch.check(app, force=True)
+            assert looked["state"] == "ended" and looked["ending"] == "completed"
+            ids = looked["imported"]["calculation_ids"]
+            calculations = await _calculations(http, ts1)
+            assert {c["id"] for c in calculations} == set(ids)
+            assert all(f"Parent attempt {first['attempt']}" in c["notes"] for c in calculations)
+            hook = {"X-Chembook-Client": "claude-stop"}
+            check = "/api/claude/stop-check"
+            answer = (await http.post(check, json={"session_id": "s"}, headers=hook)).json()
+            assert answer["decision"] == "block", answer
+            assert "“Saga parent of node TS1” (Slurm job 72412) completed" in answer["reason"]
+            assert "imported its output into the node" in answer["reason"]
+            assert saga_watch.unreported(folder) == []  # told once
+
+            # A job that was cancelled is reported, with its evidence, and never resubmitted.
+            second = await result(
+                "prepare_saga_node_parent",
+                node_id=ts1,
+                geometry="guess.xyz",
+                request_id=first["request"],
+                seed=seed,
+            )
+            status, _ = await _review_saga_node(http, bridge, second, True, ["Unconstrained"])
+            assert status == "done"
+            job_id = saga_watch.entries(folder)[-1]["job_id"]
+            stage = saga.root / second["directory"].lstrip("/") / "submission"
+            (stage / "guess.log").write_text(
+                f"Starting job {job_id} on pilot-node on Saga at Tue Nov 24 09:00:00 CET 2026\n"
+                f"JobName: guess\nslurmstepd: *** JOB {job_id} ON c1-1 CANCELLED AT noon ***\n",
+                encoding="ascii",
+            )
+            at_work.post("/api/remote/servers/saga/logout", headers=ORIGIN)
+            assert await saga_watch.check(app, force=True) == []
+            assert saga_watch.summary(folder)["paused"] == ["Saga"]
+            assert _log_in(at_work, saga)["kind"] == "connected"
+            with _terminal(at_work) as ws:
+                _read_until(ws, lambda text, m: "$ " in text)
+            [looked] = await saga_watch.check(app, force=True)
+            assert looked["ending"] == "cancelled" and looked["imported"] is None
+            text = saga_watch.ended_text(looked)
+            assert "was cancelled" in text and "CANCELLED AT" in text and "do not resubmit" in text
+            assert saga_watch.summary(folder)["following"] == 0
+            calls = (stage / "scheduler-calls.txt").read_text().splitlines()
+            assert len(calls) == 1  # status reads only: nothing submitted again
+
+    anyio.run(exercise)

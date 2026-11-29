@@ -7,6 +7,11 @@ hook (`claude_panel.prepare`). Each time Claude is about to end its turn, the ho
 - While a job Claude started is still running (a local calculation, or a cloud session it
   started), the app waits with it, up to `WAIT`, and then wakes Claude with what finished, or
   with what is still running if nothing did.
+- D272g: while only Saga jobs of Claude's are followed (`saga_watch`), the app does not wake
+  Claude to say they still run, which would cost the person's plan usage every `WAIT`: the
+  check answers "wait", and the hook asks again, until a Saga job ends (or the switch goes off,
+  or the app is gone). A Saga job can wait in the queue for days and then run for 24 hours, so
+  the hook may run for up to `HOOK_TIMEOUT`.
 - With nothing running, it asks Claude once to check whether part of the request is still open,
   and again only after Claude did more work in the notebook (so it never loops).
 - With the switch off, another investigation open, or the app gone, the turn ends as usual.
@@ -28,7 +33,10 @@ import anyio
 import anyio.to_thread
 
 WAIT = 45 * 60.0  # seconds one stop check may wait for a job
-HOOK_TIMEOUT = int(WAIT + 10 * 60)  # seconds Claude Code lets the hook run (above WAIT)
+# Seconds Claude Code lets the hook run: above WAIT, and above the longest a followed Saga job
+# is waited for (saga_watch.STALE, D272g), since the hook asks again while only those run.
+HOOK_TIMEOUT = int(8 * 24 * 3600)
+AGAIN_AFTER = 60.0  # seconds the hook waits before asking again after a quick "wait"
 LOCAL_EVERY = 2.0  # seconds between looks at the local jobs
 CLOUD_EVERY = 60.0  # seconds between looks at cloud jobs (each one fetches from GitHub)
 MAX_AGE = 24 * 3600.0  # a job older than this is no longer waited for (it may have hung)
@@ -37,18 +45,19 @@ PATH = "/api/claude/stop-check"
 
 @dataclass(frozen=True)
 class Job:
-    kind: str  # "local" or "cloud"
+    kind: str  # "local", "cloud" or "saga" (D272g)
     id: str
     name: str
     status: str
 
     def text(self) -> str:
-        where = "local job" if self.kind == "local" else "cloud session"
+        where = {"local": "local job", "cloud": "cloud session", "saga": "Saga job"}[self.kind]
         return f"“{self.name}” ({where}, {self.status.replace('_', ' ')})"
 
 
 LOCAL_ACTIVE = ("starting", "queued", "running", "cancelling")
 CLOUD_ACTIVE = ("starting", "running")
+SAGA_ACTIVE = ("submitted", "queued", "running")  # saga_watch.ACTIVE
 
 
 def _age(job: dict[str, Any]) -> float:
@@ -65,15 +74,22 @@ def _age(job: dict[str, Any]) -> float:
 
 
 def claude_jobs(
-    local: list[dict[str, Any]], cloud: list[dict[str, Any]]
+    local: list[dict[str, Any]],
+    cloud: list[dict[str, Any]],
+    saga: list[dict[str, Any]] | None = None,
 ) -> dict[tuple[str, str], Job]:
-    """The jobs Claude started that are still under way, by (kind, id)."""
+    """The jobs Claude started that are still under way, by (kind, id). A Saga job is followed
+    by the app until it ends or is given up on (`saga_watch.STALE`), so no age applies."""
     out: dict[tuple[str, str], Job] = {}
-    for kind, jobs, active in (("local", local, LOCAL_ACTIVE), ("cloud", cloud, CLOUD_ACTIVE)):
+    for kind, jobs, active in (
+        ("local", local, LOCAL_ACTIVE),
+        ("cloud", cloud, CLOUD_ACTIVE),
+        ("saga", saga or [], SAGA_ACTIVE),
+    ):
         for job in jobs:
             if job.get("started_by") != "claude" or job.get("status") not in active:
                 continue
-            if _age(job) > MAX_AGE:
+            if kind != "saga" and _age(job) > MAX_AGE:
                 continue
             name = str(job.get("name") or job["id"])
             out[(kind, job["id"])] = Job(kind, job["id"], name, str(job["status"]))
@@ -94,13 +110,22 @@ GOAL_CHECK = (
 
 
 def finished_reason(done: list[tuple[Job, str]], running: list[Job]) -> str:
-    ended = "; ".join(f"“{job.name}” ({status.replace('_', ' ')})" for job, status in done)
+    """`status` of a Saga job is the whole of what Claude is told about it
+    (`saga_watch.ended_text`)."""
+    ended = "; ".join(
+        status if job.kind == "saga" else f"“{job.name}” ({status.replace('_', ' ')})"
+        for job, status in done
+    )
+    hints = ["get_local_job for a local job", "get_cloud_job for a cloud session"]
+    if any(job.kind == "saga" for job, _ in done):
+        hints.append("the node's calculations or get_prepared_job for a Saga job")
     text = (
         "Work on its own is on. While this turn was ending, "
         + ("these jobs you started ended: " if len(done) > 1 else "a job you started ended: ")
         + ended
-        + ". Look at the result (get_local_job for a local job, get_cloud_job for a cloud "
-        "session) and go on with what is left of the person's request."
+        + ". Look at the result ("
+        + ", ".join(hints)
+        + ") and go on with what is left of the person's request."
     )
     if running:
         text += " Still running: " + "; ".join(job.text() for job in running) + "."
@@ -121,6 +146,10 @@ def waiting_reason(running: list[Job], waited: float) -> str:
 Jobs = Callable[[], list[dict[str, Any]]]
 
 
+def _none() -> list[dict[str, Any]]:
+    return []
+
+
 async def wait_for_jobs(
     local_jobs: Jobs,
     cloud_jobs: Jobs,
@@ -131,16 +160,19 @@ async def wait_for_jobs(
     cloud_every: float = CLOUD_EVERY,
     sleep: Callable[[float], Awaitable[None]] = anyio.sleep,
     clock: Callable[[], float] = time.monotonic,
+    saga_jobs: Jobs = _none,
 ) -> tuple[list[Job], list[tuple[Job, str]], float]:
     """Wait until a job Claude started ends, the switch goes off or `wait` is over. Returns the
     jobs still running, those that ended with their status, and the time waited. `gone`: the
     request's client went away, so the wait ends. Cloud jobs
-    are looked at only every `cloud_every` seconds, as each look fetches from GitHub. The
+    are looked at only every `cloud_every` seconds, as each look fetches from GitHub. Saga jobs
+    (D272g) are read from what the app's watcher wrote, which costs nothing on Saga. The
     lists are read in a worker thread; the wait itself is cancelled with the request."""
     start = clock()
     local = await anyio.to_thread.run_sync(local_jobs)
     cloud = await anyio.to_thread.run_sync(cloud_jobs)
-    running = claude_jobs(local, cloud)
+    saga = await anyio.to_thread.run_sync(saga_jobs)
+    running = claude_jobs(local, cloud, saga)
     last_cloud = start
     while running and still_on() and clock() - start < wait:
         await sleep(min(every, max(wait - (clock() - start), 0.0)))
@@ -149,12 +181,14 @@ async def wait_for_jobs(
         local = await anyio.to_thread.run_sync(local_jobs)
         if any(kind == "cloud" for kind, _ in running) and clock() - last_cloud >= cloud_every:
             cloud, last_cloud = await anyio.to_thread.run_sync(cloud_jobs), clock()
-        now = claude_jobs(local, cloud)
+        if any(kind == "saga" for kind, _ in running):
+            saga = await anyio.to_thread.run_sync(saga_jobs)
+        now = claude_jobs(local, cloud, saga)
         ended = [key for key in running if key not in now]
         if ended:
             statuses = {
                 (kind, job["id"]): str(job.get("status"))
-                for kind, jobs in (("local", local), ("cloud", cloud))
+                for kind, jobs in (("local", local), ("cloud", cloud), ("saga", saga))
                 for job in jobs
             }
             done = [(running[key], statuses.get(key, "gone")) for key in ended]
@@ -184,15 +218,21 @@ def hook_main(argv: list[str]) -> None:
         "session_id": str(data.get("session_id") or ""),
         "stop_hook_active": bool(data.get("stop_hook_active")),
     }
-    try:
-        response = httpx.post(
-            args.url.rstrip("/") + PATH,
-            json=body,
-            headers={"X-Chembook-Client": "claude-stop"},
-            timeout=httpx.Timeout(WAIT + 120.0, connect=5.0),
-        )
-        answer = response.json() if response.is_success else {}
-    except (httpx.HTTPError, ValueError):
-        return
+    while True:
+        asked = time.monotonic()
+        try:
+            response = httpx.post(
+                args.url.rstrip("/") + PATH,
+                json=body,
+                headers={"X-Chembook-Client": "claude-stop"},
+                timeout=httpx.Timeout(WAIT + 120.0, connect=5.0),
+            )
+            answer = response.json() if response.is_success else {}
+        except (httpx.HTTPError, ValueError):
+            return
+        if answer.get("decision") != "wait":
+            break
+        # D272g: only Saga jobs run; ask again without waking Claude (never in a tight loop)
+        time.sleep(max(0.0, AGAIN_AFTER - (time.monotonic() - asked)))
     if answer.get("decision") == "block" and answer.get("reason"):
         print(json.dumps({"decision": "block", "reason": answer["reason"]}))

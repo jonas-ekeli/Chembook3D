@@ -6,6 +6,16 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- The app follows the agent's Saga jobs while Claude works on its own (D272g, first part of
+  D272). While the app is open and you are logged in to Saga, it looks at each submitted node
+  parent or TS child every 30 minutes with status reads only, imports what completed into its
+  node, and wakes Claude only when a job ends. While only Saga jobs run, Claude is not woken
+  every 45 minutes to hear they still run, so waiting costs no plan usage. When the Saga login
+  ends the app pauses until you log in again, and its reads do not keep the login alive. The
+  Claude panel says how many jobs it follows and when it looks next. The keeper's protocol
+  changes: after pulling, log out of Saga, close the app and start it again so a new keeper
+  starts. The Saga helper is unchanged.
+
 - Saga node results come into the notebook (D271, last part): `import_saga_node_result`
   imports a finished parent or TS child into the node as an ordinary calculation, once, after
   the wrapper log shows the job completed. Its notes name the node request, the seed, the

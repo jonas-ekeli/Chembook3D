@@ -350,6 +350,10 @@ to ask, to show the person something first, or to wait for them to agree.
   the end of your turn while a job you started runs, and wakes you when it ends (it looks
   again at least every {wait}). When you end a turn with nothing running, the app asks you
   once whether the request is done; answer by going on, or by ending the turn again.
+- Saga jobs you submitted (D272g): while the person is logged in to Saga, the app looks at
+  each one every 30 minutes, imports what completed into its node and wakes you only when one
+  ends. Do not check them in a loop or wake yourself to say they still run; end the turn with
+  one line. While the login is gone the app waits for the person to log in again.
 - Finish with a summary: what you built, every "Claude chose" decision, what failed or was
   refused, and what is left for the person.
 """

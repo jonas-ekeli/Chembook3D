@@ -26,7 +26,15 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisco
 from pydantic import BaseModel, Field
 from starlette.datastructures import Headers
 
-from chembook3d import autonomy, claude_panel, cloud_jobs, keep_going, local_jobs, playgrounds
+from chembook3d import (
+    autonomy,
+    claude_panel,
+    cloud_jobs,
+    keep_going,
+    local_jobs,
+    playgrounds,
+    saga_watch,
+)
 from chembook3d.api.routes import _investigation
 
 router = APIRouter(prefix="/api/claude")
@@ -188,6 +196,14 @@ def _alone(request: Request, folder: Path) -> claude_panel.Alone | None:
     return claude_panel.Alone(limit=autonomy.limit_text(state.job_limit), cloud=state.cloud)
 
 
+class SagaWatchOut(BaseModel):
+    following: int  # Saga jobs of Claude's not yet seen to end
+    running: int  # of those, the ones whose wrapper log says they started
+    paused: list[str]  # servers with no login: the app waits for the person to log in again
+    checked: str | None = None  # when the app last looked
+    next_check: str | None = None
+
+
 class AutonomyOut(BaseModel):
     on: bool  # for the investigation open in the app
     job_limit: int  # seconds: the longest local job Claude may start on its own
@@ -195,6 +211,7 @@ class AutonomyOut(BaseModel):
     cloud: bool  # Claude may also start cloud sessions without asking
     since: str | None = None
     backup: str | None = None  # the copy of the database made when it was turned on
+    saga: SagaWatchOut | None = None  # D272g: the Saga jobs the app follows, while on
 
 
 class AutonomyIn(BaseModel):
@@ -214,6 +231,7 @@ def _autonomy_out(request: Request) -> AutonomyOut:
         cloud=state.cloud if on else False,
         since=state.since if on else None,
         backup=state.backup if on else None,
+        saga=SagaWatchOut(**saga_watch.summary(investigation.folder)) if on else None,
     )
 
 
@@ -261,7 +279,9 @@ class StopCheckIn(BaseModel):
 
 
 class StopCheckOut(BaseModel):
-    decision: str  # "stop": the turn ends; "block": Claude goes on, told `reason`
+    # "stop": the turn ends; "block": Claude goes on, told `reason`; "wait": only Saga jobs of
+    # Claude's run, and the hook asks again without waking Claude (D272g)
+    decision: str
     reason: str | None = None
 
 
@@ -297,10 +317,25 @@ async def stop_check(body: StopCheckIn, request: Request) -> StopCheckOut:
             if j.get("state") != "draft" and not j.get("fetched")
         ]
 
+    def saga() -> list[dict]:
+        return saga_watch.jobs(folder)
+
     def still_on() -> bool:
         current = getattr(request.app.state, "investigation", None)
         return current is not None and current.folder == folder and state.on_for(folder)
 
+    # D272g: a Saga job that ended while no turn was ending is told at the next stop
+    if told := await asyncio.to_thread(saga_watch.unreported, folder):
+        saga_watch.mark_reported([e["attempt"] for e in told])
+        done = [
+            (
+                keep_going.Job("saga", e["attempt"], saga_watch.name(e), "ended"),
+                saga_watch.ended_text(e),
+            )
+            for e in told
+        ]
+        running = list(keep_going.claude_jobs(local(), [], saga()).values())
+        return StopCheckOut(decision="block", reason=keep_going.finished_reason(done, running))
     running, done, waited = await keep_going.wait_for_jobs(
         local,
         cloud,
@@ -309,11 +344,16 @@ async def stop_check(body: StopCheckIn, request: Request) -> StopCheckOut:
         wait=keep_going.WAIT,
         every=keep_going.LOCAL_EVERY,
         cloud_every=keep_going.CLOUD_EVERY,
+        saga_jobs=saga,
     )
     if not still_on():
         return stop
     if done:
+        saga_watch.mark_reported([job.id for job, _ in done if job.kind == "saga"])
         return StopCheckOut(decision="block", reason=keep_going.finished_reason(done, running))
+    if running and all(job.kind == "saga" for job in running):
+        # D272g: only Saga jobs are under way; the hook asks again without waking Claude
+        return StopCheckOut(decision="wait")
     if running:
         return StopCheckOut(decision="block", reason=keep_going.waiting_reason(running, waited))
     with live.lock:

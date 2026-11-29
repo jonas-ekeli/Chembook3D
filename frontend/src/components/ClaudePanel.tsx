@@ -5,7 +5,7 @@ import { browserKey, openXterm, socketUrl, type Xterm } from '../terminal'
 import { LaunchQuestion } from './LaunchQuestion'
 import { Modal } from './Modal'
 import { MoreMenu } from './MoreMenu'
-import { errorText, limitText } from '../util'
+import { errorText, limitText, sagaWatchText } from '../util'
 
 // D92: the Claude tab of the side panel (SidePanel.tsx), a terminal running the official
 // Claude Code CLI on this computer (src/chembook3d/claude_panel.py). It stays mounted while
@@ -249,6 +249,26 @@ export function ClaudePanel({
     }
   }, [usable, open])
 
+  // D272g: while it is on, read it again every minute for the Saga jobs the app follows.
+  const alone = autonomy?.on === true
+  useEffect(() => {
+    if (!usable || !open || !alone) return
+    let stopped = false
+    const timer = window.setInterval(() => {
+      api.claudeAutonomy().then(
+        (next) => {
+          if (!stopped) setAutonomy(next)
+        },
+        () => undefined,
+      )
+    }, 60_000)
+    return () => {
+      stopped = true
+      window.clearInterval(timer)
+    }
+  }, [usable, open, alone])
+  const saga = sagaWatchText(autonomy?.on ? autonomy.saga : null)
+
   // Stop Claude Code when the panel goes away (another investigation, or closing it).
   useEffect(
     () => () => {
@@ -489,7 +509,7 @@ export function ClaudePanel({
             <strong>Claude is working on its own.</strong> It changes this {playground ? 'playground' : 'investigation'}{' '}
             without asking, and starts local jobs of up to {limitText(autonomy.job_limit)}
             {autonomy.cloud ? ' and cloud sessions' : ''}. Jobs it started keep running when you stop it; cancel them
-            in Local jobs.
+            in Local jobs.{saga && ` ${saga}`}
           </span>
           <button onClick={() => void switchAutonomy(false)}>Stop and turn off</button>
         </div>

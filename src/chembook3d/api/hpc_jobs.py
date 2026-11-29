@@ -947,6 +947,11 @@ async def _action(request: Request, server_id: str, attempt: str, operation: str
         raise HTTPException(409, "The returned TS attempt no longer matches its preparation.")
     if "freeze_distance" in record:
         result["freeze_distance"] = record["freeze_distance"]
+    if record.get("pilot") == _SAGA_NODE and result.get("state") == "submitted":
+        from chembook3d import saga_watch
+
+        # D272g: the app follows each submitted node attempt (also one found by a status read)
+        saga_watch.follow(attempt, record, result["job_id"])
     return result
 
 
@@ -1215,8 +1220,14 @@ async def import_saga_node_result(
     ordinary calculation, with its provenance in the calculations' notes. `preview` answers
     with the ordinary import plan and writes nothing."""
     _check(request, page_only=False)
-    body = body or SagaImportIn()
-    investigation = _investigation(request)
+    return await import_node_result(
+        _investigation(request), server_id, attempt, body or SagaImportIn()
+    )
+
+
+async def import_node_result(investigation, server_id: str, attempt: str, body: SagaImportIn):
+    """The import of `import_saga_node_result`, also made by the app's Saga watcher (D272g)
+    when it sees an attempt completed."""
     info = investigation.info()
     record, _ = _record(
         server_id,

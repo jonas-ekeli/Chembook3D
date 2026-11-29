@@ -801,6 +801,20 @@ Routes for all of these are in `api/pathway.py`.
   writing `_provenance` into the new calculations' notes; `saga-node-imports/<attempt>.json` in
   the config folder stops a second import while its calculations exist.
 
+- Following the agent's Saga jobs (D272g, FR-SSH-27): `saga_watch.py`. `hpc_jobs._action` calls
+  `saga_watch.follow` for each node attempt the helper reports submitted, which writes
+  `saga-watch/<attempt>.json` in the config folder. `saga_watch.run`, started in
+  `app._lifespan`, calls `check` every minute; it looks at each due attempt (every `EVERY`, 30
+  minutes) while Work on its own is on and the keeper holds the server's login: `check_one`
+  sends `node_status`, lists and reads the wrapper log (`parsers/saga_job.py`) and imports a
+  completed output with `hpc_jobs.import_node_result`, the body of `import_saga_node_result`.
+  Its keeper calls run with `client.QUIET`, which marks them `watch` so `Keeper.quietly` leaves
+  the idle time as it was (keeper `PROTOCOL` 9). `keep_going.wait_for_jobs` reads
+  `saga_watch.jobs`; `api/claude.py` `stop_check` answers "wait" while only Saga jobs run, and
+  `keep_going.hook_main` asks again; `saga_watch.summary` is `saga` in `/api/claude/autonomy`,
+  shown by `sagaWatchText` (`util.ts`) in `ClaudePanel.tsx`. Tests: `tests/test_saga_watch.py`
+  and `test_saga_watcher_follows_the_agents_node_jobs` in `tests/test_remote.py`.
+
 - The local preparation pilot (D266, FR-SSH-19) connects `api/hpc_jobs.py` and
   `api/live.py` to the keeper's fixed SSH subsystem. `remote/job_pilot.py` validates
   files, applies an optional one-distance freeze to the linked optimization step,
