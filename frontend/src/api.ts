@@ -2623,6 +2623,19 @@ export type ClaudeAutonomy = {
   since: string | null
   /** The copy of the database made when it was turned on (in backups/). */
   backup: string | null
+  /** D272g: the Saga jobs of Claude's the app follows, while it is on. */
+  saga?: SagaWatch | null
+}
+
+/** D272g: the app looks at each followed Saga job every 30 minutes while the login is live. */
+export type SagaWatch = {
+  following: number
+  /** Of those, the ones whose wrapper log says they started. */
+  running: number
+  /** Servers with no login: the app waits for the person to log in again. */
+  paused: string[]
+  checked: string | null
+  next_check: string | null
 }
 
 /** D91: this tab's name in the backend's change counter, so it reloads only for changes made

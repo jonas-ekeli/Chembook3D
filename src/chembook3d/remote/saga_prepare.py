@@ -1,8 +1,10 @@
 """Standalone Linux helper for Saga. Run setup manually with a verified .inp path."""
 
 import base64
+import gzip
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
@@ -906,9 +908,21 @@ def ts_operation(request, policy):
 # and optionally one distance to freeze. The pinned generator writes the input, and every
 # check below runs here, independently of the workstation.
 
-NODE_KINDS = {"parent": "minimum", "child": "ts"}
+NODE_KINDS = {"parent": "minimum", "child": "ts", "sp": "sp"}
 NODE_LIMITS = {"parent": 2, "child": 2}  # Starts per node request (D271c)
-PLURAL = {"parent": "constrained parents", "child": "TS children"}
+# D272f: a node request also starts at most 2 single points, each on a verified geometry. Kept
+# apart from NODE_LIMITS, which the enrollment pins, so an enrollment without one stays valid.
+START_LIMITS = {**NODE_LIMITS, "sp": 2}
+PLURAL = {"parent": "constrained parents", "child": "TS children", "sp": "single points"}
+REQUIRED_JOBS = {"minimum", "ts"}  # the SP job description (D272f) is enrolled when needed
+# D272f: a single point's steps neither move the geometry nor compute frequencies.
+MOVES = {"OPT", "FREQ", "IRC", "IRCMAX", "SCAN", "ADMP", "BOMD"}
+BOHR = 0.529177210903  # angstrom (CODATA 2018), the unit of a formatted checkpoint's coordinates
+SYMBOLS = (
+    "H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As "
+    "Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu "
+    "Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn"
+).split()
 STAGES = ("SP", "SP", "STABLE", "OPT", "FREQ")
 LINK1 = r"^[ \t]*--link1--[ \t]*$"
 JD_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\.jd")
@@ -927,8 +941,9 @@ def project_tools(root):
     return descriptions, generator
 
 
-def enroll_jobs(minimum, ts):
-    """Operator command: pin the project minimum and TS job descriptions (D271d)."""
+def enroll_jobs(minimum, ts, sp=None):
+    """Operator command: pin the project minimum and TS job descriptions (D271d) and, when
+    named, the single-point one (D272f)."""
     control = checked_control()
     with policy_lock(control, ".submit-node.lock"):
         policy = json.loads(private_read(control / MARKER))
@@ -937,7 +952,8 @@ def enroll_jobs(minimum, ts):
         check_root(root)
         descriptions, generator = project_tools(root)
         jobs = {}
-        for kind, name in (("minimum", minimum), ("ts", ts)):
+        named = [("minimum", minimum), ("ts", ts)] + ([("sp", sp)] if sp is not None else [])
+        for kind, name in named:
             if not JD_NAME.fullmatch(name):
                 raise ValueError("Name a .jd file in the jobdescriptions directory: " + name)
             jobs[kind] = {"name": name, "sha256": digest(read_file(descriptions / name))}
@@ -972,7 +988,7 @@ def node_policy(control, policy):
         enabled.get("work_root") != policy["work_root"]
         or enabled.get("minimum_attempt") != policy["attempt"]
         or not isinstance(jobs, dict)
-        or set(jobs) != set(NODE_KINDS.values())
+        or set(jobs) not in (REQUIRED_JOBS, REQUIRED_JOBS | {"sp"})
         or any(
             not isinstance(job, dict)
             or set(job) != {"name", "sha256"}
@@ -1337,10 +1353,10 @@ def check_request_open(control, request, charge, multiplicity, kind):
             + electrons(state["charge"], state["multiplicity"])
             + "."
         )
-    if started(state, kind) >= NODE_LIMITS[kind]:
+    if started(state, kind) >= START_LIMITS[kind]:
         raise ValueError(
             "This node request has started its "
-            + str(NODE_LIMITS[kind])
+            + str(START_LIMITS[kind])
             + " "
             + PLURAL[kind]
             + " (D271c)."
@@ -1349,7 +1365,7 @@ def check_request_open(control, request, charge, multiplicity, kind):
 
 def enrolled_tools(root, enabled, kind):
     descriptions, generator = project_tools(root)
-    job = enabled["jobs"][NODE_KINDS[kind]]
+    job = enrolled_job(enabled, kind)
     if digest(read_file(generator)) != enabled["generator_sha256"]:
         raise ValueError("The generator changed since the job descriptions were enrolled.")
     if digest(read_file(descriptions / job["name"])) != job["sha256"]:
@@ -1358,6 +1374,16 @@ def enrolled_tools(root, enabled, kind):
             "enroll it again."
         )
     return [str(generator), str(descriptions / job["name"])]
+
+
+def enrolled_job(enabled, kind):
+    job = enabled["jobs"].get(NODE_KINDS[kind])
+    if job is None:
+        raise ValueError(
+            "The operator has not enrolled the project single-point job description "
+            "(saga_prepare.py enroll-jobs MINIMUM.jd TS.jd SP.jd)."
+        )
+    return job
 
 
 def prepare_node(request, policy, enabled, control):
@@ -1565,6 +1591,241 @@ def prepare_node_child(request, policy, enabled, control):
     return node_preview(folder, record)
 
 
+# ---------- D272f: the single point of a verified geometry ----------
+
+
+def sp_fields(request):
+    fields = {
+        "operation",
+        "request",
+        "attempt",
+        "source_attempt",
+        "charge",
+        "multiplicity",
+        "output_sha256",
+        "checkpoint_sha256",
+    }
+    if set(request) != fields:
+        raise ValueError("Unexpected fields for prepare_node_sp.")
+    if (
+        any(
+            not isinstance(request[k], str) or not HEX32.fullmatch(request[k])
+            for k in ("request", "attempt", "source_attempt")
+        )
+        or request["attempt"] == request["source_attempt"]
+        or any(
+            not isinstance(request[k], str) or not HEX64.fullmatch(request[k])
+            for k in ("output_sha256", "checkpoint_sha256")
+        )
+        or type(request["charge"]) is not int
+        or type(request["multiplicity"]) is not int
+    ):
+        raise ValueError("Invalid node request, attempts or output digest.")
+
+
+def fchk_sections(text, names):
+    """The named scalar and array sections of a formatted checkpoint."""
+    found, lines, index = {}, text.splitlines(), 0
+    while index < len(lines):
+        line = lines[index]
+        index += 1
+        name, kind = line[:43].strip(), line[43:44]
+        if name not in names or kind not in ("I", "R"):
+            continue
+        rest = line[44:].split()
+        cast = int if kind == "I" else float
+        if len(rest) == 1:
+            found[name] = cast(rest[0])
+            continue
+        if len(rest) != 2 or rest[0] != "N=":
+            raise ValueError("Invalid formatted checkpoint section " + name + ".")
+        count, values = int(rest[1]), []
+        while len(values) < count and index < len(lines):
+            values.extend(cast(v) for v in lines[index].split())
+            index += 1
+        if len(values) != count:
+            raise ValueError("Truncated formatted checkpoint section " + name + ".")
+        found[name] = values
+    return found
+
+
+def checkpoint_xyz(data, charge, multiplicity, title):
+    """The geometry stored in a verified job's own formatted checkpoint as XYZ text, after
+    checking its charge and multiplicity are the node's (D272f)."""
+    if len(data) > CHECKPOINT_LIMIT:
+        raise ValueError("The checkpoint is too large.")
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
+            text = stream.read(16 * CHECKPOINT_LIMIT + 1).decode("ascii")
+    except (OSError, EOFError, UnicodeDecodeError):
+        raise ValueError("The verified job's checkpoint is not a gzipped formatted one.") from None
+    if len(text) > 16 * CHECKPOINT_LIMIT:
+        raise ValueError("The checkpoint is too large.")
+    names = ("Charge", "Multiplicity", "Atomic numbers", "Current cartesian coordinates")
+    sections = fchk_sections(text, names)
+    if set(sections) != set(names):
+        raise ValueError("The checkpoint lacks the charge, multiplicity, atoms or coordinates.")
+    if (sections["Charge"], sections["Multiplicity"]) != (charge, multiplicity):
+        raise ValueError(
+            "The checkpoint has "
+            + electrons(sections["Charge"], sections["Multiplicity"])
+            + "; the node has "
+            + electrons(charge, multiplicity)
+            + "."
+        )
+    numbers, coordinates = sections["Atomic numbers"], sections["Current cartesian coordinates"]
+    if (
+        not 0 < len(numbers) <= 2000
+        or len(coordinates) != 3 * len(numbers)
+        or any(not 1 <= n <= len(SYMBOLS) for n in numbers)
+        or any(v != v or abs(v) > 1e6 for v in coordinates)
+    ):
+        raise ValueError("The checkpoint geometry is invalid.")
+    rows = [str(len(numbers)), title]
+    for n, atom in enumerate(numbers):
+        x, y, z = (coordinates[3 * n + k] * BOHR for k in range(3))
+        rows.append(f"{SYMBOLS[atom - 1]:<2} {x:16.10f} {y:16.10f} {z:16.10f}")
+    return ("\n".join(rows) + "\n").encode("ascii")
+
+
+def check_sp_input(text, atoms, stem, charge, multiplicity):
+    """D272f: the generated single point keeps the node's state in every step, starts from the
+    checkpoint's coordinates with the job description's own basis (never ChkBasis: nothing is
+    staged beside a single point, so a later step's ChkBasis can only read the checkpoint the
+    first step wrote), reuses that basis, geometry and guess afterwards, and never moves the
+    geometry."""
+    steps = linked_steps(text)
+    if not steps:
+        raise ValueError("The generated single point has no Gaussian step.")
+    for index, step in enumerate(steps):
+        sections = re.split(r"\n(?:[ \t]*\n)+", step.strip())
+        if len(sections) < 3:
+            raise ValueError("Generated input lacks a Gaussian route, title or molecule.")
+        if re.search(r"^[ \t]*@", step, re.M) or any(
+            re.search(r"^[ \t]*%", section, re.M) for section in sections[1:]
+        ):
+            raise ValueError("Expected a self-contained Gaussian input.")
+        keys = {}
+        words = step_header(sections[0], stem)
+        for word in words:
+            key, options = route_keyword(word)
+            if key in ("GUESS", "GEOM") and key in keys:
+                raise ValueError("Conflicting geometry or guess directives.")
+            keys[key] = options
+        if set(keys) & MOVES:
+            raise ValueError(
+                "Step "
+                + str(index + 1)
+                + " of the generated single point is not a single point (Opt, Freq, IRC, "
+                "scan or dynamics)."
+            )
+        found = charge_spin(sections[2].splitlines()[0])
+        if found != (charge, multiplicity):
+            raise ValueError(
+                "Step "
+                + str(index + 1)
+                + " of the generated single point has "
+                + electrons(*found)
+                + "; the node has "
+                + electrons(charge, multiplicity)
+                + "."
+            )
+        from_checkpoint = any(w.upper().split("/")[-1] == "CHKBASIS" for w in words)
+        molecule = sections[2].splitlines()
+        if index == 0:
+            if from_checkpoint or any(
+                option in ("CHECK", "TCHECK", "READ")
+                for key in ("GEOM", "GUESS")
+                for option in keys.get(key, [])
+            ):
+                raise ValueError("The first step must start from the checkpoint's coordinates.")
+            generated = parse_xyz(
+                (str(len(molecule) - 1) + "\n\n" + "\n".join(molecule[1:])).encode()
+            )
+            if len(generated) != len(atoms) or any(
+                atoms[i][0] != generated[i][0]
+                or sum((atoms[i][1][k] - generated[i][1][k]) ** 2 for k in range(3)) > 1e-10
+                for i in range(len(atoms))
+            ):
+                raise ValueError("Generated coordinates do not match the verified geometry.")
+        elif (
+            not from_checkpoint
+            or keys.get("GEOM") != ["CHECK"]
+            or keys.get("GUESS") != ["READ"]
+            or len(molecule) != 1
+            or len(sections) != 3
+        ):
+            raise ValueError("Linked steps must reuse this basis, geometry and guess.")
+
+
+def prepare_node_sp(request, policy, enabled, control):
+    """D272f: the single point of a verified geometry of this node request, generated by the
+    pinned generator from the enrolled single-point job description on the geometry in the
+    verified job's own copied-back checkpoint. The app checks the verdict; this checks the
+    output is the one it verified, the state and the generated input."""
+    sp_fields(request)
+    root = Path(policy["work_root"])
+    check_root(root)
+    source = prepared_node(control, request["source_attempt"])
+    if (
+        source["request"] != request["request"]
+        or source.get("kind") not in ("parent", "child")
+        or (source["kind"] == "parent" and source["freeze_distance"])
+        or (source["charge"], source["multiplicity"])
+        != (request["charge"], request["multiplicity"])
+    ):
+        raise ValueError("Choose a TS child or an unconstrained minimum of this node request.")
+    job = enrolled_job(enabled, "sp")
+    stem = source["input_name"][:-4][:77] + "-sp"
+    attempt = request["attempt"]
+    record = {
+        "kind": "sp",
+        "request": request["request"],
+        "attempt": attempt,
+        "source_attempt": source["attempt"],
+        "geometry": stem + ".xyz",
+        "charge": source["charge"],
+        "multiplicity": source["multiplicity"],
+        "freeze_distance": None,
+        "output_sha256": request["output_sha256"],
+        "checkpoint_sha256": request["checkpoint_sha256"],
+        "job_file": job["name"],
+        "job_sha256": job["sha256"],
+        "generator_sha256": enabled["generator_sha256"],
+        "input_name": stem + ".inp",
+    }
+    paths = node_paths(control, attempt)
+    folder = root / ("node-" + attempt)
+    if os.path.lexists(paths["done"]):
+        stored = prepared_node(control, attempt)
+        derived = ("revision", "xyz_sha256", "source_job_id")
+        if {k: v for k, v in stored.items() if k not in derived} != record:
+            raise ValueError("This node attempt was prepared with different arguments.")
+        return node_preview(folder, stored)
+    check_request_open(control, record["request"], record["charge"], record["multiplicity"], "sp")
+    job_id, output, checkpoint = parent_results(root, control, source)
+    if output != record["output_sha256"]:
+        raise ValueError("The verified output changed. Import and check it again.")
+    if digest(checkpoint) != record["checkpoint_sha256"]:
+        raise ValueError("The verified job's checkpoint differs from the one the app checked.")
+    command = enrolled_tools(root, enabled, "sp")
+    title = "Geometry of attempt " + source["attempt"] + " (Slurm job " + job_id + ")"
+    xyz = checkpoint_xyz(checkpoint, record["charge"], record["multiplicity"], title)
+    atoms = parse_xyz(xyz)
+    text = generate(folder, paths["claim"], command, record["geometry"], xyz)
+    try:
+        check_sp_input(text, atoms, stem, record["charge"], record["multiplicity"])
+    except ValueError as exc:
+        raise ValueError(str(exc) + " Inspect " + str(folder)) from None
+    data = text.encode("utf-8")
+    if len(data) > LIMIT:
+        raise ValueError("The single-point input is too large.")
+    atomic_write(folder / record["input_name"], data)
+    record.update(revision=digest(data), xyz_sha256=digest(xyz), source_job_id=job_id)
+    commit_node(control, paths, record)
+    return node_preview(folder, record)
+
+
 def node_preview(folder, record):
     with open_directory(folder) as directory:
         data = read_file(Path("/proc/self/fd") / str(directory) / record["input_name"])
@@ -1589,6 +1850,8 @@ def node_operation(request, policy):
         return prepare_node(request, policy, enabled, control)
     if operation == "prepare_node_child":
         return prepare_node_child(request, policy, enabled, control)
+    if operation == "prepare_node_sp":
+        return prepare_node_sp(request, policy, enabled, control)
     keys = {"operation", "attempt", "revision"}
     if operation == "submit_node":
         keys = keys.union(RESOURCES, {"signature"})
@@ -1649,10 +1912,10 @@ def node_operation(request, policy):
         if state is None or state["attempts"].get(attempt) != kind:
             raise ValueError("This attempt is not part of its node request.")
         if attempt not in state["started"]:
-            if started(state, kind) >= NODE_LIMITS[kind]:
+            if started(state, kind) >= START_LIMITS[kind]:
                 raise ValueError(
                     "This node request has already started "
-                    + str(NODE_LIMITS[kind])
+                    + str(START_LIMITS[kind])
                     + " "
                     + PLURAL[kind]
                     + " (D271c)."
@@ -1916,16 +2179,16 @@ def main():
         check_root(root)
         print(json.dumps({"ok": True, **submission_wrapper(root)}))
         return
-    if len(sys.argv) == 4 and sys.argv[1] == "enroll-jobs":
-        jobs = enroll_jobs(sys.argv[2], sys.argv[3])
-        for kind in ("minimum", "ts"):
-            print("Enrolled", kind, "job description", jobs[kind]["name"], jobs[kind]["sha256"])
+    if len(sys.argv) in (4, 5) and sys.argv[1] == "enroll-jobs":
+        jobs = enroll_jobs(*sys.argv[2:])
+        for kind, job in jobs.items():
+            print("Enrolled", kind, "job description", job["name"], job["sha256"])
         return
     if len(sys.argv) != 1:
         raise ValueError(
             "Usage: python3 saga_prepare.py [setup /path/to/min-test-.../NAME.inp "
             "| check-wrapper | enable-submit | enroll-ts /path/to/review-bundle [--replace] "
-            "| enroll-jobs MINIMUM.jd TS.jd]"
+            "| enroll-jobs MINIMUM.jd TS.jd [SP.jd]]"
         )
     request = parse_request(sys.stdin.buffer.read(JSON_LIMIT + 1))
     policy = json.loads(read_file(control_dir() / MARKER, 4096))
@@ -1945,6 +2208,7 @@ def main():
     elif isinstance(request, dict) and request.get("operation") in (
         "prepare_node",
         "prepare_node_child",
+        "prepare_node_sp",
         "submit_node",
         "node_status",
     ):

@@ -9,6 +9,7 @@ import {
   fileName,
   nameFilter,
   ranges,
+  sagaWatchText,
   scientific,
   withDisplacements,
 } from '../src/util.ts'
@@ -108,4 +109,18 @@ test('Build mechanism from folder adds --no-gaps only when gaps are not filled (
   assert.equal(buildMechanismCommand('/data/ru', true, true), '/build-mechanism /data/ru')
   assert.equal(buildMechanismCommand('/data/ru', true, false), '/build-mechanism /data/ru --no-gaps')
   assert.equal(buildMechanismCommand('/data/r u', false, false), '/build-mechanism "/data/r u" --no-literature --no-gaps')
+})
+
+test('sagaWatchText says how the app follows Claude’s Saga jobs (D272g)', () => {
+  const clock = () => '14:30'
+  assert.equal(sagaWatchText(null), null)
+  assert.equal(sagaWatchText({ following: 0, running: 0, paused: [], next_check: null }), null)
+  assert.equal(
+    sagaWatchText({ following: 2, running: 1, paused: [], next_check: '2026-11-29T13:30:00+00:00' }, clock),
+    'Following 2 Saga jobs (1 running); Claude is woken when one ends. Next look at 14:30. Type to Claude at any time.',
+  )
+  assert.equal(
+    sagaWatchText({ following: 1, running: 0, paused: ['Saga'], next_check: null }, clock),
+    'Following 1 Saga job: paused until you log in to Saga again.',
+  )
 })

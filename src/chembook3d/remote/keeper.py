@@ -63,8 +63,9 @@ def _download_destination(folder: Path, name: str) -> Path:
 # and `download`, for Claude reading files (D124); 5: `write` and `writes`, Claude writing new
 # files once the user allows it (D126); 6: the files one `inspect` names go to the app as one
 # list (D129); 7: the `scans` command opening the scan editor, and `upload` taking the next free
-# name instead of replacing (D138)
-PROTOCOL = 8  # named job helper subsystem on a loopback pilot server (D266)
+# name instead of replacing (D138); 8: named job helper subsystem on a loopback pilot server
+# (D266); 9: `watch` requests that leave the idle time as it was (D272g)
+PROTOCOL = 9
 KEEPER_FILE = "keeper.json"
 KNOWN_HOSTS = "known_hosts"
 LOG_FILE = "keeper.log"
@@ -766,6 +767,19 @@ class Keeper:
         shell.end("The shell on the server has ended. Start a new one, or log out.")
 
     # what the app asks
+
+    async def quietly(self, op: str, msg: dict) -> dict:
+        """D272g: a request marked `watch` (the app's Saga watcher reading a job's status) does
+        not count as use of the login, so the idle time (A69) is left as it was."""
+        if msg.pop("watch", None) is not True:
+            return await self.dispatch(op, msg)
+        session = self.sessions.get(str(msg.get("server")))
+        used = session.used if session is not None else None
+        try:
+            return await self.dispatch(op, msg)
+        finally:
+            if session is not None and used is not None:
+                session.used = used
 
     async def dispatch(self, op: str, msg: dict) -> dict:
         if op == "ping":
@@ -1535,7 +1549,7 @@ class Keeper:
             if op == "attach":
                 await self.attach(msg, reader, writer)
             else:
-                await _write(writer, await self.dispatch(op, msg))
+                await _write(writer, await self.quietly(op, msg))
         except (ValueError, TimeoutError, OSError, ConnectionError, asyncio.IncompleteReadError):
             pass
         finally:

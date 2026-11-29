@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from chembook3d import __version__, cloud_jobs, local_tools
+from chembook3d import __version__, cloud_jobs, local_tools, saga_watch
 from chembook3d.api.batch_imports import router as batch_router
 from chembook3d.api.builder import router as builder_router
 from chembook3d.api.builds import Builds
@@ -134,7 +134,9 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     # D107: started by the launcher, the server stops when the last tab has closed.
     lifetime = app.state.lifetime
     watcher = asyncio.create_task(watch(lifetime)) if lifetime.launched else None
+    saga = asyncio.create_task(saga_watch.run(app))  # D272g: follows Claude's Saga jobs
     yield
+    saga.cancel()
     if watcher is not None:
         watcher.cancel()
     app.state.claude_panel.close_all()  # stop Claude Code in any open panel (D92)

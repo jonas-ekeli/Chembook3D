@@ -1,5 +1,6 @@
 """D271: the Saga helper prepares and submits parents for one node request (T-SSH-42)."""
 
+import gzip
 import hmac
 import json
 import os
@@ -11,6 +12,7 @@ import pytest
 from chembook3d.parsers.gaussian import keyword_of, split_route_words
 from chembook3d.remote import job_pilot
 from chembook3d.remote import saga_prepare as helper
+from tests import preopt_fixture
 from tests.hpc_pilot_runner import NODE_GENERATOR as GENERATOR
 from tests.hpc_pilot_runner import linked_minimum_input
 
@@ -454,3 +456,188 @@ def test_changed_checkpoint_blocks_child_submission_and_children_are_limited(pil
         submit(pilot, third)
     with pytest.raises(ValueError, match="started its 2 TS children"):
         child(pilot, parent, output, checkpoint, attempt="b" * 32)
+
+
+# ---------- D272f: the single point of a verified geometry (T-SSH-46) ----------
+
+SP_ATOMS = [(symbol, [x, y, z]) for symbol, _, x, y, z in preopt_fixture.WATER]
+
+
+def sp_generated(state="0 1", stem="guess-sp"):
+    """What the stand-in generator writes for the SP job description on the checkpoint's XYZ."""
+    rows = [f"{s} {x:.10f} {y:.10f} {z:.10f}" for s, (x, y, z) in SP_ATOMS]
+    first = f"%chk={stem}\n#p HF/Gen\n# SP\n\nStart\n\n{state}\n" + "\n".join(rows) + "\n\n"
+    second = (
+        f"%chk={stem}\n#p B3LYP/ChkBasis\n# Geom=Check Guess=Read\n# Stable=(Opt,RRHF)"
+        f"\n\nContinue\n\n{state}\n\n"
+    )
+    return first + "--Link1--\n" + second
+
+
+def test_check_sp_input_accepts_a_single_point_on_the_geometry():
+    helper.check_sp_input(sp_generated(), SP_ATOMS, "guess-sp", 0, 1)
+    with pytest.raises(ValueError, match="Step 1 of the generated single point has charge 0"):
+        helper.check_sp_input(sp_generated(), SP_ATOMS, "guess-sp", 1, 2)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "message"),
+    [
+        ("# Stable=(Opt,RRHF)", "# Opt", "not a single point"),
+        ("# Stable=(Opt,RRHF)", "# Freq", "not a single point"),
+        ("# SP\n", "# SP Geom=Check\n", "start from the checkpoint's coordinates"),
+        ("#p HF/Gen", "#p HF/ChkBasis", "start from the checkpoint's coordinates"),
+        ("O 0.0000000000", "O 0.0100000000", "do not match the verified geometry"),
+        ("# Geom=Check Guess=Read", "# Guess=Read", "reuse this basis, geometry and guess"),
+        ("#p B3LYP/ChkBasis", "#p B3LYP/Def2SVP", "reuse this basis, geometry and guess"),
+        ("Continue\n\n0 1\n", "Continue\n\n1 2\n", "Step 2 .* charge 1 and multiplicity 2"),
+        ("%chk=guess-sp\n#p B3", "%chk=other\n#p B3", "."),
+        ("--Link1--\n", "@extra\n--Link1--\n", "."),
+    ],
+)
+def test_check_sp_input_refuses_other_jobs_or_geometries(before, after, message):
+    text = sp_generated()
+    assert before in text
+    with pytest.raises(ValueError, match=message):
+        helper.check_sp_input(text.replace(before, after, 1), SP_ATOMS, "guess-sp", 0, 1)
+
+
+def test_checkpoint_xyz_reads_the_verified_geometry_and_state():
+    data = gzip.compress(preopt_fixture.water_fchk("4321"))
+    xyz = helper.checkpoint_xyz(data, 0, 1, "Geometry of attempt a")
+    atoms = helper.parse_xyz(xyz)
+    assert [a[0] for a in atoms] == ["O", "H", "H"]
+    for (_, found), (_, wanted) in zip(atoms, SP_ATOMS, strict=True):
+        assert found == pytest.approx(wanted, abs=1e-7)
+    with pytest.raises(ValueError, match="checkpoint has charge 0 and multiplicity 1"):
+        helper.checkpoint_xyz(data, 1, 2, "t")
+    with pytest.raises(ValueError, match="not a gzipped formatted one"):
+        helper.checkpoint_xyz(preopt_fixture.water_fchk("4321"), 0, 1, "t")
+    truncated = preopt_fixture.water_fchk("4321").rsplit(b"\n", 2)[0]
+    with pytest.raises(ValueError, match="Truncated"):
+        helper.checkpoint_xyz(gzip.compress(truncated), 0, 1, "t")
+    lacking = b"\n".join(
+        line for line in preopt_fixture.water_fchk("4321").splitlines() if b"Charge" not in line
+    )
+    with pytest.raises(ValueError, match="lacks the charge"):
+        helper.checkpoint_xyz(gzip.compress(lacking), 0, 1, "t")
+
+
+def sp(pilot, source, output, checkpoint, attempt="c" * 32, **changes):
+    fields = {
+        "operation": "prepare_node_sp",
+        "request": source["request"],
+        "attempt": attempt,
+        "source_attempt": source["attempt"],
+        "charge": 0,
+        "multiplicity": 1,
+        "output_sha256": output,
+        "checkpoint_sha256": checkpoint,
+        **changes,
+    }
+    return helper.node_operation(fields, pilot.policy)
+
+
+def _verified_child(pilot):
+    """A submitted parent and TS child whose output and checkpoint came back."""
+    parent = prepare(pilot)
+    submit(pilot, parent)
+    output, checkpoint = _finish(pilot, parent)
+    ts = child(pilot, parent, output, checkpoint)
+    submit(pilot, ts)
+    fchk = gzip.compress(preopt_fixture.water_fchk("4321"))
+    submission = Path(ts["directory"]) / "submission"
+    (submission / "guess-ts.out").write_bytes(b"synthetic TS output")
+    (submission / "guess-ts.fchk.gz").write_bytes(fchk)
+    return parent, ts, helper.digest(b"synthetic TS output"), helper.digest(fchk)
+
+
+@linux
+def test_operator_enrolls_the_single_point_job_description(pilot):
+    (pilot.jobs / "sp-project.jd").write_text("0 1 project SP\n")
+    jobs = helper.enroll_jobs("min-project.jd", "ts-project.jd", "sp-project.jd")
+    assert jobs["sp"] == {
+        "name": "sp-project.jd",
+        "sha256": helper.digest((pilot.jobs / "sp-project.jd").read_bytes()),
+    }
+    enabled = json.loads((pilot.control / helper.NODE_MARKER).read_bytes())
+    assert enabled["jobs"] == jobs and enabled["limits"] == helper.NODE_LIMITS
+    assert prepare(pilot)["kind"] == "parent"  # enrolled with the SP, parents still prepare
+    with pytest.raises((ValueError, OSError)):
+        helper.enroll_jobs("min-project.jd", "ts-project.jd", "missing.jd")
+
+
+@linux
+def test_single_point_is_generated_on_the_verified_geometry_and_limited(pilot):
+    (pilot.jobs / "sp-project.jd").write_text("0 1 project SP\n")
+    helper.enroll_jobs("min-project.jd", "ts-project.jd", "sp-project.jd")
+    parent, ts, output, checkpoint = _verified_child(pilot)
+    prepared = sp(pilot, ts, output, checkpoint)
+    assert prepared["kind"] == "sp" and prepared["source_job_id"] == "4321"
+    assert prepared["input_name"] == "guess-ts-sp.inp"
+    assert prepared["job_file"] == "sp-project.jd" and prepared["freeze_distance"] is None
+    text = prepared["input"]
+    assert "Opt" not in text.replace("Stable=(Opt", "") and "Freq" not in text
+    geometry = (Path(prepared["directory"]) / "guess-ts-sp.xyz").read_bytes()
+    assert prepared["xyz_sha256"] == helper.digest(geometry)
+    assert b"Slurm job 4321" in geometry
+    assert sp(pilot, ts, output, checkpoint) == prepared  # a lost reply
+    with pytest.raises(ValueError, match="different arguments"):
+        sp(pilot, ts, output, "0" * 64)
+    receipt = submit(pilot, prepared)
+    assert receipt["state"] == "submitted"
+    staged = Path(receipt["directory"])
+    assert [p.name for p in staged.iterdir()] == ["guess-ts-sp.inp"]  # no checkpoint staged
+    second = sp(pilot, ts, output, checkpoint, attempt="d" * 32)
+    third = sp(pilot, ts, output, checkpoint, attempt="e" * 32)
+    assert submit(pilot, second)["state"] == "submitted"
+    with pytest.raises(ValueError, match="already started 2 single points"):
+        submit(pilot, third)
+    with pytest.raises(ValueError, match="started its 2 single points"):
+        sp(pilot, ts, output, checkpoint, attempt="f" * 32)
+
+
+@linux
+def test_single_point_refuses_unverifiable_sources_and_changed_files(pilot):
+    helper.enroll_jobs("min-project.jd", "ts-project.jd")
+    parent, ts, output, checkpoint = _verified_child(pilot)
+    with pytest.raises(ValueError, match="not enrolled the project single-point"):
+        sp(pilot, ts, output, checkpoint)
+    (pilot.jobs / "sp-project.jd").write_text("0 1 project SP\n")
+    helper.enroll_jobs("min-project.jd", "ts-project.jd", "sp-project.jd")
+    with pytest.raises(ValueError, match="TS child or an unconstrained minimum"):
+        sp(pilot, parent, output, checkpoint)  # a constrained parent is a TS guess
+    with pytest.raises(ValueError, match="TS child or an unconstrained minimum"):
+        sp(pilot, ts, output, checkpoint, request="9" * 32)
+    with pytest.raises(ValueError, match="TS child or an unconstrained minimum"):
+        sp(pilot, ts, output, checkpoint, multiplicity=3)
+    with pytest.raises(ValueError, match="verified output changed"):
+        sp(pilot, ts, "0" * 64, checkpoint, attempt="1" * 31 + "2")
+    with pytest.raises(ValueError, match="checkpoint differs"):
+        sp(pilot, ts, output, "0" * 64, attempt="1" * 31 + "3")
+    with pytest.raises(ValueError, match="Unexpected fields"):
+        sp(pilot, ts, output, checkpoint, extra=1)
+    with pytest.raises(ValueError, match="Invalid node request"):
+        sp(pilot, ts, output, checkpoint, attempt=ts["attempt"])
+    (pilot.jobs / "sp-project.jd").write_text("0 1 project SP moving\n")
+    with pytest.raises(ValueError, match="enroll it again"):
+        sp(pilot, ts, output, checkpoint, attempt="1" * 31 + "4")
+    helper.enroll_jobs("min-project.jd", "ts-project.jd", "sp-project.jd")
+    with pytest.raises(ValueError, match="not a single point"):
+        sp(pilot, ts, output, checkpoint, attempt="1" * 31 + "5")
+    (pilot.jobs / "sp-project.jd").write_text("1 2 project SP\n")
+    helper.enroll_jobs("min-project.jd", "ts-project.jd", "sp-project.jd")
+    with pytest.raises(ValueError, match="charge 1 and multiplicity 2"):
+        sp(pilot, ts, output, checkpoint, attempt="1" * 31 + "6")
+
+
+@linux
+def test_single_point_of_an_unconstrained_minimum(pilot):
+    (pilot.jobs / "sp-project.jd").write_text("0 1 project SP\n")
+    helper.enroll_jobs("min-project.jd", "ts-project.jd", "sp-project.jd")
+    minimum = prepare(pilot, freeze_distance=None)
+    submit(pilot, minimum)
+    fchk = gzip.compress(preopt_fixture.water_fchk("4321"))
+    output, checkpoint = _finish(pilot, minimum, checkpoint=fchk)
+    prepared = sp(pilot, minimum, output, checkpoint)
+    assert prepared["input_name"] == "guess-sp.inp" and prepared["source_job_id"] == "4321"

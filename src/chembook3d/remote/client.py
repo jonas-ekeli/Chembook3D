@@ -7,6 +7,7 @@ import json
 import subprocess
 import sys
 import time
+from contextvars import ContextVar
 from pathlib import Path
 
 from chembook3d.remote import keeper
@@ -19,6 +20,11 @@ CALL_WAIT = keeper.EVENT_WAIT + 15  # a login step waits up to EVENT_WAIT in the
 
 # Keepers this app started: kept so Python does not warn that they still run (they should).
 _started: list[subprocess.Popen] = []
+
+
+# D272g: set while the app's Saga watcher calls the keeper. Its status reads are not use of the
+# login, so the keeper leaves the idle time (A69) as it was and the login still ends on time.
+QUIET: ContextVar[bool] = ContextVar("keeper_quiet", default=False)
 
 
 class KeeperError(RuntimeError):
@@ -56,7 +62,15 @@ async def call(op: str, timeout: float = CALL_WAIT, **fields) -> dict:
         raise KeeperError("Not logged in.") from exc
     try:
         writer.write(
-            json.dumps({"token": info["token"], "op": op, **fields}).encode("utf-8") + b"\n"
+            json.dumps(
+                {
+                    "token": info["token"],
+                    "op": op,
+                    **fields,
+                    **({"watch": True} if QUIET.get() else {}),
+                }
+            ).encode("utf-8")
+            + b"\n"
         )
         await writer.drain()
         line = await asyncio.wait_for(reader.readline(), timeout)

@@ -170,7 +170,13 @@ parents and 2 TS children.
 When the parent has finished, inspect_preoptimization_modes and
 prepare_ts_from_preoptimization work on it as on the local pilot, with 40 cores and 24 hours.
 When a parent or TS child has finished, import_saga_node_result brings its output into the
-node with its provenance; preview it first. Do not call the TS verified after the import.
+node with its provenance; preview it first. The app checks a TS child or an unconstrained
+minimum as it imports it (D272d-e) and says whether it is verified; call it verified only when
+the app says so. For a step that forms or breaks more than the frozen bond, name those bonds
+(`bonds`) on prepare_ts_from_preoptimization, or check again with verify_saga_node_result. A
+minimum with one imaginary frequency gets one more minimum from its displaced_xyz; if one
+remains, report it. After a verified TS or minimum, prepare_saga_node_sp prepares its single
+point (D272f).
 Use full paths inside the enrolled pilot for file tools. Its geometries directory accepts new
 XYZ files when the user enables writing. The scope stays fixed when the terminal changes directory.
 For the configured local HPC pilot, prepare_gaussian_job returns the input for review.
@@ -350,6 +356,10 @@ to ask, to show the person something first, or to wait for them to agree.
   the end of your turn while a job you started runs, and wakes you when it ends (it looks
   again at least every {wait}). When you end a turn with nothing running, the app asks you
   once whether the request is done; answer by going on, or by ending the turn again.
+- Saga jobs you submitted (D272g): while the person is logged in to Saga, the app looks at
+  each one every 30 minutes, imports what completed into its node and wakes you only when one
+  ends. Do not check them in a loop or wake yourself to say they still run; end the turn with
+  one line. While the login is gone the app waits for the person to log in again.
 - Finish with a summary: what you built, every "Claude chose" decision, what failed or was
   refused, and what is left for the person.
 """

@@ -787,7 +787,45 @@ TOOLS: list[ToolSpec] = [
             "mode_index": "The selected one-based mode_index from inspect_preoptimization_modes.",
             "output_sha256": "The 64-character lowercase hex output_sha256 from the same "
             "inspect_preoptimization_modes result.",
+            "bonds": "Saga node only (D272d): the other bonds the step forms or breaks, as "
+            "[{atoms: [i, j], change: 'forms' or 'breaks'}]. When the child ends, its imaginary "
+            "mode must pass the D269 floor on each of them as well as on the frozen bond, and "
+            "the forming ones must move opposite to the breaking ones. Name the frozen bond "
+            "too to give its change.",
         },
+    ),
+    T(
+        "verify_saga_node_result",
+        "write",
+        "POST",
+        "/api/hpc-jobs/{server_id}/attempts/{attempt}/verify",
+        "Check a finished Saga node TS child or unconstrained minimum again (D272d-e), from "
+        "its output as it is on Saga now; the app checks each one already when it imports it. "
+        "A TS is verified when every step ended normally, the optimization converged with "
+        "nothing constrained, and exactly one imaginary mode passes the D269 floor on the "
+        "frozen bond and on every bond named here or at the TS child (forming ones moving "
+        "opposite to breaking ones). A minimum is verified with no imaginary frequency; with "
+        "one, displaced_xyz is the geometry moved along it for one more minimum. The verdict, "
+        "with the output's SHA-256, replaces the one recorded on the imported calculations.",
+        help={
+            "attempt": "Attempt ID of the TS child or unconstrained parent.",
+            "bonds": "Further bonds the step forms or breaks: [{atoms: [i, j], change: "
+            "'forms' or 'breaks'}]. They only add checks; the frozen bond is always checked.",
+        },
+    ),
+    T(
+        "prepare_saga_node_sp",
+        "write",
+        "POST",
+        "/api/hpc-jobs/{server_id}/attempts/{attempt}/prepare-sp",
+        "Prepare the single point of a verified Saga node TS child or minimum (D272f): the "
+        "operator's enrolled single-point job description runs on the geometry stored in the "
+        "verified job's own checkpoint, in the node's charge and multiplicity. The app checks "
+        "the recorded verdict, that the output is the verified one and that the checkpoint "
+        "holds its geometry; the helper checks every step keeps the node's state and moves "
+        "nothing. Returns the complete input for submit_prepared_job. A node request starts "
+        "at most 2 single points.",
+        help={"attempt": "Attempt ID of the verified TS child or minimum."},
     ),
     T(
         "get_prepared_job",
@@ -809,7 +847,9 @@ TOOLS: list[ToolSpec] = [
         "with a normally terminated output copied home. The new calculations' notes record "
         "the node request, seed, parent attempt, mode and Slurm IDs. preview true answers "
         "with the ordinary import plan and writes nothing; commit with the same choices. An "
-        "attempt imports once. Importing never marks a TS as verified.",
+        "attempt imports once. A TS child or unconstrained minimum is checked as it imports "
+        "(D272d-e): `verification` says whether it is verified and why, and what to do next. "
+        "While you work on your own the app imports finished Saga jobs itself.",
         help={
             **{k: IMPORT_HELP[k] for k in ("duplicate_action", "step")},
             "attempt": "Attempt ID from prepare_saga_node_parent or "

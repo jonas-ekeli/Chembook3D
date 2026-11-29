@@ -19,7 +19,16 @@ from chembook3d.api import routes
 from chembook3d.api.remote import _check, _saved
 from chembook3d.api.routes import _investigation
 from chembook3d.models import Calculation, InvestigationInfo, Node
-from chembook3d.remote import checkpoint_ts, client, job_pilot, preopt_modes, saga_access, servers
+from chembook3d.parsers import gaussian
+from chembook3d.remote import (
+    checkpoint_ts,
+    client,
+    job_pilot,
+    preopt_modes,
+    saga_access,
+    saga_verify,
+    servers,
+)
 from chembook3d.services import imports, irc_ends
 
 router = APIRouter(prefix="/api/hpc-jobs")
@@ -375,12 +384,30 @@ class PrepareIn(BaseModel):
 _Sha256 = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 
 
+class BondIn(BaseModel):
+    """D272d: a bond the step changes, checked on the TS child's imaginary mode."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    atoms: list[Annotated[int, Field(ge=1)]] = Field(min_length=2, max_length=2)
+    change: Literal["forms", "breaks"] | None = None
+
+    @field_validator("atoms")
+    @classmethod
+    def _distinct(cls, pair: list[int]) -> list[int]:
+        if pair[0] == pair[1]:
+            raise ValueError("Specify two distinct atom indices.")
+        return pair
+
+
 class PrepareTSIn(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     cores: int = Field(ge=1)
     hours: int = Field(ge=1)
     mode_index: int = Field(ge=1)
     output_sha256: _Sha256
+    # D272d: further bonds of the step, for a Saga node's TS child (the frozen one is always
+    # checked)
+    bonds: list[BondIn] = Field(default_factory=list, max_length=8)
 
 
 _JOB_ID_PATTERN = r"^[1-9][0-9]{0,19}$"
@@ -552,8 +579,24 @@ def _node_summary(record: dict) -> str:
             f"Checkpoint {record['checkpoint_name']} SHA-256 {record['checkpoint_sha256']}. "
             f"Job description {record['job_file']} SHA-256 {record['job_sha256']}, steps 4 and "
             f"5. Node request {record['request_id']}: at most {record['limits']['child']} TS "
-            f"children are started. {_seed_text(record['seed'], 'Parent seed')}. Directory "
+            f"children are started. {_seed_text(record['seed'], 'Parent seed')}. "
+            f"{_bonds_text(record)}Directory "
             f"{record['directory']}. Prepared input SHA-256 {record['revision']}"
+        )
+    if record.get("kind") == "sp":
+        return (
+            f"Submit the single point {record['input_name']} for node "
+            f"{record['node_label'] or record['node_id']} (charge {record['charge']}, "
+            f"multiplicity {record['multiplicity']}) on {record['server_id']} "
+            f"({username}@{host}, port {port}), {record['nodes']} node, {record['cores']} "
+            f"cores, {record['hours']} h. On the verified {record['source_kind']} of attempt "
+            f"{record['source_attempt']} (Slurm job {record['source_job_id']}): "
+            f"{record['verdict']}. "
+            f"Its output SHA-256 {record['output_sha256']}; geometry from its checkpoint SHA-256 "
+            f"{record['checkpoint_sha256']}. Job description {record['job_file']} SHA-256 "
+            f"{record['job_sha256']}. Node request {record['request_id']}: at most 2 single "
+            f"points are started. Directory {record['directory']}. Prepared input SHA-256 "
+            f"{record['revision']}"
         )
     if pair := record.get("freeze_distance"):
         what = (
@@ -573,6 +616,17 @@ def _node_summary(record: dict) -> str:
         f"children are started. {_seed_text(record['seed'])}. Directory {record['directory']}. "
         f"Prepared input SHA-256 {record['revision']}"
     )
+
+
+def _bonds_text(record: dict) -> str:
+    """D272d: the further bonds the TS child's mode is checked on, for its review."""
+    if not record.get("bonds"):
+        return ""
+    named = "; ".join(
+        f"atoms {b['atoms'][0]} and {b['atoms'][1]}" + (f" {b['change']}" if b["change"] else "")
+        for b in record["bonds"]
+    )
+    return f"Also checked on the imaginary mode when it ends: {named}. "
 
 
 def _summary(record: dict) -> str:
@@ -844,6 +898,8 @@ async def prepare_ts_from_preoptimization(
         )
     if parent.get("pilot") == _SAGA_NODE:
         return await _prepare_saga_child(server_id, parent_attempt, parent, body)
+    if body.bonds:
+        raise HTTPException(422, "Bonds are checked only for a Saga node's TS child (D272d).")
     attempt = secrets.token_hex(16)
     result = await _call(
         server_id,
@@ -851,7 +907,7 @@ async def prepare_ts_from_preoptimization(
             "operation": "prepare_ts",
             "attempt": attempt,
             "parent_attempt": parent_attempt,
-            **body.model_dump(),
+            **body.model_dump(exclude={"bonds"}),
         },
         parent["target"],
         key,
@@ -947,6 +1003,11 @@ async def _action(request: Request, server_id: str, attempt: str, operation: str
         raise HTTPException(409, "The returned TS attempt no longer matches its preparation.")
     if "freeze_distance" in record:
         result["freeze_distance"] = record["freeze_distance"]
+    if record.get("pilot") == _SAGA_NODE and result.get("state") == "submitted":
+        from chembook3d import saga_watch
+
+        # D272g: the app follows each submitted node attempt (also one found by a status read)
+        saga_watch.follow(attempt, record, result["job_id"])
     return result
 
 
@@ -1069,6 +1130,7 @@ async def _prepare_saga_child(server_id: str, parent_attempt: str, parent: dict,
         "parent_job_id": job_id,
         "mode_index": body.mode_index,
         "mode_evidence": _SelectedMode.model_validate(evidence).model_dump(),
+        "bonds": [bond.model_dump() for bond in body.bonds],  # D272d
         **{
             k: result[k]
             for k in (
@@ -1112,6 +1174,57 @@ def _import_marker(attempt: str) -> Path:
     return servers.folder() / "saga-node-imports" / f"{int(attempt, 16):032x}.json"
 
 
+def _marker(attempt: str) -> dict | None:
+    try:
+        return json.loads(_import_marker(attempt).read_text("utf-8"))
+    except FileNotFoundError:
+        return None
+
+
+def _write_marker(attempt: str, marker: dict) -> None:
+    path = _import_marker(attempt)
+    path.parent.mkdir(exist_ok=True, parents=True)
+    path.write_text(json.dumps(marker), encoding="utf-8")
+
+
+def _shown(verdict: dict | None) -> dict | None:
+    """A verdict as Claude reads it: without the frequency geometry the app keeps for the
+    single point's check."""
+    return (
+        None if verdict is None else {k: v for k, v in verdict.items() if k != "frequency_geometry"}
+    )
+
+
+def _verdict_follow_up(attempt: str, record: dict, verdict: dict) -> str:
+    """D272e–f: what the verdict leaves to do."""
+    if verdict["verified"]:
+        return "Prepare its single point with prepare_saga_node_sp (D272f)."
+    if verdict["kind"] == "minimum" and verdict.get("displaced_xyz"):
+        # D272e: one more minimum, once; a second imaginary in the request is reported
+        for path in sorted(_import_marker(attempt).parent.glob("*.json")):
+            try:
+                other = json.loads(path.read_text("utf-8"))
+            except (OSError, ValueError):
+                continue
+            earlier = other.get("verification") or {}
+            if (
+                other.get("request_id") == record["request_id"]
+                and path.name != _import_marker(attempt).name
+                and earlier.get("kind") == "minimum"
+                and earlier.get("displaced_xyz")
+            ):
+                return (
+                    "This was already the minimum rerun from a displaced geometry, and an "
+                    "imaginary frequency remains: report it to the person and stop this node."
+                )
+        return (
+            "Write displaced_xyz (from verify_saga_node_result) as a new XYZ in the pilot's "
+            "geometries directory and run one more minimum with prepare_saga_node_parent, "
+            "without freeze_distance, naming this attempt as the seed."
+        )
+    return "Report the reason to the person; do not resubmit it."
+
+
 def _imported(db, attempt: str) -> list[str]:
     """The calculations an earlier import of this attempt made that are still there."""
     try:
@@ -1119,6 +1232,37 @@ def _imported(db, attempt: str) -> list[str]:
     except FileNotFoundError:
         return []
     return [c for c in marker["calculation_ids"] if db.get(Calculation, c) is not None]
+
+
+async def _attempt_files(server_id: str, record: dict, folder: Path, suffixes) -> dict[str, Path]:
+    """Copy an attempt's files home through the scoped helper reads, keeping their times."""
+    stem = record["input_name"][:-4]
+    submission = folder / "submission"
+    submission.mkdir()
+    names = [stem + suffix for suffix in suffixes]
+    try:
+        reply = await client.call(
+            "download",
+            server=server_id,
+            paths=[f"{record['directory']}/{name}" for name in names],
+            folder=str(submission),
+            within=True,
+            timeout=600,
+        )
+    except client.KeeperError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if reply.get("failed"):
+        failure = reply["failed"][0]
+        raise HTTPException(409, f"Could not copy {failure['path']}: {failure['reason']}")
+    copied = {Path(item["local"]).name: item for item in reply.get("files", [])}
+    if set(copied) != set(names):
+        raise HTTPException(409, "The attempt's files were not all copied.")
+    for item in copied.values():
+        local = Path(item["local"])
+        if local.parent != submission or type(item.get("modified")) is not int:
+            raise HTTPException(409, "The keeper returned an invalid copy of the attempt files.")
+        os.utime(local, (item["modified"], item["modified"]))
+    return {suffix: submission / (stem + suffix) for suffix in suffixes}
 
 
 async def _saga_finished_output(
@@ -1144,32 +1288,8 @@ async def _saga_finished_output(
     ):
         raise HTTPException(409, "Choose a submitted Saga attempt with a recorded Slurm receipt.")
     stem = record["input_name"][:-4]
-    submission = folder / "submission"
-    submission.mkdir()
-    names = [stem + ".log", stem + ".out"]
-    try:
-        reply = await client.call(
-            "download",
-            server=server_id,
-            paths=[f"{record['directory']}/{name}" for name in names],
-            folder=str(submission),
-            within=True,
-            timeout=600,
-        )
-    except client.KeeperError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    if reply.get("failed"):
-        failure = reply["failed"][0]
-        raise HTTPException(409, f"Could not copy {failure['path']}: {failure['reason']}")
-    copied = {Path(item["local"]).name: item for item in reply.get("files", [])}
-    if set(copied) != set(names):
-        raise HTTPException(409, "The wrapper log and output were not both copied.")
-    for item in copied.values():
-        local = Path(item["local"])
-        if local.parent != submission or type(item.get("modified")) is not int:
-            raise HTTPException(409, "The keeper returned an invalid copy of the attempt files.")
-        os.utime(local, (item["modified"], item["modified"]))
-    log_path, output = submission / names[0], submission / names[1]
+    files = await _attempt_files(server_id, record, folder, (".log", ".out"))
+    log_path, output = files[".log"], files[".out"]
     try:
         contents, log_meta = checkpoint_ts.read_snapshot(log_path, 1024**2)
         log = contents.decode("utf-8").replace("\r\n", "\n")
@@ -1186,6 +1306,24 @@ async def _saga_finished_output(
 
 def _provenance(attempt: str, job_id: str, record: dict) -> str:
     """D271e: what the imported calculations record about where they came from."""
+    if record.get("kind") == "sp":
+        stable = any(
+            "STABLE" in {gaussian.keyword_of(w)[0] for w in gaussian.split_route_words(route)}
+            for route in _routes(record["input"])
+        )
+        scf = (
+            "Its job description has a stability step."
+            if stable
+            else "Its SCF started afresh: no step reads the verified wavefunction and the job "
+            "description has no stability step, so check that the solution is the same state."
+        )
+        return (
+            f"Saga single point (D272f). Attempt {attempt} (Slurm job {job_id}) on the verified "
+            f"{record['source_kind']} of attempt {record['source_attempt']} (Slurm job "
+            f"{record['source_job_id']}), geometry from its checkpoint. Node request "
+            f"{record['request_id']}. Job description {record['job_file']} SHA-256 "
+            f"{record['job_sha256']}. {scf}"
+        )
     if record.get("kind") == "child":
         mode = record["mode_evidence"]
         what = (
@@ -1200,11 +1338,27 @@ def _provenance(attempt: str, job_id: str, record: dict) -> str:
         if pair := record.get("freeze_distance"):
             what += f", distance between atoms {pair[0]} and {pair[1]} frozen"
         seed = _seed_text(record["seed"])
+    # D272d–e: a TS child or minimum gets the app's check as the next note; a guess gets none
+    guess = (
+        " A constrained parent is a TS guess: not checked as a TS or minimum."
+        if record.get("kind", "parent") == "parent" and record.get("freeze_distance")
+        else ""
+    )
     return (
         f"Saga node calculation (D271). {what}. Node request {record['request_id']}. {seed}. "
-        f"Job description {record['job_file']} SHA-256 {record['job_sha256']}. Not yet checked "
-        "as a verified TS."
+        f"Job description {record['job_file']} SHA-256 {record['job_sha256']}.{guess}"
     )
+
+
+def _routes(text: str) -> list[str]:
+    """The route of each linked step of an input."""
+    routes = []
+    for step in checkpoint_ts.LINK.split(text.replace("\r\n", "\n")):
+        header = re.split(r"\n(?:[ \t]*\n)+", step.strip(), maxsplit=1)[0].splitlines()
+        at = next((i for i, line in enumerate(header) if line.lstrip().startswith("#")), None)
+        if at is not None:
+            routes.append(" ".join(header[at:]))
+    return routes
 
 
 @router.post("/{server_id}/attempts/{attempt}/import")
@@ -1215,8 +1369,14 @@ async def import_saga_node_result(
     ordinary calculation, with its provenance in the calculations' notes. `preview` answers
     with the ordinary import plan and writes nothing."""
     _check(request, page_only=False)
-    body = body or SagaImportIn()
-    investigation = _investigation(request)
+    return await import_node_result(
+        _investigation(request), server_id, attempt, body or SagaImportIn()
+    )
+
+
+async def import_node_result(investigation, server_id: str, attempt: str, body: SagaImportIn):
+    """The import of `import_saga_node_result`, also made by the app's Saga watcher (D272g)
+    when it sees an attempt completed."""
     info = investigation.info()
     record, _ = _record(
         server_id,
@@ -1236,6 +1396,11 @@ async def import_saga_node_result(
     with tempfile.TemporaryDirectory(prefix="chembook3d-saga-node-") as folder:
         job_id, output = await _saga_finished_output(server_id, attempt, record, Path(folder))
         provenance = _provenance(attempt, job_id, record)
+        # D272d–e: checked on the bytes imported, and recorded with their digest
+        data = output.read_bytes()
+        verdict = saga_verify.verify(record, data, record.get("bonds"))
+        if verdict is not None:
+            verdict["follow_up"] = _verdict_follow_up(attempt, record, verdict)
         options = routes._options(
             routes.ImportOptionsIn(
                 target_node_id=record["node_id"],
@@ -1263,17 +1428,21 @@ async def import_saga_node_result(
                         raise HTTPException(409, "This attempt's output is imported already.")
                     routed, _ = irc_ends.routed(db, investigation.folder, staged, options)
                     committed = imports.commit(db, investigation.folder, staged, routed)
+                    checked = saga_verify.note(verdict) if verdict else ""
                     for calculation_id in committed.calculation_ids:
                         calculation = db.get(Calculation, calculation_id)
                         calculation.notes = "\n\n".join(
-                            n for n in (calculation.notes, provenance) if n
+                            n for n in (calculation.notes, provenance, checked) if n
                         )
                     db.flush()
-                    marker = _import_marker(attempt)
-                    marker.parent.mkdir(exist_ok=True, parents=True)
-                    marker.write_text(
-                        json.dumps({"calculation_ids": list(committed.calculation_ids)}),
-                        encoding="utf-8",
+                    _write_marker(
+                        attempt,
+                        {
+                            "calculation_ids": list(committed.calculation_ids),
+                            "request_id": record["request_id"],
+                            "kind": record.get("kind", "parent"),
+                            "verification": verdict,
+                        },
                     )
                 return {
                     "attempt": attempt,
@@ -1282,6 +1451,7 @@ async def import_saga_node_result(
                     "derived_node_id": committed.derived_node_id,
                     "calculation_ids": list(committed.calculation_ids),
                     "provenance": provenance,
+                    "verification": _shown(verdict),
                 }
             except imports.ImportBlocked as exc:
                 raise HTTPException(422, {"blockers": exc.blockers, "message": str(exc)}) from exc
@@ -1291,3 +1461,209 @@ async def import_saga_node_result(
                 staging.clear()
 
         return await asyncio.to_thread(stage_and_import)
+
+
+# ---------- D272d–f: verification and the single point ----------
+
+
+class VerifyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    # Further bonds of the step; the frozen one, and those named at the TS child, stay checked.
+    bonds: list[BondIn] = Field(default_factory=list, max_length=8)
+
+
+@router.post("/{server_id}/attempts/{attempt}/verify")
+async def verify_saga_node_result(
+    server_id: str, attempt: str, request: Request, body: VerifyIn | None = None
+):
+    """D272d–e: check a finished Saga node TS child or unconstrained minimum again, from the
+    output copied home now, with any further bonds of the step; the verdict replaces the one
+    recorded at its import, with the output's digest."""
+    _check(request, page_only=False)
+    body = body or VerifyIn()
+    investigation = _investigation(request)
+    info = investigation.info()
+    record, _ = _record(
+        server_id, attempt, investigation.folder, info.uuid if info else None, require_identity=True
+    )
+    if record.get("pilot") != _SAGA_NODE:
+        raise HTTPException(409, "Only a Saga node TS child or minimum is verified here (D272).")
+    with tempfile.TemporaryDirectory(prefix="chembook3d-saga-node-") as folder:
+        job_id, output = await _saga_finished_output(server_id, attempt, record, Path(folder))
+        data = output.read_bytes()
+    bonds = [*record.get("bonds", []), *(b.model_dump() for b in body.bonds)]
+    verdict = saga_verify.verify(record, data, bonds)
+    if verdict is None:
+        raise HTTPException(
+            409,
+            "A constrained parent is a TS guess and a single point moves nothing: neither is "
+            "verified (D272d–e).",
+        )
+    verdict["follow_up"] = _verdict_follow_up(attempt, record, verdict)
+    marker = _marker(attempt)
+    if marker is not None:
+        line = saga_verify.note(verdict)
+
+        def record_it():
+            with investigation.sessions.begin() as db:
+                for calculation_id in marker["calculation_ids"]:
+                    calculation = db.get(Calculation, calculation_id)
+                    if calculation is not None:
+                        calculation.notes = "\n\n".join(n for n in (calculation.notes, line) if n)
+            _write_marker(
+                attempt,
+                {
+                    **marker,
+                    "request_id": record["request_id"],
+                    "kind": record.get("kind", "parent"),
+                    "verification": verdict,
+                },
+            )
+
+        await asyncio.to_thread(record_it)
+    return {"attempt": attempt, "job_id": job_id, "recorded": marker is not None, **_shown(verdict)}
+
+
+@router.post("/{server_id}/attempts/{attempt}/prepare-sp")
+async def prepare_saga_node_sp(server_id: str, attempt: str, request: Request):
+    """D272f: the single point of a verified TS child or minimum of a Saga node, from the
+    enrolled single-point job description on the geometry of the job's own checkpoint. The app
+    checks the verdict, that the output is the one verified and that the checkpoint holds its
+    frequency geometry in the node's state; the helper checks the digests and the input."""
+    _check(request, page_only=False)
+    await _no_arguments(request, "Only the server ID and the verified attempt are accepted.")
+    investigation = _investigation(request)
+    info = investigation.info()
+    source, _ = _record(
+        server_id, attempt, investigation.folder, info.uuid if info else None, require_identity=True
+    )
+    if source.get("pilot") != _SAGA_NODE or source.get("kind", "parent") == "sp":
+        raise HTTPException(409, "Choose a Saga node TS child or minimum (D272f).")
+    verdict = (_marker(attempt) or {}).get("verification")
+    if not verdict or not verdict.get("verified") or not verdict.get("frequency_geometry"):
+        raise HTTPException(
+            409,
+            "Import this attempt first; its single point follows a verified TS or minimum "
+            "(D272f). Check it with verify_saga_node_result.",
+        )
+    status = await _call(
+        server_id,
+        {"operation": "node_status", "attempt": attempt, "revision": source["revision"]},
+        source["target"],
+        None,
+        source["key_id"],
+        source["directory"],
+    )
+    job_id = status.get("job_id")
+    if status.get("state") != "submitted" or not job_id:
+        raise HTTPException(409, "Choose a submitted attempt with a recorded Slurm receipt.")
+    stem = source["input_name"][:-4]
+    charge_spin = [str(source["charge"]), str(source["multiplicity"])]
+    with tempfile.TemporaryDirectory(prefix="chembook3d-saga-sp-") as folder:
+        files = await _attempt_files(server_id, source, Path(folder), (".log", ".out", ".fchk.gz"))
+        try:
+            contents, log_meta = checkpoint_ts.read_snapshot(files[".log"], 1024**2)
+            log = contents.decode("utf-8").replace("\r\n", "\n")
+            start, copied = preopt_modes.completed_copyback(log, files[".log"], stem, job_id)
+            output, out_meta = checkpoint_ts.read_snapshot(files[".out"], 64 * 1024**2)
+            checkpoint, chk_meta = checkpoint_ts.read_snapshot(
+                files[".fchk.gz"], checkpoint_ts.CHECKPOINT_LIMIT
+            )
+            if hashlib.sha256(output).hexdigest() != verdict["output_sha256"]:
+                raise ValueError("The output changed since it was verified. Verify it again.")
+            if not copied:
+                raise ValueError("The wrapper did not confirm the checkpoint's copy-back.")
+            if not all(start <= m.st_mtime <= log_meta.st_mtime for m in (out_meta, chk_meta)):
+                raise ValueError("Cannot attribute the copied files' times to this job.")
+            checkpoint_ts.validate_checkpoint(
+                checkpoint, verdict["frequency_geometry"], charge_spin
+            )
+        except (UnicodeError, OSError) as exc:
+            raise HTTPException(409, "The job's log, output or checkpoint is unreadable.") from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+    new = secrets.token_hex(16)
+    wire = {
+        "request": source["request_id"],
+        "attempt": new,
+        "source_attempt": attempt,
+        "charge": source["charge"],
+        "multiplicity": source["multiplicity"],
+        "output_sha256": verdict["output_sha256"],
+        "checkpoint_sha256": hashlib.sha256(checkpoint).hexdigest(),
+    }
+    try:
+        reply = await client.call(
+            "saga_prepare_node",
+            server=server_id,
+            target=source["target"],
+            request=wire,
+            timeout=115,
+        )
+    except client.KeeperError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    try:
+        result = dict(reply["result"])
+        key_id = result.pop("key_id")
+        contents = result["input"]
+        if (
+            result.keys()
+            != saga_access.NODE_SP_FIELDS | {"submission_enabled", *saga_access.RESOURCES}
+            or result["submission_enabled"] is not True
+            or reply.get("target") != source["target"]
+            or key_id != source["key_id"]
+            or any(result[k] != v for k, v in wire.items())
+            or result["source_job_id"] != job_id
+            or result["input_name"] != stem[:77] + "-sp.inp"
+            or result["directory"]
+            != source["directory"].removesuffix(f"node-{attempt}/submission") + f"node-{new}"
+            or hashlib.sha256(contents.encode()).hexdigest() != result["revision"]
+            or set(saga_access.electrons_in_steps(contents))
+            != {(source["charge"], source["multiplicity"])}
+        ):
+            raise ValueError
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(409, "The keeper returned an invalid Saga single point.") from exc
+    record = {
+        **{
+            k: source[k]
+            for k in (
+                "server_id",
+                "target",
+                "investigation_id",
+                "folder",
+                "node_id",
+                "node_label",
+                "charge",
+                "multiplicity",
+                "key_id",
+                "request_id",
+                "limits",
+                "seed",
+            )
+        },
+        "pilot": _SAGA_NODE,
+        "kind": "sp",
+        "directory": result["directory"] + "/submission",
+        "source_attempt": attempt,
+        "source_job_id": job_id,
+        "source_kind": verdict["kind"],
+        "verdict": verdict["reason"],
+        "freeze_distance": None,
+        **{
+            k: result[k]
+            for k in (
+                "input_name",
+                "revision",
+                "input",
+                "geometry",
+                "job_file",
+                "job_sha256",
+                "output_sha256",
+                "checkpoint_sha256",
+                *saga_access.RESOURCES,
+            )
+        },
+    }
+    _store_record(new, record)
+    return {**result, "node_id": source["node_id"]}

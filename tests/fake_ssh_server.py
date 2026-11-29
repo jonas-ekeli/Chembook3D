@@ -43,7 +43,13 @@ CODE = "123456"
 HOME = "/cluster/home/jonas"
 SAGA_FILE_OPERATIONS = {"list_files", "read_file", "create_xyz"}
 SAGA_TS_OPERATIONS = {"prepare_ts", "submit_ts", "ts_status"}
-SAGA_NODE_OPERATIONS = {"prepare_node", "prepare_node_child", "submit_node", "node_status"}
+SAGA_NODE_OPERATIONS = {
+    "prepare_node",
+    "prepare_node_child",
+    "prepare_node_sp",
+    "submit_node",
+    "node_status",
+}
 SAGA_TS_MARKER = saga_prepare.TS_MARKER
 
 
@@ -1045,8 +1051,9 @@ if __name__ == "__main__":
     main()
 
 
-def enable_saga_node(fake: FakeSaga, remote_root: str, monkeypatch) -> dict:
-    """D271: enroll the project job descriptions and run the real helper (Linux only)."""
+def enable_saga_node(fake: FakeSaga, remote_root: str, monkeypatch, *, sp: bool = False) -> dict:
+    """D271: enroll the project job descriptions, with the single-point one when `sp` (D272f),
+    and run the real helper (Linux only)."""
     from tests.hpc_pilot_runner import NODE_GENERATOR
 
     work = fake.root / remote_root.lstrip("/")
@@ -1084,7 +1091,8 @@ def enable_saga_node(fake: FakeSaga, remote_root: str, monkeypatch) -> dict:
         b"print('Submitted batch job', 72413 if len(names) == 2 else 72412)\n"
     )
     wrapper.chmod(0o700)
-    saga_prepare.enroll_jobs("min-project.jd", "ts-project.jd")
+    (jobs / "sp-project.jd").write_text("0 1 project SP\n")
+    saga_prepare.enroll_jobs("min-project.jd", "ts-project.jd", *(["sp-project.jd"] if sp else []))
     marker = control / saga_prepare.NODE_MARKER
 
     def operation(request):

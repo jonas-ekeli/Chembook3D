@@ -149,6 +149,22 @@ export function limitText(seconds: number): string {
   return hours >= 48 && hours % 24 === 0 ? `${hours / 24} days` : `${hours} hours`
 }
 
+/** D272g: what the Claude panel says about the Saga jobs the app follows for Claude, or null. */
+export function sagaWatchText(
+  saga: { following: number; running: number; paused: string[]; next_check: string | null } | null | undefined,
+  clock: (iso: string) => string = (iso) =>
+    new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+): string | null {
+  if (!saga || saga.following === 0) return null
+  const jobs = saga.following === 1 ? '1 Saga job' : `${saga.following} Saga jobs`
+  const running = saga.running ? ` (${saga.running} running)` : ''
+  if (saga.paused.length) {
+    return `Following ${jobs}${running}: paused until you log in to ${saga.paused.join(', ')} again.`
+  }
+  const next = saga.next_check ? ` Next look at ${clock(saga.next_check)}.` : ''
+  return `Following ${jobs}${running}; Claude is woken when one ends.${next} Type to Claude at any time.`
+}
+
 /** "just now", "5 min ago", "2 h ago", "yesterday", "4 days ago", then the date. */
 export function relativeTime(iso: string, now: Date = new Date()): string {
   const when = new Date(iso)
