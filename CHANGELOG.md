@@ -6,6 +6,17 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Saga node jobs that end badly are classified, and two kinds get one retry (D272c, third
+  part of D272). When a job the app follows ends without importing, the Saga helper reads its
+  wrapper log and output and says what ended it: wall-time stop, cancellation, unconverged
+  optimization, SCF failure, crash or unknown. After a wall-time stop or an unconverged
+  optimization the agent can prepare one retry (`retry_saga_node_job`) with the same job
+  description from the job's last point, which the helper reads itself; everything else is
+  reported and the node stops. A retry needs **Submit job** as before and does not count
+  toward the node request's limits. The marker rule is A197, awaiting your confirmation. The
+  Saga helper changes: after pulling, transfer and reinstall `saga_prepare.py`, then log out
+  of Saga, close the app and start it again (05 §9). The enrollment stays as it is.
+
 - The app checks the agent's Saga TS children and minima, and the agent can run their single
   points (D272d–f, second part of D272). As a TS child or unconstrained minimum imports, the
   app checks it and writes the verdict and its reason into the calculations' notes: a TS needs

@@ -106,6 +106,7 @@ def follow(attempt: str, record: dict, job_id: str) -> None:
             "node_id": record["node_id"],
             "node_label": record.get("node_label"),
             "kind": record.get("kind", "parent"),
+            "retry_of": record.get("retry_of"),  # D272c
             "input_name": record["input_name"],
             "submitted": _stamp(_now()),
             "checked": None,
@@ -114,6 +115,7 @@ def follow(attempt: str, record: dict, job_id: str) -> None:
             "evidence": None,
             "imported": None,  # the calculations the output became
             "import_error": None,
+            "failure": None,  # D272c: the helper's class of an ending that did not import
             "error": None,  # why the last look could not finish
             "reported": False,  # Claude was told it ended
         },
@@ -159,7 +161,7 @@ KINDS = {"child": "TS child", "sp": "single point"}
 
 
 def name(entry: dict) -> str:
-    what = KINDS.get(entry.get("kind"), "parent")
+    what = KINDS.get(entry.get("kind"), "parent") + (" retry" if entry.get("retry_of") else "")
     return f"Saga {what} of node {entry.get('node_label') or entry['node_id']}"
 
 
@@ -194,6 +196,19 @@ def ended_text(entry: dict) -> str:
         "abnormal": "ended without a normally terminated output copied home",
     }.get(str(ending), "ended in a way the app could not tell")
     evidence = f" (wrapper log: {entry['evidence']})" if entry.get("evidence") else ""
+    failure = entry.get("failure")
+    if failure and failure.get("retry"):
+        return (
+            f"{job} {what}{evidence}. The helper classes it as "
+            f"{failure['class'].replace('_', ' ')} ({failure['evidence']}), which is retried "
+            "once (D272c): prepare the retry with retry_saga_node_job on this attempt"
+        )
+    if failure:
+        return (
+            f"{job} {what}{evidence}. The helper classes it as "
+            f"{failure['class'].replace('_', ' ')} ({failure['evidence']}), which is not "
+            "retried (D272c): report it to the person and stop this node; do not resubmit it"
+        )
     return (
         f"{job} {what}{evidence}. Read its wrapper log with check_server_job before deciding "
         "anything; do not resubmit it"
@@ -388,6 +403,17 @@ async def check_one(investigation, entry: dict, now: datetime | None = None) -> 
             "ending": "unknown",
             "evidence": f"No end of this job was seen in {STALE / 86400:g} days.",
         }
+    if changes["state"] == "ended" and (
+        changes.get("ending") != "completed" or changes.get("import_error")
+    ):
+        # D272c: the helper's class of the ending, and whether its one retry is allowed
+        try:
+            changes["failure"] = await hpc_jobs._node_failure(
+                entry["server_id"], entry["attempt"], record
+            )
+        except (HTTPException, client.KeeperError, KeyError, ValueError) as exc:
+            changes["failure"] = {"class": "unknown", "evidence": str(getattr(exc, "detail", exc)),
+                                  "retry": False}  # fmt: skip
     return update(entry, checked=_stamp(now), error=None, **changes)
 
 

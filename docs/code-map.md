@@ -832,6 +832,17 @@ Routes for all of these are in `api/pathway.py`.
   per-request starts. `saga_access.check_sp_preview` is the keeper's check. Tests:
   `tests/test_saga_verify.py`, the SP tests in `tests/test_saga_node_helper.py` and
   `test_saga_node_ts_is_verified_then_its_single_point_prepared` in `tests/test_remote.py`.
+- What ended a Saga node job and its one retry (D272c, FR-SSH-29): in the helper,
+  `classify_failure` (`log_ending`, `output_steps`, `optimization_step`) and `node_failure`
+  (operation `node_failure`), `prepare_node_retry` (`last_point`, `same_geometry`,
+  `checkpoint_atoms`); retries are kept in the request's `retries` and left out of `started`,
+  and a TS child retry stages the retried child's own checkpoint at submission.
+  `saga_access.node_job` checks the failure report and `check_retry_preview` the retry. In
+  `api/hpc_jobs.py`, `get_saga_node_failure` (`/attempts/{attempt}/failure`, `_node_failure`)
+  and `retry_saga_node_job` (`/attempts/{attempt}/retry`); `_retry_text` starts the review and
+  the notes. `saga_watch.check_one` stores the class as `failure`, which `ended_text` tells
+  Claude. Tests: `tests/test_saga_retry.py` and
+  `test_saga_node_job_that_did_not_converge_is_retried_once` in `tests/test_remote.py`.
 
 - The local preparation pilot (D266, FR-SSH-19) connects `api/hpc_jobs.py` and
   `api/live.py` to the keeper's fixed SSH subsystem. `remote/job_pilot.py` validates

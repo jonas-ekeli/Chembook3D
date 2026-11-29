@@ -47,8 +47,10 @@ SAGA_NODE_OPERATIONS = {
     "prepare_node",
     "prepare_node_child",
     "prepare_node_sp",
+    "prepare_node_retry",
     "submit_node",
     "node_status",
+    "node_failure",
 }
 SAGA_TS_MARKER = saga_prepare.TS_MARKER
 
@@ -1097,6 +1099,8 @@ def enable_saga_node(fake: FakeSaga, remote_root: str, monkeypatch, *, sp: bool 
 
     def operation(request):
         result = saga_prepare.node_operation(request, policy)
+        if "directory" not in result:  # a failure report (D272c)
+            return result
         return {**result, "directory": result["directory"].removeprefix(str(fake.root))}
 
     saga_prepare.atomic_write(

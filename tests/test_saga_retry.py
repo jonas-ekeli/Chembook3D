@@ -1,0 +1,278 @@
+"""D272c (T-SSH-47): what ended a Saga node job, and its one retry, in the helper."""
+
+import gzip
+import json
+from pathlib import Path
+
+import pytest
+
+from chembook3d.remote import saga_prepare as helper
+from tests import gaussian_text as g
+from tests import preopt_fixture
+from tests.test_saga_node_helper import _finish, child, linux, pilot, prepare, sp, status, submit  # noqa: F401
+
+LAST = g.moved(g.WATER, 0.05)  # the optimization's last point
+OPT = "#p B3LYP/ChkBasis Geom=Check Guess=Read Opt=Tight"
+STOPPED = [" Optimization stopped.", "    -- Number of steps exceeded,  NStep= 150"]
+
+
+def error(link="l9999"):
+    return [
+        " Error termination request processed by link 9999.",
+        f" Error termination via Lnk1e in /apps/g16/{link}.exe at Tue Nov 24 10:00:00 2026.",
+    ]
+
+
+def parent_output(*, opt_after=None, steps=4, freq_after=()):
+    """The project minimum's five steps, cut at `steps`; step 4 ends with `opt_after`, by
+    default stopped at its step limit."""
+    opt_after = STOPPED + error() if opt_after is None else opt_after
+    common = "#p B3LYP/ChkBasis Geom=Check Guess=Read"
+    parts = [
+        g.step("#p HF/Gen SP", [g.WATER]),
+        g.step(common + " SP", [g.WATER]),
+        g.step(common + " Stable=(Opt,RRHF)", [g.WATER]),
+        g.step(OPT, [g.WATER, LAST], terminate=not opt_after, after=list(opt_after)),
+        g.step(common + " Freq", [LAST], terminate=not freq_after, after=list(freq_after)),
+    ]
+    return g.output(*parts[:steps])
+
+
+def log(job="4321", end="Job 4321 completed at noon"):
+    return f"Starting job {job} on pilot-node on Saga at Tue Nov 24 09:00:00 CET 2026\n{end}\n"
+
+
+RECORD = {
+    "kind": "parent",
+    "input_name": "guess.inp",
+    "input": "\n".join(  # the steps' routes as the project minimum has them
+        f"%chk=guess\n{route}\n\nt\n\n0 1\n\n"
+        for route in ("#p HF/Gen SP", "# SP", "# Stable=(Opt,RRHF)", "# Opt=Tight", "# Freq")
+    ).replace("\n\n%chk", "\n\n--Link1--\n%chk"),
+}
+
+
+@pytest.mark.parametrize(
+    ("log_text", "output", "found", "evidence"),
+    [
+        (log(job="99"), None, "unknown", "does not name this job"),
+        (log(end=""), None, "running", "no end yet"),
+        (log(end="slurmstepd: *** JOB 4321 ON c1-2 CANCELLED AT noon ***"), None, "cancelled",
+         "CANCELLED AT"),
+        (log(end="slurmstepd: *** JOB 4321 ON c1-2 CANCELLED AT noon DUE TO TIME LIMIT ***"),
+         parent_output(opt_after=(), steps=4), "wall_time", "DUE TO TIME LIMIT"),
+        (log(end="slurmstepd: *** JOB 4321 ON c1-2 CANCELLED AT noon DUE TO TIME LIMIT ***"),
+         None, "wall_time_no_output", "DUE TO TIME LIMIT"),
+        (log(end="Job exited normally."), parent_output(opt_after=(), steps=5), "completed",
+         "Every step"),
+        (log(), parent_output(), "unconverged", "Optimization stopped. -- Number of steps"),
+        (log(), parent_output(opt_after=(), steps=5, freq_after=STOPPED + error()), "crash",
+         "l9999.exe"),
+        (log(), parent_output(opt_after=error("l502")), "scf_failure", "l502.exe"),
+        (log(), parent_output(opt_after=error()), "crash", "l9999.exe"),
+        (log(), parent_output(opt_after=(), steps=3), "crash", "stops in step 3 of 5"),
+        (log(end="slurmstepd: error: Detected 1 oom_kill event in StepId=4321.batch"), None,
+         "crash", "oom_kill"),
+    ],
+)  # fmt: skip
+def test_what_ended_a_job_is_classified_from_public_markers(log_text, output, found, evidence):
+    """A197: Slurm's cancellation and time-limit lines, Gaussian's error terminations; an
+    "Optimization stopped" counts only in the optimization step itself."""
+    got, text = helper.classify_failure(log_text, "4321", output, RECORD)
+    assert got == found and evidence in text, (got, text)
+
+
+def test_the_last_point_is_the_optimization_steps_own():
+    point = helper.last_point(parent_output(), RECORD)
+    assert [a[0] for a in point] == ["O", "H", "H"]
+    assert point[0][1] == pytest.approx([0.0, 0.0, 0.1673])
+    assert helper.last_point(parent_output(steps=3), RECORD) is None
+    standard = parent_output().replace("Input orientation", "Standard orientation")
+    assert helper.last_point(standard, RECORD) == point
+    shifted = [(s, [x + 1.0, y, z]) for s, (x, y, z) in point]
+    assert helper.same_geometry(point, shifted) and not helper.same_geometry(point, point[::-1])
+
+
+def _ended(pilot, prepared, text, end="Job 4321 completed at noon", checkpoint=None):  # noqa: F811
+    submission = Path(prepared["directory"]) / "submission"
+    stem = prepared["input_name"][:-4]
+    copied = f"Copying './{stem}.fchk.gz' to submission folder...\n" if checkpoint else ""
+    (submission / (stem + ".log")).write_text(log(end=copied + end))
+    if text is not None:
+        (submission / (stem + ".out")).write_text(text)
+    if checkpoint is not None:
+        (submission / (stem + ".fchk.gz")).write_bytes(checkpoint)
+
+
+def failure(pilot, prepared):  # noqa: F811
+    request = {"operation": "node_failure", "attempt": prepared["attempt"]}
+    return helper.node_operation({**request, "revision": prepared["revision"]}, pilot.policy)
+
+
+def retry(pilot, source, attempt="d" * 32):  # noqa: F811
+    request = {"request": source["request"], "attempt": attempt, "retry_of": source["attempt"]}
+    return helper.node_operation({"operation": "prepare_node_retry", **request}, pilot.policy)
+
+
+@linux
+def test_an_unconverged_parent_is_retried_once_from_its_last_point(pilot):  # noqa: F811
+    helper.enroll_jobs("min-project.jd", "ts-project.jd")
+    parent = prepare(pilot)
+    assert failure(pilot, parent)["class"] == "uncertain"  # no receipt: never retried
+    with pytest.raises(ValueError, match="uncertain"):
+        retry(pilot, parent)
+    submit(pilot, parent)
+    with pytest.raises(ValueError, match="wrapper log is not in its submission folder"):
+        failure(pilot, parent)
+    _ended(pilot, parent, parent_output())
+    found = failure(pilot, parent)
+    assert found == {
+        "attempt": parent["attempt"],
+        "revision": parent["revision"],
+        "class": "unconverged",
+        "evidence": "Optimization stopped. -- Number of steps exceeded,  NStep= 150",
+        "retry": True,
+        "job_id": "4321",
+    }
+    again = retry(pilot, parent)
+    assert again["retry_of"] == parent["attempt"] and again["retry_class"] == "unconverged"
+    assert again["retry_from"] == "the optimization step's last point"
+    assert again["kind"] == "parent" and again["freeze_distance"] == [1, 3]
+    assert "\nB 1 3 F\n" in again["input"] and again["input_name"] == "guess.inp"
+    moved = (Path(again["directory"]) / "guess.xyz").read_text().splitlines()
+    assert moved[2].split() == ["O", "0.0000000000", "0.0000000000", "0.1673000000"]
+    assert retry(pilot, parent) == again  # a lost reply
+    with pytest.raises(ValueError, match="retried already, as attempt " + "d" * 32):
+        retry(pilot, parent, attempt="e" * 32)
+    # The retry is not counted toward D271c's 2 parents, and is never retried itself.
+    second = prepare(pilot, attempt="4" * 32)
+    assert submit(pilot, again)["state"] == "submitted"
+    assert submit(pilot, second)["state"] == "submitted"
+    _ended(pilot, again, parent_output())
+    assert failure(pilot, again)["retry"] is False
+    with pytest.raises(ValueError, match="is the retry already"):
+        retry(pilot, again, attempt="f" * 32)
+
+
+@linux
+@pytest.mark.parametrize(
+    ("end", "text", "message"),
+    [
+        ("slurmstepd: *** JOB 4321 ON c1-2 CANCELLED AT noon ***", None, "ended as cancelled"),
+        ("Job 4321 completed at noon", parent_output(opt_after=error("l502")), "scf failure"),
+        ("Job 4321 completed at noon", parent_output(opt_after=error()), "ended as crash"),
+        ("slurmstepd: *** JOB 4321 ON c1-2 CANCELLED AT noon DUE TO TIME LIMIT ***", None,
+         "wall time no output"),
+        ("", None, "ended as running"),
+    ],
+)  # fmt: skip
+def test_other_endings_are_not_retried(pilot, end, text, message):  # noqa: F811
+    helper.enroll_jobs("min-project.jd", "ts-project.jd")
+    parent = prepare(pilot)
+    submit(pilot, parent)
+    _ended(pilot, parent, text, end=end)
+    assert failure(pilot, parent)["retry"] is False
+    with pytest.raises(ValueError, match=message):
+        retry(pilot, parent)
+
+
+@linux
+def test_a_wall_time_stop_before_the_optimization_restarts_from_the_jobs_geometry(pilot):  # noqa: F811
+    helper.enroll_jobs("min-project.jd", "ts-project.jd")
+    parent = prepare(pilot, freeze_distance=None)
+    submit(pilot, parent)
+    wall = "slurmstepd: *** JOB 4321 ON c1-2 CANCELLED AT noon DUE TO TIME LIMIT ***"
+    _ended(pilot, parent, parent_output(steps=2), end=wall)
+    again = retry(pilot, parent)
+    assert again["retry_class"] == "wall_time"
+    assert again["retry_from"] == "the job's starting geometry"
+    assert (Path(again["directory"]) / "guess.xyz").read_bytes() == (
+        Path(parent["directory"]) / "guess.xyz"
+    ).read_bytes()
+
+
+@linux
+def test_a_retry_keeps_the_enrolled_job_description(pilot):  # noqa: F811
+    helper.enroll_jobs("min-project.jd", "ts-project.jd")
+    parent = prepare(pilot)
+    submit(pilot, parent)
+    _ended(pilot, parent, parent_output())
+    (pilot.jobs / "min-project.jd").write_text("0 1 project minimum, revised\n")
+    helper.enroll_jobs("min-project.jd", "ts-project.jd")
+    with pytest.raises(ValueError, match="enrolled another job description since this job"):
+        retry(pilot, parent)
+    with pytest.raises(ValueError, match="Choose an attempt of this node request"):
+        helper.node_operation(
+            {"operation": "prepare_node_retry", "request": "9" * 32, "attempt": "d" * 32,
+             "retry_of": parent["attempt"]}, pilot.policy)  # fmt: skip
+
+
+def _ts_child_output():
+    after = STOPPED + error()
+    common = "#p B3LYP/ChkBasis Geom=Check Guess=Read"
+    route = common + " Opt=(RecalcFC=30,MaxCycles=150,TS,NoLinear,NoEigenTest,Tight)"
+    return g.output(g.step(route, [g.WATER, LAST], terminate=not after, after=list(after)))
+
+
+def _fchk(atoms):
+    numbers = [a[1] for a in atoms]
+    bohr = [v / helper.BOHR for a in atoms for v in a[2:]]
+    lines = [
+        "t",
+        f"{'Charge':40s}   I     {0:12d}",
+        f"{'Multiplicity':40s}   I     {1:12d}",
+        f"{'Atomic numbers':40s}   I   N={len(numbers):12d}",
+        "".join(f"{n:12d}" for n in numbers),
+        f"{'Current cartesian coordinates':40s}   R   N={len(bohr):12d}",
+        "".join(f"{v:16.8E}" for v in bohr),
+    ]
+    return gzip.compress(("\n".join(lines) + "\n").encode())
+
+
+@linux
+def test_an_unconverged_ts_child_is_retried_from_its_own_checkpoint(pilot):  # noqa: F811
+    helper.enroll_jobs("min-project.jd", "ts-project.jd")
+    parent = prepare(pilot)
+    submit(pilot, parent)
+    output, checkpoint = _finish(pilot, parent)
+    ts = child(pilot, parent, output, checkpoint)
+    submit(pilot, ts)
+    _ended(pilot, ts, _ts_child_output())
+    with pytest.raises(ValueError, match="no optimization point and formatted checkpoint"):
+        retry(pilot, ts)
+    _ended(pilot, ts, _ts_child_output(), checkpoint=_fchk(g.WATER))
+    with pytest.raises(ValueError, match="does not hold the optimization's last point"):
+        retry(pilot, ts, attempt="e" * 32)
+    own = _fchk(LAST)
+    _ended(pilot, ts, _ts_child_output(), checkpoint=own)
+    again = retry(pilot, ts, attempt="f" * 32)
+    assert again["kind"] == "child" and again["input"] == ts["input"]
+    assert again["checkpoint_sha256"] == helper.digest(own)
+    assert again["retry_from"] == "the optimization step's last point, in its own checkpoint"
+    receipt = submit(pilot, again)
+    staged = Path(receipt["directory"])
+    assert (staged / "guess-ts.fchk.gz").read_bytes() == own  # the child's own, not the parent's
+
+
+@linux
+def test_a_single_point_is_retried_only_after_a_wall_time_stop(pilot):  # noqa: F811
+    (pilot.jobs / "sp-project.jd").write_text("0 1 project SP\n")
+    helper.enroll_jobs("min-project.jd", "ts-project.jd", "sp-project.jd")
+    minimum = prepare(pilot, freeze_distance=None)
+    submit(pilot, minimum)
+    fchk = gzip.compress(preopt_fixture.water_fchk("4321"))
+    output, checkpoint = _finish(pilot, minimum, checkpoint=fchk)
+    single = sp(pilot, minimum, output, checkpoint)
+    submit(pilot, single)
+    _ended(pilot, single, g.output(g.step("#p HF/Gen SP", [g.WATER], after=error("l502"),
+                                           terminate=False)))  # fmt: skip
+    with pytest.raises(ValueError, match="scf failure"):
+        retry(pilot, single)
+    wall = "slurmstepd: *** JOB 4321 ON c1-2 CANCELLED AT noon DUE TO TIME LIMIT ***"
+    _ended(pilot, single, None, end=wall)
+    (Path(single["directory"]) / "submission" / "guess-sp.out").unlink()
+    again = retry(pilot, single)
+    assert again["kind"] == "sp" and again["input"] == single["input"]
+    assert again["retry_class"] == "wall_time_no_output" or again["retry_class"] == "wall_time"
+    assert json.loads(json.dumps(again))["retry_from"] == "the same verified geometry"
+    assert status(pilot, again)["state"] == "prepared"

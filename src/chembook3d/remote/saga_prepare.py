@@ -1230,17 +1230,20 @@ def node_request_state(control, request):
         state = json.loads(private_read(path, 16384), object_pairs_hook=distinct_fields)
     except FileNotFoundError:
         return path, None
+    keys = {"charge", "multiplicity", "attempts", "started"}
     if (
         not isinstance(state, dict)
-        or set(state) != {"charge", "multiplicity", "attempts", "started"}
-        or not all(isinstance(state[k], dict) for k in ("attempts", "started"))
+        or set(state) not in (keys, keys | {"retries"})
+        or not all(isinstance(state.get(k, {}), dict) for k in ("attempts", "started", "retries"))
     ):
         raise ValueError("Invalid node request record.")
     return path, state
 
 
 def started(state, kind):
-    return sum(1 for value in state["started"].values() if value == kind)
+    """Starts of a kind, without the retries (D272c)."""
+    retries = set(state.get("retries", {}).values())
+    return sum(1 for a, value in state["started"].items() if value == kind and a not in retries)
 
 
 def prepared_node(control, attempt):
@@ -1333,6 +1336,11 @@ def commit_node(control, paths, record):
             }
         elif (state["charge"], state["multiplicity"]) != (record["charge"], record["multiplicity"]):
             raise ValueError("This node request was opened for another charge or multiplicity.")
+        if record.get("retry_of"):  # D272c: once per job
+            retries = state.setdefault("retries", {})
+            if retries.get(record["retry_of"], record["attempt"]) != record["attempt"]:
+                raise ValueError("This job was retried already (D272c).")
+            retries[record["retry_of"]] = record["attempt"]
         state["attempts"][record["attempt"]] = record["kind"]
         atomic_write(paths["done"], json.dumps(record).encode())
         atomic_write(state_path, json.dumps(state).encode())
@@ -1826,6 +1834,332 @@ def prepare_node_sp(request, policy, enabled, control):
     return node_preview(folder, record)
 
 
+# ---------- D272c: what ended a node job, and its one retry ----------
+
+# The public markers of Slurm and Gaussian 16 (Q100 is open: the rule is A197, awaiting Jonas).
+RETRYABLE = {"parent": {"wall_time", "unconverged"}, "child": {"wall_time", "unconverged"},
+             "sp": {"wall_time", "wall_time_no_output"}}  # fmt: skip
+STARTED = re.compile(r"^Starting job ([0-9]+) on \S+ on Saga at .+$", re.M)
+SLURM_CANCEL = re.compile(r"\*\*\* JOB ([0-9]+) ON \S+ CANCELLED AT ")
+GAUSSIAN_STEP = re.compile(r"^ Entering Link 1 = ", re.M)
+ERROR_END = re.compile(r"^ Error termination via Lnk1e in \S*?(l[0-9]+)\.exe", re.M)
+NORMAL_END = re.compile(r"^ Normal termination of Gaussian ", re.M)
+ORIENTATION = re.compile(r"^ +(Input|Standard) orientation: *$", re.M)
+GEOMETRY_MATCH = 2e-4  # Å between any two atoms; the output prints six decimals
+
+
+def log_ending(log, job_id):
+    """What the wrapper log says ended the job: (ending, evidence)."""
+    if STARTED.findall(log) != [job_id]:
+        return "unknown", "The wrapper log does not name this job once."
+    ending, evidence = "running", "The wrapper log has no end yet."
+    for line in log.splitlines():
+        text = line.strip()
+        marker = SLURM_CANCEL.search(line)
+        if marker and marker.group(1) == job_id:
+            if "DUE TO TIME LIMIT" in line.upper():
+                return "wall_time", text
+            ending, evidence = "cancelled", text
+        elif text == "Job was cancelled." and ending != "cancelled":
+            ending, evidence = "cancelled", text
+        elif re.search(r"\boom[-_ ]kill", text, re.I) and ending == "running":
+            ending, evidence = "crash", text
+        elif ending == "running" and (
+            text == "Job exited normally." or text.startswith("Job " + job_id + " completed at ")
+        ):
+            ending, evidence = "ended", text
+    return ending, evidence
+
+
+def output_steps(text):
+    """The job steps of a Gaussian output, each from its "Entering Link 1" line."""
+    starts = [m.start() for m in GAUSSIAN_STEP.finditer(text)]
+    ends = starts[1:] + [len(text)]
+    return [text[starts[n] : ends[n]] for n in range(len(starts))]
+
+
+def optimization_step(record):
+    """The index of the input's optimization step, or None (a single point)."""
+    for index, step in enumerate(linked_steps(record["input"])):
+        lines = re.split(r"\n(?:[ \t]*\n)+", step.strip())[0].splitlines()
+        start = next((i for i, line in enumerate(lines) if line.lstrip().startswith("#")), None)
+        words = [] if start is None else route_words(" ".join(lines[start:]))
+        if any(route_keyword(word)[0] == "OPT" for word in words):
+            return index
+    return None
+
+
+def classify_failure(log, job_id, output, record):
+    """D272c: (class, evidence) for an ended node job from its wrapper log and copied-back
+    output (None when not copied back). Classes: completed, wall_time, wall_time_no_output,
+    cancelled, unconverged, scf_failure, crash, unknown; running while it has not ended."""
+    ending, evidence = log_ending(log, job_id)
+    if ending in ("unknown", "running", "cancelled", "crash"):
+        return ending, evidence
+    if ending == "wall_time":
+        return ("wall_time" if output is not None else "wall_time_no_output"), evidence
+    if output is None:
+        return "crash", "The job ended without its output copied home."
+    steps = output_steps(output.replace("\r\n", "\n"))
+    expected = len(linked_steps(record["input"]))
+    if not steps:
+        return "crash", "The output has no Gaussian job step."
+    last, index = steps[-1], len(steps) - 1
+    error = ERROR_END.search(last)
+    if error:
+        line = last[error.start() :].splitlines()[0].strip()
+        stopped = re.search(r"^ Optimization stopped\.", last, re.M)
+        if stopped and index == optimization_step(record):
+            reason = last[stopped.start() :].splitlines()[:2]
+            return "unconverged", " ".join(r.strip() for r in reason)
+        if error.group(1) == "l502" or "Convergence failure -- run terminated." in last:
+            return "scf_failure", line
+        return "crash", line
+    if NORMAL_END.search(last) and len(steps) == expected:
+        return "completed", "Every step terminated normally."
+    return "crash", "The output stops in step " + str(index + 1) + " of " + str(expected) + "."
+
+
+def last_point(output, record):
+    """The optimization step's own last geometry, in its atom order (Input orientation, or
+    Standard orientation when none is printed); None when the step has none."""
+    index = optimization_step(record)
+    steps = output_steps(output.replace("\r\n", "\n"))
+    if index is None or index >= len(steps):
+        return None
+    step = steps[index]
+    blocks = list(ORIENTATION.finditer(step))
+    kind = "Input" if any(b.group(1) == "Input" for b in blocks) else "Standard"
+    blocks = [b for b in blocks if b.group(1) == kind]
+    if not blocks:
+        return None
+    lines = step[blocks[-1].end() :].splitlines()[1:]
+    atoms, dashes = [], 0
+    for line in lines:
+        if line.strip().startswith("-----"):
+            dashes += 1
+            if dashes == 3:
+                break
+            continue
+        if dashes == 2:
+            parts = line.split()
+            if len(parts) != 6 or not parts[1].isdigit() or not 1 <= int(parts[1]) <= len(SYMBOLS):
+                raise ValueError("The output's last geometry is unreadable.")
+            atoms.append((SYMBOLS[int(parts[1]) - 1], [float(v) for v in parts[3:]]))
+    if dashes != 3 or not atoms:
+        raise ValueError("The output's last geometry is unreadable.")
+    return atoms
+
+
+def same_geometry(first, second):
+    """Same atoms in the same order at the same interatomic distances (any orientation)."""
+    if [a[0] for a in first] != [a[0] for a in second]:
+        return False
+    for i in range(len(first)):
+        for j in range(i + 1, len(first)):
+            a = sum((first[i][1][k] - first[j][1][k]) ** 2 for k in range(3)) ** 0.5
+            b = sum((second[i][1][k] - second[j][1][k]) ** 2 for k in range(3)) ** 0.5
+            if abs(a - b) > GEOMETRY_MATCH:
+                return False
+    return True
+
+
+def attempt_results(root, record):
+    """An attempt's own copied-back log, output and checkpoint, read by descriptor; None for a
+    file that is not there."""
+    stem = record["input_name"][:-4]
+    found = {}
+    with open_directory(root / ("node-" + record["attempt"]) / "submission") as directory:
+        base = Path("/proc/self/fd") / str(directory)
+        for suffix, limit in ((".log", FILE_LIMIT), (".out", CHECKPOINT_LIMIT),
+                              (".fchk.gz", CHECKPOINT_LIMIT)):  # fmt: skip
+            try:
+                found[suffix] = read_file(base / (stem + suffix), limit)
+            except FileNotFoundError:
+                found[suffix] = None
+    if found[".log"] is None:
+        raise ValueError("The job's wrapper log is not in its submission folder yet.")
+    return found
+
+
+def with_input(root, record):
+    """The record with its prepared input, read from its attempt directory."""
+    if "input" in record:
+        return record
+    return {**record, "input": node_preview(root / ("node-" + record["attempt"]), record)["input"]}
+
+
+def node_failure(control, root, record):
+    """D272c: the class of an ended node job, its evidence and whether it may be retried."""
+    record = with_input(root, record)
+    outcome = saved_outcome(*(node_paths(control, record["attempt"])[k]
+                              for k in ("receipt", "submit_claim")))  # fmt: skip
+    if outcome is None or outcome["state"] != "submitted":
+        return {"class": "uncertain", "evidence": "No Slurm receipt is recorded.",
+                "retry": False}  # fmt: skip
+    files = attempt_results(root, record)
+    try:
+        log = files[".log"].decode("utf-8")
+        output = None if files[".out"] is None else files[".out"].decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("The wrapper log or output is not text.") from None
+    found, evidence = classify_failure(log, outcome["job_id"], output, record)
+    allowed = found in RETRYABLE[record["kind"]] and not record.get("retry_of")
+    return {"class": found, "evidence": evidence, "retry": allowed,
+            "job_id": outcome["job_id"]}  # fmt: skip
+
+
+def retry_fields(request):
+    if set(request) != {"operation", "request", "attempt", "retry_of"}:
+        raise ValueError("Unexpected fields for prepare_node_retry.")
+    if (
+        any(
+            not isinstance(request[k], str) or not HEX32.fullmatch(request[k])
+            for k in ("request", "attempt", "retry_of")
+        )
+        or request["attempt"] == request["retry_of"]
+    ):
+        raise ValueError("Invalid node request or attempts.")
+
+
+def checkpoint_atoms(data):
+    """The atoms of a gzipped formatted checkpoint, without its state."""
+    with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
+        text = stream.read(16 * CHECKPOINT_LIMIT + 1).decode("ascii")
+    names = ("Atomic numbers", "Current cartesian coordinates")
+    sections = fchk_sections(text, names)
+    numbers, values = sections["Atomic numbers"], sections["Current cartesian coordinates"]
+    return [
+        (SYMBOLS[n - 1], [values[3 * i + k] * BOHR for k in range(3)])
+        for i, n in enumerate(numbers)
+    ]
+
+
+def prepare_node_retry(request, policy, enabled, control):
+    """D272c: one resubmission of an ended node job after a wall-time stop or an unconverged
+    optimization (a single point only after a wall-time stop), with the same enrolled job
+    description, from the optimization step's own last point, which the helper reads from the
+    job's copied-back output itself. Never after a cancellation, without a Slurm receipt, a
+    second time, of a retry, or across a re-enrolled job description."""
+    retry_fields(request)
+    root = Path(policy["work_root"])
+    check_root(root)
+    source = prepared_node(control, request["retry_of"])
+    if source["request"] != request["request"]:
+        raise ValueError("Choose an attempt of this node request.")
+    if source.get("retry_of"):
+        raise ValueError("This attempt is the retry already; it is not retried again (D272c).")
+    attempt = request["attempt"]
+    paths = node_paths(control, attempt)
+    folder = root / ("node-" + attempt)
+    if os.path.lexists(paths["done"]):
+        stored = prepared_node(control, attempt)
+        if stored.get("retry_of") != source["attempt"] or stored["request"] != source["request"]:
+            raise ValueError("This node attempt was prepared with different arguments.")
+        return node_preview(folder, stored)
+    with policy_lock(control, ".submit-node.lock"):
+        _, state = node_request_state(control, source["request"])
+    done = (state or {}).get("retries", {}).get(source["attempt"])
+    if done is not None:
+        raise ValueError("This job was retried already, as attempt " + done + " (D272c).")
+    kind = source["kind"]
+    job = enrolled_job(enabled, kind)
+    if job["sha256"] != source["job_sha256"] or job["name"] != source["job_file"]:
+        raise ValueError(
+            "The operator enrolled another job description since this job: a retry keeps the "
+            "method (D266), so none is made."
+        )
+    source = with_input(root, source)
+    failure = node_failure(control, root, source)
+    if not failure["retry"]:
+        raise ValueError(
+            "Not retried: the job ended as " + failure["class"].replace("_", " ") + " ("
+            + failure["evidence"] + "). Only a wall-time stop or an unconverged optimization "
+            "is resubmitted, once (D272c)."
+        )  # fmt: skip
+    files = attempt_results(root, source)
+    output = None if files[".out"] is None else files[".out"].decode("utf-8")
+    point = None if output is None else last_point(output, source)
+    record = {k: v for k, v in source.items() if k not in ("attempt", "revision", "input")}
+    record.update(
+        attempt=attempt,
+        retry_of=source["attempt"],
+        retry_class=failure["class"],
+        retry_evidence=failure["evidence"],
+        retry_job_id=failure["job_id"],
+    )
+    if kind == "parent":
+        if point is None:  # stopped before the optimization: from the job's own start again
+            with open_directory(root / ("node-" + source["attempt"])) as directory:
+                xyz = read_file(Path("/proc/self/fd") / str(directory) / source["geometry"])
+            record["retry_from"] = "the job's starting geometry"
+        else:
+            rows = [str(len(point)), "Last point of attempt " + source["attempt"]]
+            rows += [f"{s:<2} {x:16.10f} {y:16.10f} {z:16.10f}" for s, (x, y, z) in point]
+            xyz = ("\n".join(rows) + "\n").encode("ascii")
+            record["retry_from"] = "the optimization step's last point"
+        atoms = parse_xyz(xyz)
+        command = enrolled_tools(root, enabled, "parent")
+        text = generate(folder, paths["claim"], command, source["geometry"], xyz)
+        try:
+            check_node_input(text, atoms, source["input_name"][:-4], source["charge"],
+                             source["multiplicity"])  # fmt: skip
+            if source["freeze_distance"]:
+                text = freeze_distance(text, source["freeze_distance"])
+        except ValueError as exc:
+            raise ValueError(str(exc) + " Inspect " + str(folder)) from None
+        record["xyz_sha256"] = digest(xyz)
+    else:
+        text = source["input"]
+        if kind == "child":
+            checkpoint = files[".fchk.gz"]
+            name = source["checkpoint_name"]
+            lines = [line.strip() for line in files[".log"].decode("utf-8").splitlines()]
+            # The staged start checkpoint has the same name: only one the wrapper copied back
+            # after this job, and not the staged bytes, is the child's own.
+            copied = (
+                "Copying './" + name + "' to submission folder..." in lines
+                and "File './" + name + "' could not be copied back home!" not in lines
+            )
+            if (
+                point is None
+                or checkpoint is None
+                or not copied
+                or digest(checkpoint) == source["checkpoint_sha256"]
+            ):
+                raise ValueError(
+                    "Not retried: the TS child left no optimization point and formatted "
+                    "checkpoint to start from (D272c)."
+                )
+            try:
+                atoms = checkpoint_atoms(checkpoint)
+            except (OSError, EOFError, UnicodeDecodeError, KeyError, ValueError, IndexError):
+                raise ValueError("The TS child's checkpoint is unreadable.") from None
+            if not same_geometry(atoms, point):
+                raise ValueError(
+                    "The TS child's checkpoint does not hold the optimization's last point."
+                )
+            record.update(output_sha256=digest(files[".out"]), checkpoint_sha256=digest(checkpoint))
+            record["retry_from"] = "the optimization step's last point, in its own checkpoint"
+        else:
+            record["retry_from"] = "the same verified geometry"
+        try:
+            claim = os.open(str(paths["claim"]), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            raise ValueError("Preparation of this attempt is in progress or incomplete.") from None
+        os.close(claim)
+        if os.path.lexists(folder):
+            raise ValueError("Existing or incomplete attempt. Inspect " + str(folder))
+        folder.mkdir(mode=0o700)
+    data = text.encode("utf-8")
+    if len(data) > LIMIT:
+        raise ValueError("The retried input is too large.")
+    atomic_write(folder / record["input_name"], data)
+    record["revision"] = digest(data)
+    commit_node(control, paths, record)
+    return node_preview(folder, record)
+
+
 def node_preview(folder, record):
     with open_directory(folder) as directory:
         data = read_file(Path("/proc/self/fd") / str(directory) / record["input_name"])
@@ -1852,10 +2186,12 @@ def node_operation(request, policy):
         return prepare_node_child(request, policy, enabled, control)
     if operation == "prepare_node_sp":
         return prepare_node_sp(request, policy, enabled, control)
+    if operation == "prepare_node_retry":
+        return prepare_node_retry(request, policy, enabled, control)
     keys = {"operation", "attempt", "revision"}
     if operation == "submit_node":
         keys = keys.union(RESOURCES, {"signature"})
-    elif operation != "node_status":
+    elif operation not in ("node_status", "node_failure"):
         raise ValueError("Unsupported node operation.")
     if set(request) != keys:
         raise ValueError("Unexpected fields for " + operation + ".")
@@ -1876,6 +2212,10 @@ def node_operation(request, policy):
         verify_signature(request, enabled["key"])
     root = Path(policy["work_root"])
     folder = root / ("node-" + attempt)
+    if operation == "node_failure":
+        check_root(root)
+        return {"attempt": attempt, "revision": record["revision"],
+                **node_failure(control, root, record)}  # fmt: skip
     reply = {
         "request": record["request"],
         "attempt": attempt,
@@ -1894,10 +2234,10 @@ def node_operation(request, policy):
         return {**reply, "state": "prepared"}
     checkpoint = None
     if record["kind"] == "child":
-        # Only the parent's own copied-back checkpoint, unchanged since review, is staged.
-        _, output, data = parent_results(
-            root, control, prepared_node(control, record["parent_attempt"])
-        )
+        # Only the parent's own copied-back checkpoint, unchanged since review, is staged; for
+        # a retry (D272c), the retried child's own.
+        origin = record.get("retry_of") or record["parent_attempt"]
+        _, output, data = parent_results(root, control, prepared_node(control, origin))
         if output != record["output_sha256"] or digest(data) != record["checkpoint_sha256"]:
             raise ValueError("The parent output or checkpoint changed since the TS preparation.")
         checkpoint = (record["checkpoint_name"], data)
@@ -1912,7 +2252,8 @@ def node_operation(request, policy):
         if state is None or state["attempts"].get(attempt) != kind:
             raise ValueError("This attempt is not part of its node request.")
         if attempt not in state["started"]:
-            if started(state, kind) >= START_LIMITS[kind]:
+            # D272c: the one retry of a job is not counted toward D271c's starts
+            if not record.get("retry_of") and started(state, kind) >= START_LIMITS[kind]:
                 raise ValueError(
                     "This node request has already started "
                     + str(START_LIMITS[kind])
@@ -2209,8 +2550,10 @@ def main():
         "prepare_node",
         "prepare_node_child",
         "prepare_node_sp",
+        "prepare_node_retry",
         "submit_node",
         "node_status",
+        "node_failure",
     ):
         result = node_operation(request, policy)
     else:
