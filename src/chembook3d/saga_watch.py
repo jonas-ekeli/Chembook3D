@@ -197,7 +197,8 @@ def _verdict_text(entry: dict) -> str:
     if entry.get("kind") == "scan":
         return (
             "; as a relaxed scan it is a TS guess with no verdict (D277): read its curve, then "
-            "prepare_saga_scan_top prepares the TS child from its top"
+            "prepare_saga_scan_top prepares the TS child from its top, or "
+            "prepare_saga_scan_next continues or reverses a scan with none"
         )
     return "; as a constrained parent it is a TS guess, not checked as a TS or minimum"
 

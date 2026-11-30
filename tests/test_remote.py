@@ -3192,6 +3192,157 @@ def test_saga_relaxed_scan_is_prepared_reviewed_and_imported(at_work, saga, monk
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
+def test_saga_scan_is_reversed_and_its_stopped_reversal_retried(at_work, saga, monkeypatch):
+    """D277b-c, T-SSH-49: a scan that falls after a sudden drop is reversed from the first
+    point after it; the reversal, stopped at its wall time, is retried once with the steps it
+    has left; each lands on the node beside its geometry."""
+    from chembook3d import saga_watch
+
+    tool = BY_NAME["prepare_saga_scan_next"]
+    assert set(input_schema(tool)["properties"]) == {
+        "server_id",
+        "scan_attempt",
+        "direction",
+        "steps",
+        "drops",
+    }
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=at_work.app), base_url=APP
+        ) as http:
+            bridge = Bridge(APP, http=http)
+
+            async def call(name, **params):
+                return await bridge.call(name, {"server_id": "saga", **params})
+
+            async def result(name, **params):
+                answer = await call(name, **params)
+                assert not answer.is_error, answer.content
+                return json.loads(answer.content[0].text)
+
+            work = _enroll_saga(saga, install_helper=True)
+            enable_saga_node(saga, SAGA_WORK, monkeypatch)
+            response = await http.post(
+                "/api/nodes", json={"label": "TS1", "charge": 0, "multiplicity": 1}, headers=ORIGIN
+            )
+            ts1 = response.json()["id"]
+            (work / "geometries/guess.xyz").write_text(
+                "3\nwater guess\nO 0 0 0\nH 0 0.757 0.587\nH 0 -0.757 0.587\n"
+            )
+            seed = {"source": "the parent's last point", "reason": "no mode passed D269"}
+            scan = await result(
+                "prepare_saga_node_scan",
+                node_id=ts1,
+                geometry="guess.xyz",
+                scan={"atoms": [1, 2], "steps": 4, "step": 0.05},
+                seed=seed,
+            )
+            status, _ = await _review_saga_node(http, bridge, scan, True, ["B 1 2 S 4 0.050"])
+            assert status == "done"
+            folder = str(at_work.app.state.investigation.folder)
+            on = {"on": True, "job_limit": 3600, "cloud": False}
+            assert (await http.put("/api/claude/autonomy", json=on, headers=ORIGIN)).is_success
+
+            def stage_of(job):
+                return saga.root / job["directory"].lstrip("/") / "submission"
+
+            def job_id_of(job):
+                [entry] = [e for e in saga_watch.entries(folder) if e["attempt"] == job["attempt"]]
+                return entry["job_id"]
+
+            def finish(job, text, end=None):
+                stem = job["input_name"][:-4]
+                if end is None:
+                    end = (
+                        f"Checking normal termination:\n -> {stem}.out\n normally terminated\n"
+                        f"Copying './{stem}.out' to submission folder...\nJob exited normally.\n"
+                        f"Job {job_id_of(job)} completed at noon"
+                    )
+                (stage_of(job) / f"{stem}.out").write_text(text, encoding="ascii")
+                (stage_of(job) / f"{stem}.log").write_text(
+                    f"Starting job {job_id_of(job)} on pilot-node on Saga at Tue Nov 24 "
+                    f"09:00:00 CET 2026\nJobName: {stem}\n{end}\n",
+                    encoding="ascii",
+                )
+
+            # Climbs, drops into point 4 and falls after it.
+            energies = [-76.40, -76.39, -76.38, -76.42, -76.43]
+            text = gaussian_text.relaxed_scan([1, 2], 0.05, energies, jumps=(4,))
+            finish(scan, text)
+            [looked] = await saga_watch.check(at_work.app, force=True)
+            assert looked["ending"] == "completed" and looked["imported"], {
+                k: looked.get(k) for k in ("ending", "evidence", "failure", "import_error")
+            }
+
+            answer = await call("prepare_saga_scan_top", scan_attempt=scan["attempt"])
+            assert answer.is_error and "falls after its last drop" in answer.content[0].text
+            answer = await call(
+                tool.name, scan_attempt=scan["attempt"], direction="continue", steps=3
+            )
+            assert answer.is_error and "Not continued" in answer.content[0].text
+            reversal = await result(
+                tool.name, scan_attempt=scan["attempt"], direction="reverse", steps=3
+            )
+            assert reversal["scan"] == {"atoms": [1, 2], "steps": 3, "step": -0.05}
+            assert reversal["from_point"] == {"point": 4, "energy": -76.42}
+            expected = [
+                "Submit the relaxed scan guess-rev.inp for node TS1",
+                f"Reverses scan attempt {scan['attempt']} (Slurm job {job_id_of(scan)}) back "
+                "toward its start from the first point after its last drop, point 4 (SCF "
+                "energy -76.420000 Eh), read from its output by the helper.",
+                "Drop into point 4:",
+                "in 3 steps of -0.05 Å",
+                "ModRedundant lines in step 4: B 1 2 S 3 -0.050.",
+                "at most 2 relaxed scans are started (D277c)",
+            ]
+            status, _ = await _review_saga_node(http, bridge, reversal, True, expected)
+            assert status == "done"
+
+            # The reversal stops at its wall time after two converged points.
+            stopped = gaussian_text.relaxed_scan(
+                [1, 2], -0.05, [-76.42, -76.41, -76.40, -76.41], converged=2
+            )
+            wall = (
+                f"slurmstepd: *** JOB {job_id_of(reversal)} ON c1-2 CANCELLED AT noon DUE TO "
+                "TIME LIMIT ***"
+            )
+            finish(reversal, stopped, wall)
+            [looked] = await saga_watch.check(at_work.app, force=True)
+            assert looked["failure"]["class"] == "wall_time", looked
+            again = await result("retry_saga_node_job", attempt=reversal["attempt"])
+            assert again["scan"] == {"atoms": [1, 2], "steps": 2, "step": -0.05}
+            assert again["constraints"] == ["B 1 2 S 2 -0.050"]
+            expected = [
+                f"Retry (D272c) of attempt {reversal['attempt']}",
+                "from the scan's last converged point 2, with the 2 steps it has left",
+                "in 2 steps of -0.05 Å",
+                "ModRedundant lines in step 4: B 1 2 S 2 -0.050.",
+            ]
+            status, _ = await _review_saga_node(http, bridge, again, True, expected)
+            assert status == "done"
+            from chembook3d.api import hpc_jobs
+
+            record = json.loads(hpc_jobs._record_path(again["attempt"]).read_text("utf-8"))
+            assert record["scan"]["steps"] == 2 and record["coordinate"] == again["coordinate"]
+
+            # The retry climbs to a top; it is kept on the node beside its geometry.
+            before = (await http.get(f"/api/nodes/{ts1}/xyz")).text
+            done = gaussian_text.relaxed_scan([1, 2], -0.05, [-76.41, -76.40, -76.41])
+            finish(again, done)
+            [looked] = await saga_watch.check(at_work.app, force=True)
+            assert looked["ending"] == "completed" and looked["imported"], looked
+            calculations = await _calculations(http, ts1)
+            notes = " ".join(c["notes"] for c in calculations)
+            assert f"Reverses scan attempt {scan['attempt']}" in notes
+            assert f"Retry (D272c) of attempt {reversal['attempt']}" in notes
+            assert sum(1 for c in calculations if c["constraints"]) == 2
+            assert (await http.get(f"/api/nodes/{ts1}/xyz")).text == before
+
+    anyio.run(exercise)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
 def test_saga_node_ts_is_verified_then_its_single_point_prepared(at_work, saga, monkeypatch):
     """D272d–f, T-SSH-46: the app checks the TS child as it imports it, again with further
     bonds when asked, and only a verified TS gets a single point: on its own checkpoint's

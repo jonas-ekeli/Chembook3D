@@ -1872,7 +1872,8 @@ def prepare_node_sp(request, policy, enabled, control):
 
 # The public markers of Slurm and Gaussian 16 (Q100 is open: the rule is A197, awaiting Jonas).
 RETRYABLE = {"parent": {"wall_time", "unconverged"}, "child": {"wall_time", "unconverged"},
-             "sp": {"wall_time", "wall_time_no_output"}, "scan": set()}  # fmt: skip
+             "sp": {"wall_time", "wall_time_no_output"},
+             "scan": {"wall_time", "unconverged"}}  # fmt: skip
 STARTED = re.compile(r"^Starting job ([0-9]+) on \S+ on Saga at .+$", re.M)
 SLURM_CANCEL = re.compile(r"\*\*\* JOB ([0-9]+) ON \S+ CANCELLED AT ")
 GAUSSIAN_STEP = re.compile(r"^ Entering Link 1 = ", re.M)
@@ -1956,7 +1957,8 @@ def classify_failure(log, job_id, output, record):
 
 def last_point(output, record):
     """The optimization step's own last geometry, in its atom order (Input orientation, or
-    Standard orientation when none is printed); None when the step has none."""
+    Standard orientation when none is printed), skipping a last table that a stop cut off;
+    None when the step has none."""
     index = optimization_step(record)
     steps = output_steps(output.replace("\r\n", "\n"))
     if index is None or index >= len(steps):
@@ -1965,9 +1967,13 @@ def last_point(output, record):
     blocks = list(ORIENTATION.finditer(step))
     kind = "Input" if any(b.group(1) == "Input" for b in blocks) else "Standard"
     blocks = [b for b in blocks if b.group(1) == kind]
-    if not blocks:
-        return None
-    return orientation_atoms(step[blocks[-1].end() :].splitlines()[1:])
+    for n, block in enumerate(reversed(blocks)):
+        try:
+            return orientation_atoms(step[block.end() :].splitlines()[1:])
+        except ValueError:
+            if n:  # only the last table may be cut off, by a stop at the wall time
+                raise
+    return None
 
 
 def orientation_atoms(lines):
@@ -2122,7 +2128,7 @@ def prepare_node_retry(request, policy, enabled, control):
         )  # fmt: skip
     files = attempt_results(root, source)
     output = None if files[".out"] is None else files[".out"].decode("utf-8")
-    point = None if output is None else last_point(output, source)
+    point = None if output is None or kind == "scan" else last_point(output, source)
     record = {k: v for k, v in source.items() if k not in ("attempt", "revision", "input")}
     record.update(
         attempt=attempt,
@@ -2134,7 +2140,9 @@ def prepare_node_retry(request, policy, enabled, control):
     # A TS child from a scan's top (D277b) starts from coordinates as a parent does, with the
     # TS job description's five steps and no freeze.
     regenerated = kind == "parent" or (kind == "child" and bool(source.get("scan_attempt")))
-    if regenerated:
+    if kind == "scan":
+        text = retry_scan(root, enabled, folder, paths, source, record, output)
+    elif regenerated:
         if point is None:  # stopped before the optimization: from the job's own start again
             with open_directory(root / ("node-" + source["attempt"])) as directory:
                 xyz = read_file(Path("/proc/self/fd") / str(directory) / source["geometry"])
@@ -2711,6 +2719,12 @@ def prepare_node_scan_top(request, policy, enabled, control):
     job_id, output, points, shape = read_scan(root, control, scan, named)
     if output != request["output_sha256"]:
         raise ValueError("The scan's output changed since it was read. Read it again.")
+    again = [str(step["to"]) for step in shape["steps"] if step["drop"]]
+    if scan.get("direction") == "reverse" and again:
+        raise ValueError(
+            "No TS child: the reversal drops again, into point " + ", ".join(again)
+            + " (A202). Report its curve instead."
+        )  # fmt: skip
     if shape["top"] is None:
         raise ValueError(
             "No TS child: the scan " + SHAPES[shape["shape"]] + " (D277b). Its parts: "
@@ -2745,6 +2759,170 @@ def prepare_node_scan_top(request, policy, enabled, control):
     )
     commit_node(control, paths, record)
     return node_preview(folder, record)
+
+
+# ---------- D277b-c: a scan that continues or reverses another, and a scan's retry ----------
+# The agent names the scan and the direction; the helper reads the starting point from the
+# scan's own output and keeps its coordinate, step size and held coordinates.
+
+COMPLETED = "\n Optimization completed."
+DIRECTIONS = {  # the shape each needs (D277b) and the suffix of its XYZ
+    "continue": ("climbs_to_end", "-cont"),
+    "reverse": ("falls_after_drop", "-rev"),
+}
+
+
+def next_fields(request):
+    fields = {"operation", "request", "attempt", "scan_attempt", "direction", "steps", "charge",
+              "multiplicity", "output_sha256", "drops"}  # fmt: skip
+    if set(request) != fields:
+        raise ValueError("Unexpected fields for prepare_node_scan_next.")
+    if request["direction"] not in DIRECTIONS or type(request["steps"]) is not int:
+        raise ValueError("Give the direction, continue or reverse, and the number of steps.")
+    top_fields({k: v for k, v in request.items() if k not in ("direction", "steps")})
+
+
+def scan_start_xyz(root, scan, atoms, title):
+    """A point of the scan as an XYZ, after checking that it has the scan's own atoms."""
+    with open_directory(root / ("node-" + scan["attempt"])) as directory:
+        first = read_file(Path("/proc/self/fd") / str(directory) / scan["geometry"], FILE_LIMIT)
+    if digest(first) != scan["xyz_sha256"]:
+        raise ValueError("The scan's copy of its XYZ changed.")
+    if [a[0] for a in atoms] != [a[0] for a in parse_xyz(first)]:
+        raise ValueError("The scan's point has other atoms than its starting XYZ.")
+    return xyz_text(atoms, title)
+
+
+def scan_job_input(root, enabled, folder, paths, record, xyz):
+    """The enrolled minimum generated on `xyz`, checked as for a parent, with the record's scan
+    and held coordinates written into step 4 (D277a); records the plan."""
+    atoms = parse_xyz(xyz)
+    coordinate, lines = scan_plan(record["scan"], record["hold"], [a[1] for a in atoms])
+    command = enrolled_tools(root, enabled, "scan")
+    text = generate(folder, paths["claim"], command, record["geometry"], xyz)
+    try:
+        check_node_input(text, atoms, record["input_name"][:-4], record["charge"],
+                         record["multiplicity"])  # fmt: skip
+        text = scan_input(text, lines)
+    except ValueError as exc:
+        raise ValueError(str(exc) + " Inspect " + str(folder)) from None
+    record.update(xyz_sha256=digest(xyz), coordinate=coordinate, constraints=lines)
+    return text
+
+
+def prepare_node_scan_next(request, policy, enabled, control):
+    """D277b: a scan that continues another outward from its last converged point, or reverses
+    it from the first point after its last drop back toward its start, with the same
+    coordinate, step size and held coordinates. The helper reads the point from the scan's
+    own output; a continuation needs a scan that climbs to its end, a reversal one that falls
+    after a drop. It is one of the request's 2 scans."""
+    next_fields(request)
+    root = Path(policy["work_root"])
+    check_root(root)
+    scan = prepared_node(control, request["scan_attempt"])
+    if (
+        scan.get("kind") != "scan"
+        or scan["request"] != request["request"]
+        or (scan["charge"], scan["multiplicity"]) != (request["charge"], request["multiplicity"])
+    ):
+        raise ValueError("Choose a relaxed scan of this node request.")
+    direction = request["direction"]
+    needed, suffix = DIRECTIONS[direction]
+    job = enabled["jobs"][NODE_KINDS["scan"]]
+    stem = scan["input_name"][:-4][: 80 - len(suffix)] + suffix
+    step = scan["scan"]["step"]
+    record = {
+        "kind": "scan",
+        "request": request["request"],
+        "attempt": request["attempt"],
+        "scan_attempt": scan["attempt"],
+        "direction": direction,
+        "geometry": stem + ".xyz",
+        "charge": scan["charge"],
+        "multiplicity": scan["multiplicity"],
+        "freeze_distance": None,
+        "scan": {
+            "atoms": scan["scan"]["atoms"],
+            "steps": request["steps"],
+            "step": step if direction == "continue" else -step,
+        },
+        "hold": scan["hold"],
+        "drops": request["drops"],
+        "output_sha256": request["output_sha256"],
+        "job_file": job["name"],
+        "job_sha256": job["sha256"],
+        "generator_sha256": enabled["generator_sha256"],
+        "input_name": stem + ".inp",
+    }
+    paths = node_paths(control, request["attempt"])
+    folder = root / ("node-" + request["attempt"])
+    computed = ("revision", "xyz_sha256", "coordinate", "constraints", "scan_job_id",
+                "from_point", "shape")  # fmt: skip
+    if os.path.lexists(paths["done"]):
+        stored = prepared_node(control, request["attempt"])
+        if {k: v for k, v in stored.items() if k not in computed} != record:
+            raise ValueError("This node attempt was prepared with different arguments.")
+        return node_preview(folder, stored)
+    check_request_open(control, record["request"], record["charge"], record["multiplicity"],
+                       "scan")  # fmt: skip
+    named = {d["point"]: d["reason"].strip() for d in request["drops"]}
+    job_id, output, points, shape = read_scan(root, control, scan, named)
+    if output != request["output_sha256"]:
+        raise ValueError("The scan's output changed since it was read. Read it again.")
+    if shape["top"] is not None:
+        raise ValueError(
+            "The scan has a top at point " + str(shape["top"]) + ": prepare the TS child "
+            "from it (D277b)."
+        )  # fmt: skip
+    if shape["shape"] != needed:
+        raise ValueError(
+            "Not " + ("continued" if direction == "continue" else "reversed") + ": the scan "
+            + SHAPES[shape["shape"]] + " (D277b)."
+        )  # fmt: skip
+    # continued from its last converged point, reversed from the first point after its last drop
+    point = points[-1] if direction == "continue" else points[shape["parts"][-1][0] - 1]
+    title = "Point " + str(point[0]) + " of scan attempt " + scan["attempt"]
+    xyz = scan_start_xyz(root, scan, point[2], title)
+    text = scan_job_input(root, enabled, folder, paths, record, xyz)
+    data = text.encode("utf-8")
+    if len(data) > LIMIT:
+        raise ValueError("The scan's input is too large.")
+    atomic_write(folder / record["input_name"], data)
+    record.update(
+        revision=digest(data),
+        scan_job_id=job_id,
+        from_point={"point": point[0], "energy": point[1]},
+        shape=shape,
+    )
+    commit_node(control, paths, record)
+    return node_preview(folder, record)
+
+
+def retry_scan(root, enabled, folder, paths, source, record, output):
+    """D277c: a scan's one retry (D272c) continues from its last converged point with the steps
+    it has left, the same coordinate, step size and held coordinates; with no converged point
+    it starts again from its own XYZ."""
+    # read up to its last converged point: a job stopped at its wall time may end mid-table
+    text = "" if output is None else output.replace("\r\n", "\n")
+    end = text.rfind(COMPLETED)
+    points = [] if end < 0 else scan_points(text[: end + len(COMPLETED)] + "\n", source)
+    if points:
+        last = points[-1]
+        left = source["scan"]["steps"] - (last[0] - 1)
+        if left < 1:
+            raise ValueError("Not retried: the scan converged all its points (D272c).")
+        title = "Last converged point " + str(last[0]) + " of attempt " + source["attempt"]
+        xyz = scan_start_xyz(root, source, last[2], title)
+        record["scan"] = dict(source["scan"], steps=left)
+        record["retry_from"] = (
+            "the scan's last converged point " + str(last[0]) + ", with the "
+            + str(left) + " steps it has left"
+        )  # fmt: skip
+    else:
+        with open_directory(root / ("node-" + source["attempt"])) as directory:
+            xyz = read_file(Path("/proc/self/fd") / str(directory) / source["geometry"])
+        record["retry_from"] = "the scan's starting geometry, with all its steps"
+    return scan_job_input(root, enabled, folder, paths, record, xyz)
 
 
 # ---------- D272a-b: the standing budget of node submissions ----------
@@ -3051,6 +3229,8 @@ def node_operation(request, policy):
         return prepare_node_scan(request, policy, enabled, control)
     if operation == "prepare_node_scan_top":
         return prepare_node_scan_top(request, policy, enabled, control)
+    if operation == "prepare_node_scan_next":
+        return prepare_node_scan_next(request, policy, enabled, control)
     if operation == "node_budget":
         if set(request) != {"operation"}:
             raise ValueError("Unexpected fields for node_budget.")
@@ -3443,6 +3623,7 @@ def main():
         "prepare_node_retry",
         "prepare_node_scan",
         "prepare_node_scan_top",
+        "prepare_node_scan_next",
         "submit_node",
         "node_status",
         "node_failure",

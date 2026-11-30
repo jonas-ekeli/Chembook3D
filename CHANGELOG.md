@@ -6,6 +6,15 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Claude can follow a Saga relaxed scan that has no top (D277, part 3 of 3). A scan that
+  climbs to its end is continued outward from its last converged point; one that falls after
+  a sudden drop is reversed from the first point after the drop, back toward its start. The
+  helper reads the point from the scan's output and keeps the coordinate, step size and held
+  coordinates; it is the request's second scan, reviewed as any other. A scan stopped at its
+  wall time gets the one retry, from its last converged point with the steps it has left.
+  Reinstall the Saga helper now (05 §9), then log out of Saga in the app and start it again
+  so the keeper restarts.
+
 - Claude can start a TS child from the top of a relaxed scan on Saga (D277, part 2 of 3). The
   helper reads the scan's converged points from its output itself, splits the scan where a
   step falls in energy with an obvious jump in the structure (or where Claude names such a

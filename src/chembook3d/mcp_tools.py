@@ -799,6 +799,27 @@ TOOLS: list[ToolSpec] = [
         },
     ),
     T(
+        "prepare_saga_scan_next",
+        "write",
+        "POST",
+        "/api/hpc-jobs/{server_id}/attempts/{scan_attempt}/prepare-next",
+        "Prepare a relaxed scan that follows a finished Saga scan with no top (D277b), with the "
+        "same coordinate, step size and held coordinates. 'continue' runs it further outward "
+        "from its last converged point, for a scan that climbs to its end; 'reverse' runs it "
+        "back toward its start from the first point after its last sudden drop, for a scan "
+        "that falls after a drop. The helper reads the point from the scan's own output and "
+        "splits the scan at drops as prepare_saga_scan_top does. It is one of the request's 2 "
+        "scans and is reviewed and imported as one; prepare_saga_scan_top then reads its top. "
+        "A reversal that drops again gives no TS child.",
+        help={
+            "scan_attempt": "Attempt ID of the finished scan, from prepare_saga_node_scan.",
+            "direction": "'continue' or 'reverse', as prepare_saga_scan_top said the scan ends.",
+            "steps": "1 to 10 steps for the new scan, within the limits of the first.",
+            "drops": "As for prepare_saga_scan_top: sudden drops in the finished scan that the "
+            "helper did not find, each {point, reason}.",
+        },
+    ),
+    T(
         "prepare_gaussian_job",
         "write",
         "POST",
