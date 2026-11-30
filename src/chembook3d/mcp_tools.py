@@ -756,7 +756,8 @@ TOOLS: list[ToolSpec] = [
         "all. One node request starts at most 2 scans beside its 2 parents and 2 TS "
         "children. Returns the complete input, the scanned coordinate's start and end, the "
         "ModRedundant lines, the attempt and the node request for submit_prepared_job. When "
-        "it ends, the app imports it into the node as a scan calculation with no verdict.",
+        "it ends, the app imports it into the node as a scan calculation with no verdict; "
+        "prepare_saga_scan_top then prepares the TS child from its top.",
         help={
             "node_id": "The node the scan is for; its charge and multiplicity are used.",
             "geometry": "File name of the XYZ in the pilot's geometries directory, e.g. "
@@ -770,6 +771,31 @@ TOOLS: list[ToolSpec] = [
             "request_id": "The request_id of the node's request when it has one already; leave "
             "out to open a new node request.",
             "seed": "Where the XYZ came from (D271f), as for prepare_saga_node_parent.",
+        },
+    ),
+    T(
+        "prepare_saga_scan_top",
+        "write",
+        "POST",
+        "/api/hpc-jobs/{server_id}/attempts/{scan_attempt}/prepare-top",
+        "Prepare the TS child from the top of a finished Saga relaxed scan (D277b). The helper "
+        "reads the scan's own output, never your numbers: each converged point's energy and "
+        "structure, splits the scan at sudden drops into a better conformer (the energy falls "
+        "while the structure jumps at least 3 times the median of the scan's other steps, "
+        "A202, or a step you name with its reason) and takes the highest point between two "
+        "lower converged points of one part. All five steps of the enrolled TS job "
+        "description start from its coordinates. When there is no top, it says how the scan "
+        "ends (climbs to its end, falls after a drop, falls from its start) and prepares "
+        "nothing. The review shows the curve, the drops and the top. Counts as one of the "
+        "request's 2 TS children; when it ends it is verified as other children are, with a "
+        "scanned bond as the frozen bond, an angle or dihedral by its change along the mode.",
+        help={
+            "scan_attempt": "Attempt ID from prepare_saga_node_scan.",
+            "drops": "Steps you see as a sudden drop the helper did not find, each {point: the "
+            "converged point after the drop, reason: what you saw in the curve or the "
+            "structures}; the energy must fall in that step.",
+            "bonds": "As for prepare_ts_from_preoptimization (D272d): further bonds the step "
+            "forms or breaks, checked on the imaginary mode when the child ends.",
         },
     ),
     T(

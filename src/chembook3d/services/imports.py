@@ -301,6 +301,14 @@ class ImportOptions:
     on_edge_only: bool = False
     # D255, D246e: the calculation a local single point was run at ("At the geometry of").
     at_calculation_id: str | None = None
+    # D277b, A203: a held scan on the target node and the rows of its converged points, one of
+    # which the file's free optimization starts from (a Saga TS child from the scan's top); the
+    # app reads them from the scan's own file. Never offered to Claude's import tools.
+    continues_scan: dict[str, Any] | None = None
+    # D277, A203: a Saga relaxed scan of the target node that ends away from the node's
+    # geometry is added to the node beside it, and the node keeps its geometry. Set by the app
+    # for the Saga import only.
+    scan_beside: bool = False
     # D193: the canvas a new node (or an ensemble's group) goes on: the one open in the app,
     # None for the main canvas. A derived node goes on its parent's.
     canvas_id: str | None = None
@@ -706,6 +714,39 @@ def continued_optimization(
     return None
 
 
+def continued_scan(
+    target: Node,
+    steps: list[ParsedStep],
+    chosen_rows: list[Any],
+    scan: dict[str, Any],
+    tolerance: float,
+) -> dict[str, Any] | None:
+    """D277b, A203: a free optimization the Saga helper started from a converged point of a
+    held scan on the node (`scan`: that scan's calculation and the rows of its converged
+    points, which the caller read from the scan's own file), the TS child from the scan's top,
+    continues that scan as a held pre-optimization (D165): its result becomes the node's
+    geometry."""
+    from chembook3d.services import trajectory
+
+    held = next((c for c in target.calculations if c.id == scan["calculation_id"]), None)
+    if held is None or not trajectory.is_held_scan(held):
+        return None
+    for step in steps:
+        if step.job_type not in OPTIMIZATION_TYPES or not step.geometries or step.constrained:
+            continue
+        first = _rows(step.geometries[0])
+        if any(
+            geometry.matches(first, rows, tolerance) for rows in scan["frames"]
+        ) and geometry.matches(_rows(step.final_geometry), chosen_rows, tolerance):
+            return {
+                "step": step.index,
+                "calculation_id": held.id,
+                "level_label": (levels.label(held.level) or "an unknown level")
+                + " with constraints (a relaxed scan)",
+            }
+    return None
+
+
 def _beside(
     session: Session,
     target: Node,
@@ -1061,6 +1102,10 @@ def _plan_steps(
     )
     if elsewhere:
         continues_from = continued_optimization(target, steps, resolved, chosen_rows, tolerance)
+        if continues_from is None and options.continues_scan is not None:
+            continues_from = continued_scan(
+                target, steps, chosen_rows, options.continues_scan, tolerance
+            )
         beside = _beside(
             session,
             target,
@@ -1131,8 +1176,30 @@ def _plan_steps(
                 ),
             }
         )
+    held_beside = bool(
+        options.scan_beside
+        and elsewhere
+        and continues_from is None
+        and chosen is not None
+        and chosen.scan == "relaxed"
+        and not (beside is not None and beside["chosen"])
+        and not (replace is not None and replace["chosen"])
+    )
+    if held_beside:
+        # D277, A203: a Saga relaxed scan of this node is kept on it, beside its geometry
+        others.append(chosen_rows)
+        warnings.append(
+            {
+                "code": "BESIDE",
+                "message": (
+                    f"The relaxed scan of step {chosen.index} is added to '{target.label}' "
+                    "beside its geometry, which the node keeps (D277, A203)."
+                ),
+            }
+        )
     derived_offered = bool(
         elsewhere
+        and not held_beside
         and not geometry.matches(chosen_rows, node_rows, tolerance)
         and not (beside is not None and beside["chosen"])
         and not (replace is not None and replace["chosen"] and not replace["blockers"])

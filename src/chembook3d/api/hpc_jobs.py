@@ -37,7 +37,7 @@ from chembook3d.remote import (
     saga_verify,
     servers,
 )
-from chembook3d.services import imports, irc_ends
+from chembook3d.services import imports, irc_ends, trajectory
 
 router = APIRouter(prefix="/api/hpc-jobs")
 _TS_PILOT = "local_ts"
@@ -627,6 +627,24 @@ def _record(
 
 def _node_summary(record: dict) -> str:
     host, port, username = record["target"]
+    if record.get("kind") == "child" and record.get("scan_attempt"):
+        kind = saga_prepare.SCAN_NAMES[saga_prepare.SCAN_LETTERS[len(record["coordinate_atoms"])]]
+        return (
+            f"Submit the TS optimization and frequency {record['input_name']} from the top of a "
+            f"relaxed scan, for node {record['node_label'] or record['node_id']} (charge "
+            f"{record['charge']}, multiplicity {record['multiplicity']}) on "
+            f"{record['server_id']} ({username}@{host}, port {port}), {record['nodes']} node, "
+            f"{record['cores']} cores, {record['hours']} h. Scan attempt "
+            f"{record['scan_attempt']} (Slurm job {record['scan_job_id']}) along the {kind} of "
+            f"atoms {_atoms_text(record['coordinate_atoms'])}; top at point "
+            f"{record['top']['point']}, SCF energy {record['top']['energy']:.6f} Eh, its "
+            f"coordinates read from the scan's output by the helper. {_curve_text(record)} "
+            f"Scan output SHA-256 {record['output_sha256']}. Job description "
+            f"{record['job_file']} SHA-256 {record['job_sha256']}, all five steps (D277b). Node "
+            f"request {record['request_id']}: at most {record['limits']['child']} TS children "
+            f"are started. {_seed_text(record['seed'], 'Scan seed')}. {_bonds_text(record)}"
+            f"Directory {record['directory']}. Prepared input SHA-256 {record['revision']}"
+        )
     if record.get("kind") == "child":
         mode = record["mode_evidence"]
         first, second = mode["freeze_distance"]
@@ -1254,6 +1272,166 @@ async def _prepare_saga_child(server_id: str, parent_attempt: str, parent: dict,
     return {**result, "mode_evidence": record["mode_evidence"], "node_id": parent["node_id"]}
 
 
+class DropIn(BaseModel):
+    """A202: a step the agent sees as a sudden drop, by the converged point after it."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    point: int = Field(ge=2, le=saga_prepare.SCAN_STEPS + 1)
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+class ScanTopIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    drops: list[DropIn] = Field(default_factory=list, max_length=saga_prepare.SCAN_STEPS)
+    # D272d: further bonds checked on the child's imaginary mode when it ends
+    bonds: list[BondIn] = Field(default_factory=list, max_length=8)
+
+
+@router.post("/{server_id}/attempts/{scan_attempt}/prepare-top")
+async def prepare_saga_scan_top(
+    server_id: str, scan_attempt: str, body: ScanTopIn, request: Request
+):
+    """D277b: the TS child from the top of a finished Saga scan. The helper reads the scan's
+    own output, splits it at sudden drops (A202) and starts all five steps of the enrolled TS
+    job description from the top's coordinates."""
+    _check(request, page_only=False)
+    investigation = _investigation(request)
+    info = investigation.info()
+    scan, _ = _record(
+        server_id, scan_attempt, investigation.folder, info.uuid if info else None,
+        require_identity=True,
+    )  # fmt: skip
+    if scan.get("pilot") != _SAGA_NODE or scan.get("kind") != "scan":
+        raise HTTPException(409, "Choose a relaxed scan of a Saga node request (D277).")
+    if len({d.point for d in body.drops}) != len(body.drops):
+        raise HTTPException(422, "Name each drop once.")
+    status = await _call(
+        server_id,
+        {"operation": "node_status", "attempt": scan_attempt, "revision": scan["revision"]},
+        scan["target"],
+        None,
+        scan["key_id"],
+        scan["directory"],
+    )
+    if status.get("state") != "submitted" or not status.get("job_id"):
+        raise HTTPException(409, "Choose a submitted scan with a recorded Slurm receipt.")
+    with tempfile.TemporaryDirectory(prefix="chembook3d-scan-") as folder:
+        files = await _attempt_files(server_id, scan, Path(folder), (".out",))
+        output = hashlib.sha256(files[".out"].read_bytes()).hexdigest()
+    attempt = secrets.token_hex(16)
+    drops = [d.model_dump() for d in body.drops]
+    wire = {
+        "request": scan["request_id"],
+        "attempt": attempt,
+        "scan_attempt": scan_attempt,
+        "charge": scan["charge"],
+        "multiplicity": scan["multiplicity"],
+        "output_sha256": output,
+        "drops": drops,
+    }
+    try:
+        reply = await client.call(
+            "saga_prepare_node", server=server_id, target=scan["target"], request=wire, timeout=115
+        )
+    except client.KeeperError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    try:
+        result = dict(reply["result"])
+        key_id = result.pop("key_id")
+        contents = result["input"]
+        if (
+            result.keys()
+            != saga_access.NODE_TOP_FIELDS | {"submission_enabled", *saga_access.RESOURCES}
+            or result["submission_enabled"] is not True
+            or reply.get("target") != scan["target"]
+            or key_id != scan["key_id"]
+            or any(result[k] != v for k, v in wire.items())
+            or result["scan_job_id"] != status["job_id"]
+            or result["coordinate_atoms"] != scan["scan"]["atoms"]
+            or result["directory"]
+            != scan["directory"].removesuffix(f"node-{scan_attempt}/submission") + f"node-{attempt}"
+            or hashlib.sha256(contents.encode()).hexdigest() != result["revision"]
+            or set(saga_access.electrons_in_steps(contents))
+            != {(scan["charge"], scan["multiplicity"])}
+        ):
+            raise ValueError
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(409, "The keeper returned an invalid TS child from a scan.") from exc
+    record = {
+        **{
+            k: scan[k]
+            for k in (
+                "server_id",
+                "target",
+                "investigation_id",
+                "folder",
+                "node_id",
+                "node_label",
+                "charge",
+                "multiplicity",
+                "key_id",
+                "request_id",
+                "limits",
+                "seed",
+            )
+        },
+        "pilot": _SAGA_NODE,
+        "kind": "child",
+        "directory": result["directory"] + "/submission",
+        "scan": scan["scan"],
+        "bonds": [bond.model_dump() for bond in body.bonds],  # D272d
+        **{
+            k: result[k]
+            for k in (
+                "scan_attempt",
+                "scan_job_id",
+                "coordinate_atoms",
+                "freeze_distance",
+                "drops",
+                "top",
+                "shape",
+                "geometry",
+                "input_name",
+                "revision",
+                "input",
+                "job_file",
+                "job_sha256",
+                "output_sha256",
+                *saga_access.RESOURCES,
+            )
+        },
+    }
+    _store_record(attempt, record)
+    return {**result, "node_id": scan["node_id"]}
+
+
+def _curve_text(record: dict) -> str:
+    """D277b: the scan's converged points relative to its first, its drops and its top."""
+    shape = record["shape"]
+    first = shape["points"][0]["energy"]
+    points = ", ".join(
+        f"{p['point']}: {(p['energy'] - first) * saga_prepare.HARTREE:+.1f}"
+        for p in shape["points"]
+    )
+    drops = [s for s in shape["steps"] if s["drop"]]
+    text = f"Scan curve, kcal/mol from point 1: {points}."
+    for step in drops:
+        why = (
+            f"named by the agent: {step['named']}"
+            if step["named"]
+            else f"found by the helper: RMSD at least {saga_prepare.DROP_FACTOR:g} times the "
+            "median of the other steps"
+        )
+        median = step["median_others"]
+        text += (
+            f" Drop into point {step['to']}: {step['energy_change']:+.1f} kcal/mol, RMSD "
+            f"{step['rmsd']:.3f} Å against a median of "
+            + ("none" if median is None else f"{median:.3f} Å")
+            + f" for the other steps ({why})."
+        )
+    return text
+
+
 class SagaImportIn(BaseModel):
     """D271e: the ordinary import choices for a Saga node output; the node is the request's."""
 
@@ -1343,6 +1521,30 @@ def _parent_basis(db, record: dict) -> str | None:
         level = calculation and calculation.level_id and db.get(LevelOfTheory, calculation.level_id)
         if level and (level.basis or "").strip():
             return level.basis
+    return None
+
+
+def _scan_start_rows(db, folder: Path, record: dict) -> dict | None:
+    """D277b, A203: for a TS child from a scan's top, that scan's own imported calculation on
+    the node and the rows of its converged points, read from the scan's file, so the TS
+    optimization continues the scan there; None for any other job or when the scan was not
+    imported."""
+    if record.get("kind") != "child" or not record.get("scan_attempt"):
+        return None
+    for calculation_id in (_marker(record["scan_attempt"]) or {}).get("calculation_ids", []):
+        calculation = db.get(Calculation, calculation_id)
+        if calculation is None or not trajectory.is_held_scan(calculation):
+            continue
+        try:
+            frames = trajectory.read_steps(folder, calculation).frames
+        except trajectory.StepsUnavailable:
+            return None
+        rows = [
+            [[e, float(x), float(y), float(z)] for e, x, y, z in f.rows]
+            for f in frames
+            if f.converged
+        ]
+        return {"calculation_id": calculation.id, "frames": rows} if rows else None
     return None
 
 
@@ -1467,7 +1669,15 @@ def _origin(attempt: str, job_id: str, record: dict) -> str:
             f"{record['job_sha256']}, without its frequency step. A relaxed scan is a TS guess: "
             "not checked as a TS or minimum."
         )
-    if record.get("kind") == "child":
+    if record.get("kind") == "child" and record.get("scan_attempt"):
+        what = (
+            f"TS child attempt {attempt} (Slurm job {job_id}) from the top of scan attempt "
+            f"{record['scan_attempt']} (Slurm job {record['scan_job_id']}), point "
+            f"{record['top']['point']}, all five steps of the TS job description (D277b). "
+            + _curve_text(record).rstrip(".")
+        )
+        seed = _seed_text(record["seed"], "Scan seed")
+    elif record.get("kind") == "child":
         mode = record["mode_evidence"]
         what = (
             f"TS child attempt {attempt} (Slurm job {job_id}) of parent attempt "
@@ -1564,8 +1774,13 @@ async def import_node_result(investigation, server_id: str, attempt: str, body: 
                 used, basis_note = options, ""
                 with investigation.sessions.begin() as db:
                     basis = _parent_basis(db, record)
+                    continued = _scan_start_rows(db, investigation.folder, record)
+                if continued is not None:
+                    used = replace(used, continues_scan=continued)
+                if record.get("kind") == "scan":  # D277, A203: kept on the node
+                    used = replace(used, scan_beside=True)
                 if basis:
-                    used = replace(options, missing_basis=basis)
+                    used = replace(used, missing_basis=basis)
                     basis_note = (
                         "A step that reads its basis set from the parent's checkpoint "
                         f"(ChkBasis) is taken as {basis}, the parent's basis set (A199)."
@@ -1927,7 +2142,8 @@ async def retry_saga_node_job(server_id: str, attempt: str, request: Request):
             or result["directory"]
             != source["directory"].removesuffix(f"node-{attempt}/submission") + f"node-{new}"
             or hashlib.sha256(contents.encode()).hexdigest() != result["revision"]
-            or (kind != "parent" and contents != source["input"])
+            # a parent, and a TS child from a scan's top (D277b), restart from coordinates
+            or (kind != "parent" and not source.get("scan_attempt") and contents != source["input"])
             or set(saga_access.electrons_in_steps(contents))
             != {(source["charge"], source["multiplicity"])}
         ):

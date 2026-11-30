@@ -859,6 +859,16 @@ Routes for all of these are in `api/pathway.py`.
   `saga_watch.KINDS` names it. Tests: `tests/test_saga_scan.py`,
   `test_saga_relaxed_scan_is_prepared_reviewed_and_imported` in `tests/test_remote.py`;
   `gaussian_text.relaxed_scan` writes a synthetic scan output.
+  The TS child from the scan's top (D277b): `prepare_saga_scan_top` in `mcp_tools.py` calls
+  `prepare_saga_scan_top` (`/attempts/{scan_attempt}/prepare-top`, `ScanTopIn`, `DropIn`) in
+  `api/hpc_jobs.py`; `_curve_text` writes the curve. In the helper, `prepare_node_scan_top`
+  reads the output with `read_scan` (`scan_points`, `scan_steps` with `aligned_rmsd`,
+  `scan_shape`, `SHAPES`) and checks the input with `check_node_input(ts=True)`;
+  `saga_access.check_top_preview` recomputes the shape. On import, `_scan_start_rows` passes
+  `ImportOptions.continues_scan` and `imports.continued_scan` makes the TS optimization
+  continue the scan, and `ImportOptions.scan_beside` keeps a Saga scan on its node beside
+  the node's geometry (A203). `saga_verify._coordinate_change` checks an angle or dihedral.
+  Tests: `tests/test_saga_scan_top.py` and the same end-to-end test.
 - The standing budget and unattended Saga submissions (D272a–b, FR-SSH-30): in the helper,
   `set_budget` (`set-budget` command), `read_budget`, `charge_budget` (in `node_operation`'s
   submit lock), `budget_state` and `line_charge` (`job_times`: `slurm` for sacct and squeue,
