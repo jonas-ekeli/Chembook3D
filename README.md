@@ -55,7 +55,10 @@ branches, rotamer groups, ethylene joining and leaving, and the closed cycle's Î
   a TS guess between two minima joined by an edge (MACE-OMOL-0), and DFT single points on a
   node's structure (PBE-D3M(BJ)/def2-TZVP by default).
 - **Works next to your cluster.** An optional terminal on Saga or another SSH server lists, inspects
-  and imports output files there without copying them by hand.
+  and imports output files there without copying them by hand. With a small helper installed on
+  Saga, Claude can also prepare and submit Gaussian jobs there through a fixed set of checked
+  operations; these need two tools of your own on Saga
+  ([Claude's jobs on Saga](#claudes-jobs-on-saga-optional)).
 - **Records history.** Every change, by you, an import or Claude, is in an append-only history,
   and an import can be undone.
 
@@ -270,8 +273,8 @@ text made by `tests/gaussian_text.py`.
 - **Free energy models:** G_qh is Truhlar's method only. ORCA's printed G (Grimme's qRRHO) is
   shown as printed, labelled with its model. No frequency scale factor is applied to G_qh; the
   frequencies are used as the program printed them.
-- **Not a workflow engine:** the app does not submit or monitor jobs on clusters. It reads what
-  they produce. Optional local jobs (GFN2-xTB, g-xTB, MACE-OMOL-0, fast DFT) and cloud xTB/CREST jobs are
+- **Not a workflow engine:** apart from Claude's optional Gaussian jobs on Saga, the app does not
+  submit or monitor jobs on clusters. It reads what they produce. Optional local jobs (GFN2-xTB, g-xTB, MACE-OMOL-0, fast DFT) and cloud xTB/CREST jobs are
   for quick structures, not production runs.
 - **One user, one computer at a time.** No login, no server to share. Sync keeps several
   computers in step through git, one at a time.
@@ -311,6 +314,13 @@ which node npm
 ```
 
 Keep the checkout, and your investigation folders, in your WSL home (for example `~/Chembook3D`), not under `/mnt/c`: files there are slow to reach from WSL, and the investigation database may not lock reliably.
+
+### Claude's jobs on Saga (optional)
+
+Claude's Gaussian jobs on Saga use two tools that Chembook3D does not include. Install them on Saga yourself; the setup steps are in [05 Â§9 of the specification](docs/spec/05-data-and-calculation-integrations.md#9-gaussian-hpc-wrapper-workflow-d266).
+
+- **An input builder.** The helper turns a geometry and an enrolled job-details file (`.jd`) into a Gaussian input by running a builder script with `nosub`. It runs `~/tools/scripts/submit_all_DFT.sh`, which calls the `PrepareInputGaussian` task of [AutoCompChem](https://github.com/denoptim-project/AutoCompChem) (AGPL-3.0, `conda install -c denoptim-project autocompchem`). That script is not part of AutoCompChem or Chembook3D. A command to enroll a builder script of your own is planned (D279).
+- **A submit command.** Jobs are submitted with `submit_job_g16-C.01` from the UiBKvant tools, expected in `~/tools/uibkvant-tools/runnable/`. It calls `sbatch`, writes the job record the app reads and copies the results back. We have not found a public copy of the UiBKvant tools.
 
 ## Run it
 
