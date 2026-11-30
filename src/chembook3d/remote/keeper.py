@@ -75,7 +75,9 @@ TERM = "xterm-256color"
 # A69 defaults.
 KEEPALIVE_INTERVAL = 60  # seconds between keepalives
 KEEPALIVE_MISSES = 3  # unanswered keepalives before the connection counts as lost
-IDLE_LIMIT = 12 * 3600  # log out after this long with nothing typed and no file copied
+# Log out after this long with nothing typed and no file copied; 24 h so a login lasts
+# through a day-long Saga job the watcher follows (A69, Jonas 2026-11-30).
+IDLE_LIMIT = 24 * 3600
 PROMPT_WAIT = 300  # give up a login left at a prompt this long
 OUTPUT_KEEP = 1_000_000  # characters of a shell's output kept to show again
 CONNECT_TIMEOUT = 30
