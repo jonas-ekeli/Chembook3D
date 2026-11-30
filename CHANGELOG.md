@@ -17,6 +17,15 @@ artifacts and publishes nothing.
   reinstall `saga_prepare.py`, run `set-budget` once, then log out of Saga, close the app and
   start it again (05 §9). The details are A198, awaiting your confirmation.
 
+- The Claude panel now starts Claude Code with only the tools it needs of its own: searching
+  the web, opening a page and loading the notebook tools (D276, your pick from the Saga safety
+  review). Before, only a few shell and editing tools were blocked by name, so a tool such as
+  Monitor, which runs commands, would have asked you in the terminal, and one Yes could have
+  given Claude a shell that reads the keeper's token for your Saga login. Now no other tool
+  of Claude Code is offered at all, and shell, file and agent tools stay denied in the settings
+  as a second layer (A201, awaiting your confirmation). If the panel says Claude Code does not
+  know `--tools`, run `claude update`. Restart the Claude panel after pulling.
+
 - While Claude works on its own, it opens web pages without asking only on trusted literature
   sites (D275, your pick from the Saga safety review): DOI links, the main journals, arXiv and
   ChemRxiv, PubMed, the NIST data, the Basis Set Exchange, Wikipedia and the manuals of
