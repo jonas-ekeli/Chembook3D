@@ -499,6 +499,20 @@ The first line enrolls a script, the second checks it on the operator's own test
 | The TS child | When the TS input's optimization step reads the checkpoint (his layout), the child is that step onward with the parent's checkpoint staged, as now (D271b). Otherwise the child is the whole TS input on the parent's last geometry, as the child from a scan top is (D277b). | The D269 floor and D272d verification are unchanged. |
 | Checked at enrollment (Q128) | `enroll-builder` runs the script once for each enrolled job description in a temporary folder, on built-in neutral singlet water or the operator's `--test` geometry, applies the checks a preparation applies and refuses the enrollment with the reason when one fails. `enroll-jobs` repeats the check with the enrolled builder. Nothing is submitted. | The same checks run again at every preparation. |
 
+**A standard builder (proposal, Q130).** Jonas, 2026-11-30 19:07Z: "Could we maybe provide an MVP standard wrapper?" His own script is a convenience wrapper around [AutoCompChem](https://github.com/denoptim-project/AutoCompChem) (AGPL-3.0, `conda install -c denoptim-project autocompchem`), whose `PrepareInputGaussian` task does the real work: it reads a job-details file (the text `.jd` format or JSON), an XYZ geometry, `CHARGE` and `SPIN_MULTIPLICITY`, and writes the Gaussian input to `PATHNAMEOUTPUT` (checked in AutoCompChem's `ChemSoftInputWriter` and its tests t41, t42). Chembook3D can ship a minimal builder that follows the D279 call and does only that, for example:
+
+```sh
+#!/bin/sh
+# Chembook3D standard input builder (D279): BUILDER JOB_FILE NAME.xyz nosub
+set -eu
+AUTOCOMPCHEM="autocompchem"   # the operator sets this once, then runs enroll-builder
+"$AUTOCOMPCHEM" -t PrepareInputGaussian --jobDetailsFile "$1" --inputGeometriesFile "$2" \
+  --charge "$CHEMBOOK_CHARGE" --spin_multiplicity "$CHEMBOOK_MULTIPLICITY" \
+  --pathnameOutput "${2%.xyz}.inp"
+```
+
+The operator copies it outside the pilot, sets the one line that says how to start AutoCompChem (the helper's login has no conda environment active), and enrolls it like any builder, so the D279 test at enrollment shows at once whether it works with their job descriptions. The layout of the input comes from the job description, so it still has to fit the rule of Q127. Tests run it against a stand-in `autocompchem` that checks the arguments it gets; AutoCompChem itself is not installed in CI.
+
 **Scope (Q125).** Recommended: the builder, the layout rule and a start without the D266 reference: a new operator command `init PILOT_FOLDER` enrolls the pilot for node jobs alone, with no hand-made reference input, while the older D266 operations (enrolled minimum, archived TS bundle) keep needing `setup`. The UiBKvant wrapper stays the only submit command for now, so this serves people whose group has those tools on Saga. An enrolled submit command, with its own contract for the receipt line, the log record and the files it copies back, is a larger job and would be scoped on its own.
 
 **Build.** Two PRs after D278's `set-resources` (#326), since the builder reads its job settings. (1) `enroll-builder`, the pin, the call with its variables, the helper-written XYZ, `builder.log` and the enrollment check. (2) The layout rule, the TS child for other layouts, and `init`. The helper needs one reinstall after each. Until an operator runs `enroll-builder`, Saga jobs behave exactly as now.
