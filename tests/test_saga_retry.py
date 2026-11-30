@@ -9,6 +9,7 @@ import pytest
 from chembook3d.remote import saga_prepare as helper
 from tests import gaussian_text as g
 from tests import preopt_fixture
+from tests.hpc_pilot_runner import NODE_GENERATOR
 from tests.test_saga_node_helper import _finish, child, linux, pilot, prepare, sp, status, submit  # noqa: F401
 
 LAST = g.moved(g.WATER, 0.05)  # the optimization's last point
@@ -205,6 +206,24 @@ def test_a_retry_keeps_the_enrolled_job_description(pilot):  # noqa: F811
         helper.node_operation(
             {"operation": "prepare_node_retry", "request": "9" * 32, "attempt": "d" * 32,
              "retry_of": parent["attempt"]}, pilot.policy)  # fmt: skip
+
+
+@linux
+def test_a_retry_keeps_the_enrolled_input_builder(pilot):  # noqa: F811
+    """D279f: a builder enrolled since the job is another method: no retry."""
+    helper.enroll_jobs("min-project.jd", "ts-project.jd")
+    parent = prepare(pilot)
+    submit(pilot, parent)
+    _ended(pilot, parent, parent_output())
+    builder = pilot.home / "bin/make_input.sh"
+    builder.parent.mkdir()
+    builder.write_bytes(NODE_GENERATOR + b"# the operator's own\n")
+    builder.chmod(0o700)
+    helper.enroll_builder(str(builder))
+    with pytest.raises(ValueError, match="enrolled another input builder since this job"):
+        retry(pilot, parent)
+    helper.enroll_builder("default")
+    assert retry(pilot, parent)["retry_of"] == parent["attempt"]
 
 
 def _ts_child_output():

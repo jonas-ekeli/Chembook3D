@@ -189,6 +189,7 @@ def _preview(**change):
         "job_file": "min-project.jd",
         "job_sha256": "1" * 64,
         "generator_sha256": "5" * 64,
+        "builder": "submit_all_DFT.sh",
         "input_name": "guess.inp",
         "xyz_sha256": "6" * 64,
         "state": "prepared",

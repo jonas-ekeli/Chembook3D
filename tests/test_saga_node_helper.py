@@ -149,7 +149,27 @@ def pilot(tmp_path, monkeypatch):
 
 
 def _calls(path: Path) -> list[str]:
-    return path.read_text().splitlines() if path.exists() else []
+    """The calls a test made, without the builder's test runs at enrollment (D279e)."""
+    lines = path.read_text().splitlines() if path.exists() else []
+    return [line for line in lines if not line.startswith(helper.TEST_STEM + ".xyz")]
+
+
+def enroll_untested(*names):
+    """Enroll job descriptions without the D279e test, to reach the checks a preparation
+    applies again."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(helper, "try_builder", lambda *args: None)
+        return helper.enroll_jobs(*names)
+
+
+def written(stem="guess"):
+    """The XYZ the helper writes for the builder (D279c)."""
+    return helper.xyz_text(ATOMS, stem).decode()
+
+
+def built(stem="guess"):
+    """The stand-in generator's five steps on the XYZ the helper writes."""
+    return linked_minimum_input(stem, written(stem).splitlines()[2:])
 
 
 def prepare(pilot, attempt="2" * 32, request="3" * 32, **changes):
@@ -218,10 +238,11 @@ def test_parent_is_generated_checked_frozen_and_recovered(pilot):
     assert prepared["directory"] == str(pilot.root / ("node-" + "2" * 32))
     assert prepared["input_name"] == "guess.inp" and prepared["job_file"] == "min-project.jd"
     assert prepared["revision"] == helper.digest(text.encode())
-    assert prepared["xyz_sha256"] == helper.digest(XYZ.encode())
-    assert text == helper.freeze_distance(generated(), [1, 3])
+    assert prepared["xyz_sha256"] == helper.digest(written().encode())
+    assert text == helper.freeze_distance(built(), [1, 3])
     assert "Opt=(Tight,ModRedundant)" in text and "\nB 1 3 F\n" in text
-    assert (Path(prepared["directory"]) / "guess.xyz").read_text() == XYZ
+    # D279c: the builder gets the helper's XYZ, its stem as the comment line
+    assert (Path(prepared["directory"]) / "guess.xyz").read_text() == written()
     # A lost reply: the same attempt returns the same preview without running the generator.
     assert prepare(pilot) == prepared
     assert _calls(pilot.home / "generator-calls") == ["guess.xyz"]
@@ -260,7 +281,10 @@ def test_changed_job_generator_or_geometry_is_refused(pilot):
     (pilot.jobs / "min-project.jd").write_text("0 1 perturb\n")
     with pytest.raises(ValueError, match="enroll it again"):
         prepare(pilot)
-    helper.enroll_jobs("min-project.jd", "ts-project.jd")
+    # D279e: the test at enrollment refuses it, and a preparation checks again
+    with pytest.raises(ValueError, match="min-project.jd .*coordinates do not match.*Nothing"):
+        helper.enroll_jobs("min-project.jd", "ts-project.jd")
+    enroll_untested("min-project.jd", "ts-project.jd")
     with pytest.raises(ValueError, match="coordinates do not match"):
         prepare(pilot)
     # A failed check leaves the attempt claimed for inspection; it is never reused.
@@ -318,7 +342,8 @@ def test_request_keeps_its_electronic_state(pilot):
     helper.enroll_jobs("min-project.jd", "ts-project.jd")
     prepare(pilot)
     (pilot.jobs / "min-project.jd").write_text("1 2 project minimum\n")
-    helper.enroll_jobs("min-project.jd", "ts-project.jd")
+    (pilot.jobs / "ts-project.jd").write_text("1 2 project TS\n")
+    helper.enroll_jobs("min-project.jd", "ts-project.jd", test=(helper.WATER, 1, 2))
     with pytest.raises(ValueError, match="opened for charge 0 and multiplicity 1"):
         prepare(pilot, attempt="4" * 32, charge=1, multiplicity=2)
     assert prepare(pilot, attempt="4" * 32, request="5" * 32, charge=1, multiplicity=2)
@@ -604,7 +629,7 @@ def test_single_point_is_generated_on_the_verified_geometry_and_limited(pilot):
     assert "Opt" not in text.replace("Stable=(Opt", "") and "Freq" not in text
     geometry = (Path(prepared["directory"]) / "guess-ts-sp.xyz").read_bytes()
     assert prepared["xyz_sha256"] == helper.digest(geometry)
-    assert b"Slurm job 4321" in geometry
+    assert geometry.splitlines()[1] == b"guess-ts-sp"  # D279c: the stem, not a title
     assert sp(pilot, ts, output, checkpoint) == prepared  # a lost reply
     with pytest.raises(ValueError, match="different arguments"):
         sp(pilot, ts, output, "0" * 64)
@@ -670,11 +695,13 @@ def test_single_point_refuses_unverifiable_sources_and_changed_files(pilot):
     (pilot.jobs / "sp-project.jd").write_text("0 1 project SP moving\n")
     with pytest.raises(ValueError, match="enroll it again"):
         sp(pilot, ts, output, checkpoint, attempt="1" * 31 + "4")
-    helper.enroll_jobs("min-project.jd", "ts-project.jd", "sp-project.jd")
+    with pytest.raises(ValueError, match="sp-project.jd .*not a single point"):
+        helper.enroll_jobs("min-project.jd", "ts-project.jd", "sp-project.jd")
+    enroll_untested("min-project.jd", "ts-project.jd", "sp-project.jd")
     with pytest.raises(ValueError, match="not a single point"):
         sp(pilot, ts, output, checkpoint, attempt="1" * 31 + "5")
     (pilot.jobs / "sp-project.jd").write_text("1 2 project SP\n")
-    helper.enroll_jobs("min-project.jd", "ts-project.jd", "sp-project.jd")
+    enroll_untested("min-project.jd", "ts-project.jd", "sp-project.jd")
     with pytest.raises(ValueError, match="charge 1 and multiplicity 2"):
         sp(pilot, ts, output, checkpoint, attempt="1" * 31 + "6")
 

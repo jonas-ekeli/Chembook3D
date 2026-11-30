@@ -2800,6 +2800,8 @@ def test_saga_node_parent_is_prepared_reviewed_and_limited(at_work, saga, monkey
                 f"Job description min-project.jd SHA-256 {marker['jobs']['minimum']['sha256']}",
                 f"Node request {request_id}: at most 2 parents and 2 TS children",
                 f"Directory {stage_path}",
+                # D279b: the builder that wrote the input and its digest
+                f"Input builder submit_all_DFT.sh SHA-256 {marker['generator_sha256']}",
                 first["revision"],
                 f"{USER}@127.0.0.1",
                 "Seed: frame 4 of the scan. Why: closest to the bond forming. Adjacent nodes "

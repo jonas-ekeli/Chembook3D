@@ -218,6 +218,7 @@ def _top_preview(**change):
         "job_file": "ts-project.jd",
         "job_sha256": "2" * 64,
         "generator_sha256": "5" * 64,
+        "builder": "submit_all_DFT.sh",
         "input_name": "guess-top.inp",
         "xyz_sha256": "6" * 64,
         "state": "prepared",

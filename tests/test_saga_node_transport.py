@@ -40,6 +40,7 @@ def _preview(request=REQUEST, state="0 1"):
         "job_file": "min-project.jd",
         "job_sha256": "1" * 64,
         "generator_sha256": "5" * 64,
+        "builder": "submit_all_DFT.sh",
         "input_name": "guess.inp",
         "revision": hashlib.sha256(text.encode()).hexdigest(),
         "xyz_sha256": "6" * 64,
@@ -78,6 +79,8 @@ def _rehash(result):
         {"kind": "child"},
         {"state": "submitted"},
         {"key": "extra"},
+        {"builder": "../make input.sh"},  # D279b: a file name, as the review shows it
+        {"builder": None},
         {"rehash": lambda r: r["input"].replace("\n0 1\n", "\n1 2\n", 1)},
         {"rehash": lambda r: r["input"].replace("B 1 3 F", "B 1 2 F")},
         {"rehash": lambda r: r["input"] + "B 2 3 F\n"},
@@ -198,6 +201,7 @@ def _marker(**change):
         "minimum_attempt": "1" * 32,
         "jobs": POLICY.jobs,
         "generator_sha256": "5" * 64,
+        "builder": "/cluster/home/operator/bin/make_input.sh",
         **saga_access.RESOURCES,
         "limits": {"parent": 2, "child": 2},
         "wrapper": "/cluster/home/operator/wrapper",
@@ -209,6 +213,12 @@ def _marker(**change):
 
 def test_node_policy_reads_the_private_marker():
     assert asyncio.run(saga_access.node_policy(_sftp(_marker()))) == POLICY
+    # D279b: a builder enrolled before the job descriptions is no node job enrollment yet
+    builder_only = {
+        "builder": "/cluster/home/operator/bin/make_input.sh",
+        "generator_sha256": "5" * 64,
+    }
+    assert asyncio.run(saga_access.node_policy(_sftp(builder_only))) is None
     for change in (
         {"key": "short"},
         {"hours": 48},
@@ -322,6 +332,7 @@ def _child_preview(state="0 1"):
         "job_file": "ts-project.jd",
         "job_sha256": "2" * 64,
         "generator_sha256": "5" * 64,
+        "builder": "submit_all_DFT.sh",
         "input_name": "guess-ts.inp",
         "revision": hashlib.sha256(text.encode()).hexdigest(),
         "state": "prepared",
