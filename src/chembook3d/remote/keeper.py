@@ -65,8 +65,8 @@ def _download_destination(folder: Path, name: str) -> Path:
 # list (D129); 7: the `scans` command opening the scan editor, and `upload` taking the next free
 # name instead of replacing (D138); 8: named job helper subsystem on a loopback pilot server
 # (D266); 9: `watch` requests that leave the idle time as it was (D272g); 10: the standing budget
-# and Stop of unattended Saga node jobs (D272b)
-PROTOCOL = 10
+# and Stop of unattended Saga node jobs (D272b); 11: relaxed scans of a Saga node request (D277)
+PROTOCOL = 11
 KEEPER_FILE = "keeper.json"
 KNOWN_HOSTS = "known_hosts"
 LOG_FILE = "keeper.log"

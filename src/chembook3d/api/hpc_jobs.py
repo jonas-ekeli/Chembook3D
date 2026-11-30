@@ -33,6 +33,7 @@ from chembook3d.remote import (
     job_pilot,
     preopt_modes,
     saga_access,
+    saga_prepare,
     saga_verify,
     servers,
 )
@@ -271,6 +272,62 @@ def _node_state(investigation, server_id: str, info) -> dict:
 @router.post("/{server_id}/prepare-node")
 async def prepare_saga_node(server_id: str, body: PrepareNodeIn, request: Request):
     """D271: prepare a parent for node X from the agent's XYZ with the enrolled minimum job."""
+    extra = {} if body.freeze_distance is None else {"freeze_distance": body.freeze_distance}
+    return await _prepare_node_job(
+        server_id, request, body, extra, saga_access.NODE_PREVIEW_FIELDS, {}
+    )
+
+
+class ScanIn(BaseModel):
+    """D277a: the scanned coordinate by its atoms, the number of steps and the signed step."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    atoms: list[Annotated[int, Field(ge=1)]] = Field(min_length=2, max_length=4)
+    steps: int = Field(ge=1, le=saga_prepare.SCAN_STEPS)
+    step: float
+
+    @field_validator("atoms")
+    @classmethod
+    def _distinct(cls, atoms: list[int]) -> list[int]:
+        if len(set(atoms)) != len(atoms):
+            raise ValueError("Name distinct atoms.")
+        return atoms
+
+
+class PrepareScanIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    node_id: str = Field(min_length=1, max_length=32)
+    geometry: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}\.xyz$")
+    scan: ScanIn
+    hold: list[Annotated[list[Annotated[int, Field(ge=1)]], Field(min_length=2, max_length=4)]] = (
+        Field(default_factory=list, max_length=saga_prepare.HELD)
+    )
+    request_id: str | None = Field(default=None, pattern=_HEX32)
+    seed: SeedIn
+
+
+@router.post("/{server_id}/prepare-scan")
+async def prepare_saga_node_scan(server_id: str, body: PrepareScanIn, request: Request):
+    """D277: prepare a relaxed scan for node X from the agent's XYZ with the enrolled minimum
+    job description: the helper writes the scan and held coordinates and drops the frequency
+    step."""
+    extra = {"scan": body.scan.model_dump(), "hold": body.hold}
+    return await _prepare_node_job(
+        server_id,
+        request,
+        body,
+        extra,
+        saga_access.NODE_SCAN_FIELDS,
+        {"kind": "scan", "coordinate": None, "constraints": None, **extra},
+    )
+
+
+async def _prepare_node_job(
+    server_id: str, request: Request, body, extra: dict, fields: set, kept: dict
+) -> dict:
+    """A parent (D271) or a relaxed scan (D277) of node X: open or continue its node request,
+    have the helper prepare it and store the preview for the review. `kept` names what the
+    record keeps beyond a parent's fields, with the helper's value where it is None."""
     _check(request, page_only=False)
     investigation = _investigation(request)
     info = investigation.info()
@@ -301,9 +358,8 @@ async def prepare_saga_node(server_id: str, body: PrepareNodeIn, request: Reques
         "geometry": body.geometry,
         "charge": opened["charge"],
         "multiplicity": opened["multiplicity"],
+        **extra,
     }
-    if body.freeze_distance is not None:
-        wire["freeze_distance"] = body.freeze_distance
     try:
         reply = await client.call(
             "saga_prepare_node", server=server_id, target=target, request=wire, timeout=115
@@ -319,14 +375,13 @@ async def prepare_saga_node(server_id: str, body: PrepareNodeIn, request: Reques
         key_id = result.pop("key_id")
         contents = result["input"]
         if (
-            result.keys()
-            != saga_access.NODE_PREVIEW_FIELDS | {"submission_enabled", *saga_access.RESOURCES}
+            result.keys() != fields | {"submission_enabled", *saga_access.RESOURCES}
             or result["submission_enabled"] is not True
             or reply.get("target") != target
             or not isinstance(key_id, str)
             or not re.fullmatch(r"[a-f0-9]{64}", key_id)
             or any(result[k] != v for k, v in wire.items())
-            or result["freeze_distance"] != body.freeze_distance
+            or result["freeze_distance"] != extra.get("freeze_distance")
             or hashlib.sha256(contents.encode()).hexdigest() != result["revision"]
             or any(
                 type(result[k]) is not int or result[k] != n
@@ -365,6 +420,7 @@ async def prepare_saga_node(server_id: str, body: PrepareNodeIn, request: Reques
                 *saga_access.RESOURCES,
             )
         },
+        **{k: result[k] if v is None else v for k, v in kept.items()},
     }
     _store_record(attempt, record)
     return {**result, "node_id": opened["node_id"]}
@@ -612,6 +668,19 @@ def _node_summary(record: dict) -> str:
             f"points are started. Directory {record['directory']}. Prepared input SHA-256 "
             f"{record['revision']}"
         )
+    if record.get("kind") == "scan":
+        return (
+            f"Submit the relaxed scan {record['input_name']} for node "
+            f"{record['node_label'] or record['node_id']} (charge {record['charge']}, "
+            f"multiplicity {record['multiplicity']}) on {record['server_id']} "
+            f"({username}@{host}, port {port}), {record['nodes']} node, {record['cores']} "
+            f"cores, {record['hours']} h. {_scan_text(record)} Job description "
+            f"{record['job_file']} SHA-256 {record['job_sha256']}, steps 1 to 4: the frequency "
+            f"step is dropped (D277a). Node request {record['request_id']}: at most "
+            f"{saga_prepare.START_LIMITS['scan']} relaxed scans are started (D277c). "
+            f"{_seed_text(record['seed'])}. Directory {record['directory']}. Prepared input "
+            f"SHA-256 {record['revision']}"
+        )
     if pair := record.get("freeze_distance"):
         what = (
             f"Constrained parent from {record['geometry']}: freeze the distance between atoms "
@@ -630,6 +699,25 @@ def _node_summary(record: dict) -> str:
         f"children are started. {_seed_text(record['seed'])}. Directory {record['directory']}. "
         f"Prepared input SHA-256 {record['revision']}"
     )
+
+
+def _atoms_text(atoms: list[int]) -> str:
+    return ", ".join(str(a) for a in atoms[:-1]) + f" and {atoms[-1]}"
+
+
+def _scan_text(record: dict) -> str:
+    """D277: what a relaxed scan drives and holds, and the lines the helper wrote."""
+    scan, coordinate = record["scan"], record["coordinate"]
+    unit = " Å" if coordinate["type"] == "bond" else "°"
+    text = (
+        f"From {record['geometry']}, scan the {coordinate['type']} of atoms "
+        f"{_atoms_text(scan['atoms'])} from {coordinate['start']:.3f} to "
+        f"{coordinate['end']:.3f}{unit} in {scan['steps']} steps of {scan['step']:+g}{unit}"
+    )
+    for atoms in record["hold"]:
+        kind = saga_prepare.SCAN_NAMES[saga_prepare.SCAN_LETTERS[len(atoms)]]
+        text += f", holding the {kind} of atoms {_atoms_text(atoms)} at its starting value"
+    return text + ". ModRedundant lines in step 4: " + "; ".join(record["constraints"]) + "."
 
 
 def _bonds_text(record: dict) -> str:
@@ -1370,6 +1458,14 @@ def _origin(attempt: str, job_id: str, record: dict) -> str:
             f"{record['source_job_id']}), geometry from its checkpoint. Node request "
             f"{record['request_id']}. Job description {record['job_file']} SHA-256 "
             f"{record['job_sha256']}. {scf}"
+        )
+    if record.get("kind") == "scan":
+        return (
+            f"Saga relaxed scan (D277). Attempt {attempt} (Slurm job {job_id}). "
+            f"{_scan_text(record)} Node request {record['request_id']}. "
+            f"{_seed_text(record['seed'])}. Job description {record['job_file']} SHA-256 "
+            f"{record['job_sha256']}, without its frequency step. A relaxed scan is a TS guess: "
+            "not checked as a TS or minimum."
         )
     if record.get("kind") == "child":
         mode = record["mode_evidence"]
