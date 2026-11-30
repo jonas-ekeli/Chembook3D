@@ -950,6 +950,8 @@ def test_claude_sees_the_servers_and_the_files_in_the_terminals_directory(at_wor
             **{"id": "saga", "name": "Saga", "host": "127.0.0.1", "username": USER},
             **{"logged_in": True, "cwd": WORK, "readable": True, "reason": None},
             "writes": False,
+            "pilot_directory": None,  # not an enrolled Saga pilot
+            "geometries": None,
         }
     ]
     files = at_work.get("/api/server-files/saga/files").json()
@@ -1805,6 +1807,13 @@ def test_saga_enrollment_routes_agent_files_through_the_pinned_helper(at_work, s
     assert (work / "geometries" / "other.xyz").read_bytes() == expected
     assert [entry["path"] for entry in _status(at_work)["claude_written"]] == [geometry]
 
+    # The agent learns the fixed scope from list_servers and from a refusal outside it.
+    [listed] = at_work.get("/api/server-files").json()["servers"]
+    assert listed["pilot_directory"] == SAGA_WORK
+    assert listed["geometries"] == f"{SAGA_WORK}/geometries"
+    refused = _write(at_work, "manual.xyz", WATER)
+    assert f"outside the enrolled Saga pilot directory {SAGA_WORK}" in refused.text
+    assert f"new XYZ files go in {SAGA_WORK}/geometries" in refused.text
     for path in (
         "manual.xyz",
         f"{results}/other.xyz",

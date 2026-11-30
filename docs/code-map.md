@@ -818,7 +818,9 @@ Routes for all of these are in `api/pathway.py`.
   `tests/test_remote.py`.
 - Verifying a Saga node TS or minimum and its single point (D272d–f, FR-SSH-28):
   `remote/saga_verify.py` `verify` judges an output's bytes (steps from `parsers/gaussian.py`,
-  the mode from `preopt_modes._frequency_evidence`, the displaced geometry from `_displaced`).
+  the mode from `preopt_modes._frequency_evidence`, the displaced geometry from `_displaced`;
+  each bond's `rule` is `D269` or, for a further bond with a direction, `direction` with
+  `DIRECTION_SHARE`, D273).
   `import_node_result` in `api/hpc_jobs.py` runs it as it imports and writes the verdict
   (`_shown` drops the frequency geometry) to the notes and the import marker (`_write_marker`);
   `_verdict_follow_up` says what is left. `verify_saga_node_result`

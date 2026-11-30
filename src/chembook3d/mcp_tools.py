@@ -685,7 +685,9 @@ TOOLS: list[ToolSpec] = [
         "/api/server-files",
         "The SSH servers (Saga, ...) the app knows: whether the user is logged in and the "
         "current directory of the server's terminal in the app. Enrolled pilots have a fixed "
-        "read scope. Other servers allow reads in the current directory and below.",
+        "read scope: on Saga, `pilot_directory`, whatever the terminal's directory; use full "
+        "paths inside it, and write new XYZ files in `geometries`. Other servers allow reads "
+        "in the current directory and below.",
     ),
     T(
         "prepare_saga_minimum",
@@ -789,9 +791,11 @@ TOOLS: list[ToolSpec] = [
             "inspect_preoptimization_modes result.",
             "bonds": "Saga node only (D272d): the other bonds the step forms or breaks, as "
             "[{atoms: [i, j], change: 'forms' or 'breaks'}]. When the child ends, its imaginary "
-            "mode must pass the D269 floor on each of them as well as on the frozen bond, and "
-            "the forming ones must move opposite to the breaking ones. Name the frozen bond "
-            "too to give its change.",
+            "mode must pass the D269 floor on the frozen bond, and the forming ones must move "
+            "opposite to the breaking ones. With at least two changes named, a further bond "
+            "with a change needs only to move that way (bond share 0.1, D273), as a migrating "
+            "atom crosses the bond it leaves; one named without a change must pass the floor. "
+            "Name the frozen bond too to give its change.",
         },
     ),
     T(
@@ -847,8 +851,10 @@ TOOLS: list[ToolSpec] = [
         "its output as it is on Saga now; the app checks each one already when it imports it. "
         "A TS is verified when every step ended normally, the optimization converged with "
         "nothing constrained, and exactly one imaginary mode passes the D269 floor on the "
-        "frozen bond and on every bond named here or at the TS child (forming ones moving "
-        "opposite to breaking ones). A minimum is verified with no imaginary frequency; with "
+        "frozen bond, with the bonds named here or at the TS child forming opposite to those "
+        "breaking; a further bond with a change needs only to move that way when two changes "
+        "are named (D273), and one named without a change must pass the floor. A minimum "
+        "is verified with no imaginary frequency; with "
         "one, displaced_xyz is the geometry moved along it for one more minimum. The verdict, "
         "with the output's SHA-256, replaces the one recorded on the imported calculations.",
         help={

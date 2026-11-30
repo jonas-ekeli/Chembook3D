@@ -17,6 +17,18 @@ artifacts and publishes nothing.
   reinstall `saga_prepare.py`, run `set-budget` once, then log out of Saga, close the app and
   start it again (05 §9). The details are A198, awaiting your confirmation.
 
+- A Saga TS child for a migration can now be verified (D273, your answer to Q116). The frozen
+  bond still has to meet the D269 floor. When the agent names at least two bonds as forming or
+  breaking, a further bond only has to change that way, moving at least a 0.1 bond share,
+  since a migrating atom moves mostly across the bond it leaves. A further bond named without
+  a change still has to meet the floor. This is in the app only: the Saga helper is unchanged,
+  so pulling and restarting the app is enough.
+
+- Claude finds the Saga pilot folder by itself. `list_servers` now names the enrolled pilot
+  directory and its `geometries` folder, and a file path outside the pilot is refused with
+  that directory named, instead of "outside the pilot's approved results directory". The Saga
+  helper is unchanged; after pulling, log out of Saga and restart the app so the keeper is new.
+
 - Saga node jobs that end badly are classified, and two kinds get one retry (D272c, third
   part of D272). When a job the app follows ends without importing, the Saga helper reads its
   wrapper log and output and says what ended it: wall-time stop, cancellation, unconverged
