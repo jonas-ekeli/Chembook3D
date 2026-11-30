@@ -327,9 +327,9 @@ A frozen parent (D271) needs a good guess for the length of the bond that change
 
 **Tests.** As for D271 and D272: the loopback stand-in and the Linux helper tests cover writing the constraint lines, every refused limit, a top at an end, a continuation, a drop followed by a climb, by a further climb to the end and by a fall with its reversal, and a top read from a synthetic scan output (`tests/gaussian_text.py`).
 
-### Adjustable job settings and login time (proposal, Q121–Q124)
+### Adjustable job settings and login time (D278)
 
-_Proposed 2026-11-30 after Jonas: "I want to add the idle time a setting in the app. Also, I want to be able to set all the parametres like cores, wall time and so on with saga helper commands on saga." Today every node job asks for 1 node, 40 cores and 24 h (`RESOURCES` in the helper, pinned by `enroll-jobs`, checked again by the keeper and the app), and the keeper logs out after 24 h without use (A69, `IDLE_LIMIT`)._
+_Proposed 2026-11-30 after Jonas: "I want to add the idle time a setting in the app. Also, I want to be able to set all the parametres like cores, wall time and so on with saga helper commands on saga." Today every node job asks for 1 node, 40 cores and 24 h (`RESOURCES` in the helper, pinned by `enroll-jobs`, checked again by the keeper and the app), and the keeper logs out after 24 h without use (A69, `IDLE_LIMIT`). Jonas answered Q121–Q124 the same day with the recommended option on each (D278, details A205)._
 
 **Job settings on Saga.** The operator sets them with a helper command, like the budget. The agent has no operation that writes them, the app's Saga file access cannot reach the private control files, and every check that is fixed today stays, with the operator's values in place of the constants.
 
@@ -460,7 +460,7 @@ Jonas confirmed with `command -v` on a Saga login node that the installed submis
 
 #### First submission of an enrolled minimum
 
-Preparation alone ends at `nosub`. For the local acceptance test, the fixture operator runs the helper's `enable-submit` command to enroll the fixed wrapper for that preparation. The helper pins the resolved executable and its SHA-256. This command is outside the agent interface. The pilot fixes the resource request at one node, 40 cores and 24 hours. On 2026-11-27 Jonas selected this allocation for the first live submission of the enrolled minimum. The user confirms the attempt in the app. Resource selection for later node jobs is proposed under "Adjustable job settings and login time" (Q121–Q124).
+Preparation alone ends at `nosub`. For the local acceptance test, the fixture operator runs the helper's `enable-submit` command to enroll the fixed wrapper for that preparation. The helper pins the resolved executable and its SHA-256. This command is outside the agent interface. The pilot fixes the resource request at one node, 40 cores and 24 hours. On 2026-11-27 Jonas selected this allocation for the first live submission of the enrolled minimum. The user confirms the attempt in the app. Resource selection for later node jobs is set by the operator under "Adjustable job settings and login time" (D278).
 
 1. Call `prepare_saga_minimum` in the investigation. With submission enabled, the response includes an attempt ID and the approved input revision. The app retains the complete input for review.
 2. Request `submit_prepared_job` with the server and attempt ID. The app shows the input, SHA-256, account, host, submission directory and resources. Declining leaves the scheduler untouched. On confirmation, the keeper signs the fixed request for the enrolled attempt. The helper verifies the signature, checks the current input against the approved digest and claims the attempt before invoking the wrapper.
