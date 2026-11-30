@@ -6,6 +6,17 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Claude can submit Saga node jobs without asking you each time, within a standing budget you
+  set on Saga (D272a–b, the last part of D272). Run `saga_prepare.py set-budget 4 4000` on
+  Saga (jobs at once and core-hours, Chembook's own limit, not the project's quota), then tick
+  the new *Also submit Saga node jobs without asking* box when you turn on "Work on its own".
+  Without a budget every submission still asks. The helper refuses anything past the budget
+  and says how to renew it. Each job submitted this way is listed in the Claude panel with a
+  Stop, which cancels it on Saga, and a stopped job is never retried. The tick is cleared when
+  you turn the switch off. The Saga helper and the keeper change: after pulling, transfer and
+  reinstall `saga_prepare.py`, run `set-budget` once, then log out of Saga, close the app and
+  start it again (05 §9). The details are A198, awaiting your confirmation.
+
 - The Claude panel now starts Claude Code with only the tools it needs of its own: searching
   the web, opening a page and loading the notebook tools (D276, your pick from the Saga safety
   review). Before, only a few shell and editing tools were blocked by name, so a tool such as

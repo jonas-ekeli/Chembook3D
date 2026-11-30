@@ -9,6 +9,7 @@ import {
   fileName,
   nameFilter,
   ranges,
+  sagaBudgetText,
   sagaWatchText,
   scientific,
   withDisplacements,
@@ -122,5 +123,17 @@ test('sagaWatchText says how the app follows Claude’s Saga jobs (D272g)', () =
   assert.equal(
     sagaWatchText({ following: 1, running: 0, paused: ['Saga'], next_check: null }, clock),
     'Following 1 Saga job: paused until you log in to Saga again.',
+  )
+})
+
+test('sagaBudgetText says what is left of the standing Saga budget (D272b)', () => {
+  assert.equal(sagaBudgetText(null), null)
+  assert.equal(
+    sagaBudgetText({ server: 'Saga', budget: null }),
+    'No standing budget is set on Saga, so each Saga submission asks you.',
+  )
+  assert.equal(
+    sagaBudgetText({ server: 'Saga', budget: { jobs: 4, core_hours: 4000, left: 3040, in_flight: 1 } }),
+    "Saga budget: 3040 of 4000 core-hours left, 1 of 4 jobs at once in flight (Chembook's own limit, not the project's quota).",
   )
 })

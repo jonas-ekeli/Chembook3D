@@ -813,6 +813,20 @@ TOOLS: list[ToolSpec] = [
         help={"attempt": "Attempt ID of the Saga node parent, TS child or single point."},
     ),
     T(
+        "get_saga_budget",
+        "read",
+        "GET",
+        "/api/hpc-jobs/{server_id}/budget",
+        "Show the standing budget of Saga node jobs (D272a-b) as the helper counts it on Saga: "
+        "core-hours left since the operator last set or renewed it, how many jobs may be in "
+        "flight at once and how many are, and the operator's renewal command. A job holds its "
+        "whole allocation (40 cores times 24 h) while in flight and counts 40 cores times its "
+        "elapsed hours, rounded up, once it ended. Chembook's own limit, not the project's "
+        "quota. While the person ticked Saga node jobs and a budget is set, submit_prepared_job "
+        "of a Saga node attempt goes without the dialog. `budget` is null when none is set. "
+        "Read only; only the operator sets or renews it, on Saga.",
+    ),
+    T(
         "retry_saga_node_job",
         "write",
         "POST",

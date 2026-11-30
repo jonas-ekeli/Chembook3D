@@ -2620,6 +2620,8 @@ export type ClaudeAutonomy = {
   job_limits: number[]
   /** Claude may also start cloud sessions without asking. */
   cloud: boolean
+  /** D272b: and submit Saga node jobs without the dialog, within the standing budget on Saga. */
+  saga_jobs?: boolean
   since: string | null
   /** The copy of the database made when it was turned on (in backups/). */
   backup: string | null
@@ -2636,6 +2638,33 @@ export type SagaWatch = {
   paused: string[]
   checked: string | null
   next_check: string | null
+  /** D272b: the jobs Claude submitted without the dialog, still followed, each with a Stop. */
+  unattended?: SagaUnattended[]
+  /** D272b: the standing budget as the app last read it from Saga. */
+  budget?: { server: string; read: string; budget: SagaBudget | null } | null
+}
+
+export type SagaUnattended = {
+  attempt: string
+  server_id: string
+  job_id: string
+  kind: string
+  name: string
+  state: string
+  submitted: string | null
+  stopped: string | null
+}
+
+/** D272a-b: Chembook's own limit on unattended Saga node jobs, as the helper counts it. */
+export type SagaBudget = {
+  jobs: number
+  core_hours: number
+  renewed: string
+  spent: number
+  left: number
+  in_flight: number
+  allocation: number
+  renew: string
 }
 
 /** D91: this tab's name in the backend's change counter, so it reloads only for changes made
@@ -2981,8 +3010,14 @@ export const api = {
   claudeSession: (resume: boolean) => request<{ token: string }>('POST', '/claude/sessions', { resume }),
   claudeAutonomy: () => request<ClaudeAutonomy>('GET', '/claude/autonomy'),
   /** D223: the switch; every running Claude terminal is stopped, as its permissions are from its start. */
-  setClaudeAutonomy: (body: { on: boolean; job_limit?: number; cloud?: boolean }) =>
+  setClaudeAutonomy: (body: { on: boolean; job_limit?: number; cloud?: boolean; saga_jobs?: boolean }) =>
     request<ClaudeAutonomy>('PUT', '/claude/autonomy', body),
+  /** D272b: the person's Stop of a Saga node job Claude submitted (scancel on Saga). */
+  stopSagaJob: (serverId: string, attempt: string) =>
+    request<{ attempt: string; job_id: string; detail: string }>(
+      'POST',
+      `/hpc-jobs/${encodeURIComponent(serverId)}/attempts/${encodeURIComponent(attempt)}/stop`,
+    ),
   /** A long poll: answers when something changed elsewhere, the requests changed, or after `wait` s. */
   live: (since: number | null, confirmVersion: number | null, wait: number, signal?: AbortSignal) => {
     const query = new URLSearchParams({ client: CLIENT_ID, wait: String(wait) })
@@ -3029,7 +3064,7 @@ export const api = {
     name: string | null,
     force = false,
     upgrade = false,
-    alone?: { job_limit: number; cloud: boolean },
+    alone?: { job_limit: number; cloud: boolean; saga_jobs?: boolean },
   ) =>
     request<Investigation & { notice: string | null }>('POST', '/playgrounds', { folder, name, force, upgrade, alone }),
   playgroundDiscardPreview: (folder: string) =>

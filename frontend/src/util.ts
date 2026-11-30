@@ -165,6 +165,22 @@ export function sagaWatchText(
   return `Following ${jobs}${running}; Claude is woken when one ends.${next} Type to Claude at any time.`
 }
 
+/** D272a-b: the standing budget of unattended Saga node jobs in one line, as last read. */
+export function sagaBudgetText(
+  kept: { server: string; budget: SagaBudgetLine | null } | null | undefined,
+): string | null {
+  if (!kept) return null
+  const budget = kept.budget
+  if (!budget) return `No standing budget is set on ${kept.server}, so each Saga submission asks you.`
+  const jobs = budget.jobs === 1 ? '1 job' : `${budget.jobs} jobs`
+  return (
+    `Saga budget: ${budget.left} of ${budget.core_hours} core-hours left, ${budget.in_flight} of ${jobs} ` +
+    `at once in flight (Chembook's own limit, not the project's quota).`
+  )
+}
+
+type SagaBudgetLine = { jobs: number; core_hours: number; left: number; in_flight: number }
+
 /** "just now", "5 min ago", "2 h ago", "yesterday", "4 days ago", then the date. */
 export function relativeTime(iso: string, now: Date = new Date()): string {
   const when = new Date(iso)

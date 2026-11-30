@@ -64,8 +64,9 @@ def _download_destination(folder: Path, name: str) -> Path:
 # files once the user allows it (D126); 6: the files one `inspect` names go to the app as one
 # list (D129); 7: the `scans` command opening the scan editor, and `upload` taking the next free
 # name instead of replacing (D138); 8: named job helper subsystem on a loopback pilot server
-# (D266); 9: `watch` requests that leave the idle time as it was (D272g)
-PROTOCOL = 9
+# (D266); 9: `watch` requests that leave the idle time as it was (D272g); 10: the standing budget
+# and Stop of unattended Saga node jobs (D272b)
+PROTOCOL = 10
 KEEPER_FILE = "keeper.json"
 KNOWN_HOSTS = "known_hosts"
 LOG_FILE = "keeper.log"
@@ -889,7 +890,7 @@ class Keeper:
             return reply
         if op in {"saga_prepare_minimum", "saga_prepare_ts", "saga_minimum_job", "saga_ts_job"}:
             return await self._saga_job(op, msg)
-        if op in {"saga_prepare_node", "saga_node_job"}:
+        if op in {"saga_prepare_node", "saga_node_job", "saga_node_budget"}:
             return await self._saga_node(op, msg)
         if op == "job_pilot":
             session = self.sessions.get(str(msg.get("server")))
@@ -1045,6 +1046,10 @@ class Keeper:
         fields = {"op", "token", "server", "target", "request"}
         if op == "saga_node_job":
             fields.update(("key_id", "directory"))
+        elif op == "saga_node_budget":  # D272b: of the whole pilot, no attempt or directory
+            if msg.keys() != fields - {"request"}:
+                return {"ok": False, "error": "Invalid fields for the Saga budget."}
+            msg = {**msg, "request": {}}
         if msg.keys() != fields or not isinstance(msg["request"], dict):
             return {"ok": False, "error": "Invalid fields for the Saga node request."}
         session = self.sessions.get(str(msg.get("server")))
@@ -1066,7 +1071,9 @@ class Keeper:
                     "error": "Ask the operator to enroll the project job descriptions on Saga "
                     "(saga_prepare.py enroll-jobs).",
                 }
-            if op == "saga_prepare_node":
+            if op == "saga_node_budget":
+                reply = await saga_access.node_budget(session.conn)
+            elif op == "saga_prepare_node":
                 if "operation" in request:
                     return {"ok": False, "error": "Invalid fields for the Saga node request."}
                 reply = await saga_access.prepare_node(session.conn, root, policy, request)

@@ -65,3 +65,38 @@ test('Claude works on its own only after the warning, and stops when it is turne
   await expect(panel).toContainText('Claude was stopped. It asks before each change again.')
   expect((await state()).on).toBe(false)
 })
+
+// T-SSH-48, D272b: the Saga tick box sits beside the cloud one, is unticked each time the warning
+// opens, and is cleared when the switch is turned off.
+test('Saga node jobs go without asking only when ticked, until the switch is turned off', async ({ page }) => {
+  await openDemo(page)
+  await page.getByRole('button', { name: 'Claude', exact: true }).click()
+  const panel = page.getByRole('complementary', { name: 'Claude' })
+  const alone = panel.getByRole('checkbox', { name: 'Work on its own' })
+  const bar = panel.getByRole('status', { name: 'Working on its own' })
+  const warning = page.getByRole('dialog', { name: 'Let Claude work on its own?' })
+  const sagaJobs = warning.getByRole('checkbox', { name: /Also submit Saga node jobs without asking/ })
+  const state = async () => (await (await page.request.get('/api/claude/autonomy')).json()) as { saga_jobs: boolean }
+
+  await alone.click()
+  await expect(sagaJobs).not.toBeChecked()
+  await sagaJobs.check()
+  await warning.getByRole('button', { name: 'Turn on' }).click()
+  await expect(bar).toContainText('submits Saga node jobs within the standing budget')
+  await expect.poll(async () => (await state()).saga_jobs).toBe(true)
+  // Only the page sets it: a request without the page's origin is refused.
+  const plain = await page.request.put('/api/claude/autonomy', {
+    data: { on: true, job_limit: 3600, saga_jobs: true },
+    headers: { origin: '' },
+  })
+  expect(plain.status()).toBe(403)
+
+  await bar.getByRole('button', { name: 'Stop and turn off' }).click()
+  await expect(alone).not.toBeChecked()
+  await alone.click()
+  await expect(sagaJobs).not.toBeChecked()
+  await warning.getByRole('button', { name: 'Turn on' }).click()
+  await expect(bar).not.toContainText('Saga node jobs')
+  expect((await state()).saga_jobs).toBe(false)
+  await bar.getByRole('button', { name: 'Stop and turn off' }).click()
+})

@@ -4588,6 +4588,25 @@ table.selectivity-table {
 .claude-alone button {
   flex-shrink: 0;
 }
+/* D272b: Saga jobs Claude submitted without asking, each with the person's Stop */
+.claude-unattended {
+  list-style: none;
+  margin: 0;
+  padding: 0.3rem 0.75rem;
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border-bottom: 1px solid var(--warn-border);
+  font-size: 13px;
+}
+.claude-unattended li {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.15rem 0;
+}
+.claude-unattended li span {
+  flex: 1;
+}
 .claude-head .check {
   font-size: 13px;
   white-space: nowrap;

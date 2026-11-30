@@ -322,13 +322,20 @@ class Bridge:
         if found["status"] == "done":
             result = found.get("result")
             text = f"The user confirmed; done: {summary}."
-            if found.get("unasked"):  # D223
+            if found.get("unasked") and asked["action"] == "submit_prepared_job":
+                text = (  # D272b
+                    "Submitted without asking, within the standing budget on Saga (the person "
+                    f"can stop it from the panel): {summary}."
+                )
+            elif found.get("unasked"):  # D223
                 text = f"Done without asking, as you made it yourself: {summary}."
             if result:
                 text += "\n" + json.dumps(result, ensure_ascii=False, indent=1)
             return _text(text)
         if found["status"] == "refused":
             return _text(f"The user refused, so nothing was changed: {summary}.")
+        if found["status"] == "failed" and found.get("unasked"):
+            return _text(f"Not asked, and the app refused: {found['error']}", True)
         if found["status"] == "failed":
             return _text(f"The user confirmed, but the app refused: {found['error']}", True)
         return _text(

@@ -848,6 +848,22 @@ Routes for all of these are in `api/pathway.py`.
   the notes. `saga_watch.check_one` stores the class as `failure`, which `ended_text` tells
   Claude. Tests: `tests/test_saga_retry.py` and
   `test_saga_node_job_that_did_not_converge_is_retried_once` in `tests/test_remote.py`.
+- The standing budget and unattended Saga submissions (D272a–b, FR-SSH-30): in the helper,
+  `set_budget` (`set-budget` command), `read_budget`, `charge_budget` (in `node_operation`'s
+  submit lock), `budget_state` and `line_charge` (`job_times`: `slurm` for sacct and squeue,
+  then `wrapper_log`), and operations `node_budget` and `cancel_node` (`stopped_by_person`
+  makes `node_failure` say cancelled). `saga_access.node_budget`/`check_budget` and the
+  signed `cancel_node` in `node_job`; keeper op `saga_node_budget` (protocol 10).
+  `autonomy.Autonomy.saga_jobs` is set by `PUT /api/claude/autonomy` (`saga_jobs`) only. In
+  `api/live.py`, `submit_prepared_job`'s `own` is `_own_saga_submission`, which asks
+  `hpc_jobs.unattended_submission`; `_action` passes `unattended` to `saga_watch.follow`.
+  `get_saga_budget` (`/budget`, `saga_budget`, kept by `saga_watch.keep_budget`) and the
+  page-only `/attempts/{attempt}/stop` (`stop_saga_node_job`, `saga_watch.mark_stopped`);
+  `saga_watch.summary` lists `unattended` and `budget`. Panel: `AutonomyDialog`'s Saga tick
+  box and the `claude-unattended` list in `ClaudePanel.tsx`, `sagaBudgetText` in `util.ts`.
+  Tests: `tests/test_saga_budget.py`,
+  `test_saga_node_jobs_go_unattended_within_the_budget_and_the_person_stops_them` in
+  `tests/test_remote.py` and `frontend/e2e/claude-autonomy.spec.ts`.
 
 - The local preparation pilot (D266, FR-SSH-19) connects `api/hpc_jobs.py` and
   `api/live.py` to the keeper's fixed SSH subsystem. `remote/job_pilot.py` validates

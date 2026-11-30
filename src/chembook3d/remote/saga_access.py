@@ -679,16 +679,79 @@ async def prepare_node(connection, root: str, policy: NodePolicy, request: dict)
     return answer
 
 
+BUDGET_FIELDS = {"jobs", "core_hours", "renewed", "spent", "left", "in_flight", "allocation",
+                 "charges", "renew"}  # fmt: skip
+CHARGE_FIELDS = {"attempt", "at", "charged", "in_flight"}
+
+
+def _count(value) -> bool:
+    return type(value) is int and 0 <= value <= 10**9
+
+
+def check_budget(result: dict) -> None:
+    """D272a-b: the helper's account of the standing budget, or None when none is set."""
+    if not isinstance(result, dict) or result.keys() != {"budget"}:
+        raise ValueError
+    budget = result["budget"]
+    if budget is None:
+        return
+    if (
+        not isinstance(budget, dict)
+        or budget.keys() != BUDGET_FIELDS
+        or not all(
+            _count(budget[k])
+            for k in ("jobs", "core_hours", "spent", "left", "in_flight", "allocation")
+        )  # fmt: skip
+        or not isinstance(budget["renewed"], str)
+        or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", budget["renewed"])
+        or not isinstance(budget["renew"], str)
+        or not re.fullmatch(
+            r"python3 ~/\.local/lib/chembook3d/saga_prepare\.py set-budget \d+ \d+",
+            budget["renew"],
+        )
+        or not isinstance(budget["charges"], list)
+        or len(budget["charges"]) > 20
+    ):
+        raise ValueError
+    for line in budget["charges"]:
+        if (
+            not isinstance(line, dict)
+            or line.keys() != CHARGE_FIELDS
+            or not isinstance(line["attempt"], str)
+            or not job_pilot.ATTEMPT.fullmatch(line["attempt"])
+            or not isinstance(line["at"], str)
+            or len(line["at"]) > 32
+            or not _count(line["charged"])
+            or type(line["in_flight"]) is not bool
+        ):
+            raise ValueError
+
+
+async def node_budget(connection) -> dict:
+    """D272a-b: the standing budget of unattended node jobs as the helper keeps it."""
+    answer = await _request(connection, {"operation": "node_budget"})
+    if not answer["ok"]:
+        return answer
+    try:
+        check_budget(answer["result"])
+    except (ValueError, AttributeError, KeyError, TypeError):
+        return {"ok": False, "error": "The Saga helper returned an invalid budget."}
+    return answer
+
+
 async def node_job(connection, root: str, policy: NodePolicy, request: dict) -> dict:
-    """Sign only a submission of a prepared node attempt with its fixed resources."""
+    """Sign only a submission of a prepared node attempt with its fixed resources, or the
+    person's Stop of one (D272b)."""
     if not isinstance(request, dict) or request.get("operation") not in (
         "submit_node",
         "node_status",
         "node_failure",
+        "cancel_node",
     ):
         return {"ok": False, "error": "Unknown Saga node job operation."}
     submitting = request["operation"] == "submit_node"
     failure = request["operation"] == "node_failure"
+    cancel = request["operation"] == "cancel_node"
     fields = {"operation", "attempt", "revision"}
     if submitting:
         fields.update(RESOURCES)
@@ -701,12 +764,25 @@ async def node_job(connection, root: str, policy: NodePolicy, request: dict) -> 
         or (submitting and not _resources_match(request))
     ):
         return {"ok": False, "error": "The request does not match the prepared node attempt."}
-    if submitting:
+    if submitting or cancel:
         request = {**request, "signature": job_pilot.signature(policy.key, request)}
     answer = await _request(connection, request)
     if not answer["ok"]:
         return answer
     result = answer["result"]
+    if cancel:  # D272b: scancel ran on the receipt's job ID
+        if (
+            not isinstance(result, dict)
+            or result.keys() != {"attempt", "revision", "job_id", "state", "detail"}
+            or result["attempt"] != request["attempt"]
+            or result["revision"] != request["revision"]
+            or result["state"] != "stopped"
+            or not isinstance(result["job_id"], str)
+            or not re.fullmatch(r"[1-9][0-9]{0,19}", result["job_id"])
+            or not isinstance(result["detail"], str)
+        ):
+            return {"ok": False, "error": "The Saga helper returned an invalid stop result."}
+        return answer
     if failure:  # D272c: a read of what ended the job
         if (
             not isinstance(result, dict)

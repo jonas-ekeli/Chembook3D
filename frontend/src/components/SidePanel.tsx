@@ -118,7 +118,7 @@ export function SidePanel({
   /** D235i: the open investigation is a playground. */
   playground: boolean
   /** D235i: "Make a playground first" on Claude's Work on its own warning. */
-  onPlaygroundFirst: (jobLimit: number, cloud: boolean) => Promise<void>
+  onPlaygroundFirst: (jobLimit: number, cloud: boolean, sagaJobs?: boolean) => Promise<void>
   /** D263a: a build for the Claude panel to start (ClaudePanel's `build`). */
   build: BuildRun | null
   onBuildTaken: () => void

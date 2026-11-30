@@ -918,9 +918,20 @@ def _describe_hpc_submission(session: Session, params: dict) -> tuple[str, str]:
     return describe_submission(session, params)
 
 
+def _own_saga_submission(session: Session, params: dict, made: Autonomy) -> bool:
+    """D272b: a Saga node job goes without the dialog while the person ticked Saga node jobs
+    and a standing budget is set on Saga, which the helper enforces at submission."""
+    from chembook3d.api.hpc_jobs import unattended_submission
+
+    return unattended_submission(session, params, made.saga_jobs)
+
+
 ACTIONS: dict[str, Action] = {
     "submit_prepared_job": Action(
-        "POST", "/api/hpc-jobs/{server_id}/attempts/{attempt}/submit", _describe_hpc_submission
+        "POST",
+        "/api/hpc-jobs/{server_id}/attempts/{attempt}/submit",
+        _describe_hpc_submission,
+        own=_own_saga_submission,
     ),
     "delete_node": Action("DELETE", "/api/nodes/{node_id}", _describe_node, own=_own_node),
     "delete_group": Action("DELETE", "/api/groups/{group_id}", _describe_group, own=_own_group),

@@ -51,6 +51,8 @@ SAGA_NODE_OPERATIONS = {
     "submit_node",
     "node_status",
     "node_failure",
+    "node_budget",  # D272b
+    "cancel_node",
 }
 SAGA_TS_MARKER = saga_prepare.TS_MARKER
 
