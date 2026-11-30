@@ -543,7 +543,11 @@ While it is on, a bar in the panel says so, and Claude:
   every 45 minutes) and then wakes it with the result, so it goes on with the rest. When it
   stops with nothing running, the app asks it once whether anything you asked for is still
   open;
-- opens web pages without asking (a search is never asked about). A page can be wrong or
+- opens pages on trusted literature sites without asking: DOI links, the main journals'
+  sites, arXiv and ChemRxiv, PubMed, the NIST data, the Basis Set Exchange, Wikipedia and the
+  manuals of Gaussian, ORCA, xTB and CREST (the list is `LITERATURE_SITES` in
+  `claude_panel.py`). Any other site still asks you in the terminal, so Claude leaves it and
+  lists it in its summary instead. A search is never asked about. A page can be wrong or
   written to mislead, so check the references it brings back;
 - changes nothing in how it works with a server: new files only where you turned on **Let
   Claude write new files here**, and never an edit, a delete or a command there.
