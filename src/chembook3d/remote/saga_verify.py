@@ -37,7 +37,6 @@ from typing import Any
 
 from chembook3d.parsers import gaussian
 from chembook3d.remote import preopt_modes, saga_prepare
-from chembook3d.remote.checkpoint_ts import LINK
 
 DISPLACEMENT = 0.1  # Å for the atom moving most along the imaginary mode (D261's first try)
 _NORMAL_END = re.compile(r"^ Normal termination of Gaussian [^\r\n]+", re.M)
@@ -69,7 +68,7 @@ def _fmt(value: float) -> str:
 
 def _steps(record: dict, text: str):
     """The parsed steps when every one terminated normally, or the reason they did not."""
-    expected = len(LINK.split(record["input"].replace("\r\n", "\n")))
+    expected = saga_prepare.output_step_count(record["input"])  # D279d: Opt Freq prints two
     endings = list(_NORMAL_END.finditer(text))
     steps = gaussian.parse(text).steps
     if (

@@ -144,7 +144,7 @@ def test_stale_or_post_wrapper_output_is_not_evidence(parent, timestamp):
     ("old", "new", "detail"),
     [
         ("Normal termination of Gaussian", "Error termination of Gaussian", "terminated"),
-        ("Stable=(Opt,RRHF)", "SP", "stability"),
+        ("Stable=(Opt,RRHF)", "SP", "approved project input"),  # D279d: by the route
         ("B3LYP/ChkBasis", "HF/ChkBasis", "approved project input"),
         ("Charge =  0 Multiplicity = 1", "Charge =  0 Multiplicity = 3", "multiplicity"),
         (" Optimization completed.\n    -- Stationary point found.", "", "converge"),

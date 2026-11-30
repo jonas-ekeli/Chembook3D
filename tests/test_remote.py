@@ -3171,7 +3171,7 @@ def test_saga_relaxed_scan_is_prepared_reviewed_and_imported(at_work, saga, monk
                 "holding the angle of atoms 2, 1 and 3 at its starting value",
                 "ModRedundant lines in step 4: B 1 2 S 4 0.050; A 2 1 3 F.",
                 f"Job description min-project.jd SHA-256 {marker['jobs']['minimum']['sha256']}, "
-                "steps 1 to 4: the frequency step is dropped (D277a)",
+                "without its frequency (D277a)",
                 f"Node request {scan['request']}: at most 2 relaxed scans are started (D277c)",
                 "Seed: the parent's last point. Why: no mode passed D269",
             ]
@@ -3260,7 +3260,7 @@ def test_saga_relaxed_scan_is_prepared_reviewed_and_imported(at_work, saga, monk
                 f"Scan attempt {scan['attempt']} (Slurm job 72412) along the bond of atoms 1 "
                 "and 2; top at point 3, SCF energy -76.380000 Eh",
                 "Scan curve, kcal/mol from point 1: 1: +0.0, 2: +6.3, 3: +12.6, 4: +9.4, 5: +6.3.",
-                "all five steps (D277b)",
+                "all its steps (D277b)",
                 "at most 2 TS children are started",
                 "Scan seed: the parent's last point",
             ]
@@ -3304,7 +3304,7 @@ def test_saga_relaxed_scan_is_prepared_reviewed_and_imported(at_work, saga, monk
             calculations = await _calculations(http, ts1)
             notes = " ".join(c["notes"] for c in calculations)
             assert f"from the top of scan attempt {scan['attempt']} (Slurm job 72412), " in notes
-            assert "point 3, all five steps of the TS job description (D277b)" in notes
+            assert "point 3, all steps of the TS job description (D277b)" in notes
             # A203: the TS optimization continues the scan, so the node's geometry is the TS
             xyz = (await http.get(f"/api/nodes/{ts1}/xyz")).text
             moved = [[float(v) for v in line.split()[1:]] for line in xyz.splitlines()[2:]]

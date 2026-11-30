@@ -9,13 +9,17 @@ import numpy as np
 
 from chembook3d import xyz
 from chembook3d.parsers import gaussian, saga_job
-from chembook3d.remote.checkpoint_ts import LINK, parent_geometry, read_snapshot
+from chembook3d.remote.checkpoint_ts import (
+    LINK,
+    node_parent_geometry,
+    parent_geometry,
+    read_snapshot,
+)
 from chembook3d.services.geometry import matches
 from chembook3d.thermochem import LINEAR_POINT_GROUPS
 
 _NORMAL_END = re.compile(r"^ Normal termination of Gaussian [^\r\n]+", re.M)
 _MODE_LINE = re.compile(r"^ Frequencies\s+--\s+(.+)$")
-_STAGES = ("SP", "SP", "STABLE", "OPT", "FREQ")
 # D269: floor for a mode the agent may pick as a TS guess. The pair's relative motion lies
 # within 60° of the bond, and the stretch is at least a quarter of the largest atom's motion.
 MIN_ALIGNMENT = 0.5
@@ -177,40 +181,64 @@ def _frequency_evidence(
     return {"frequency_geometry": frame, "modes": modes}
 
 
-def preoptimization_modes(text: str, submitted: str, stem: str, pair: list[int]) -> dict:
-    atoms, frozen, charge_spin, _ = parent_geometry(submitted, stem)
+def preoptimization_modes(
+    text: str, submitted: str, stem: str, pair: list[int], rule: bool = False
+) -> dict:
+    """The imaginary modes at the frozen geometry of a submitted parent: Jonas's five steps, or
+    with `rule` a Saga node parent laid out by the rule of D279d, whose Freq on the
+    optimization's route runs as a second, internal job step."""
+    if rule:
+        from chembook3d.remote import saga_prepare
+
+        atoms, frozen, charge_spin, _ = node_parent_geometry(submitted, stem)
+        kinds, _ = saga_prepare.layout(submitted, "parent's input", frequency=True)
+    else:
+        atoms, frozen, charge_spin, _ = parent_geometry(submitted, stem)
+        kinds = ["sp", "sp", "sp", "opt", "freq"]
     if pair != frozen:
         raise ValueError("Expected the frozen atom pair in the submitted parent.")
     inputs = LINK.split(submitted.replace("\r\n", "\n"))
+    # each printed job step: what it does and its input step (None for an internal Freq)
+    printed: list[tuple[str, int | None]] = []
+    for index, kind in enumerate(kinds):
+        printed += [("opt", index), ("freq", None)] if kind == "optfreq" else [(kind, index)]
+    count = len(printed)
     endings = list(_NORMAL_END.finditer(text))
     if (
-        len(endings) != 5
+        len(endings) != count
         or text[endings[-1].end() :].strip()
         or re.search(r"^[ \t]*Error termination\b", text, re.M)
     ):
-        raise ValueError("Expected five normally terminated Gaussian parent steps.")
+        raise ValueError(f"Expected {count} normally terminated Gaussian parent steps.")
     steps = gaussian.parse(text).steps
-    if len(steps) != 5:
-        raise ValueError("Expected five Gaussian parent steps.")
+    if len(steps) != count:
+        raise ValueError(f"Expected {count} Gaussian parent steps.")
     start = 0
-    for step, expected, end, input_step in zip(steps, _STAGES, endings, inputs, strict=True):
+    for step, (kind, index), end in zip(steps, printed, endings, strict=True):
         chunk = text[start : end.start()]
         start = end.end()
         words = gaussian.split_route_words(step.route.text if step.route else "")
         keys = {gaussian.keyword_of(word)[0] for word in words}
+        does = {"sp": set(), "opt": {"OPT"}, "freq": {"FREQ"}}[kind]
         if (
             step.termination != "normal"
-            or keys.intersection(_STAGES) != {expected}
+            or (keys & {"OPT", "FREQ"}) - {"FREQ" if kind == "opt" else ""} != does
             or not re.search(r"^[ \t]*-{10,}[ \t]*\r?\n #", chunk, re.M)
         ):
-            raise ValueError("Expected normally terminated SP, SP, stability, Opt and Freq steps.")
-        header = re.split(r"\n[ \t]*\n", input_step.strip(), maxsplit=1)[0]
-        approved_words = gaussian.split_route_words(header[header.index("#") :])
-        if sorted(w.upper() for w in words) != sorted(w.upper() for w in approved_words):
-            raise ValueError("The printed parent route differs from the approved project input.")
-        if (step.charge, step.multiplicity) != tuple(map(int, charge_spin)):
-            raise ValueError("The reported parent charge or multiplicity differs from its input.")
-    opt = steps[3]
+            raise ValueError("Expected normally terminated steps as the parent's input lays out.")
+        if index is not None:
+            header = re.split(r"\n[ \t]*\n", inputs[index].strip(), maxsplit=1)[0]
+            approved_words = gaussian.split_route_words(header[header.index("#") :])
+            if sorted(w.upper() for w in words) != sorted(w.upper() for w in approved_words):
+                raise ValueError(
+                    "The printed parent route differs from the approved project input."
+                )
+            if (step.charge, step.multiplicity) != tuple(map(int, charge_spin)):
+                raise ValueError(
+                    "The reported parent charge or multiplicity differs from its input."
+                )
+    at = next(n for n, (kind, _) in enumerate(printed) if kind == "opt")
+    opt = steps[at]
     if (
         opt.job_type != "optimization"
         or not opt.optimization_converged
@@ -225,11 +253,11 @@ def preoptimization_modes(text: str, submitted: str, stem: str, pair: list[int])
     optimized = opt.geometries[opt.converged_geometries[-1]]
     elements = [atom.element for atom in atoms]
     return _frequency_evidence(
-        text[endings[3].end() :].splitlines(),
+        text[endings[at].end() :].splitlines(),
         elements,
         pair,
         optimized,
-        steps[4].thermo.get("point_group"),
+        steps[at + 1].thermo.get("point_group"),
     )
 
 
@@ -257,6 +285,7 @@ def inspect_preoptimization(
     pair: list[int],
     *,
     submitted_input: bytes | None = None,
+    rule: bool = False,
 ) -> dict:
     """Read the parent's copied output and report every imaginary mode at the frozen geometry."""
     if (
@@ -276,7 +305,7 @@ def inspect_preoptimization(
         if submitted_input is None:
             submitted_input, _ = read_snapshot(submission / (stem + ".inp"), 256_000)
         evidence = preoptimization_modes(
-            data.decode("utf-8"), submitted_input.decode("utf-8"), stem, pair
+            data.decode("utf-8"), submitted_input.decode("utf-8"), stem, pair, rule
         )
     except (IndexError, UnicodeError, OSError) as exc:
         raise ValueError("Parent result files are missing, incomplete or unreadable.") from exc

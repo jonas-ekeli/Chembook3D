@@ -575,9 +575,8 @@ def check_node_preview(result: dict, root: str, policy: NodePolicy, request: dic
     ):
         raise ValueError("The Saga helper returned an invalid node preparation.")
     steps = electrons_in_steps(result["input"])
-    if len(steps) != len(saga_prepare.STAGES) or set(steps) != {
-        (request["charge"], request["multiplicity"])
-    }:
+    saga_prepare.layout(result["input"], "prepared input", frequency=True)  # D279d
+    if set(steps) != {(request["charge"], request["multiplicity"])}:
         raise ValueError("The prepared input does not carry the node's charge and multiplicity.")
     frozen = [
         line.strip()
@@ -602,7 +601,8 @@ def check_child_preview(result: dict, root: str, policy: NodePolicy, request: di
         or result["limits"] != saga_prepare.NODE_LIMITS
         or not saga_prepare.XYZ_NAME.fullmatch(result["geometry"])
         or result["input_name"] != result["geometry"][:-4] + ".inp"
-        or result["checkpoint_name"] != result["geometry"][:-4] + ".fchk.gz"
+        # D279d: None when the whole TS input runs on the parent's last geometry
+        or result["checkpoint_name"] not in (None, result["geometry"][:-4] + ".fchk.gz")
         or result["directory"] != posixpath.join(root, "node-" + request["attempt"])
         or not re.fullmatch(r"[1-9][0-9]{0,19}", result["parent_job_id"])
         or not 0 < len(contents) <= saga_prepare.LIMIT
@@ -611,7 +611,14 @@ def check_child_preview(result: dict, root: str, policy: NodePolicy, request: di
         or not _builder_named(result["builder"])
     ):
         raise ValueError("The Saga helper returned an invalid TS child preparation.")
-    saga_prepare.ts_checkpoint_directives(contents, result["input_name"])
+    if result["checkpoint_name"] is None:
+        _check_ts_steps(result["input"], "The TS child")
+    else:
+        saga_prepare.ts_checkpoint_directives(contents, result["input_name"], (1, 2))
+        saga_prepare.layout(result["input"], "TS child", frequency=True)  # D279d
+        steps = saga_prepare.linked_steps(result["input"])
+        if "TS" not in saga_prepare.route_keys(steps[0]).get("OPT", []):
+            raise ValueError("The TS child's first step must optimize to a TS.")
     if set(electrons_in_steps(result["input"])) != {
         (request["charge"], request["multiplicity"])
     } or any(re.fullmatch(r"\s*[A-Z]\s.*\b[FS]\s*", line) for line in result["input"].splitlines()):
@@ -662,9 +669,9 @@ def constraint_lines(text: str) -> list[str]:
 
 
 def check_scan_preview(result: dict, root: str, policy: NodePolicy, request: dict) -> None:
-    """D277: the scan echoes its request, runs the enrolled minimum's first four steps with the
-    node's state, and its only constraint lines are those the request makes, within the
-    limits, read again from the helper's own start and end."""
+    """D277: the scan echoes its request, runs the enrolled minimum without its frequency
+    (D279d) with the node's state, and its only constraint lines are those the request makes,
+    within the limits, read again from the helper's own start and end."""
     contents = result["input"].encode("utf-8")
     expected = {
         k: request[k]
@@ -706,22 +713,25 @@ def check_scan_preview(result: dict, root: str, policy: NodePolicy, request: dic
     if result["constraints"] != lines or constraint_lines(result["input"]) != lines:
         raise ValueError("The prepared input does not carry exactly the requested scan.")
     steps = electrons_in_steps(result["input"])
-    if len(steps) != len(saga_prepare.STAGES) - 1 or set(steps) != {
-        (request["charge"], request["multiplicity"])
-    }:
-        raise ValueError("The scan must run four steps with the node's charge and multiplicity.")
-    for number, step in enumerate(saga_prepare.linked_steps(result["input"]), 1):
-        header = re.split(r"\n(?:[ \t]*\n)+", step.strip())[0].splitlines()
-        at = next((i for i, line in enumerate(header) if line.lstrip().startswith("#")), None)
-        words = [] if at is None else saga_prepare.route_words(" ".join(header[at:]))
-        keys = dict(saga_prepare.route_keyword(word) for word in words)
-        if "FREQ" in keys or ("MODREDUNDANT" in keys.get("OPT", [])) != (number == 4):
+    kinds, at = saga_prepare.layout(result["input"], "scan's input")  # D279d
+    if (
+        kinds[at] != "opt"
+        or "freq" in kinds
+        or set(steps) != {(request["charge"], request["multiplicity"])}
+    ):
+        raise ValueError(
+            "The scan must run without a frequency, with the node's charge and multiplicity."
+        )
+    for number, step in enumerate(saga_prepare.linked_steps(result["input"])):
+        keys = saga_prepare.route_keys(step)
+        if ("MODREDUNDANT" in keys.get("OPT", [])) != (number == at):
             raise ValueError("Only the scan's optimization step may carry ModRedundant.")
 
 
 def check_top_preview(result: dict, root: str, policy: NodePolicy, request: dict) -> None:
     """D277b: the TS child echoes its scan, the drops the agent named and the digest it read;
-    its five steps keep the node's state, constrain nothing and optimize to a TS in step 4;
+    its steps keep the node's state, constrain nothing and optimize to a TS in the
+    optimization step (D279d);
     and the top follows from the helper's own points and steps by the A202 rule."""
     contents = result["input"].encode("utf-8")
     job = policy.jobs[saga_prepare.NODE_KINDS["child"]]
@@ -761,22 +771,24 @@ def check_top_preview(result: dict, root: str, policy: NodePolicy, request: dict
         or top != shape["points"][again["top"] - 1]
     ):
         raise ValueError("The top of the scan does not follow from its points (A202).")
-    steps_found = electrons_in_steps(result["input"])
-    if len(steps_found) != len(saga_prepare.STAGES) or set(steps_found) != {
-        (request["charge"], request["multiplicity"])
-    }:
-        raise ValueError("The TS child must run five steps with the node's charge and spin.")
-    if constraint_lines(result["input"]):
-        raise ValueError("The TS child from a scan must be unconstrained.")
-    for number, step in enumerate(saga_prepare.linked_steps(result["input"]), 1):
-        header = re.split(r"\n(?:[ \t]*\n)+", step.strip())[0].splitlines()
-        at = next((i for i, line in enumerate(header) if line.lstrip().startswith("#")), None)
-        words = [] if at is None else saga_prepare.route_words(" ".join(header[at:]))
-        keys = dict(saga_prepare.route_keyword(word) for word in words)
-        if ("TS" in keys.get("OPT", [])) != (number == 4) or "MODREDUNDANT" in keys.get("OPT", []):
-            raise ValueError("Only step 4 of the TS child optimizes, to a TS.")
-        if number == 1 and ({"GEOM", "GUESS"} & keys.keys() or "%oldchk" in step.lower()):
-            raise ValueError("The TS child must start from the top's coordinates.")
+    if set(electrons_in_steps(result["input"])) != {(request["charge"], request["multiplicity"])}:
+        raise ValueError("The TS child must keep the node's charge and spin in every step.")
+    _check_ts_steps(result["input"], "The TS child from a scan")
+
+
+def _check_ts_steps(text: str, what: str) -> None:
+    """D277b, D279d: a whole TS input laid out by the rule, from coordinates, whose
+    optimization step alone optimizes, to a TS, unconstrained."""
+    _, at = saga_prepare.layout(text, "TS input", frequency=True)
+    if constraint_lines(text):
+        raise ValueError(what + " must be unconstrained.")
+    for number, step in enumerate(saga_prepare.linked_steps(text)):
+        keys = saga_prepare.route_keys(step)
+        if ("TS" in keys.get("OPT", [])) != (number == at) or "MODREDUNDANT" in keys.get("OPT", []):
+            raise ValueError("Only the optimization step of " + what[0].lower() + what[1:]
+                             + " optimizes, to a TS.")  # fmt: skip
+        if number == 0 and ({"GEOM", "GUESS"} & keys.keys() or "%oldchk" in step.lower()):
+            raise ValueError(what + " must start from coordinates.")
 
 
 def _shape_again(shape: dict, drops: list) -> dict:

@@ -32,9 +32,17 @@ def water_fchk(job_id: str) -> bytes:
 
 
 def write_completed_preopt(
-    directory: Path, stem: str, job_id: str, pair: list[int], *, relevant: bool = True
+    directory: Path,
+    stem: str,
+    job_id: str,
+    pair: list[int],
+    *,
+    relevant: bool = True,
+    compound: bool = False,
 ) -> None:
-    """Write the same frequencies for bond-directed and unrelated imaginary motion."""
+    """Write the same frequencies for bond-directed and unrelated imaginary motion; with
+    `compound`, as one `Opt Freq` step from coordinates whose frequency runs as Gaussian's
+    internal second job step (D279d)."""
     i, j = (n - 1 for n in pair)
     delta = tuple(b - a for a, b in zip(WATER[i][2:], WATER[j][2:], strict=True))
     motion = delta if relevant else (0.0, 0.0, 0.75)
@@ -45,22 +53,34 @@ def write_completed_preopt(
         vectors = [*imaginary, 0, 0.25, 0.2, -0.25, 0, 0.1]
         block[n - len(WATER)] = f" {n + 1:5d} {atom[1]:3d}" + "".join(f" {v:6.2f}" for v in vectors)
     common = "#p B3LYP/ChkBasis Geom=Check Guess=Read"
-    text = output(
+    modredundant = [
+        " The following ModRedundant input section has been read:",
+        f" B {pair[0]} {pair[1]} F",
+        "",
+    ]
+    if compound:
+        text = output(
+            step("#p HF/Gen Opt=(Tight,ModRedundant) Freq", [WATER], converged=True,
+                 body=modredundant),
+            step("#P Geom=AllCheck Guess=TCheck SCRTyp=Grad RHF/Gen Freq", [WATER], after=block,
+                 internal=True),
+        )  # fmt: skip
+    else:
+        text = output(*_five_steps(common, block, modredundant))
+    _write_files(directory, stem, job_id, text)
+
+
+def _five_steps(common, block, modredundant):
+    return (
         step("#p HF/Gen SP", [WATER]),
         step(common + " SP", [WATER]),
         step(common + " Stable=(Opt,RRHF)", [WATER]),
-        step(
-            common + " Opt=(Tight,ModRedundant)",
-            [WATER],
-            converged=True,
-            body=[
-                " The following ModRedundant input section has been read:",
-                f" B {pair[0]} {pair[1]} F",
-                "",
-            ],
-        ),
+        step(common + " Opt=(Tight,ModRedundant)", [WATER], converged=True, body=modredundant),
         step(common + " Freq", [WATER], after=block),
     )
+
+
+def _write_files(directory: Path, stem: str, job_id: str, text: str) -> None:
     (directory / (stem + ".out")).write_text(text, encoding="ascii")
     checkpoint = stem + ".fchk.gz"
     (directory / checkpoint).write_bytes(gzip.compress(water_fchk(job_id), mtime=0))

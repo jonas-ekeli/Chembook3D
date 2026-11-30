@@ -205,7 +205,7 @@ def test_a_changed_builder_is_refused_until_enrolled_again(pilot):  # noqa: F811
 def test_the_enrollment_test_refuses_and_keeps_what_was_enrolled(pilot):  # noqa: F811
     helper.enroll_jobs("min-project.jd", "ts-project.jd")
     before = _enrolled(pilot)
-    # One Opt Freq step is not the five-step layout yet (PR 2 of D279 brings the layout rule).
+    # A second frequency step breaks the layout rule (D279d).
     wrong = NODE_GENERATOR.replace(b'"Freq"]\n', b'"Freq", "Freq"]\n', 1)
     builder = _script(pilot.home / "bin/make_input.sh", wrong)
     with pytest.raises(ValueError, match="failed its test with min-project.jd .*Nothing was"):

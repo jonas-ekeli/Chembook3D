@@ -92,6 +92,37 @@ def parent_geometry(text: str, stem: str) -> tuple[list[xyz.Atom], list[int], li
     return atoms, pair, molecule[0].split(), settings
 
 
+FIVE_STEPS = ["sp", "sp", "sp", "opt", "freq"]  # Jonas's project minimum, by D279d's kinds
+
+
+def node_parent_geometry(
+    text: str, stem: str
+) -> tuple[list[xyz.Atom], list[int], list[str], set[str] | None]:
+    """D279d: a Saga node parent laid out by the layout rule. Jonas's five steps are read as
+    `parent_geometry` reads them, with the settings of their frequency route; another layout
+    gives its atoms, freeze and state and no settings."""
+    from chembook3d.remote import saga_prepare
+
+    kinds, at = saga_prepare.layout(text, "parent's input", frequency=True)
+    if kinds == FIVE_STEPS:
+        return parent_geometry(text, stem)
+    steps = LINK.split(text.replace("\r\n", "\n"))
+    optimization = _sections(steps[at])
+    if len(optimization) < 4 or not re.search(r"\bModRedundant\b", optimization[0], re.I):
+        raise ValueError("The parent optimization must have one frozen distance.")
+    freeze = re.fullmatch(r"B ([1-9][0-9]*) ([1-9][0-9]*) F", optimization[3])
+    if freeze is None:
+        raise ValueError("The parent optimization must have one frozen distance.")
+    pair = [int(i) for i in freeze.groups()]
+    molecule = _sections(steps[0])[2].splitlines()
+    atoms = xyz.parse_xyz("\n".join(molecule[1:]))
+    if pair[0] == pair[1] or max(pair) > len(atoms):
+        raise ValueError("The frozen distance must reference two distinct parent atoms.")
+    if not any(line.strip().lower() == f"%chk={stem}".lower() for line in steps[-1].splitlines()):
+        raise ValueError("The parent's last step must write the expected checkpoint basename.")
+    return atoms, pair, molecule[0].split(), None
+
+
 def _project_option(word: str) -> bool:
     """Allow only the forms of numerical/grid/dispersion settings used by this pilot."""
     if word in {"NOSYMM", "INT=ULTRAFINE", "CPHF=(GRID=FINEGRID)"}:

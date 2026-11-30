@@ -639,7 +639,7 @@ def _node_summary(record: dict) -> str:
             f"{record['top']['point']}, SCF energy {record['top']['energy']:.6f} Eh, its "
             f"coordinates read from the scan's output by the helper. {_curve_text(record)} "
             f"Scan output SHA-256 {record['output_sha256']}. Job description "
-            f"{record['job_file']} SHA-256 {record['job_sha256']}, all five steps (D277b). Node "
+            f"{record['job_file']} SHA-256 {record['job_sha256']}, all its steps (D277b). Node "
             f"request {record['request_id']}: at most {record['limits']['child']} TS children "
             f"are started. {_seed_text(record['seed'], 'Scan seed')}. {_bonds_text(record)}"
             f"Directory {record['directory']}. Prepared input SHA-256 {record['revision']}"
@@ -657,9 +657,16 @@ def _node_summary(record: dict) -> str:
             f"({mode['frequency_cm1']:g} cm⁻¹), atoms {first} and {second}, bond projection "
             f"{mode['bond_projection']:g}, alignment {mode['alignment']:g}, bond share "
             f"{mode['bond_share']:g}. Parent output SHA-256 {record['output_sha256']}. "
-            f"Checkpoint {record['checkpoint_name']} SHA-256 {record['checkpoint_sha256']}. "
-            f"Job description {record['job_file']} SHA-256 {record['job_sha256']}, steps 4 and "
-            f"5. Node request {record['request_id']}: at most {record['limits']['child']} TS "
+            + (
+                f"Checkpoint {record['checkpoint_name']} SHA-256 {record['checkpoint_sha256']}. "
+                f"Job description {record['job_file']} SHA-256 {record['job_sha256']}, from its "
+                "optimization step on. "
+                if record.get("checkpoint_name")
+                else f"Parent checkpoint SHA-256 {record['checkpoint_sha256']}: all of the TS "
+                f"input starts from its geometry, nothing staged (D279d). Job description "
+                f"{record['job_file']} SHA-256 {record['job_sha256']}, all its steps. "
+            )
+            + f"Node request {record['request_id']}: at most {record['limits']['child']} TS "
             f"children are started. {_seed_text(record['seed'], 'Parent seed')}. "
             f"{_bonds_text(record)}Directory "
             f"{record['directory']}. Prepared input SHA-256 {record['revision']}"
@@ -692,8 +699,8 @@ def _node_summary(record: dict) -> str:
             f"multiplicity {record['multiplicity']}) on {record['server_id']} "
             f"({username}@{host}, port {port}), {_nodes(record)}, {record['cores']} "
             f"cores, {record['hours']} h. {_scan_text(record)} Job description "
-            f"{record['job_file']} SHA-256 {record['job_sha256']}, steps 1 to 4: the frequency "
-            f"step is dropped (D277a). Node request {record['request_id']}: at most "
+            f"{record['job_file']} SHA-256 {record['job_sha256']}, without its frequency "
+            f"(D277a). Node request {record['request_id']}: at most "
             f"{saga_prepare.START_LIMITS['scan']} relaxed scans are started (D277c). "
             f"{_seed_text(record['seed'])}. Directory {record['directory']}. Prepared input "
             f"SHA-256 {record['revision']}"
@@ -989,6 +996,7 @@ async def _saga_parent_evidence(
             job_id,
             parent["freeze_distance"],
             submitted_input=parent["input"].encode(),
+            rule=True,  # D279d: a node parent laid out by the layout rule
         )
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -1191,7 +1199,9 @@ async def _prepare_saga_child(server_id: str, parent_attempt: str, parent: dict,
                 "bond share at least 0.25 (D269).",
             )
         stem = parent["input_name"][:-4]
-        _atoms, _pair, charge_spin, settings = checkpoint_ts.parent_geometry(parent["input"], stem)
+        _atoms, _pair, charge_spin, settings = checkpoint_ts.node_parent_geometry(
+            parent["input"], stem
+        )
         try:
             checkpoint = checkpoint_ts.checkpoint_bytes(
                 Path(folder) / "submission" / (stem + ".fchk.gz"), inspection, charge_spin
@@ -1236,14 +1246,17 @@ async def _prepare_saga_child(server_id: str, parent_attempt: str, parent: dict,
             or any(result[k] != v for k, v in wire.items())
             or result["parent_job_id"] != job_id
             or result["input_name"] != child_stem + ".inp"
-            or result["checkpoint_name"] != child_stem + ".fchk.gz"
+            # D279d: None when the whole TS input runs on the parent's last geometry
+            or result["checkpoint_name"] not in (None, child_stem + ".fchk.gz")
             or result["directory"]
             != parent["directory"].removesuffix(f"node-{parent_attempt}/submission")
             + f"node-{attempt}"
             or hashlib.sha256(contents.encode()).hexdigest() != result["revision"]
         ):
             raise ValueError
-        checkpoint_ts.verify_ts_input(contents, child_stem, charge_spin, settings)
+        if result["checkpoint_name"] and settings is not None:
+            # Jonas's five steps: the child's two steps run the parent's own method
+            checkpoint_ts.verify_ts_input(contents, child_stem, charge_spin, settings)
     except ValueError as exc:
         raise HTTPException(409, f"The keeper returned an invalid Saga TS child: {exc}") from exc
     except (AttributeError, KeyError, TypeError) as exc:
@@ -1315,7 +1328,7 @@ async def prepare_saga_scan_top(
     server_id: str, scan_attempt: str, body: ScanTopIn, request: Request
 ):
     """D277b: the TS child from the top of a finished Saga scan. The helper reads the scan's
-    own output, splits it at sudden drops (A202) and starts all five steps of the enrolled TS
+    own output, splits it at sudden drops (A202) and starts all steps of the enrolled TS
     job description from the top's coordinates."""
     _check(request, page_only=False)
     investigation = _investigation(request)
@@ -1812,7 +1825,7 @@ def _origin(attempt: str, job_id: str, record: dict) -> str:
         what = (
             f"TS child attempt {attempt} (Slurm job {job_id}) from the top of scan attempt "
             f"{record['scan_attempt']} (Slurm job {record['scan_job_id']}), point "
-            f"{record['top']['point']}, all five steps of the TS job description (D277b). "
+            f"{record['top']['point']}, all steps of the TS job description (D277b). "
             + _curve_text(record).rstrip(".")
         )
         seed = _seed_text(record["seed"], "Scan seed")
