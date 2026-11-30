@@ -1700,13 +1700,14 @@ def checkpoint_xyz(data, charge, multiplicity, title):
 
 def check_sp_input(text, atoms, stem, charge, multiplicity):
     """D272f: the generated single point keeps the node's state in every step, starts from the
-    checkpoint's coordinates with the job description's own basis (never ChkBasis: nothing is
-    staged beside a single point, so a later step's ChkBasis can only read the checkpoint the
-    first step wrote), reuses that basis, geometry and guess afterwards, and never moves the
-    geometry."""
+    checkpoint's coordinates with the job description's own basis (never ChkBasis), reuses that
+    basis, geometry and guess afterwards, and never moves the geometry. D274: the first step
+    may instead read the geometry (Geom=Check, with Guess=Read or none) from the verified job's
+    checkpoint, which is then staged under the single point's name. Returns whether it does."""
     steps = linked_steps(text)
     if not steps:
         raise ValueError("The generated single point has no Gaussian step.")
+    staged = False
     for index, step in enumerate(steps):
         sections = re.split(r"\n(?:[ \t]*\n)+", step.strip())
         if len(sections) < 3:
@@ -1743,12 +1744,20 @@ def check_sp_input(text, atoms, stem, charge, multiplicity):
         from_checkpoint = any(w.upper().split("/")[-1] == "CHKBASIS" for w in words)
         molecule = sections[2].splitlines()
         if index == 0:
+            reads = keys.get("GEOM") == ["CHECK"] and keys.get("GUESS") in (None, ["READ"])
+            if reads and not from_checkpoint and len(molecule) == 1:
+                staged = True  # D274: the geometry is the staged verified checkpoint's
+                continue
             if from_checkpoint or any(
                 option in ("CHECK", "TCHECK", "READ")
                 for key in ("GEOM", "GUESS")
                 for option in keys.get(key, [])
             ):
-                raise ValueError("The first step must start from the checkpoint's coordinates.")
+                raise ValueError(
+                    "The first step must start from the checkpoint's coordinates, or read the "
+                    "geometry with Geom=Check (and the guess with Guess=Read) and the job "
+                    "description's own basis set."
+                )
             generated = parse_xyz(
                 (str(len(molecule) - 1) + "\n\n" + "\n".join(molecule[1:])).encode()
             )
@@ -1766,6 +1775,7 @@ def check_sp_input(text, atoms, stem, charge, multiplicity):
             or len(sections) != 3
         ):
             raise ValueError("Linked steps must reuse this basis, geometry and guess.")
+    return staged
 
 
 def prepare_node_sp(request, policy, enabled, control):
@@ -1808,7 +1818,7 @@ def prepare_node_sp(request, policy, enabled, control):
     folder = root / ("node-" + attempt)
     if os.path.lexists(paths["done"]):
         stored = prepared_node(control, attempt)
-        derived = ("revision", "xyz_sha256", "source_job_id")
+        derived = ("revision", "xyz_sha256", "source_job_id", "checkpoint_name")
         if {k: v for k, v in stored.items() if k not in derived} != record:
             raise ValueError("This node attempt was prepared with different arguments.")
         return node_preview(folder, stored)
@@ -1824,9 +1834,11 @@ def prepare_node_sp(request, policy, enabled, control):
     atoms = parse_xyz(xyz)
     text = generate(folder, paths["claim"], command, record["geometry"], xyz)
     try:
-        check_sp_input(text, atoms, stem, record["charge"], record["multiplicity"])
+        staged = check_sp_input(text, atoms, stem, record["charge"], record["multiplicity"])
     except ValueError as exc:
         raise ValueError(str(exc) + " Inspect " + str(folder)) from None
+    # D274: the verified checkpoint is staged beside an input that reads it
+    record["checkpoint_name"] = stem + ".fchk.gz" if staged else None
     data = text.encode("utf-8")
     if len(data) > LIMIT:
         raise ValueError("The single-point input is too large.")
@@ -2527,6 +2539,14 @@ def node_operation(request, policy):
         _, output, data = parent_results(root, control, prepared_node(control, origin))
         if output != record["output_sha256"] or digest(data) != record["checkpoint_sha256"]:
             raise ValueError("The parent output or checkpoint changed since the TS preparation.")
+        checkpoint = (record["checkpoint_name"], data)
+    elif record["kind"] == "sp" and record.get("checkpoint_name"):
+        # D274: the verified job's own copied-back checkpoint, unchanged since the app checked
+        # it, under the single point's name (a retry keeps its source)
+        source = prepared_node(control, record["source_attempt"])
+        _, output, data = parent_results(root, control, source)
+        if output != record["output_sha256"] or digest(data) != record["checkpoint_sha256"]:
+            raise ValueError("The verified output or checkpoint changed since the single point.")
         checkpoint = (record["checkpoint_name"], data)
     pin = submission_wrapper(root)
     if any(enabled.get(k) != v for k, v in pin.items()):

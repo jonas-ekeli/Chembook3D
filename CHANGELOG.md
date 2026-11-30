@@ -17,6 +17,14 @@ artifacts and publishes nothing.
   reinstall `saga_prepare.py`, run `set-budget` once, then log out of Saga, close the app and
   start it again (05 §9). The details are A198, awaiting your confirmation.
 
+- A Saga single point can read the verified geometry from its checkpoint (D274, your pick).
+  Your SP job description's first step reads `Geom=Check Guess=Read`, which the helper refused
+  because nothing was staged beside a single point. The helper now accepts that first step
+  with the job description's own basis set, and at submission it stages the verified job's own
+  checkpoint beside the input, after checking its digest again. The review names it. The Saga
+  helper changes: after pulling, transfer and reinstall `saga_prepare.py`, then log out of Saga
+  and restart the app (05 §9). The enrollment stays as it is.
+
 - A Saga TS child now lands at its parent's level of theory. The child reads its basis set from
   the parent's checkpoint, so its output names none, and it showed up as "PBEPBE-GD3-BJ/?".
   The app now gives it the basis set of the parent's import, as it already does for IRC jobs,
