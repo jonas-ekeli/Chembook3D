@@ -327,6 +327,38 @@ A frozen parent (D271) needs a good guess for the length of the bond that change
 
 **Tests.** As for D271 and D272: the loopback stand-in and the Linux helper tests cover writing the constraint lines, every refused limit, a top at an end, a continuation, a drop followed by a climb, by a further climb to the end and by a fall with its reversal, and a top read from a synthetic scan output (`tests/gaussian_text.py`).
 
+### Adjustable job settings and login time (D278)
+
+_Proposed 2026-11-30 after Jonas: "I want to add the idle time a setting in the app. Also, I want to be able to set all the parametres like cores, wall time and so on with saga helper commands on saga." Today every node job asks for 1 node, 40 cores and 24 h (`RESOURCES` in the helper, pinned by `enroll-jobs`, checked again by the keeper and the app), and the keeper logs out after 24 h without use (A69, `IDLE_LIMIT`). Jonas answered Q121–Q124 the same day with the recommended option on each (D278, details A205)._
+
+**Job settings on Saga.** The operator sets them with a helper command, like the budget. The agent has no operation that writes them, the app's Saga file access cannot reach the private control files, and every check that is fixed today stays, with the operator's values in place of the constants.
+
+```
+python3 ~/.local/lib/chembook3d/saga_prepare.py set-resources 1 40 24
+python3 ~/.local/lib/chembook3d/saga_prepare.py set-resources scan 1 40 48
+python3 ~/.local/lib/chembook3d/saga_prepare.py set-resources scan default
+python3 ~/.local/lib/chembook3d/saga_prepare.py set-resources
+```
+
+The numbers are nodes, cores per node and wall time in hours, passed to the wrapper as `-n`, `-c` and `-t`. The first line sets every node job; the second gives one kind (parent, child, sp or scan) its own (Q122); the third drops that again; the last prints what is set.
+
+| Part | Proposal | Boundary that stays |
+|---|---|---|
+| What can be set (Q121) | Nodes, cores per node and wall time, the three options the wrapper takes today. The wrapper already writes `%nprocshared` and `%mem` into its run copy of the input from what it is given (05 §9, startup log evidence), so the enrolled job descriptions need no edit when the cores change. Memory or a partition come later, once Jonas names the wrapper's options for them. | The helper refuses values outside 1–4 nodes, 1–64 cores per node and 1–168 h (Saga's normal job type allows at most 7 days). Slurm stays the last check: a request a partition cannot hold is a definite rejection, as now. |
+| Where they live | A private `.node-resources.json` beside the enrollment, apart from `enroll-jobs`, so changing them needs no re-enrollment and an enrollment that pinned 1/40/24 stays valid. Without the file every job keeps 1 node, 40 cores, 24 h. | Operator-only command, run in his own shell on Saga. |
+| Who chooses (Q123) | Only the operator. The agent reads the current values with the budget and sees them in each preparation's reply. | No MCP tool or helper operation changes them. |
+| Pinned per attempt | Each preparation records the values in force when it was prepared. Review shows them as it shows 1 node, 40 cores, 24 h today. The keeper signs them in the submit request, and the helper refuses a submit whose values differ from the attempt's record. A change applies to new preparations only; prepared and running jobs keep theirs. A retry (D272c) takes the values in force when it is prepared, so raising the wall time after a wall-time stop gives the retry the longer time. | Same signature and claim as now. The keeper and the app check that the reply's values are inside the helper's bounds, in place of comparing with 1/40/24. |
+| Budget | A job holds nodes × cores × hours of its own record while pending or running and counts nodes × cores × its elapsed hours after it ends, as A198 counts today with 40 × 24. `set-budget` still needs at least one allocation, now the largest of the current settings. | The budget check stays in the submission lock on Saga. |
+| The D266 pilot | The older pilot operations (enrolled minimum, archived TS bundle) keep 1 node, 40 cores, 24 h. | Unchanged. |
+
+**Login time in the app (Q124).** A setting beside the server list: *Log out of a server after __ hours without use*, 1–72 h, by default 24 (A69). It applies to every server the keeper holds. The keeper reads it from the app's settings at each idle check, so a change applies to a live login without logging out or restarting. It is set only on the page, never by an MCP tool, so the agent cannot lengthen its own login. What counts as use stays as A69 and D272g describe it.
+
+**Build.** Two PRs. (1) The login time: the setting, the keeper reading it, the settings page. (2) The job settings: `set-resources`, the record and signature, the budget allocation per job, the keeper and app checks, the review and panel text. The helper needs one reinstall after PR 2; with no `set-resources` run, Saga jobs behave exactly as now.
+
+**Tests.** The loopback stand-in and the Linux helper tests: every bound refused, a kind's own values and their removal, a submit refused when its values differ from the attempt's, a preparation made before a change submitted with its own values, a retry taking new values, the budget charging a 20-core and a 48 h job, and the keeper picking up a changed login time.
+
+**As built (FR-SSH-32, FR-SSH-33).** PR #325: Settings, Servers, *Log out after* (`idle_hours`), read by the keeper from `settings.json` at each idle check. PR #326: `set-resources` as above, with `set-resources` alone printing each kind's values and core-hours; it warns when the standing budget is below the largest allocation. `get_saga_budget` returns the values per kind (`resources`) and the Claude panel's budget line shows them. A helper installed before #326 keeps working (its previews read as 1/40/24); the operator reinstalls it once to use `set-resources`, then logs out of Saga and in again so the keeper (protocol 12) restarts.
+
 ### Testing access on Saga (Q101)
 
 Sigma2 documents SSH connection reuse after interactive 2FA and user installation of software in a home or project area. OpenSSH registers a named subsystem in the server configuration. Installing a helper file in a user's home directory does not register it as a subsystem. The published guidance establishes neither an installed Chembook subsystem nor an isolated agent identity on Saga. [Sigma2 2FA](https://documentation.sigma2.no/getting_help/two_factor_authentication.html) · [User software](https://documentation.sigma2.no/software/userinstallsw.html) · [OpenSSH Subsystem](https://man.openbsd.org/sshd_config#Subsystem)
@@ -430,7 +462,7 @@ Jonas confirmed with `command -v` on a Saga login node that the installed submis
 
 #### First submission of an enrolled minimum
 
-Preparation alone ends at `nosub`. For the local acceptance test, the fixture operator runs the helper's `enable-submit` command to enroll the fixed wrapper for that preparation. The helper pins the resolved executable and its SHA-256. This command is outside the agent interface. The pilot fixes the resource request at one node, 40 cores and 24 hours. On 2026-11-27 Jonas selected this allocation for the first live submission of the enrolled minimum. The user confirms the attempt in the app. Resource selection for later calculations remains open.
+Preparation alone ends at `nosub`. For the local acceptance test, the fixture operator runs the helper's `enable-submit` command to enroll the fixed wrapper for that preparation. The helper pins the resolved executable and its SHA-256. This command is outside the agent interface. The pilot fixes the resource request at one node, 40 cores and 24 hours. On 2026-11-27 Jonas selected this allocation for the first live submission of the enrolled minimum. The user confirms the attempt in the app. Resource selection for later node jobs is set by the operator under "Adjustable job settings and login time" (D278).
 
 1. Call `prepare_saga_minimum` in the investigation. With submission enabled, the response includes an attempt ID and the approved input revision. The app retains the complete input for review.
 2. Request `submit_prepared_job` with the server and attempt ID. The app shows the input, SHA-256, account, host, submission directory and resources. Declining leaves the scheduler untouched. On confirmation, the keeper signs the fixed request for the enrolled attempt. The helper verifies the signature, checks the current input against the approved digest and claims the attempt before invoking the wrapper.

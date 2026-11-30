@@ -35,6 +35,7 @@ from pathlib import Path
 
 import asyncssh
 
+from chembook3d import settings
 from chembook3d.remote import saga_access
 from chembook3d.remote.job_pilot import LOCAL_WORK, SUBSYSTEM
 
@@ -77,9 +78,9 @@ TERM = "xterm-256color"
 # A69 defaults.
 KEEPALIVE_INTERVAL = 60  # seconds between keepalives
 KEEPALIVE_MISSES = 3  # unanswered keepalives before the connection counts as lost
-# Log out after this long with nothing typed and no file copied; 24 h so a login lasts
-# through a day-long Saga job the watcher follows (A69, Jonas 2026-11-30).
-IDLE_LIMIT = 24 * 3600
+# Log out after the app's `idle_hours` (D278e, 1-72 h, by default 24 so a login lasts through a
+# day-long Saga job the watcher follows, A69) with nothing typed and no file copied.
+HOUR = 3600
 PROMPT_WAIT = 300  # give up a login left at a prompt this long
 OUTPUT_KEEP = 1_000_000  # characters of a shell's output kept to show again
 CONNECT_TIMEOUT = 30
@@ -630,10 +631,10 @@ class _Client(asyncssh.SSHClient):
 
 
 class Keeper:
-    def __init__(self, folder: Path, grace: float = EMPTY_GRACE, idle: float = IDLE_LIMIT):
+    def __init__(self, folder: Path, grace: float = EMPTY_GRACE, idle: float | None = None):
         self.folder = folder
         self.grace = grace
-        self.idle = idle
+        self.idle = idle  # seconds; None reads the app's setting at each check (D278e)
         self.token = secrets.token_urlsafe(32)
         self.sessions: dict[str, Session] = {}
         self.logins: dict[str, Login] = {}
@@ -1572,6 +1573,13 @@ class Keeper:
             with contextlib.suppress(OSError, ConnectionError):
                 await writer.wait_closed()
 
+    def idle_limit(self) -> float:
+        """The idle time in seconds (A69): `--idle` when given (tests), else the app's setting
+        in the config folder, read each time so a change applies to live logins (D278e)."""
+        if self.idle is not None:
+            return self.idle
+        return settings.idle_hours(self.folder.parent) * HOUR
+
     async def watch(self) -> None:
         """Log out what has not been used for the idle time (A69), and end the keeper once
         nothing is left."""
@@ -1580,10 +1588,12 @@ class Keeper:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self.stopping.wait(), WATCH_EVERY)
             now = time.monotonic()
+            idle = self.idle_limit() if self.sessions else 0.0
             for session in list(self.sessions.values()):
-                if now - session.used > self.idle:
+                if now - session.used > idle:
                     log.info("logging out of %s after the idle time", session.server["host"])
-                    self.close(session, f"Logged out after {self.idle / 3600:g} hours without use.")
+                    hours = round(idle / HOUR, 2)
+                    self.close(session, f"Logged out after {hours:g} hours without use.")
             if self.sessions or self.logins:
                 empty_since = now
             elif now - empty_since > self.grace:
@@ -1617,7 +1627,7 @@ def write_private(path: Path, text: str) -> None:
     os.replace(temporary, path)
 
 
-async def serve(folder: Path, grace: float = EMPTY_GRACE, idle: float = IDLE_LIMIT) -> None:
+async def serve(folder: Path, grace: float = EMPTY_GRACE, idle: float | None = None) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     keeper = Keeper(folder, grace=grace, idle=idle)
     server = await asyncio.start_server(keeper.handle, "127.0.0.1", 0, limit=LINE_LIMIT)
@@ -1652,7 +1662,8 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m chembook3d.remote.keeper")
     parser.add_argument("--config", required=True, help="the app's config folder")
     parser.add_argument("--grace", type=float, default=EMPTY_GRACE)
-    parser.add_argument("--idle", type=float, default=IDLE_LIMIT)
+    # Seconds; without it the app's setting is read at each check (D278e)
+    parser.add_argument("--idle", type=float, default=None)
     args = parser.parse_args(argv)
     folder = Path(args.config) / "remote"
     folder.mkdir(parents=True, exist_ok=True)

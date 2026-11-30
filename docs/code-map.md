@@ -933,6 +933,7 @@ Routes for all of these are in `api/pathway.py`.
   - It answers one JSON line per request after checking the token in `remote/keeper.json` (mode 600).
   - It logs in by the server's own keyboard-interactive or password prompts (`Login.ask`: one answer per prompt; a repeated prompt ends the login as refused; no keys or agent).
   - It checks host keys against `~/.ssh/known_hosts` and `remote/known_hosts`, logs out after the idle time and ends when nothing is left.
+  - The idle time (D278e, FR-SSH-32) is the app's `idle_hours` setting (`settings.idle_hours`, 1–72 h, default 24), read from `settings.json` in the config folder at each check (`Keeper.idle_limit`) so a change reaches live logins; `--idle` (seconds) fixes it for tests. Settings, Servers sets it through `PUT /api/settings`, which no MCP tool offers.
 - `remote/client.py` is the app's side (`ensure` starts it detached, outside uv's job object on Windows when allowed; `call`, `attach`).
 - Routes `/api/remote/...` in `api/remote.py` (the Claude panel's local checks plus a required Origin; quiet in `live.QUIET`; not MCP tools).
 - Frontend: `components/SidePanel.tsx` holds the side panel's tabs (Claude, each logged-in server, and the HPC tab with its Cluster list and "Add a cluster…", D127; `hpc.ts` has the header button's `hpcLabel` and Sigma2's `CLUSTER_PRESETS`). `components/ServerPanel.tsx` holds a server's login steps and terminal, and `terminal.ts` the xterm.js setup both tabs share.

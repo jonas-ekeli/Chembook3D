@@ -6,6 +6,7 @@ export const SETTINGS_SECTIONS = {
   sterics: 'Steric maps',
   crest: 'CREST import',
   canvas: 'Canvas',
+  servers: 'Servers',
   local: 'Local calculations',
   thermochemistry: 'Thermochemistry',
 }

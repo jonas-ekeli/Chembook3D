@@ -1500,6 +1500,9 @@ export type Settings = {
   steric_colours: StericColours
   /** D209: room between two joined boxes when Tidy uses springs, in px. */
   tidy_arrow_room: number
+  /** D278e: hours without use before the app logs out of a server (A69), and their bounds. */
+  idle_hours: number
+  idle_hours_range: [number, number]
   /** D185: the app's colours: light, dark or as the system prefers. */
   theme: ThemeChoice
   themes: ThemeChoice[]
@@ -3175,6 +3178,7 @@ export const api = {
         | 'hydrogens'
         | 'steric_colours'
         | 'tidy_arrow_room'
+        | 'idle_hours'
         | 'theme'
         | 'profile_style'
       >
