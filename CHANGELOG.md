@@ -6,6 +6,15 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Claude can start a TS child from the top of a relaxed scan on Saga (D277, part 2 of 3). The
+  helper reads the scan's converged points from its output itself, splits the scan where a
+  step falls in energy with an obvious jump in the structure (or where Claude names such a
+  step and says why), and takes the highest point between two lower ones. The child runs all
+  five steps of your TS job description from there and is checked as any TS child. The review
+  shows the scan curve in kcal/mol. When the curve has no top, Claude is told its shape and no
+  child is written. The finished TS replaces the node's geometry. The helper and the keeper
+  change; reinstall the helper once after the last part (05 §9).
+
 - Claude can run a relaxed scan on Saga for a difficult transition state (D277, part 1 of 3).
   It names the bond, angle or dihedral to scan, the number of steps and the step size, and up
   to two coordinates to hold; the helper writes the ModRedundant lines into your enrolled

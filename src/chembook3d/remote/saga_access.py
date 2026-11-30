@@ -451,6 +451,16 @@ NODE_SP_FIELDS = NODE_PREVIEW_FIELDS | {
 }
 # D277: a relaxed scan; its coordinate and lines are the helper's, checked again here
 NODE_SCAN_FIELDS = NODE_PREVIEW_FIELDS | {"scan", "hold", "coordinate", "constraints"}
+# D277b: the TS child from a scan's top
+NODE_TOP_FIELDS = NODE_PREVIEW_FIELDS | {
+    "scan_attempt",
+    "scan_job_id",
+    "coordinate_atoms",
+    "drops",
+    "output_sha256",
+    "top",
+    "shape",
+}
 NODE_JOB_FIELDS = {"request", "attempt", "revision", *RESOURCES, "directory", "job_id", "detail"}
 # D272c: what a retry adds to the preview of its kind
 RETRY_FIELDS = {"retry_of", "retry_class", "retry_evidence", "retry_job_id", "retry_from"}
@@ -681,6 +691,72 @@ def check_scan_preview(result: dict, root: str, policy: NodePolicy, request: dic
             raise ValueError("Only the scan's optimization step may carry ModRedundant.")
 
 
+def check_top_preview(result: dict, root: str, policy: NodePolicy, request: dict) -> None:
+    """D277b: the TS child echoes its scan, the drops the agent named and the digest it read;
+    its five steps keep the node's state, constrain nothing and optimize to a TS in step 4;
+    and the top follows from the helper's own points and steps by the A202 rule."""
+    contents = result["input"].encode("utf-8")
+    job = policy.jobs[saga_prepare.NODE_KINDS["child"]]
+    shape, top = result["shape"], result["top"]
+    atoms = result["coordinate_atoms"]
+    if (
+        result.keys() != NODE_TOP_FIELDS
+        or result["kind"] != "child"
+        or result["state"] != "prepared"
+        or any(type(result[k]) is not type(v) or result[k] != v for k, v in request.items())
+        or result["job_file"] != job["name"]
+        or result["job_sha256"] != job["sha256"]
+        or result["limits"] != saga_prepare.NODE_LIMITS
+        or not saga_prepare.XYZ_NAME.fullmatch(result["geometry"])
+        or not result["geometry"].endswith("-top.xyz")
+        or result["input_name"] != result["geometry"][:-4] + ".inp"
+        or result["directory"] != posixpath.join(root, "node-" + request["attempt"])
+        or not re.fullmatch(r"[1-9][0-9]{0,19}", result["scan_job_id"])
+        or not 0 < len(contents) <= saga_prepare.LIMIT
+        or hashlib.sha256(contents).hexdigest() != result["revision"]
+        or not re.fullmatch(r"[0-9a-f]{64}", result["xyz_sha256"])
+        or not re.fullmatch(r"[0-9a-f]{64}", result["generator_sha256"])
+        or not isinstance(atoms, list)
+        or len(atoms) not in saga_prepare.SCAN_LETTERS
+        or result["freeze_distance"] != (atoms if len(atoms) == 2 else None)
+        or not isinstance(shape, dict)
+        or shape.keys() != {"steps", "parts", "top", "shape", "points"}
+        or not isinstance(top, dict)
+        or top.keys() != {"point", "energy"}
+    ):
+        raise ValueError("The Saga helper returned an invalid TS child from a scan.")
+    energies = [p["energy"] for p in shape["points"]]
+    if [p["point"] for p in shape["points"]] != list(range(1, len(energies) + 1)):
+        raise ValueError("The scan's points are not in order.")
+    steps = [{k: s[k] for k in ("to", "energy_change", "rmsd")} for s in shape["steps"]]
+    named = {d["point"]: d["reason"].strip() for d in request["drops"]}
+    again = saga_prepare.scan_shape(energies, steps, named)
+    if (
+        again["top"] is None
+        or again["top"] != shape["top"]
+        or again["parts"] != shape["parts"]
+        or again["steps"] != shape["steps"]
+        or top != shape["points"][again["top"] - 1]
+    ):
+        raise ValueError("The top of the scan does not follow from its points (A202).")
+    steps_found = electrons_in_steps(result["input"])
+    if len(steps_found) != len(saga_prepare.STAGES) or set(steps_found) != {
+        (request["charge"], request["multiplicity"])
+    }:
+        raise ValueError("The TS child must run five steps with the node's charge and spin.")
+    if constraint_lines(result["input"]):
+        raise ValueError("The TS child from a scan must be unconstrained.")
+    for number, step in enumerate(saga_prepare.linked_steps(result["input"]), 1):
+        header = re.split(r"\n(?:[ \t]*\n)+", step.strip())[0].splitlines()
+        at = next((i for i, line in enumerate(header) if line.lstrip().startswith("#")), None)
+        words = [] if at is None else saga_prepare.route_words(" ".join(header[at:]))
+        keys = dict(saga_prepare.route_keyword(word) for word in words)
+        if ("TS" in keys.get("OPT", [])) != (number == 4) or "MODREDUNDANT" in keys.get("OPT", []):
+            raise ValueError("Only step 4 of the TS child optimizes, to a TS.")
+        if number == 1 and ({"GEOM", "GUESS"} & keys.keys() or "%oldchk" in step.lower()):
+            raise ValueError("The TS child must start from the top's coordinates.")
+
+
 def scan_lines(scan: dict, hold: list, start: float) -> list[str]:
     """The helper's ModRedundant lines for a scan starting at `start`, from its own plan."""
     letter = saga_prepare.SCAN_LETTERS[len(scan["atoms"])]
@@ -725,6 +801,11 @@ def check_retry_preview(result: dict, root: str, policy: NodePolicy, request: di
     ):
         raise ValueError("The Saga helper returned an invalid retry.")
     base = {k: v for k, v in result.items() if k not in RETRY_FIELDS}
+    if kind == "child" and "scan_attempt" in base:  # D277b: its retry restarts from coordinates
+        echo = ("request", "attempt", "scan_attempt", "charge", "multiplicity", "output_sha256",
+                "drops")  # fmt: skip
+        check_top_preview(base, root, policy, {k: base[k] for k in echo})
+        return
     echoed = {
         "parent": ("request", "attempt", "geometry", "charge", "multiplicity", "freeze_distance"),
         "child": (
@@ -756,17 +837,20 @@ async def prepare_node(connection, root: str, policy: NodePolicy, request: dict)
     sp = "source_attempt" in request
     retry = "retry_of" in request
     scan = "scan" in request
+    top = "scan_attempt" in request
     operation = {
-        (True, False, False, False): "prepare_node_retry",
-        (False, True, False, False): "prepare_node_sp",
-        (False, False, True, False): "prepare_node_child",
-        (False, False, False, True): "prepare_node_scan",
-    }.get((retry, sp, child, scan), "prepare_node")
+        (True, False, False, False, False): "prepare_node_retry",
+        (False, True, False, False, False): "prepare_node_sp",
+        (False, False, True, False, False): "prepare_node_child",
+        (False, False, False, True, False): "prepare_node_scan",
+        (False, False, False, False, True): "prepare_node_scan_top",
+    }.get((retry, sp, child, scan, top), "prepare_node")
     answer = await _request(connection, {"operation": operation, **request})
     if not answer["ok"]:
         return answer
     try:
         check = {
+            "prepare_node_scan_top": check_top_preview,
             "prepare_node_scan": check_scan_preview,
             "prepare_node_retry": check_retry_preview,
             "prepare_node_sp": check_sp_preview,

@@ -20,6 +20,11 @@ checked again rather than trusted.
   the verdict carries the geometry displaced along it, 0.1 Å for the atom moving most (as
   D261 starts), for one more minimum.
 - A constrained parent is a TS guess and a single point moves nothing: no verdict.
+- A TS child from the top of a relaxed scan (D277b, A202) is checked as other children, with a
+  scanned bond in the frozen bond's place. For a scanned angle or dihedral the imaginary mode
+  must change that coordinate by more than the printed rounding of its displacements could;
+  named bonds are checked as above, and with none only that rule applies. A scan itself is a
+  TS guess: no verdict.
 """
 
 from __future__ import annotations
@@ -31,7 +36,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from chembook3d.parsers import gaussian
-from chembook3d.remote import preopt_modes
+from chembook3d.remote import preopt_modes, saga_prepare
 from chembook3d.remote.checkpoint_ts import LINK
 
 DISPLACEMENT = 0.1  # Å for the atom moving most along the imaginary mode (D261's first try)
@@ -154,7 +159,19 @@ def verify(record: dict, data: bytes, bonds: list[dict] | None = None) -> dict[s
         return fail(f"{len(imaginary)} imaginary frequencies ({listed})")
     if len(imaginary) != 1:
         return fail(f"{len(imaginary)} imaginary frequencies ({listed or 'none'}); a TS has one")
-    for bond, found in zip(checked, evidence, strict=True):
+    scanned = record.get("coordinate_atoms") or []
+    if len(scanned) > 2:  # A202: a TS child from an angle or dihedral scan
+        found = _coordinate_change(freq, evidence[0]["frequency_geometry"], scanned)
+        verdict["coordinate"] = found
+        if found is None:
+            return fail("the imaginary mode's displacements are missing")
+        if not found["resolved"]:
+            return fail(
+                f"the imaginary mode ({listed}) does not change the {found['type']} of atoms "
+                f"{_atoms(scanned)} above the printed rounding ({found['change']:.2f}° per unit "
+                f"of the mode, rounding {found['rounding']:.2f}°; A202)"
+            )
+    for bond, found in zip(checked, evidence[: len(checked)], strict=True):
         [mode] = found["modes"]
         verdict["bonds"].append(
             {
@@ -202,9 +219,19 @@ def verify(record: dict, data: bytes, bonds: list[dict] | None = None) -> dict[s
             + " (or all the other way round)"
         )
     verdict["verified"] = True
+    parts = []
+    if verdict.get("coordinate"):
+        found = verdict["coordinate"]
+        parts.append(
+            f"the {found['type']} of atoms {_atoms(scanned)} changes {found['change']:.2f}° per "
+            f"unit of the mode, above the rounding of {found['rounding']:.2f}° (A202)"
+            + ("" if verdict["bonds"] else "; no bond named, so only this rule applies")
+        )
     verdict["reason"] = (
         f"verified TS: converged unconstrained with normal termination, one imaginary frequency "
         f"({listed}); "
+        + "; ".join(parts)
+        + ("; " if parts and verdict["bonds"] else "")
         + "; ".join(
             f"atoms {b['atoms'][0]} and {b['atoms'][1]}"
             + (f" ({b['change']})" if b["change"] else "")
@@ -214,6 +241,51 @@ def verify(record: dict, data: bytes, bonds: list[dict] | None = None) -> dict[s
         )
     )
     return verdict
+
+
+def _atoms(atoms: list[int]) -> str:
+    return ", ".join(str(a) for a in atoms[:-1]) + f" and {atoms[-1]}"
+
+
+ROUNDING = 0.005  # half the last printed place of a normal mode's displacement (2 decimals)
+
+
+def _coordinate_change(step, frame: list[list], atoms: list[int]) -> dict | None:
+    """A202: how much an angle or dihedral changes along the imaginary mode, per unit of the
+    printed displacements, and how much the printed rounding could account for (each
+    component's rounding through the coordinate's gradient)."""
+    index = next(n for n, f in enumerate(step.frequencies) if f < 0)
+    if index >= len(step.normal_modes) or len(step.normal_modes[index]) != len(frame):
+        return None
+    mode = step.normal_modes[index]
+    positions = [list(row[1:]) for row in frame]
+
+    def value(moved: list[list[float]]) -> float:
+        return saga_prepare.coordinate_value(moved, atoms)
+
+    def turned(after: float, before: float) -> float:
+        return (after - before + 180.0) % 360.0 - 180.0  # a dihedral across ±180°
+
+    h = 1e-4
+    start = value(positions)
+    along = turned(
+        value([[p[k] + h * m[k] for k in range(3)] for p, m in zip(positions, mode, strict=True)]),
+        value([[p[k] - h * m[k] for k in range(3)] for p, m in zip(positions, mode, strict=True)]),
+    ) / (2 * h)
+    rounding = 0.0
+    for atom in atoms:
+        for k in range(3):
+            moved = [p[:] for p in positions]
+            moved[atom - 1][k] += h
+            rounding += abs(turned(value(moved), start) / h) * ROUNDING
+    letter = saga_prepare.SCAN_LETTERS[len(atoms)]
+    return {
+        "type": saga_prepare.SCAN_NAMES[letter],
+        "atoms": list(atoms),
+        "change": along,
+        "rounding": rounding,
+        "resolved": abs(along) > rounding,
+    }
 
 
 def _displaced(step, frame: list[list]) -> str | None:

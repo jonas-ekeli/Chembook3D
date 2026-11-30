@@ -5,6 +5,7 @@ in for Saga; the keeper runs as the separate process it is in the app."""
 import asyncio
 import hashlib
 import json
+import math
 import os
 import re
 import sys
@@ -3071,6 +3072,25 @@ def test_saga_relaxed_scan_is_prepared_reviewed_and_imported(at_work, saga, monk
                 "Job exited normally.\nJob 72412 completed at noon\n",
                 encoding="ascii",
             )
+            # The node holds its parent's held pre-optimization already, at the scan's start.
+            start_rows = [list(atom) for atom in gaussian_text.WATER]
+            parent = gaussian_text.output(
+                gaussian_text.step(
+                    "#p B3LYP/6-31G(d) Opt=ModRedundant", [start_rows], converged=True
+                )  # fmt: skip
+            )
+            plan = await http.post(
+                f"/api/imports?filename=parent.out&node_id={ts1}",
+                content=parent.encode(),
+                headers=ORIGIN,
+            )
+            committed = await http.post(
+                f"/api/imports/{plan.json()['token']}/commit",
+                json={"target_node_id": ts1},
+                headers=ORIGIN,
+            )
+            [parent_id] = committed.json()["calculation_ids"]
+            before = (await http.get(f"/api/nodes/{ts1}/xyz")).text
             on = {"on": True, "job_limit": 3600, "cloud": False}
             assert (await http.put("/api/claude/autonomy", json=on, headers=ORIGIN)).is_success
             [looked] = await saga_watch.check(at_work.app, force=True)
@@ -3080,10 +3100,93 @@ def test_saga_relaxed_scan_is_prepared_reviewed_and_imported(at_work, saga, monk
             assert "“Saga relaxed scan of node TS1” (Slurm job 72412) completed" in text
             assert "TS guess with no verdict (D277)" in text
             calculations = await _calculations(http, ts1)
-            assert {c["id"] for c in calculations} == set(looked["imported"]["calculation_ids"])
+            assert {c["id"] for c in calculations} == {
+                parent_id,
+                *looked["imported"]["calculation_ids"],
+            }
+            # A203: the scan itself is kept on the node, beside its geometry
+            assert any(c["constraints"] and c["type"] == "optimization" for c in calculations), [
+                (c["type"], c["constraints"]) for c in calculations
+            ]
+            assert (await http.get(f"/api/nodes/{ts1}/xyz")).text == before
             notes = " ".join(c["notes"] for c in calculations)
             assert f"Saga relaxed scan (D277). Attempt {scan['attempt']} (Slurm job 72412)" in notes
             assert "A relaxed scan is a TS guess: not checked as a TS or minimum." in notes
+
+            # D277b, T-SSH-49: the TS child from the scan's top, read by the helper
+            top = BY_NAME["prepare_saga_scan_top"]
+            assert set(input_schema(top)["properties"]) == {
+                "server_id",
+                "scan_attempt",
+                "drops",
+                "bonds",
+            }
+            answer = await call(
+                top.name,
+                scan_attempt=scan["attempt"],
+                drops=[{"point": 2, "reason": "the curve bends"}],
+            )
+            assert answer.is_error and "energy does not fall" in answer.content[0].text
+            child = await result(top.name, scan_attempt=scan["attempt"])
+            assert child["top"] == {"point": 3, "energy": -76.38}
+            assert child["kind"] == "child" and child["freeze_distance"] == [1, 2]
+            expected = [
+                "Submit the TS optimization and frequency guess-top.inp from the top of a "
+                "relaxed scan, for node TS1",
+                f"Scan attempt {scan['attempt']} (Slurm job 72412) along the bond of atoms 1 "
+                "and 2; top at point 3, SCF energy -76.380000 Eh",
+                "Scan curve, kcal/mol from point 1: 1: +0.0, 2: +6.3, 3: +12.6, 4: +9.4, 5: +6.3.",
+                "all five steps (D277b)",
+                "at most 2 TS children are started",
+                "Scan seed: the parent's last point",
+            ]
+            status, _ = await _review_saga_node(http, bridge, child, True, expected)
+            assert status == "done"
+            [entry] = [e for e in saga_watch.entries(folder) if e["attempt"] == child["attempt"]]
+            assert entry["kind"] == "child"
+            stage = saga.root / child["directory"].lstrip("/") / "submission"
+            assert sorted(p.name for p in stage.iterdir()) == [
+                "guess-top.inp",
+                "scheduler-calls.txt",
+            ]
+            common = "#p B3LYP/ChkBasis Geom=Check Guess=Read"
+            # the TS child starts at the top's coordinates (point 3, 0.1 Å out)
+            start = math.dist(gaussian_text.WATER[0][2:], gaussian_text.WATER[1][2:])
+            water = gaussian_text.scan_point_geometry(gaussian_text.WATER, [1, 2], start + 0.1)
+            bond = [b - a for a, b in zip(water[0][2:], water[1][2:], strict=True)]
+            along = [0.75 * v / math.hypot(*bond) for v in bond]
+            rows = [[-0.5 * v for v in along], [0.5 * v for v in along], [0.0, 0.0, 0.0]]
+            ts_text = gaussian_text.output(
+                gaussian_text.step("#p HF/Gen SP", [water]),
+                gaussian_text.step(common + " SP", [water]),
+                gaussian_text.step(common + " Stable=(Opt,RRHF)", [water]),
+                gaussian_text.step(
+                    common + " Opt=(RecalcFC=30,MaxCycles=150,TS,NoEigenTest,Tight)",
+                    [water],
+                    converged=True,
+                ),
+                gaussian_text.step(
+                    common + " Freq",
+                    [water],
+                    after=preopt_fixture._modes_block((-425.0, 1600.0, 3600.0), [1, 2], rows=rows),
+                ),
+            )
+            preopt_fixture.write_finished(stage, "guess-top", entry["job_id"], ts_text)
+            [looked] = await saga_watch.check(at_work.app, force=True)
+            assert looked["ending"] == "completed", looked
+            assert looked.get("verification", {}).get("verified"), {
+                k: looked.get(k) for k in ("import_error", "imported", "ending", "state", "error")
+            }
+            calculations = await _calculations(http, ts1)
+            notes = " ".join(c["notes"] for c in calculations)
+            assert f"from the top of scan attempt {scan['attempt']} (Slurm job 72412), " in notes
+            assert "point 3, all five steps of the TS job description (D277b)" in notes
+            # A203: the TS optimization continues the scan, so the node's geometry is the TS
+            xyz = (await http.get(f"/api/nodes/{ts1}/xyz")).text
+            moved = [[float(v) for v in line.split()[1:]] for line in xyz.splitlines()[2:]]
+            assert all(
+                math.dist(a, b) < 1e-4 for a, b in zip(moved, [r[2:] for r in water], strict=True)
+            ), xyz
 
     anyio.run(exercise)
 

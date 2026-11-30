@@ -195,7 +195,10 @@ def _verdict_text(entry: dict) -> str:
     if entry.get("kind") == "sp":
         return "; its notes say how the SCF started (D272f)"
     if entry.get("kind") == "scan":
-        return "; as a relaxed scan it is a TS guess with no verdict (D277): read its curve"
+        return (
+            "; as a relaxed scan it is a TS guess with no verdict (D277): read its curve, then "
+            "prepare_saga_scan_top prepares the TS child from its top"
+        )
     return "; as a constrained parent it is a TS guess, not checked as a TS or minimum"
 
 

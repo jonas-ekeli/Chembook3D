@@ -1083,8 +1083,9 @@ def linked_steps(text):
     return re.split(LINK1, text.replace("\r\n", "\n"), flags=re.I | re.M)
 
 
-def step_header(header, stem):
-    """The route of one step and its checkpoint, refusing other Link0 directives."""
+def step_header(header, stem, ts=False):
+    """The route of one step and its checkpoint, refusing other Link0 directives; `ts` lets
+    the TS keyword through, for the five-step TS input from a scan's top (D277b)."""
     lines = header.splitlines()
     route = next((i for i, line in enumerate(lines) if line.lstrip().startswith("#")), None)
     if route is None:
@@ -1100,9 +1101,14 @@ def step_header(header, stem):
             raise ValueError("Unsupported Gaussian directive in the generated input.")
     keywords = " ".join(lines[route:])
     if "%" in keywords or re.search(
-        r"\b(?:TS|QST[23]|IRC|Scan|ModRedundant|Restart|AllCheck|External)\b", keywords, re.I
+        r"\b(?:" + ("" if ts else "TS|") + r"QST[23]|IRC|Scan|ModRedundant|Restart|AllCheck"
+        r"|External)\b",
+        keywords,
+        re.I,
     ):
-        raise ValueError("The generated input is not a fresh project minimum.")
+        raise ValueError(
+            "The generated input is not a fresh project " + ("TS." if ts else "minimum.")
+        )
     if checkpoint is None:
         raise ValueError("Every linked step must use the attempt's own checkpoint.")
     return route_words(keywords)
@@ -1119,12 +1125,16 @@ def charge_spin(line):
     return int(match.group(1)), int(match.group(2))
 
 
-def check_node_input(text, atoms, stem, charge, multiplicity):
+def check_node_input(text, atoms, stem, charge, multiplicity, ts=False):
     """Port of job_pilot._verify_input for the five-step project minimum, with the node's
-    charge and multiplicity checked in every step (D271a)."""
+    charge and multiplicity checked in every step (D271a); with `ts`, the five-step project TS
+    whose optimization alone, and always, is a TS optimization (D277b)."""
     steps = linked_steps(text)
     if len(steps) != len(STAGES):
-        raise ValueError("Expected the five-step project minimum: SP, SP, STABLE, OPT, FREQ.")
+        raise ValueError(
+            "Expected the five-step project " + ("TS" if ts else "minimum")
+            + ": SP, SP, STABLE, OPT, FREQ."
+        )  # fmt: skip
     for index, step in enumerate(steps):
         sections = re.split(r"\n(?:[ \t]*\n)+", step.strip())
         if len(sections) < 3:
@@ -1134,7 +1144,7 @@ def check_node_input(text, atoms, stem, charge, multiplicity):
         ):
             raise ValueError("Expected a self-contained Gaussian input.")
         keys = {}
-        words = step_header(sections[0], stem)
+        words = step_header(sections[0], stem, ts)
         for word in words:
             key, options = route_keyword(word)
             if key in ("GUESS", "GEOM") and key in keys:
@@ -1142,6 +1152,8 @@ def check_node_input(text, atoms, stem, charge, multiplicity):
             keys[key] = options
         if set(keys) & set(STAGES) != {STAGES[index]}:
             raise ValueError("Expected SP, SP, stability, optimization and frequency in order.")
+        if ts and ("TS" in keys.get("OPT", []) or "TS" in keys) != (STAGES[index] == "OPT"):
+            raise ValueError("Expected the TS optimization in the fourth step only.")
         from_checkpoint = any(w.upper().split("/")[-1] == "CHKBASIS" for w in words)
         molecule = sections[2].splitlines()
         found = charge_spin(molecule[0])
@@ -1955,7 +1967,11 @@ def last_point(output, record):
     blocks = [b for b in blocks if b.group(1) == kind]
     if not blocks:
         return None
-    lines = step[blocks[-1].end() :].splitlines()[1:]
+    return orientation_atoms(step[blocks[-1].end() :].splitlines()[1:])
+
+
+def orientation_atoms(lines):
+    """The atoms of one printed orientation table, from the line after its title."""
     atoms, dashes = [], 0
     for line in lines:
         if line.strip().startswith("-----"):
@@ -1966,10 +1982,10 @@ def last_point(output, record):
         if dashes == 2:
             parts = line.split()
             if len(parts) != 6 or not parts[1].isdigit() or not 1 <= int(parts[1]) <= len(SYMBOLS):
-                raise ValueError("The output's last geometry is unreadable.")
+                raise ValueError("The output's geometry is unreadable.")
             atoms.append((SYMBOLS[int(parts[1]) - 1], [float(v) for v in parts[3:]]))
     if dashes != 3 or not atoms:
-        raise ValueError("The output's last geometry is unreadable.")
+        raise ValueError("The output's geometry is unreadable.")
     return atoms
 
 
@@ -2115,7 +2131,10 @@ def prepare_node_retry(request, policy, enabled, control):
         retry_evidence=failure["evidence"],
         retry_job_id=failure["job_id"],
     )
-    if kind == "parent":
+    # A TS child from a scan's top (D277b) starts from coordinates as a parent does, with the
+    # TS job description's five steps and no freeze.
+    regenerated = kind == "parent" or (kind == "child" and bool(source.get("scan_attempt")))
+    if regenerated:
         if point is None:  # stopped before the optimization: from the job's own start again
             with open_directory(root / ("node-" + source["attempt"])) as directory:
                 xyz = read_file(Path("/proc/self/fd") / str(directory) / source["geometry"])
@@ -2126,12 +2145,12 @@ def prepare_node_retry(request, policy, enabled, control):
             xyz = ("\n".join(rows) + "\n").encode("ascii")
             record["retry_from"] = "the optimization step's last point"
         atoms = parse_xyz(xyz)
-        command = enrolled_tools(root, enabled, "parent")
+        command = enrolled_tools(root, enabled, kind)
         text = generate(folder, paths["claim"], command, source["geometry"], xyz)
         try:
             check_node_input(text, atoms, source["input_name"][:-4], source["charge"],
-                             source["multiplicity"])  # fmt: skip
-            if source["freeze_distance"]:
+                             source["multiplicity"], ts=kind == "child")  # fmt: skip
+            if kind == "parent" and source["freeze_distance"]:
                 text = freeze_distance(text, source["freeze_distance"])
         except ValueError as exc:
             raise ValueError(str(exc) + " Inspect " + str(folder)) from None
@@ -2389,6 +2408,340 @@ def prepare_node_scan(request, policy, enabled, control):
     atomic_write(folder / record["input_name"], data)
     record.update(
         revision=digest(data), xyz_sha256=digest(xyz), coordinate=coordinate, constraints=lines
+    )
+    commit_node(control, paths, record)
+    return node_preview(folder, record)
+
+
+# ---------- D277b: the top of a scan and the TS child it starts ----------
+# The helper reads the scan's own copied-back output, never the agent's numbers: each converged
+# point's SCF energy and geometry, the structure's jump in each step, the sudden drops that
+# split the scan into parts, and the top, a converged point between two lower ones of its part.
+
+SCAN_POINT = re.compile(
+    r"^ Step number\s+\d+ out of a maximum of\s+\d+ on scan point\s+(\d+) out of\s+(\d+)"
+)
+SCF_DONE = re.compile(r"^ SCF Done:\s+E\(\S+\)\s+=\s+(\S+)")
+DROP_FACTOR = 3.0  # A202: a drop's step jumps at least this many times the other steps' median
+HARTREE = 627.509474  # kcal/mol (CODATA 2018), for the review
+
+
+def scan_points(output, record):
+    """The scan step's converged points in order: (point, SCF energy, atoms in the input
+    orientation, else the standard one, in the XYZ's atom order) (A202)."""
+    index = optimization_step(record)
+    steps = output_steps(output.replace("\r\n", "\n"))
+    if index is None or index >= len(steps):
+        raise ValueError("The output has no scan step.")
+    lines = steps[index].splitlines()
+    titles = [(n, m.group(1)) for n, line in enumerate(lines) for m in [ORIENTATION.match(line)]
+              if m]  # fmt: skip
+    kind = "Input" if any(found == "Input" for _, found in titles) else "Standard"
+    points, atoms, energy, point = [], None, None, None
+    for n, line in enumerate(lines):
+        title = ORIENTATION.match(line)
+        if title and title.group(1) == kind:
+            atoms = orientation_atoms(lines[n + 1 :])
+            continue
+        match = SCF_DONE.match(line)
+        if match:
+            try:
+                energy = float(match.group(1).replace("D", "E"))
+            except ValueError:
+                raise ValueError("The scan's SCF energy is unreadable.") from None
+            continue
+        match = SCAN_POINT.match(line)
+        if match:
+            point = int(match.group(1))
+        elif line.startswith(" Optimization completed."):
+            if point is None or atoms is None or energy is None:
+                raise ValueError("A converged scan point has no point number, geometry or energy.")
+            if points and point != points[-1][0] + 1 or not points and point != 1:
+                raise ValueError("The scan's converged points are not in order from point 1.")
+            points.append((point, energy, atoms))
+    return points
+
+
+def jacobi_largest(matrix):
+    """The largest eigenvalue of a small symmetric matrix (cyclic Jacobi rotations)."""
+    a = [row[:] for row in matrix]
+    size = len(a)
+    for _ in range(100):
+        off = sum(a[i][j] ** 2 for i in range(size) for j in range(size) if i != j)
+        if off < 1e-22:
+            break
+        for p in range(size):
+            for q in range(p + 1, size):
+                if abs(a[p][q]) < 1e-30:
+                    continue
+                theta = (a[q][q] - a[p][p]) / (2 * a[p][q])
+                t = math.copysign(1.0, theta) / (abs(theta) + math.sqrt(theta * theta + 1))
+                c = 1 / math.sqrt(t * t + 1)
+                s = t * c
+                for k in range(size):
+                    akp, akq = a[k][p], a[k][q]
+                    a[k][p], a[k][q] = c * akp - s * akq, s * akp + c * akq
+                for k in range(size):
+                    apk, aqk = a[p][k], a[q][k]
+                    a[p][k], a[q][k] = c * apk - s * aqk, s * apk + c * aqk
+    return max(a[i][i] for i in range(size))
+
+
+def aligned_rmsd(first, second):
+    """RMSD in Å of two geometries after the best rotation and translation, on all atoms
+    (Horn's quaternion method)."""
+    n = len(first)
+    centres = [[sum(p[k] for p in g) / n for k in range(3)] for g in (first, second)]
+    a = [[p[k] - centres[0][k] for k in range(3)] for p in first]
+    b = [[p[k] - centres[1][k] for k in range(3)] for p in second]
+    m = [[sum(a[i][x] * b[i][y] for i in range(n)) for y in range(3)] for x in range(3)]
+    (sxx, sxy, sxz), (syx, syy, syz), (szx, szy, szz) = m
+    horn = [
+        [sxx + syy + szz, syz - szy, szx - sxz, sxy - syx],
+        [syz - szy, sxx - syy - szz, sxy + syx, szx + sxz],
+        [szx - sxz, sxy + syx, -sxx + syy - szz, syz + szy],
+        [sxy - syx, szx + sxz, syz + szy, -sxx - syy + szz],
+    ]
+    total = sum(v * v for p in a + b for v in p)
+    return math.sqrt(max(0.0, (total - 2 * jacobi_largest(horn)) / n))
+
+
+def median(values):
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
+
+
+def scan_steps(points):
+    """Each step between consecutive converged points: its energy change in kcal/mol and the
+    aligned RMSD of the structures."""
+    return [
+        {
+            "to": points[n][0],
+            "energy_change": round((points[n][1] - points[n - 1][1]) * HARTREE, 3),
+            "rmsd": round(
+                aligned_rmsd([a[1] for a in points[n - 1][2]], [a[1] for a in points[n][2]]), 4
+            ),
+        }  # fmt: skip
+        for n in range(1, len(points))
+    ]
+
+
+def scan_shape(energies, steps, named):
+    """A202: the drops of a scan, its parts and its top, from each point's energy (in order
+    from point 1), each step's energy change and RMSD, and the agent's named drops
+    ({point: reason}, the step's end point). A step is a drop when the energy falls and its
+    RMSD is at least DROP_FACTOR times the median of the scan's other steps (with at least two
+    others), or when the agent names it. The top is the highest point between two lower
+    converged points of one part, the highest such over the parts."""
+    if [s["to"] for s in steps] != list(range(2, len(energies) + 1)):
+        raise ValueError("The scan's steps do not join its converged points in order.")
+    marked = []
+    for n, step in enumerate(steps):
+        others = [s["rmsd"] for k, s in enumerate(steps) if k != n]
+        typical = median(others) if len(others) >= 2 else None
+        falls = step["energy_change"] < 0
+        found = (
+            falls
+            and typical is not None
+            and step["rmsd"] > 1e-3
+            and step["rmsd"] >= DROP_FACTOR * typical
+        )
+        reason = named.get(step["to"])
+        if reason is not None and not falls:
+            raise ValueError(
+                "The energy does not fall in the step to point " + str(step["to"])
+                + "; a named drop must be one in which it does (A202)."
+            )  # fmt: skip
+        marked.append({**step, "median_others": None if typical is None else round(typical, 4),
+                       "drop": bool(found or reason is not None), "named": reason})  # fmt: skip
+    unknown = set(named) - {s["to"] for s in steps}
+    if unknown:
+        raise ValueError("Name a drop by the point after it, one of the scan's converged points.")
+    parts, current = [], [1] if energies else []
+    for step in marked:
+        if step["drop"]:
+            parts.append(current)
+            current = []
+        current.append(step["to"])
+    if current:
+        parts.append(current)
+    top = None
+    for part in parts:
+        highest = max(part, key=lambda point: energies[point - 1])
+        inside = part[0] < highest < part[-1]
+        lower = inside and all(
+            energies[neighbour - 1] < energies[highest - 1] for neighbour in (highest - 1,
+                                                                              highest + 1)
+        )  # fmt: skip
+        if lower and (top is None or energies[highest - 1] > energies[top - 1]):
+            top = highest
+    last = parts[-1] if parts else []
+    if top is not None:
+        shape = "top"
+    elif len(last) < 2:
+        shape = "too_few"
+    elif max(last, key=lambda p: energies[p - 1]) == last[-1]:
+        shape = "climbs_to_end"
+    elif len(parts) > 1:
+        shape = "falls_after_drop"
+    else:
+        shape = "falls_from_start"
+    return {"steps": marked, "parts": parts, "top": top, "shape": shape}
+
+
+SHAPES = {
+    "climbs_to_end": "climbs to its last converged point: no top yet; continue it outward",
+    "falls_after_drop": "falls after its last drop: reverse it from the first point after the drop",
+    "falls_from_start": "falls from its start: no top in this direction",
+    "too_few": "has too few converged points after its last drop for a top",
+}
+
+
+def top_fields(request):
+    fields = {"operation", "request", "attempt", "scan_attempt", "charge", "multiplicity",
+              "output_sha256", "drops"}  # fmt: skip
+    if set(request) != fields:
+        raise ValueError("Unexpected fields for prepare_node_scan_top.")
+    drops = request["drops"]
+    if (
+        any(
+            not isinstance(request[k], str) or not HEX32.fullmatch(request[k])
+            for k in ("request", "attempt", "scan_attempt")
+        )
+        or request["attempt"] == request["scan_attempt"]
+        or not isinstance(request["output_sha256"], str)
+        or not HEX64.fullmatch(request["output_sha256"])
+        or type(request["charge"]) is not int
+        or type(request["multiplicity"]) is not int
+        or not isinstance(drops, list)
+        or len(drops) > SCAN_STEPS
+        or any(
+            not isinstance(d, dict)
+            or set(d) != {"point", "reason"}
+            or type(d["point"]) is not int
+            or not 2 <= d["point"] <= SCAN_STEPS + 1
+            or not isinstance(d["reason"], str)
+            or not 0 < len(d["reason"].strip()) <= 1000
+            for d in drops
+        )
+        or len({d["point"] for d in drops}) != len(drops)
+    ):
+        raise ValueError("Invalid node request, attempts, digest or named drops.")
+
+
+def scan_output(root, control, scan):
+    """The scan's own copied-back output and its Slurm job ID, read by descriptor."""
+    outcome = saved_outcome(*(node_paths(control, scan["attempt"])[k]
+                              for k in ("receipt", "submit_claim")))  # fmt: skip
+    if outcome is None or outcome["state"] != "submitted":
+        raise ValueError("Choose a submitted scan with a recorded Slurm receipt.")
+    files = attempt_results(root, scan)
+    if files[".out"] is None:
+        raise ValueError("The scan's output is not in its submission folder yet.")
+    return outcome["job_id"], files[".out"]
+
+
+def read_scan(root, control, scan, named):
+    """The scan's job ID, output digest, converged points and shape, from its own output."""
+    job_id, data = scan_output(root, control, scan)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("The scan's output is not text.") from None
+    points = scan_points(text, with_input(root, scan))
+    if not points:
+        raise ValueError("The scan has no converged point.")
+    shape = scan_shape([p[1] for p in points], scan_steps(points), named)
+    shape["points"] = [{"point": p[0], "energy": p[1]} for p in points]
+    return job_id, digest(data), points, shape
+
+
+def xyz_text(atoms, title):
+    rows = [str(len(atoms)), title]
+    rows += [f"{s:<2} {x:16.10f} {y:16.10f} {z:16.10f}" for s, (x, y, z) in atoms]
+    return ("\n".join(rows) + "\n").encode("ascii")
+
+
+def prepare_node_scan_top(request, policy, enabled, control):
+    """D277b: the TS child from the top of a finished scan, all five steps of the enrolled TS
+    job description started from the top's coordinates, which the helper reads itself."""
+    top_fields(request)
+    root = Path(policy["work_root"])
+    check_root(root)
+    scan = prepared_node(control, request["scan_attempt"])
+    if (
+        scan.get("kind") != "scan"
+        or scan["request"] != request["request"]
+        or (scan["charge"], scan["multiplicity"]) != (request["charge"], request["multiplicity"])
+    ):
+        raise ValueError("Choose a relaxed scan of this node request.")
+    job = enabled["jobs"][NODE_KINDS["child"]]
+    stem = scan["input_name"][:-4][:76] + "-top"
+    atoms = scan["scan"]["atoms"]
+    record = {
+        "kind": "child",
+        "request": request["request"],
+        "attempt": request["attempt"],
+        "scan_attempt": scan["attempt"],
+        "geometry": stem + ".xyz",
+        "charge": scan["charge"],
+        "multiplicity": scan["multiplicity"],
+        # a scanned bond takes the frozen bond's place in the verdict (A202)
+        "freeze_distance": atoms if len(atoms) == 2 else None,
+        "coordinate_atoms": atoms,
+        "drops": request["drops"],
+        "output_sha256": request["output_sha256"],
+        "job_file": job["name"],
+        "job_sha256": job["sha256"],
+        "generator_sha256": enabled["generator_sha256"],
+        "input_name": stem + ".inp",
+    }
+    paths = node_paths(control, request["attempt"])
+    folder = root / ("node-" + request["attempt"])
+    computed = ("revision", "xyz_sha256", "scan_job_id", "top", "shape")
+    if os.path.lexists(paths["done"]):
+        stored = prepared_node(control, request["attempt"])
+        if {k: v for k, v in stored.items() if k not in computed} != record:
+            raise ValueError("This node attempt was prepared with different arguments.")
+        return node_preview(folder, stored)
+    check_request_open(control, record["request"], record["charge"], record["multiplicity"],
+                       "child")  # fmt: skip
+    named = {d["point"]: d["reason"].strip() for d in request["drops"]}
+    job_id, output, points, shape = read_scan(root, control, scan, named)
+    if output != request["output_sha256"]:
+        raise ValueError("The scan's output changed since it was read. Read it again.")
+    if shape["top"] is None:
+        raise ValueError(
+            "No TS child: the scan " + SHAPES[shape["shape"]] + " (D277b). Its parts: "
+            + "; ".join("points " + str(p[0]) + "-" + str(p[-1]) for p in shape["parts"]) + "."
+        )  # fmt: skip
+    with open_directory(root / ("node-" + scan["attempt"])) as directory:
+        first = read_file(Path("/proc/self/fd") / str(directory) / scan["geometry"], FILE_LIMIT)
+    if digest(first) != scan["xyz_sha256"]:
+        raise ValueError("The scan's copy of its XYZ changed.")
+    top = points[shape["top"] - 1]
+    if [a[0] for a in top[2]] != [a[0] for a in parse_xyz(first)]:
+        raise ValueError("The scan's top has other atoms than its starting XYZ.")
+    title = "Top of scan attempt " + scan["attempt"] + ", point " + str(top[0])
+    xyz = xyz_text(top[2], title)
+    command = enrolled_tools(root, enabled, "child")
+    text = generate(folder, paths["claim"], command, record["geometry"], xyz)
+    try:
+        check_node_input(text, parse_xyz(xyz), stem, record["charge"], record["multiplicity"],
+                         ts=True)  # fmt: skip
+    except ValueError as exc:
+        raise ValueError(str(exc) + " Inspect " + str(folder)) from None
+    data = text.encode("utf-8")
+    if len(data) > LIMIT:
+        raise ValueError("The TS input is too large.")
+    atomic_write(folder / record["input_name"], data)
+    record.update(
+        revision=digest(data),
+        xyz_sha256=digest(xyz),
+        scan_job_id=job_id,
+        top={"point": top[0], "energy": top[1]},
+        shape=shape,
     )
     commit_node(control, paths, record)
     return node_preview(folder, record)
@@ -2696,6 +3049,8 @@ def node_operation(request, policy):
         return prepare_node_retry(request, policy, enabled, control)
     if operation == "prepare_node_scan":
         return prepare_node_scan(request, policy, enabled, control)
+    if operation == "prepare_node_scan_top":
+        return prepare_node_scan_top(request, policy, enabled, control)
     if operation == "node_budget":
         if set(request) != {"operation"}:
             raise ValueError("Unexpected fields for node_budget.")
@@ -2749,7 +3104,7 @@ def node_operation(request, policy):
     if operation == "node_status":
         return {**reply, "state": "prepared"}
     checkpoint = None
-    if record["kind"] == "child":
+    if record["kind"] == "child" and not record.get("scan_attempt"):
         # Only the parent's own copied-back checkpoint, unchanged since review, is staged; for
         # a retry (D272c), the retried child's own.
         origin = record.get("retry_of") or record["parent_attempt"]
@@ -3087,6 +3442,7 @@ def main():
         "prepare_node_sp",
         "prepare_node_retry",
         "prepare_node_scan",
+        "prepare_node_scan_top",
         "submit_node",
         "node_status",
         "node_failure",

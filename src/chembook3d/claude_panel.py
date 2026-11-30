@@ -228,7 +228,8 @@ When the mode check finds no usable mode, or there is no good guess for the leng
 bond that changes, prepare_saga_node_scan runs a relaxed scan of that bond, angle or dihedral
 with the enrolled minimum (D277): at most 10 steps, up to 2 further coordinates held, at most
 2 scans per node request. You give the fields; the helper writes the lines. A scan is
-imported with no verdict.
+imported with no verdict. When it ends, prepare_saga_scan_top prepares the TS child from its
+top, which the helper reads from the output; name a sudden drop it missed with your reason.
 When the parent has finished, inspect_preoptimization_modes and
 prepare_ts_from_preoptimization work on it as on the local pilot, with 40 cores and 24 hours.
 When a parent or TS child has finished, import_saga_node_result brings its output into the
