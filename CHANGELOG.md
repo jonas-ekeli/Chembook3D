@@ -15,6 +15,11 @@ artifacts and publishes nothing.
   as a second layer (A201, awaiting your confirmation). If the panel says Claude Code does not
   know `--tools`, run `claude update`. Restart the Claude panel after pulling.
 
+- A Saga login now lasts 24 hours without use instead of 12 (A69), so it can last through a
+  day-long job the app follows. The watcher's own checks still don't count as use. Your
+  computer must stay awake and online: a connection that drops still needs a new login with
+  your code. After pulling, log out of Saga and restart the app, so the keeper is new.
+
 - A Saga single point can read the verified geometry from its checkpoint (D274, your pick).
   Your SP job description's first step reads `Geom=Check Guess=Read`, which the helper refused
   because nothing was staged beside a single point. The helper now accepts that first step

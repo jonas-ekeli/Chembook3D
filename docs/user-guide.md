@@ -350,7 +350,7 @@ another cluster at the same time.
 The connection stays open in a small background process on this computer, so closing
 Chembook3D and starting it again brings back the same terminal without a new login. A restart
 of the computer, sleep that drops the network, or Saga closing the connection needs a new
-login; **Log out** ends it, and it logs itself out after 12 hours without use. Your password
+login; **Log out** ends it, and it logs itself out after 24 hours without use. Your password
 and code are sent once and never saved, and a refused login is never tried again by itself
 (Sigma2 blocks addresses that keep failing). **Add a cluster…** in the tab's Cluster list adds
 another server; Betzy and Olivia are offered ready-filled.
