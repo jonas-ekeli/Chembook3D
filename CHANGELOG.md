@@ -6,6 +6,13 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- A Saga TS child now lands at its parent's level of theory. The child reads its basis set from
+  the parent's checkpoint, so its output names none, and it showed up as "PBEPBE-GD3-BJ/?".
+  The app now gives it the basis set of the parent's import, as it already does for IRC jobs,
+  and says so in the calculations' notes (A199, awaiting your confirmation). The child you
+  already imported keeps "?": set its level by hand, or remove it and import it again. This is
+  in the app only, so pull and restart.
+
 - A Saga TS child for a migration can now be verified (D273, your answer to Q116). The frozen
   bond still has to meet the D269 floor. When the agent names at least two bonds as forming or
   breaking, a further bond only has to change that way, moving at least a 0.1 bond share,
