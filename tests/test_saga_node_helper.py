@@ -200,7 +200,7 @@ def test_operator_enrolls_the_project_job_descriptions(pilot):
         "sha256": helper.digest((pilot.jobs / "min-project.jd").read_bytes()),
     }
     assert enabled["limits"] == {"parent": 2, "child": 2}
-    assert {k: enabled[k] for k in helper.RESOURCES} == helper.RESOURCES
+    assert not set(helper.RESOURCES) & set(enabled)  # D278: set-resources, not the enrollment
     (pilot.jobs / "min-project.jd").write_text("0 1 changed minimum\n")
     assert helper.enroll_jobs("min-project.jd", "ts-project.jd") != jobs
     assert json.loads(marker.read_bytes())["key"] == enabled["key"]

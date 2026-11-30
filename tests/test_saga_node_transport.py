@@ -131,6 +131,7 @@ def _job_reply(**change):
         {"revision": "0" * 64},
         {"request": "bad"},
         {"cores": 80},
+        {"cores": 20},  # D278: inside the bounds, but not what was submitted
         {"job_id": None},
         {"state": "prepared"},
     ],
@@ -156,7 +157,11 @@ def test_submission_is_signed_and_its_receipt_bound(change):
         {"operation": "submit_ts"},
         {"attempt": "../" + "a" * 29},
         {"revision": "short"},
-        {"nodes": 2},
+        {"nodes": 5},  # D278: past the helper's bounds (A205)
+        {"cores": 65},
+        {"hours": 0},
+        {"hours": 169},
+        {"cores": "40"},
         {"signature": "caller supplied"},
     ],
 )

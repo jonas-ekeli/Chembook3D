@@ -10,6 +10,7 @@ import {
   nameFilter,
   ranges,
   sagaBudgetText,
+  sagaResourcesText,
   sagaWatchText,
   scientific,
   withDisplacements,
@@ -135,5 +136,15 @@ test('sagaBudgetText says what is left of the standing Saga budget (D272b)', () 
   assert.equal(
     sagaBudgetText({ server: 'Saga', budget: { jobs: 4, core_hours: 4000, left: 3040, in_flight: 1 } }),
     "Saga budget: 3040 of 4000 core-hours left, 1 of 4 jobs at once in flight (Chembook's own limit, not the project's quota).",
+  )
+  // D278: with the operator's job settings, the same for every kind or each kind's own.
+  const same = { nodes: 1, cores: 40, hours: 24 }
+  assert.equal(
+    sagaBudgetText({ server: 'Saga', budget: null, resources: { parent: same, child: same, sp: same, scan: same } }),
+    'No standing budget is set on Saga, so each Saga submission asks you. Jobs ask for 1 node × 40 cores × 24 h.',
+  )
+  assert.equal(
+    sagaResourcesText({ parent: same, scan: { nodes: 2, cores: 20, hours: 48 } }),
+    'Jobs ask for parents 1 node × 40 cores × 24 h, relaxed scans 2 nodes × 20 cores × 48 h.',
   )
 })

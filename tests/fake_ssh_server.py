@@ -1089,7 +1089,9 @@ def enable_saga_node(fake: FakeSaga, remote_root: str, monkeypatch, *, sp: bool 
         b"#!/usr/bin/env python3\n"
         b"import sys\n"
         b"from pathlib import Path\n"
-        b"assert sys.argv[2:] == ['-n', '1', '-c', '40', '-t', '24']\n"
+        # D278: the operator's job settings, as the helper passes them
+        b"assert sys.argv[2::2] == ['-n', '-c', '-t'] and all(\n"
+        b"    a.isdigit() for a in sys.argv[3::2]), sys.argv\n"
         b"names = sorted(p.name for p in Path('.').iterdir())\n"
         b"child = sys.argv[1][:-4] + '.fchk.gz'\n"
         b"assert names in ([sys.argv[1]], sorted([sys.argv[1], child]))\n"

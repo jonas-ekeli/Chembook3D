@@ -170,9 +170,10 @@ def mark_stopped(attempt: str, job_id: str) -> None:
 _budgets: dict[str, dict] = {}
 
 
-def keep_budget(server_id: str, budget: dict | None) -> None:
+def keep_budget(server_id: str, budget: dict | None, resources: dict | None = None) -> None:
+    """D278: with the job settings in force per kind, which the panel shows beside it."""
     _budgets[server_id] = {"server": _server_name(server_id), "read": _stamp(_now()),
-                           "budget": budget}  # fmt: skip
+                           "budget": budget, "resources": resources}  # fmt: skip
 
 
 def unreported(folder: Path | str) -> list[dict]:

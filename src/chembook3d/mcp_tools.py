@@ -861,7 +861,8 @@ TOOLS: list[ToolSpec] = [
         "mode and checkpoint evidence, and the complete input with requested resources for "
         "app confirmation via submit_prepared_job. For a Saga node parent the helper keeps "
         "steps 4 and 5 of the enrolled project TS job description and stages only the parent's "
-        "own copied-back checkpoint; it uses 1 node, 40 cores and 24 h.",
+        "own copied-back checkpoint; it asks for the nodes, cores and hours the operator set on "
+        "Saga (D278; cores and hours given here are ignored), shown in the preview.",
         help={
             "parent_attempt": "Attempt ID from the constrained prepare_gaussian_job or "
             "prepare_saga_node_parent.",
@@ -898,9 +899,12 @@ TOOLS: list[ToolSpec] = [
         "/api/hpc-jobs/{server_id}/budget",
         "Show the standing budget of Saga node jobs (D272a-b) as the helper counts it on Saga: "
         "core-hours left since the operator last set or renewed it, how many jobs may be in "
-        "flight at once and how many are, and the operator's renewal command. A job holds its "
-        "whole allocation (40 cores times 24 h) while in flight and counts 40 cores times its "
-        "elapsed hours, rounded up, once it ended. Chembook's own limit, not the project's "
+        "flight at once and how many are, the operator's renewal command, and `resources`: the "
+        "nodes, cores per node and hours each kind of node job (parent, child, sp, scan) is "
+        "prepared with now (D278). A job holds its whole allocation (nodes x cores x hours of its "
+        "own preparation) while in flight and counts nodes x cores times its elapsed hours, "
+        "rounded up, once it ended. Only the operator changes the settings, on Saga, and a "
+        "change applies to new preparations only. Chembook's own limit, not the project's "
         "quota. While the person ticked Saga node jobs and a budget is set, submit_prepared_job "
         "of a Saga node attempt goes without the dialog. `budget` is null when none is set. "
         "Read only; only the operator sets or renews it, on Saga.",

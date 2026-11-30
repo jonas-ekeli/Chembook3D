@@ -878,6 +878,18 @@ Routes for all of these are in `api/pathway.py`.
   (`_shape_again`, shared with `check_top_preview`) and the scan branch of
   `check_retry_preview` are the keeper's checks. Tests: `tests/test_saga_scan_next.py` and
   `test_saga_scan_is_reversed_and_its_stopped_reversal_retried` in `tests/test_remote.py`.
+- The operator's node job settings (D278, FR-SSH-33): in the helper, `set_resources` (CLI
+  `set-resources`) writes the private `.node-resources.json` (`RESOURCES_FILE`, read by
+  `read_resources`; `RESOURCE_BOUNDS`, `resources_within`), `commit_node` pins the kind's values
+  in each preparation record (`kind_resources`; `record_resources` reads 1/40/24 for older ones,
+  `as_asked` leaves them out of the lost-reply comparisons), `node_operation` refuses a submit
+  with other values and passes them to `stage_and_submit`, and the budget charges
+  `allocation(values)` per ledger line (`line_resources`). `node_budget` also returns `resources`
+  per kind. The keeper's `saga_access.resources_within` replaces the 1/40/24 equality for node
+  jobs (`prepare_node`, `node_job`), and `api/hpc_jobs.py` sends the record's values with
+  `submit_node`; `resources_text` and `_budget_text` describe them for the agent and
+  `sagaResourcesText` (`frontend/src/util.ts`) for the panel. The D266 pilot keeps `RESOURCES`.
+  Tests: `tests/test_saga_resources.py` and the job settings scenario in `tests/test_remote.py`.
 - The standing budget and unattended Saga submissions (D272a–b, FR-SSH-30): in the helper,
   `set_budget` (`set-budget` command), `read_budget`, `charge_budget` (in `node_operation`'s
   submit lock), `budget_state` and `line_charge` (`job_times`: `slurm` for sacct and squeue,

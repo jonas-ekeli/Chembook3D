@@ -66,8 +66,9 @@ def _download_destination(folder: Path, name: str) -> Path:
 # list (D129); 7: the `scans` command opening the scan editor, and `upload` taking the next free
 # name instead of replacing (D138); 8: named job helper subsystem on a loopback pilot server
 # (D266); 9: `watch` requests that leave the idle time as it was (D272g); 10: the standing budget
-# and Stop of unattended Saga node jobs (D272b); 11: relaxed scans of a Saga node request (D277)
-PROTOCOL = 11
+# and Stop of unattended Saga node jobs (D272b); 11: relaxed scans of a Saga node request (D277);
+# 12: node jobs with the operator's job settings, checked against bounds (D278)
+PROTOCOL = 12
 KEEPER_FILE = "keeper.json"
 KNOWN_HOSTS = "known_hosts"
 LOG_FILE = "keeper.log"
@@ -1078,10 +1079,8 @@ class Keeper:
                 if "operation" in request:
                     return {"ok": False, "error": "Invalid fields for the Saga node request."}
                 reply = await saga_access.prepare_node(session.conn, root, policy, request)
-                if reply["ok"]:
-                    reply["result"].update(
-                        submission_enabled=True, key_id=policy.key_id, **saga_access.RESOURCES
-                    )
+                if reply["ok"]:  # the result carries the job settings it was prepared with (D278)
+                    reply["result"].update(submission_enabled=True, key_id=policy.key_id)
                     reply["target"] = target
             else:
                 attempt = request.get("attempt")

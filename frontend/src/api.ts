@@ -2644,7 +2644,13 @@ export type SagaWatch = {
   /** D272b: the jobs Claude submitted without the dialog, still followed, each with a Stop. */
   unattended?: SagaUnattended[]
   /** D272b: the standing budget as the app last read it from Saga. */
-  budget?: { server: string; read: string; budget: SagaBudget | null } | null
+  budget?: {
+    server: string
+    read: string
+    budget: SagaBudget | null
+    /** D278: the job settings in force per kind of node job; none from a helper before it. */
+    resources?: Record<string, { nodes: number; cores: number; hours: number }> | null
+  } | null
 }
 
 export type SagaUnattended = {

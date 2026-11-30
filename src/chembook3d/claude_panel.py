@@ -234,7 +234,9 @@ When it says the scan climbs to its end, prepare_saga_scan_next continues it out
 falls after a drop, prepare_saga_scan_next reverses it from the first point after the drop.
 That is the request's second scan; if a reversal drops again, report its curve instead.
 When the parent has finished, inspect_preoptimization_modes and
-prepare_ts_from_preoptimization work on it as on the local pilot, with 40 cores and 24 hours.
+prepare_ts_from_preoptimization work on it as on the local pilot. Saga node jobs ask for the
+nodes, cores and hours the operator set on Saga (get_saga_budget shows them); you cannot change
+them.
 When a parent or TS child has finished, import_saga_node_result brings its output into the
 node with its provenance; preview it first. The app checks a TS child or an unconstrained
 minimum as it imports it (D272d-e) and says whether it is verified; call it verified only when

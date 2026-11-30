@@ -357,6 +357,8 @@ The numbers are nodes, cores per node and wall time in hours, passed to the wrap
 
 **Tests.** The loopback stand-in and the Linux helper tests: every bound refused, a kind's own values and their removal, a submit refused when its values differ from the attempt's, a preparation made before a change submitted with its own values, a retry taking new values, the budget charging a 20-core and a 48 h job, and the keeper picking up a changed login time.
 
+**As built (FR-SSH-32, FR-SSH-33).** PR #325: Settings, Servers, *Log out after* (`idle_hours`), read by the keeper from `settings.json` at each idle check. PR #326: `set-resources` as above, with `set-resources` alone printing each kind's values and core-hours; it warns when the standing budget is below the largest allocation. `get_saga_budget` returns the values per kind (`resources`) and the Claude panel's budget line shows them. A helper installed before #326 keeps working (its previews read as 1/40/24); the operator reinstalls it once to use `set-resources`, then logs out of Saga and in again so the keeper (protocol 12) restarts.
+
 ### Testing access on Saga (Q101)
 
 Sigma2 documents SSH connection reuse after interactive 2FA and user installation of software in a home or project area. OpenSSH registers a named subsystem in the server configuration. Installing a helper file in a user's home directory does not register it as a subsystem. The published guidance establishes neither an installed Chembook subsystem nor an isolated agent identity on Saga. [Sigma2 2FA](https://documentation.sigma2.no/getting_help/two_factor_authentication.html) · [User software](https://documentation.sigma2.no/software/userinstallsw.html) · [OpenSSH Subsystem](https://man.openbsd.org/sshd_config#Subsystem)
