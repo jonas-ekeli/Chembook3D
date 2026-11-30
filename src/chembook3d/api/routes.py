@@ -501,6 +501,9 @@ class SettingsOut(BaseModel):
     steric_colours: str
     # D209: room between joined boxes for Tidy with springs (px)
     tidy_arrow_room: int
+    # D278e: hours without use before the keeper logs out of a server (A69), and its bounds
+    idle_hours: int
+    idle_hours_range: list[int]
     # D185: light, dark or follow the system
     theme: str
     themes: list[str]
@@ -527,6 +530,8 @@ class SettingsIn(BaseModel):
     hydrogens: str | None = None
     steric_colours: str | None = None
     tidy_arrow_room: int | None = None
+    # D278e: set on the Settings page only; no MCP tool reaches this route
+    idle_hours: int | None = None
     theme: str | None = None
     # D106: the keys given replace the current style's; unknown keys and values are dropped
     profile_style: dict[str, Any] | None = None
@@ -1228,6 +1233,8 @@ def get_settings(request: Request):
         hydrogen_modes=list(app_settings.HYDROGEN_MODES),
         steric_colours=s.steric_colours,
         tidy_arrow_room=s.tidy_arrow_room,
+        idle_hours=s.idle_hours,
+        idle_hours_range=list(app_settings.IDLE_HOURS_RANGE),
         theme=s.theme,
         themes=list(app_settings.THEMES),
         profile_style=s.profile_style,
@@ -1296,6 +1303,11 @@ def put_settings(body: SettingsIn, request: Request):
         if not low <= body.tidy_arrow_room <= high:
             raise HTTPException(422, f"The arrow room must be from {low} to {high} px")
         s.tidy_arrow_room = body.tidy_arrow_room
+    if body.idle_hours is not None:
+        low, high = app_settings.IDLE_HOURS_RANGE
+        if not low <= body.idle_hours <= high:
+            raise HTTPException(422, f"The login time must be from {low} to {high} hours")
+        s.idle_hours = body.idle_hours
     if body.theme is not None:
         if body.theme not in app_settings.THEMES:
             raise HTTPException(422, f"Unknown theme '{body.theme}'")

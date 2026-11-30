@@ -17,6 +17,7 @@ test('settings are a two-pane page that says where each setting is kept', async 
       'Steric maps',
       'CREST import',
       'Canvas',
+      'Servers',
       'Local calculations',
       'Thermochemistry',
       'Geometry tolerance',
@@ -74,13 +75,19 @@ test('settings are a two-pane page that says where each setting is kept', async 
     // Escape empties the search, then closes the dialog.
     await search.press('Escape')
     await expect(search).toHaveValue('')
-    await expect(nav.getByRole('button')).toHaveCount(9)
+    await expect(nav.getByRole('button')).toHaveCount(10)
 
     // A number still saves when its field loses focus.
     const conformers = dialog.getByLabel('Conformers kept on import')
     await conformers.fill('7')
     await conformers.press('Tab')
     await expect.poll(async () => (await (await page.request.get('/api/settings')).json()).crest_count).toBe(7)
+    // D278e: the login time, kept within 1-72 h.
+    const login = dialog.getByLabel('Log out after (hours)')
+    await expect(login).toHaveValue(String(before.idle_hours))
+    await login.fill('100')
+    await login.press('Tab')
+    await expect.poll(async () => (await (await page.request.get('/api/settings')).json()).idle_hours).toBe(72)
 
     // The page fits a smaller window.
     for (const width of [1280, 900]) {
@@ -94,6 +101,6 @@ test('settings are a two-pane page that says where each setting is kept', async 
     await search.press('Escape')
     await expect(dialog).toHaveCount(0)
   } finally {
-    await page.request.put('/api/settings', { data: { crest_count: before.crest_count } })
+    await page.request.put('/api/settings', { data: { crest_count: before.crest_count, idle_hours: before.idle_hours } })
   }
 })
