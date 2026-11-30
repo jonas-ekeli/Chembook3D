@@ -463,6 +463,16 @@ NODE_TOP_FIELDS = NODE_PREVIEW_FIELDS | {
 }
 NODE_JOB_FIELDS = {"request", "attempt", "revision", *RESOURCES, "directory", "job_id", "detail"}
 # D272c: what a retry adds to the preview of its kind
+# D277b: a scan that continues or reverses another
+NODE_NEXT_FIELDS = NODE_SCAN_FIELDS | {
+    "scan_attempt",
+    "direction",
+    "drops",
+    "output_sha256",
+    "scan_job_id",
+    "from_point",
+    "shape",
+}
 RETRY_FIELDS = {"retry_of", "retry_class", "retry_evidence", "retry_job_id", "retry_from"}
 FAILURE_FIELDS = {"attempt", "revision", "class", "evidence", "retry", "job_id"}
 FAILURE_CLASSES = {
@@ -725,17 +735,10 @@ def check_top_preview(result: dict, root: str, policy: NodePolicy, request: dict
         or top.keys() != {"point", "energy"}
     ):
         raise ValueError("The Saga helper returned an invalid TS child from a scan.")
-    energies = [p["energy"] for p in shape["points"]]
-    if [p["point"] for p in shape["points"]] != list(range(1, len(energies) + 1)):
-        raise ValueError("The scan's points are not in order.")
-    steps = [{k: s[k] for k in ("to", "energy_change", "rmsd")} for s in shape["steps"]]
-    named = {d["point"]: d["reason"].strip() for d in request["drops"]}
-    again = saga_prepare.scan_shape(energies, steps, named)
+    again = _shape_again(shape, request["drops"])
     if (
         again["top"] is None
         or again["top"] != shape["top"]
-        or again["parts"] != shape["parts"]
-        or again["steps"] != shape["steps"]
         or top != shape["points"][again["top"] - 1]
     ):
         raise ValueError("The top of the scan does not follow from its points (A202).")
@@ -755,6 +758,61 @@ def check_top_preview(result: dict, root: str, policy: NodePolicy, request: dict
             raise ValueError("Only step 4 of the TS child optimizes, to a TS.")
         if number == 1 and ({"GEOM", "GUESS"} & keys.keys() or "%oldchk" in step.lower()):
             raise ValueError("The TS child must start from the top's coordinates.")
+
+
+def _shape_again(shape: dict, drops: list) -> dict:
+    """A202: the helper's parts, steps and top of a scan, computed again from its points and
+    each step's energy change and RMSD, with the drops the agent named."""
+    energies = [p["energy"] for p in shape["points"]]
+    if [p["point"] for p in shape["points"]] != list(range(1, len(energies) + 1)):
+        raise ValueError("The scan's points are not in order.")
+    steps = [{k: s[k] for k in ("to", "energy_change", "rmsd")} for s in shape["steps"]]
+    named = {d["point"]: d["reason"].strip() for d in drops}
+    again = saga_prepare.scan_shape(energies, steps, named)
+    if (
+        again["parts"] != shape["parts"]
+        or again["steps"] != shape["steps"]
+        or again["top"] != shape["top"]
+        or again["shape"] != shape["shape"]
+    ):
+        raise ValueError("The scan's parts do not follow from its points (A202).")
+    return again
+
+
+def check_next_preview(result: dict, root: str, policy: NodePolicy, request: dict) -> None:
+    """D277b: a scan that continues or reverses another echoes it, the direction, the drops
+    the agent named and the digest it read; it starts from the point the direction gives (the
+    last, or the first after the last drop) of a scan with no top and that shape; and it is a
+    scan with the same checks as one from an XYZ."""
+    shape, point = result["shape"], result["from_point"]
+    scan = result["scan"]
+    direction = request["direction"]
+    echoed = {k: v for k, v in request.items() if k != "steps"}
+    if (
+        result.keys() != NODE_NEXT_FIELDS
+        or direction not in saga_prepare.DIRECTIONS
+        or any(type(result[k]) is not type(v) or result[k] != v for k, v in echoed.items())
+        or not isinstance(scan, dict)
+        or type(scan.get("steps")) is not int
+        or scan["steps"] != request["steps"]
+        or not saga_prepare.XYZ_NAME.fullmatch(result["geometry"])
+        or not result["geometry"].endswith(saga_prepare.DIRECTIONS[direction][1] + ".xyz")
+        or not re.fullmatch(r"[1-9][0-9]{0,19}", result["scan_job_id"])
+        or not isinstance(shape, dict)
+        or shape.keys() != {"steps", "parts", "top", "shape", "points"}
+        or not isinstance(point, dict)
+        or point.keys() != {"point", "energy"}
+    ):
+        raise ValueError("The Saga helper returned an invalid continued or reversed scan.")
+    again = _shape_again(shape, request["drops"])
+    if again["top"] is not None or again["shape"] != saga_prepare.DIRECTIONS[direction][0]:
+        raise ValueError("The scan's shape does not allow this direction (D277b).")
+    start = len(shape["points"]) if direction == "continue" else again["parts"][-1][0]
+    if point != shape["points"][start - 1]:
+        raise ValueError("The scan does not start from the point its direction gives (D277b).")
+    base = {k: v for k, v in result.items() if k not in NODE_NEXT_FIELDS - NODE_SCAN_FIELDS}
+    echo = {k: result[k] for k in ("request", "attempt", "geometry", "charge", "multiplicity")}
+    check_scan_preview(base, root, policy, {**echo, "scan": scan, "hold": result["hold"]})
 
 
 def scan_lines(scan: dict, hold: list, start: float) -> list[str]:
@@ -790,7 +848,7 @@ def check_retry_preview(result: dict, root: str, policy: NodePolicy, request: di
     for a class the helper retries."""
     kind = result.get("kind")
     if (
-        kind not in ("parent", "child", "sp")
+        kind not in ("parent", "child", "sp", "scan")
         or not RETRY_FIELDS <= result.keys()
         or result["retry_of"] != request["retry_of"]
         or result["request"] != request["request"]
@@ -805,6 +863,16 @@ def check_retry_preview(result: dict, root: str, policy: NodePolicy, request: di
         echo = ("request", "attempt", "scan_attempt", "charge", "multiplicity", "output_sha256",
                 "drops")  # fmt: skip
         check_top_preview(base, root, policy, {k: base[k] for k in echo})
+        return
+    if kind == "scan":  # D277c: it continues from its last converged point
+        echo = ("request", "attempt", "charge", "multiplicity")
+        if "direction" in base:
+            echo += ("scan_attempt", "direction", "output_sha256", "drops")
+            check_next_preview(base, root, policy, {**{k: base[k] for k in echo},
+                                                     "steps": base["scan"]["steps"]})  # fmt: skip
+        else:
+            echo += ("geometry", "scan", "hold")
+            check_scan_preview(base, root, policy, {k: base[k] for k in echo})
         return
     echoed = {
         "parent": ("request", "attempt", "geometry", "charge", "multiplicity", "freeze_distance"),
@@ -837,20 +905,23 @@ async def prepare_node(connection, root: str, policy: NodePolicy, request: dict)
     sp = "source_attempt" in request
     retry = "retry_of" in request
     scan = "scan" in request
-    top = "scan_attempt" in request
+    following = "direction" in request
+    top = "scan_attempt" in request and not following
     operation = {
-        (True, False, False, False, False): "prepare_node_retry",
-        (False, True, False, False, False): "prepare_node_sp",
-        (False, False, True, False, False): "prepare_node_child",
-        (False, False, False, True, False): "prepare_node_scan",
-        (False, False, False, False, True): "prepare_node_scan_top",
-    }.get((retry, sp, child, scan, top), "prepare_node")
+        (True, False, False, False, False, False): "prepare_node_retry",
+        (False, True, False, False, False, False): "prepare_node_sp",
+        (False, False, True, False, False, False): "prepare_node_child",
+        (False, False, False, True, False, False): "prepare_node_scan",
+        (False, False, False, False, True, False): "prepare_node_scan_top",
+        (False, False, False, False, False, True): "prepare_node_scan_next",
+    }.get((retry, sp, child, scan, top, following), "prepare_node")
     answer = await _request(connection, {"operation": operation, **request})
     if not answer["ok"]:
         return answer
     try:
         check = {
             "prepare_node_scan_top": check_top_preview,
+            "prepare_node_scan_next": check_next_preview,
             "prepare_node_scan": check_scan_preview,
             "prepare_node_retry": check_retry_preview,
             "prepare_node_sp": check_sp_preview,

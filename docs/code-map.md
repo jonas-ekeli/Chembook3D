@@ -869,6 +869,15 @@ Routes for all of these are in `api/pathway.py`.
   continue the scan, and `ImportOptions.scan_beside` keeps a Saga scan on its node beside
   the node's geometry (A203). `saga_verify._coordinate_change` checks an angle or dihedral.
   Tests: `tests/test_saga_scan_top.py` and the same end-to-end test.
+  A scan that continues or reverses another (D277b): `prepare_saga_scan_next` in
+  `mcp_tools.py` calls `prepare_saga_scan_next` (`/attempts/{scan_attempt}/prepare-next`,
+  `ScanNextIn`; `_scan_output_digest` is shared with the top) in `api/hpc_jobs.py`, and
+  `_scan_text` names the scan it follows. In the helper, `prepare_node_scan_next`
+  (`next_fields`, `DIRECTIONS`, `scan_start_xyz`, `scan_job_input`); a scan's D272c retry is
+  `retry_scan` in `prepare_node_retry` (`RETRYABLE['scan']`). `saga_access.check_next_preview`
+  (`_shape_again`, shared with `check_top_preview`) and the scan branch of
+  `check_retry_preview` are the keeper's checks. Tests: `tests/test_saga_scan_next.py` and
+  `test_saga_scan_is_reversed_and_its_stopped_reversal_retried` in `tests/test_remote.py`.
 - The standing budget and unattended Saga submissions (D272a–b, FR-SSH-30): in the helper,
   `set_budget` (`set-budget` command), `read_budget`, `charge_budget` (in `node_operation`'s
   submit lock), `budget_state` and `line_charge` (`job_times`: `slurm` for sacct and squeue,

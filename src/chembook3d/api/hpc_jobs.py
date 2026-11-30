@@ -727,7 +727,21 @@ def _scan_text(record: dict) -> str:
     """D277: what a relaxed scan drives and holds, and the lines the helper wrote."""
     scan, coordinate = record["scan"], record["coordinate"]
     unit = " Å" if coordinate["type"] == "bond" else "°"
-    text = (
+    text = ""
+    if record.get("direction"):  # D277b: it continues or reverses another scan
+        point = record["from_point"]
+        text = (
+            ("Continues" if record["direction"] == "continue" else "Reverses")
+            + f" scan attempt {record['scan_attempt']} (Slurm job {record['scan_job_id']}) "
+            + (
+                "outward from its last converged point"
+                if record["direction"] == "continue"
+                else "back toward its start from the first point after its last drop"
+            )
+            + f", point {point['point']} (SCF energy {point['energy']:.6f} Eh), read from its "
+            f"output by the helper. {_curve_text(record)} "
+        )
+    text += (
         f"From {record['geometry']}, scan the {coordinate['type']} of atoms "
         f"{_atoms_text(scan['atoms'])} from {coordinate['start']:.3f} to "
         f"{coordinate['end']:.3f}{unit} in {scan['steps']} steps of {scan['step']:+g}{unit}"
@@ -1305,19 +1319,7 @@ async def prepare_saga_scan_top(
         raise HTTPException(409, "Choose a relaxed scan of a Saga node request (D277).")
     if len({d.point for d in body.drops}) != len(body.drops):
         raise HTTPException(422, "Name each drop once.")
-    status = await _call(
-        server_id,
-        {"operation": "node_status", "attempt": scan_attempt, "revision": scan["revision"]},
-        scan["target"],
-        None,
-        scan["key_id"],
-        scan["directory"],
-    )
-    if status.get("state") != "submitted" or not status.get("job_id"):
-        raise HTTPException(409, "Choose a submitted scan with a recorded Slurm receipt.")
-    with tempfile.TemporaryDirectory(prefix="chembook3d-scan-") as folder:
-        files = await _attempt_files(server_id, scan, Path(folder), (".out",))
-        output = hashlib.sha256(files[".out"].read_bytes()).hexdigest()
+    job_id, output = await _scan_output_digest(server_id, scan_attempt, scan)
     attempt = secrets.token_hex(16)
     drops = [d.model_dump() for d in body.drops]
     wire = {
@@ -1346,7 +1348,7 @@ async def prepare_saga_scan_top(
             or reply.get("target") != scan["target"]
             or key_id != scan["key_id"]
             or any(result[k] != v for k, v in wire.items())
-            or result["scan_job_id"] != status["job_id"]
+            or result["scan_job_id"] != job_id
             or result["coordinate_atoms"] != scan["scan"]["atoms"]
             or result["directory"]
             != scan["directory"].removesuffix(f"node-{scan_attempt}/submission") + f"node-{attempt}"
@@ -1358,23 +1360,7 @@ async def prepare_saga_scan_top(
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         raise HTTPException(409, "The keeper returned an invalid TS child from a scan.") from exc
     record = {
-        **{
-            k: scan[k]
-            for k in (
-                "server_id",
-                "target",
-                "investigation_id",
-                "folder",
-                "node_id",
-                "node_label",
-                "charge",
-                "multiplicity",
-                "key_id",
-                "request_id",
-                "limits",
-                "seed",
-            )
-        },
+        **{k: scan[k] for k in _NODE_KEPT},
         "pilot": _SAGA_NODE,
         "kind": "child",
         "directory": result["directory"] + "/submission",
@@ -1403,6 +1389,144 @@ async def prepare_saga_scan_top(
     }
     _store_record(attempt, record)
     return {**result, "node_id": scan["node_id"]}
+
+
+class ScanNextIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    direction: Literal["continue", "reverse"]
+    steps: int = Field(ge=1, le=saga_prepare.SCAN_STEPS)
+    drops: list[DropIn] = Field(default_factory=list, max_length=saga_prepare.SCAN_STEPS)
+
+
+@router.post("/{server_id}/attempts/{scan_attempt}/prepare-next")
+async def prepare_saga_scan_next(
+    server_id: str, scan_attempt: str, body: ScanNextIn, request: Request
+):
+    """D277b: a relaxed scan that continues a finished Saga scan outward from its last
+    converged point, or reverses it from the first point after its last drop. The helper reads
+    the point from the scan's own output and keeps its coordinate, step size and held
+    coordinates; it is one of the request's 2 scans."""
+    _check(request, page_only=False)
+    investigation = _investigation(request)
+    info = investigation.info()
+    scan, _ = _record(
+        server_id, scan_attempt, investigation.folder, info.uuid if info else None,
+        require_identity=True,
+    )  # fmt: skip
+    if scan.get("pilot") != _SAGA_NODE or scan.get("kind") != "scan":
+        raise HTTPException(409, "Choose a relaxed scan of a Saga node request (D277).")
+    if len({d.point for d in body.drops}) != len(body.drops):
+        raise HTTPException(422, "Name each drop once.")
+    job_id, output = await _scan_output_digest(server_id, scan_attempt, scan)
+    attempt = secrets.token_hex(16)
+    wire = {
+        "request": scan["request_id"],
+        "attempt": attempt,
+        "scan_attempt": scan_attempt,
+        "direction": body.direction,
+        "steps": body.steps,
+        "charge": scan["charge"],
+        "multiplicity": scan["multiplicity"],
+        "output_sha256": output,
+        "drops": [d.model_dump() for d in body.drops],
+    }
+    try:
+        reply = await client.call(
+            "saga_prepare_node", server=server_id, target=scan["target"], request=wire, timeout=115
+        )
+    except client.KeeperError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    step = scan["scan"]["step"] if body.direction == "continue" else -scan["scan"]["step"]
+    try:
+        result = dict(reply["result"])
+        key_id = result.pop("key_id")
+        contents = result["input"]
+        if (
+            result.keys()
+            != saga_access.NODE_NEXT_FIELDS | {"submission_enabled", *saga_access.RESOURCES}
+            or result["submission_enabled"] is not True
+            or reply.get("target") != scan["target"]
+            or key_id != scan["key_id"]
+            or any(result[k] != v for k, v in wire.items() if k != "steps")
+            or result["scan"] != {**scan["scan"], "steps": body.steps, "step": step}
+            or result["hold"] != scan["hold"]
+            or result["scan_job_id"] != job_id
+            or result["directory"]
+            != scan["directory"].removesuffix(f"node-{scan_attempt}/submission") + f"node-{attempt}"
+            or hashlib.sha256(contents.encode()).hexdigest() != result["revision"]
+            or set(saga_access.electrons_in_steps(contents))
+            != {(scan["charge"], scan["multiplicity"])}
+        ):
+            raise ValueError
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(
+            409, "The keeper returned an invalid continued or reversed scan."
+        ) from exc
+    record = {
+        **{k: scan[k] for k in _NODE_KEPT},
+        "pilot": _SAGA_NODE,
+        "kind": "scan",
+        "directory": result["directory"] + "/submission",
+        **{
+            k: result[k]
+            for k in (
+                "scan_attempt",
+                "direction",
+                "scan_job_id",
+                "scan",
+                "hold",
+                "coordinate",
+                "constraints",
+                "drops",
+                "from_point",
+                "shape",
+                "geometry",
+                "input_name",
+                "revision",
+                "input",
+                "job_file",
+                "job_sha256",
+                "output_sha256",
+                *saga_access.RESOURCES,
+            )
+        },
+    }
+    _store_record(attempt, record)
+    return {**result, "node_id": scan["node_id"]}
+
+
+async def _scan_output_digest(server_id: str, scan_attempt: str, scan: dict) -> tuple[str, str]:
+    """A submitted scan's Slurm job ID and the digest of its copied-back output, which the
+    helper checks it reads the same."""
+    status = await _call(
+        server_id,
+        {"operation": "node_status", "attempt": scan_attempt, "revision": scan["revision"]},
+        scan["target"],
+        None,
+        scan["key_id"],
+        scan["directory"],
+    )
+    if status.get("state") != "submitted" or not status.get("job_id"):
+        raise HTTPException(409, "Choose a submitted scan with a recorded Slurm receipt.")
+    with tempfile.TemporaryDirectory(prefix="chembook3d-scan-") as folder:
+        files = await _attempt_files(server_id, scan, Path(folder), (".out",))
+        return status["job_id"], hashlib.sha256(files[".out"].read_bytes()).hexdigest()
+
+
+_NODE_KEPT = (
+    "server_id",
+    "target",
+    "investigation_id",
+    "folder",
+    "node_id",
+    "node_label",
+    "charge",
+    "multiplicity",
+    "key_id",
+    "request_id",
+    "limits",
+    "seed",
+)
 
 
 def _curve_text(record: dict) -> str:
@@ -2138,12 +2262,24 @@ async def retry_saga_node_job(server_id: str, attempt: str, request: Request):
             or (result["charge"], result["multiplicity"])
             != (source["charge"], source["multiplicity"])
             or (kind == "parent" and result["freeze_distance"] != source["freeze_distance"])
+            or (
+                kind == "scan"
+                and (
+                    result["scan"] != {**source["scan"], "steps": result["scan"]["steps"]}
+                    or not 1 <= result["scan"]["steps"] <= source["scan"]["steps"]
+                    or result["hold"] != source["hold"]
+                )
+            )
             or result["input_name"] != source["input_name"]
             or result["directory"]
             != source["directory"].removesuffix(f"node-{attempt}/submission") + f"node-{new}"
             or hashlib.sha256(contents.encode()).hexdigest() != result["revision"]
-            # a parent, and a TS child from a scan's top (D277b), restart from coordinates
-            or (kind != "parent" and not source.get("scan_attempt") and contents != source["input"])
+            # a parent, a scan and a TS child from a scan's top (D277b-c) restart from coordinates
+            or (
+                kind not in ("parent", "scan")
+                and not source.get("scan_attempt")
+                and contents != source["input"]
+            )
             or set(saga_access.electrons_in_steps(contents))
             != {(source["charge"], source["multiplicity"])}
         ):
@@ -2158,7 +2294,14 @@ async def retry_saga_node_job(server_id: str, attempt: str, request: Request):
         **{k: result[k] for k in saga_access.RETRY_FIELDS},
         **{
             k: result[k]
-            for k in ("xyz_sha256", "output_sha256", "checkpoint_sha256")
+            for k in (
+                "xyz_sha256",
+                "output_sha256",
+                "checkpoint_sha256",
+                "scan",
+                "coordinate",
+                "constraints",
+            )  # fmt: skip
             if k in result
         },
     }

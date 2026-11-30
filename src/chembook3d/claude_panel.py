@@ -230,6 +230,9 @@ with the enrolled minimum (D277): at most 10 steps, up to 2 further coordinates 
 2 scans per node request. You give the fields; the helper writes the lines. A scan is
 imported with no verdict. When it ends, prepare_saga_scan_top prepares the TS child from its
 top, which the helper reads from the output; name a sudden drop it missed with your reason.
+When it says the scan climbs to its end, prepare_saga_scan_next continues it outward; when it
+falls after a drop, prepare_saga_scan_next reverses it from the first point after the drop.
+That is the request's second scan; if a reversal drops again, report its curve instead.
 When the parent has finished, inspect_preoptimization_modes and
 prepare_ts_from_preoptimization work on it as on the local pilot, with 40 cores and 24 hours.
 When a parent or TS child has finished, import_saga_node_result brings its output into the
