@@ -109,6 +109,8 @@ export function sharedSettings(data: SnapshotData): Settings {
     hydrogen_modes: ['all', 'polar', 'none'],
     steric_colours: 'blue',
     tidy_arrow_room: 220,
+    idle_hours: 24,
+    idle_hours_range: [1, 72],
     // D185: the copy is always light
     theme: 'light',
     themes: ['light'],
