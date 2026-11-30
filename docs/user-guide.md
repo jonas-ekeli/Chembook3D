@@ -414,17 +414,51 @@ a copy such as `TS1_v2.gjf` and shows you the difference, and if you want files 
 you an `rm` command to copy and run yourself. Names starting with a dot are refused, and a file
 is at most 1 MB.
 
+### Install or update the Saga helper
+
+Claude's Gaussian jobs on Saga (node jobs) go through a small helper script,
+`src/chembook3d/remote/saga_prepare.py`, which lives in your Saga account at
+`~/.local/lib/chembook3d/saga_prepare.py`. Install it again whenever you update Chembook3D
+and the release notes or a pull request say its SHA-256 changed.
+
+1. From your Chembook3D folder on the workstation, copy it to your Saga home folder (it asks
+   for your password and one-time code):
+
+   ```sh
+   scp src/chembook3d/remote/saga_prepare.py USERNAME@saga.sigma2.no:saga_prepare.py
+   ```
+
+2. In the Saga terminal, the first time, create the pilot folder in your project folder and
+   enroll it; `init` installs the helper itself:
+
+   ```sh
+   mkdir -p /cluster/projects/nnXXXXk/USERNAME/chembook3d-pilot
+   python3 ~/saga_prepare.py init /cluster/projects/nnXXXXk/USERNAME/chembook3d-pilot
+   ```
+
+   To update a helper that is already installed, replace it instead. Your enrollment (job
+   descriptions, builder, job settings) stays as it is:
+
+   ```sh
+   install -m 600 -- ~/saga_prepare.py ~/.local/lib/chembook3d/saga_prepare.py
+   ```
+
+3. Remove the copy with `rm ~/saga_prepare.py`, then log out of Saga in the app, close the app
+   and start it again.
+
+After the first install, enroll the job descriptions (they live in the `jobdescriptions` folder
+beside `chembook3d-pilot`) and, if you use one, your input builder, as the next section
+describes. The longer procedure, including `setup` with a hand-checked reference input for the
+older pilot operations, is in
+[05 §9 of the specification](spec/05-data-and-calculation-integrations.md#9-gaussian-hpc-wrapper-workflow-d266).
+
 ### Your own input builder for Claude's Saga jobs
 
 Claude's Gaussian jobs on Saga (node jobs) build each input by running an *input builder*
 script on Saga with an enrolled job-details file (`.jd`) and a geometry. Chembook3D ships a
 standard one, `src/chembook3d/remote/saga_build_input.sh`, which runs the
 `PrepareInputGaussian` task of [AutoCompChem](https://github.com/denoptim-project/AutoCompChem).
-Setting up the helper and the pilot folder on Saga is described in
-[05 §9 of the specification](spec/05-data-and-calculation-integrations.md#9-gaussian-hpc-wrapper-workflow-d266);
-without the hand-checked reference input that section's `setup` needs, copy `saga_prepare.py`
-to Saga and run `python3 saga_prepare.py init /cluster/projects/nnXXXXk/USER/chembook3d-pilot`
-once instead. To use the standard builder:
+Install the helper first (previous section). To use the standard builder:
 
 1. Install AutoCompChem on Saga as its own
    [README](https://github.com/denoptim-project/AutoCompChem#readme) describes.

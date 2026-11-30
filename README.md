@@ -317,7 +317,7 @@ Keep the checkout, and your investigation folders, in your WSL home (for example
 
 ### Claude's jobs on Saga (optional)
 
-Claude's Gaussian jobs on Saga use two tools that Chembook3D does not include. Install them on Saga yourself; the setup steps are in [05 §9 of the specification](docs/spec/05-data-and-calculation-integrations.md#9-gaussian-hpc-wrapper-workflow-d266).
+Claude's Gaussian jobs on Saga use two tools that Chembook3D does not include. Install them on Saga yourself; the setup steps are in [05 §9 of the specification](docs/spec/05-data-and-calculation-integrations.md#9-gaussian-hpc-wrapper-workflow-d266). Chembook3D's own helper script goes on Saga as the [user guide](docs/user-guide.md#install-or-update-the-saga-helper) describes.
 
 - **An input builder.** The helper turns a geometry and an enrolled job-details file (`.jd`) into a Gaussian input by running a builder script with `nosub`. It runs `~/tools/scripts/submit_all_DFT.sh`, which calls the `PrepareInputGaussian` task of [AutoCompChem](https://github.com/denoptim-project/AutoCompChem) (AGPL-3.0; install it as its [README](https://github.com/denoptim-project/AutoCompChem#readme) describes). That script is not part of AutoCompChem or Chembook3D; Chembook3D ships a standard builder that runs AutoCompChem instead, and you can enroll it or a script of your own ([how](docs/user-guide.md#your-own-input-builder-for-claudes-saga-jobs)).
 - **A submit command.** Jobs are submitted with `submit_job_g16-C.01` from the UiBKvant tools, expected in `~/tools/uibkvant-tools/runnable/`. It calls `sbatch`, writes the job record the app reads and copies the results back. We have not found a public copy of the UiBKvant tools.
