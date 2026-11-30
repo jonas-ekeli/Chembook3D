@@ -6,6 +6,15 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- The Claude panel now starts Claude Code with only the tools it needs of its own: searching
+  the web, opening a page and loading the notebook tools (D276, your pick from the Saga safety
+  review). Before, only a few shell and editing tools were blocked by name, so a tool such as
+  Monitor, which runs commands, would have asked you in the terminal, and one Yes could have
+  given Claude a shell that reads the keeper's token for your Saga login. Now no other tool
+  of Claude Code is offered at all, and shell, file and agent tools stay denied in the settings
+  as a second layer (A201, awaiting your confirmation). If the panel says Claude Code does not
+  know `--tools`, run `claude update`. Restart the Claude panel after pulling.
+
 - A Saga single point can read the verified geometry from its checkpoint (D274, your pick).
   Your SP job description's first step reads `Geom=Check Guess=Read`, which the helper refused
   because nothing was staged beside a single point. The helper now accepts that first step

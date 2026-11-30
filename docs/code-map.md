@@ -939,7 +939,7 @@ Routes for all of these are in `api/pathway.py`.
   - `chembook3d-settings.json` pre-approving `mcp_tools.PANEL_ALLOWED` (its tools of kind "read", and `write_server_file`, whose go-ahead is a switch in the app, D126) and `WebSearch` (D230; `WebFetch` is left to ask per site, and is pre-approved only while Claude works on its own), and denying shell and editing tools;
   - a CLAUDE.md with the notebook's rules;
   - `.claude/commands/`, Claude Code's project slash commands, from `assets/commands/` (`write_commands`; `/build-mechanism`, D263g).
-- It runs only `claude` in a pseudo-terminal (`pty` on Linux, pywinpty on Windows).
+- It runs only `claude` in a pseudo-terminal (`pty` on Linux, pywinpty on Windows), with `--tools` and `PANEL_TOOLS` (WebSearch, WebFetch, ToolSearch) as its only built-in tools (`command`, D276); `DENIED_TOOLS` denies shell, file and agent tools in the settings too.
   - On Linux the terminal is made the controlling terminal by a few lines of Python run as the program (`_TAKE_TERMINAL`, which then `execv`s it), never by a `preexec_fn`: Python run between fork and exec can deadlock in the threaded server, and JAX warns on every such fork (`tests/test_claude_panel.py`).
 - `api/claude.py` hands out one-time tokens and serves the terminal WebSocket, refusing anything not local (bind address, client, Host, Origin).
 - `components/ClaudePanel.tsx` is the xterm.js panel, the Claude tab of the side panel (`SidePanel.tsx`) docked right in `.app-body`, kept mounted while hidden.
