@@ -87,7 +87,7 @@ def test_scan_input_has_four_steps_and_the_lines_in_the_optimization(newline):
     assert scanned.endswith(f"Opt=(Tight,ModRedundant){newline}{newline}Continue{newline}{newline}"
                             f"0 1{newline}{newline}B 1 2 S 10 0.025{newline}A 2 1 3 F"
                             f"{newline}{newline}")  # fmt: skip
-    with pytest.raises(ValueError, match="relaxed scan requires the five-step"):
+    with pytest.raises(ValueError, match="relaxed scan requires an optimization step"):
         helper.scan_input(newline.join(steps[:1]), ["B 1 2 S 1 0.1"])
 
 

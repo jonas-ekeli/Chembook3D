@@ -796,6 +796,16 @@ Routes for all of these are in `api/pathway.py`.
   shows it, `saga_access` checks it (`_builder_named`) and `hpc_jobs._builder_text` adds it to
   the review. The standard builder is `remote/saga_build_input.sh`. Tests:
   `tests/test_saga_builder.py`.
+- The layout rule of node inputs (D279d, FR-SSH-35), in `remote/saga_prepare.py`: `layout`
+  (`step_kind`, `check_layout`, `needs_frequency`) classifies each linked step; `check_node_input`
+  applies it, `constrain_optimization` edits the one optimization step (`optimization_step`,
+  `keyword_match`, `step_spans`), `output_step_count` counts the job steps an output prints
+  (`Opt Freq` as two). `child_input` returns the TS child from the optimization step on, or None,
+  and `prepare_node_child` then builds the whole TS input on the parent checkpoint's geometry
+  (`checkpoint_name` None, nothing staged). `saga_access` checks previews with the same
+  `layout`; `preopt_modes.preoptimization_modes(rule=True)` and `checkpoint_ts.node_parent_geometry`
+  read parents of any layout. `init` (`install_helper`, `NODE_ONLY`, `node_enrollment`) enrolls a
+  pilot without the D266 reference (D279a). Tests: `tests/test_saga_builder_layout.py`.
 - The TS child of a Saga node parent (D271b, FR-SSH-25) reuses `inspect_preoptimization_modes`
   and `prepare_ts_from_preoptimization`: for a `saga_node` parent, `_saga_parent_evidence` in
   `api/hpc_jobs.py` copies the parent's log, output and `.fchk.gz` with the keeper's scoped

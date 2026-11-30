@@ -139,6 +139,14 @@ def install(reference):
         "reference_sha256": digest(read_file(reference)),
         "attempt": secrets.token_hex(16),
     }
+    private = install_helper(root)
+    atomic_write(private / MARKER, json.dumps(policy).encode())
+    return policy["reference_sha256"]
+
+
+def install_helper(root):
+    """The pilot's geometries directory and the helper's protected directory with a copy of
+    the helper, for setup and init."""
     inbox = root / "geometries"
     if inbox.is_symlink():
         raise ValueError("The geometries directory must be inside the pilot.")
@@ -152,13 +160,55 @@ def install(reference):
     ):
         raise ValueError("Choose a user-owned, non-writable-by-others helper directory.")
     atomic_write(private / "saga_prepare.py", read_file(Path(__file__)))
+    return private
+
+
+NODE_ONLY = {"work_root", "attempt", "node_only"}  # D279a: a pilot enrolled with init
+
+
+def init(folder):
+    """Operator command (D279a): `init PILOT_FOLDER` enrolls a pilot for node jobs alone, with
+    no hand-made reference input: the helper and the geometries directory as setup installs
+    them, and an enrollment of the pilot with an attempt of its own, which the node job
+    enrollment pins. The D266 operations (enrolled minimum, archived TS replay) refuse on it."""
+    path = Path(folder).expanduser()
+    if path.is_symlink():
+        raise ValueError("Name the chembook3d-pilot directory itself, not a link to it.")
+    root = path.resolve(strict=True)
+    check_root(root)
+    if os.path.lexists(control_dir() / MARKER):
+        raise ValueError(
+            "This account has a pilot enrolled already: init only starts one. Its node jobs "
+            "keep their enrollment (enroll-builder, enroll-jobs)."
+        )
+    private = install_helper(root)
+    policy = {"work_root": str(root), "attempt": secrets.token_hex(16), "node_only": True}
     atomic_write(private / MARKER, json.dumps(policy).encode())
-    return policy["reference_sha256"]
+    with open_directory(private, readable=True) as directory:
+        os.fsync(directory)
+    return root
+
+
+def node_enrollment(policy):
+    """The pilot's enrollment as the node jobs need it: one from init (D279a), or setup's."""
+    if not isinstance(policy, dict) or not policy.get("node_only"):
+        return enrolled_submission(policy)
+    if (
+        set(policy) != NODE_ONLY
+        or policy["node_only"] is not True
+        or not isinstance(policy["attempt"], str)
+        or not HEX32.fullmatch(policy["attempt"])
+        or not isinstance(policy["work_root"], str)
+    ):
+        raise ValueError("Invalid preparation enrollment.")
+    return None
 
 
 def prepare(request, policy):
     if request != {"operation": "prepare_minimum"}:
         raise ValueError("Only the enrolled minimum preparation is available.")
+    if policy.get("node_only"):
+        enrolled_submission(policy)  # refuses a pilot enrolled with init (D279a)
     root = Path(policy["work_root"])
     stem = policy["stem"]
     geometry, job, generator = inputs(root, policy["reference_dir"], stem)
@@ -290,6 +340,11 @@ def trusted_executable(path, root, what):
 
 
 def enrolled_submission(policy):
+    if policy.get("node_only"):
+        raise ValueError(
+            "This pilot was enrolled for node jobs alone (init, D279a): the enrolled minimum "
+            "and the archived TS replay need setup with a hand-verified reference input."
+        )
     if not (
         re.fullmatch(r"[a-f0-9]{32}", policy["attempt"])
         and re.fullmatch(r"[a-f0-9]{64}", policy["reference_sha256"])
@@ -637,12 +692,13 @@ def validate_ts_review(review):
         raise ValueError("Invalid frozen atom pair or imaginary-mode evidence.")
 
 
-def ts_checkpoint_directives(data, input_name):
+def ts_checkpoint_directives(data, input_name, counts=(2,)):
     # Scientific route/geometry/mode checks run on the workstation. Here enforce
-    # the receiving basename before allowing a site wrapper to use the archive.
+    # the receiving basename before allowing a site wrapper to use the archive. A node's TS
+    # child may be its optimization alone, with Freq on its route (D279d).
     text = data.decode("utf-8").replace("\r\n", "\n")
     steps = re.split(r"^[ \t]*--link1--[ \t]*$", text, flags=re.I | re.M)
-    if len(steps) != 2:
+    if len(steps) not in counts:
         raise ValueError("Expected two linked TS input steps.")
     for step in steps:
         directives = [line.strip() for line in step.splitlines() if line.lstrip().startswith("%")]
@@ -1153,8 +1209,13 @@ def trial_geometry(args):
 
 
 def enrollment_root(control):
-    policy = json.loads(private_read(control / MARKER))
-    enrolled_submission(policy)
+    try:
+        policy = json.loads(private_read(control / MARKER))
+    except FileNotFoundError:
+        raise ValueError(
+            "Enroll the pilot first: saga_prepare.py init /cluster/projects/.../chembook3d-pilot"
+        ) from None
+    node_enrollment(policy)
     root = Path(policy["work_root"])
     check_root(root)
     return policy, root
@@ -1534,16 +1595,81 @@ def charge_spin(line):
     return int(match.group(1)), int(match.group(2))
 
 
-def check_node_input(text, atoms, stem, charge, multiplicity, ts=False):
-    """Port of job_pilot._verify_input for the five-step project minimum, with the node's
-    charge and multiplicity checked in every step (D271a); with `ts`, the five-step project TS
-    whose optimization alone, and always, is a TS optimization (D277b)."""
-    steps = linked_steps(text)
-    if len(steps) != len(STAGES):
+LAYOUT = (
+    "single-point or stability steps, then one optimization step, then at most one frequency "
+    "step or Freq on the optimization's route (D279d)"
+)
+
+
+def step_kind(keys):
+    """D279d: what one linked step does, from its route keywords: 'sp' (a single point or a
+    stability check), 'opt', 'optfreq' (Freq on the optimization's route) or 'freq'."""
+    other = set(keys) & MOVES - {"OPT", "FREQ"}
+    if other:
+        raise ValueError("A node job step may not run " + ", ".join(sorted(other)) + ".")
+    if "OPT" in keys:
+        return "optfreq" if "FREQ" in keys else "opt"
+    return "freq" if "FREQ" in keys else "sp"
+
+
+def check_layout(kinds, what="input"):
+    """D279d: any single points, then exactly one optimization, then at most one frequency
+    step, which is none when Freq is on the optimization's route. Returns the optimization's
+    index."""
+    found = [i for i, kind in enumerate(kinds) if kind in ("opt", "optfreq")]
+    if len(found) != 1:
+        raise ValueError("Expected " + LAYOUT + ": the " + what + " has " + str(len(found))
+                         + " optimization steps.")  # fmt: skip
+    index = found[0]
+    after = kinds[index + 1 :]
+    if any(kind != "sp" for kind in kinds[:index]) or after not in (
+        [[]] if kinds[index] == "optfreq" else [[], ["freq"]]
+    ):
+        raise ValueError("Expected " + LAYOUT + ".")
+    return index
+
+
+def route_keys(step):
+    """The route keywords of one linked step of an input, by name."""
+    lines = re.split(r"\n(?:[ \t]*\n)+", step.strip())[0].splitlines()
+    start = next((i for i, line in enumerate(lines) if line.lstrip().startswith("#")), None)
+    words = [] if start is None else route_words(" ".join(lines[start:]))
+    return dict(route_keyword(word) for word in words)
+
+
+def layout(text, what="input", frequency=False):
+    """The kind of each step of an input and its optimization's index, by the rule of D279d;
+    the keeper checks a preview with it again. With `frequency`, the input must compute
+    frequencies after its optimization, as a minimum, a parent and a TS need for their
+    checks (D271b, D272d)."""
+    kinds = [step_kind(route_keys(step)) for step in linked_steps(text)]
+    at = check_layout(kinds, what)
+    if frequency:
+        needs_frequency(kinds, what)
+    return kinds, at
+
+
+def needs_frequency(kinds, what):
+    if kinds[-1] not in ("freq", "optfreq"):
         raise ValueError(
-            "Expected the five-step project " + ("TS" if ts else "minimum")
-            + ": SP, SP, STABLE, OPT, FREQ."
-        )  # fmt: skip
+            "The " + what + " has no frequency after its optimization: the modes of a parent "
+            "and the check of a minimum or TS need one (D271b, D272d)."
+        )
+
+
+def output_step_count(text):
+    """The job steps a Gaussian run of this input prints: Freq on an optimization's route runs
+    as a second job step (D279d)."""
+    return sum(2 if step_kind(route_keys(s)) == "optfreq" else 1 for s in linked_steps(text))
+
+
+def check_node_input(text, atoms, stem, charge, multiplicity, ts=False):
+    """Port of job_pilot._verify_input for a project minimum laid out by the rule of D279d
+    (Jonas's five steps among them), with the node's charge and multiplicity checked in every
+    step (D271a); with `ts`, a project TS whose optimization alone, and always, is a TS
+    optimization (D277b). Returns the index of the optimization step."""
+    steps = linked_steps(text)
+    kinds = []
     for index, step in enumerate(steps):
         sections = re.split(r"\n(?:[ \t]*\n)+", step.strip())
         if len(sections) < 3:
@@ -1559,10 +1685,11 @@ def check_node_input(text, atoms, stem, charge, multiplicity, ts=False):
             if key in ("GUESS", "GEOM") and key in keys:
                 raise ValueError("Conflicting geometry or guess directives.")
             keys[key] = options
-        if set(keys) & set(STAGES) != {STAGES[index]}:
-            raise ValueError("Expected SP, SP, stability, optimization and frequency in order.")
-        if ts and ("TS" in keys.get("OPT", []) or "TS" in keys) != (STAGES[index] == "OPT"):
-            raise ValueError("Expected the TS optimization in the fourth step only.")
+        kinds.append(step_kind(keys))
+        if ts and ("TS" in keys.get("OPT", []) or "TS" in keys) != (
+            kinds[-1] in ("opt", "optfreq")
+        ):
+            raise ValueError("Expected the TS optimization in the optimization step only.")
         from_checkpoint = any(w.upper().split("/")[-1] == "CHKBASIS" for w in words)
         molecule = sections[2].splitlines()
         found = charge_spin(molecule[0])
@@ -1600,6 +1727,10 @@ def check_node_input(text, atoms, stem, charge, multiplicity, ts=False):
             or len(sections) != 3
         ):
             raise ValueError("Linked steps must reuse this basis, geometry and guess.")
+    what = "generated " + ("TS input" if ts else "input")
+    at = check_layout(kinds, what)
+    needs_frequency(kinds, what)
+    return at
 
 
 def freeze_distance(text, pair):
@@ -1607,39 +1738,65 @@ def freeze_distance(text, pair):
     return constrain_optimization(text, ["B " + str(pair[0]) + " " + str(pair[1]) + " F"])
 
 
-def constrain_optimization(text, lines, drop_frequency=False, what="the distance freeze"):
-    """Add ModRedundant to step 4's one optimization keyword and the constraint lines after its
-    molecule section; for a relaxed scan (D277a) also drop step 5, the frequency step."""
+def step_spans(text):
+    """(start, end) of each linked step of the raw text, without its Link1 separator line."""
     links = list(re.finditer(r"^[ \t]*--link1--[ \t]*\r?\n", text, re.I | re.M))
-    if len(links) != 4:
-        raise ValueError(what[0].upper() + what[1:] + " requires the five-step linked minimum.")
-    start, end = links[2].end(), links[3].start()
-    step = text[start:end]
-    route_start = re.search(r"^[ \t]*#", step, re.M).start()
-    route, rest = re.split(r"(?=\r?\n[ \t]*\r?\n)", step[route_start:], maxsplit=1)
-    words = route_words(route)
-    opt_words = [word for word in words if route_keyword(word)[0] == "OPT"]
+    starts = [0] + [m.end() for m in links]
+    ends = [m.start() for m in links] + [len(text)]
+    return [(starts[n], ends[n]) for n in range(len(starts))]
+
+
+def keyword_match(route, name, what):
+    """The one occurrence of a route keyword with its options, as text in the route."""
     matches = list(
         re.finditer(
-            r"(?<![^\s#])(opt)(?:[ \t]*=[ \t]*(?:\(([^()\r\n]+)\)|([a-z0-9]+)))?"
+            r"(?<![^\s#])(" + name + r")(?:[ \t]*=[ \t]*(?:\(([^()\r\n]+)\)|([a-z0-9]+)))?"
             r"(?=[\s#]|$)(?!\s*[=(])",
             route,
             re.I,
         )
     )
-    if len(matches) != 1 or opt_words != [re.sub(r"\s*=\s*", "=", matches[0].group(0))]:
-        raise ValueError("Expected one supported optimization keyword for " + what + ".")
-    for option in route_keyword(opt_words[0])[1]:
+    found = [word for word in route_words(route) if route_keyword(word)[0] == name.upper()]
+    if len(matches) != 1 or found != [re.sub(r"\s*=\s*", "=", matches[0].group(0))]:
+        raise ValueError("Expected one supported " + name + " keyword for " + what + ".")
+    return matches[0], found[0]
+
+
+def constrain_optimization(text, lines, drop_frequency=False, what="the distance freeze"):
+    """Add ModRedundant to the one optimization keyword of the optimization step (D279d; step 4
+    of Jonas's five) and the constraint lines after its molecule section; for a relaxed scan
+    (D277a) also drop the frequency, its own step or Freq on the optimization's route."""
+    steps = linked_steps(text)
+    index = optimization_step({"input": text})
+    spans = step_spans(text)
+    if index is None or len(spans) != len(steps):
+        raise ValueError(what[0].upper() + what[1:] + " requires an optimization step.")
+    start, end = spans[index]
+    step = text[start:end]
+    route_start = re.search(r"^[ \t]*#", step, re.M).start()
+    route, rest = re.split(r"(?=\r?\n[ \t]*\r?\n)", step[route_start:], maxsplit=1)
+    match, opt_word = keyword_match(route, "opt", what)
+    for option in route_keyword(opt_word)[1]:
         if not re.fullmatch(r"TIGHT|(?:RECALCFC|MAXCYCLES)=[0-9]+", option):
             raise ValueError("Unsupported optimization option for " + what + ": " + option)
-    match = matches[0]
     existing = match.group(2) or match.group(3)
     options = "(" + existing + ",ModRedundant)" if existing else "ModRedundant"
     route = route[: match.start()] + match.group(1) + "=" + options + route[match.end() :]
+    if drop_frequency and "FREQ" in route_keys(route):
+        freq, _ = keyword_match(route, "freq", what)
+        route = route[: freq.start()].rstrip(" \t") + " " + route[freq.end() :].lstrip(" \t")
+        route = route.rstrip(" \t")
     newline = "\r\n" if "\r\n" in step else "\n"
-    revised = step[:route_start] + route + rest.rstrip(" \t\r\n") + newline * 2
+    # The constraints follow the molecule; a basis set of a step starting from coordinates
+    # comes after them (Gaussian's order of input sections).
+    parts = re.split(r"(\r?\n(?:[ \t]*\r?\n)+)", rest)
+    head = "".join(parts[:5]).rstrip(" \t\r\n")
+    extra = "".join(parts[6:]).rstrip(" \t\r\n")
+    revised = step[:route_start] + route + head + newline * 2 + newline.join(lines) + newline * 2
+    if extra:
+        revised += extra + newline * 2
     tail = "" if drop_frequency else text[end:]
-    return text[:start] + revised + newline.join(lines) + newline * 2 + tail
+    return text[:start] + revised + tail
 
 
 def node_paths(control, attempt):
@@ -1918,10 +2075,11 @@ def parent_results(root, control, parent):
 
 
 def child_input(text, stem, charge, multiplicity):
-    """Steps 4 and 5 of the generated TS input with their Link1 separator (D271b)."""
+    """The TS child's input from the generated TS input (D271b, D279d): when its optimization
+    step reads the checkpoint, that step onward with its Link1 separators, to run on the
+    parent's staged checkpoint (steps 4 and 5 of Jonas's five); None when the optimization
+    starts from coordinates, so the whole input runs on the parent's last geometry."""
     steps = linked_steps(text)
-    if len(steps) != len(STAGES):
-        raise ValueError("Expected five steps from the project TS job description.")
     for index, step in enumerate(steps):
         sections = re.split(r"\n(?:[ \t]*\n)+", step.strip())
         if len(sections) < 3:
@@ -1931,18 +2089,18 @@ def child_input(text, stem, charge, multiplicity):
                 "Step " + str(index + 1) + " of the generated TS input does not have the "
                 "node's " + electrons(charge, multiplicity) + "."
             )
-    links = list(re.finditer(r"^[ \t]*--link1--[ \t]*\r?\n", text, re.I | re.M))
-    child = text[links[2].end() :]
-    ts_checkpoint_directives(child.encode("utf-8"), stem + ".inp")
-    first, second = linked_steps(child)
-    for step, stage in ((first, "OPT"), (second, "FREQ")):
+    _, at = layout(text, "generated TS input", frequency=True)
+    if at == 0:
+        return None
+    child = text[step_spans(text)[at][0] :]
+    ts_checkpoint_directives(child.encode("utf-8"), stem + ".inp", (1, 2))
+    for number, step in enumerate(linked_steps(child)):
         sections = re.split(r"\n(?:[ \t]*\n)+", step.strip())
-        header = sections[0].splitlines()
-        route = next(i for i, line in enumerate(header) if line.lstrip().startswith("#"))
-        keys = dict(route_keyword(word) for word in route_words(" ".join(header[route:])))
+        keys = route_keys(step)
         if (
-            stage not in keys
-            or (stage == "OPT" and "TS" not in keys["OPT"])
+            ("OPT" in keys) != (number == 0)
+            or (number == 0 and "TS" not in keys["OPT"])
+            or (number == 1 and "FREQ" not in keys)
             or keys.get("GEOM") != ["CHECK"]
             or keys.get("GUESS") != ["READ"]
             or "MODREDUNDANT" in " ".join(keys.get("OPT", []))
@@ -1994,7 +2152,8 @@ def prepare_node_child(request, policy, enabled, control):
     folder = root / ("node-" + attempt)
     if os.path.lexists(paths["done"]):
         stored = prepared_node(control, attempt)
-        if as_asked(stored, ("revision", "parent_job_id")) != record:
+        derived = ("revision", "parent_job_id", "checkpoint_name")
+        if as_asked(stored, derived) != {k: v for k, v in record.items() if k not in derived}:
             raise ValueError("This node attempt was prepared with different arguments.")
         return node_preview(folder, stored)
     check_request_open(
@@ -2014,9 +2173,24 @@ def prepare_node_child(request, policy, enabled, control):
     env = builder_env("child", record["charge"], record["multiplicity"], values)
     text, _ = generate(folder, paths["claim"], command, record["geometry"], parse_xyz(xyz), env)
     try:
-        data = child_input(text, stem, record["charge"], record["multiplicity"]).encode("utf-8")
+        child = child_input(text, stem, record["charge"], record["multiplicity"])
+        if child is None:
+            # D279d: the TS input starts from coordinates, so all of it runs on the parent's
+            # last geometry, read from its checkpoint, with nothing staged (as from a scan's top)
+            title = stem
+            atoms = parse_xyz(
+                checkpoint_xyz(checkpoint, record["charge"], record["multiplicity"], title)
+            )
+            for name in (record["geometry"], record["input_name"]):
+                (folder / name).unlink()
+            child, _ = run_builder(folder, command, record["geometry"], atoms, env)
+            check_node_input(child, atoms, stem, record["charge"], record["multiplicity"], ts=True)
+            record["checkpoint_name"] = None
+        data = child.encode("utf-8")
     except ValueError as exc:
         raise ValueError(str(exc) + " Inspect " + str(folder)) from None
+    if len(data) > LIMIT:
+        raise ValueError("The TS input is too large.")
     atomic_write(folder / record["input_name"], data)
     record.update(revision=digest(data), parent_job_id=job_id)
     commit_node(control, paths, record, values, builder_name(command))
@@ -2279,7 +2453,10 @@ RETRYABLE = {"parent": {"wall_time", "unconverged"}, "child": {"wall_time", "unc
              "scan": {"wall_time", "unconverged"}}  # fmt: skip
 STARTED = re.compile(r"^Starting job ([0-9]+) on \S+ on Saga at .+$", re.M)
 SLURM_CANCEL = re.compile(r"\*\*\* JOB ([0-9]+) ON \S+ CANCELLED AT ")
-GAUSSIAN_STEP = re.compile(r"^ Entering Link 1 = ", re.M)
+# A linked step starts Link 1 again; Freq on an optimization's route runs as an internal step
+GAUSSIAN_STEP = re.compile(
+    r"^ (?:Entering Link 1 = |Link1:  Proceeding to internal job step)", re.M
+)
 ERROR_END = re.compile(r"^ Error termination via Lnk1e in \S*?(l[0-9]+)\.exe", re.M)
 NORMAL_END = re.compile(r"^ Normal termination of Gaussian ", re.M)
 ORIENTATION = re.compile(r"^ +(Input|Standard) orientation: *$", re.M)
@@ -2313,7 +2490,9 @@ def output_steps(text):
     """The job steps of a Gaussian output, each from its "Entering Link 1" line."""
     starts = [m.start() for m in GAUSSIAN_STEP.finditer(text)]
     ends = starts[1:] + [len(text)]
-    return [text[starts[n] : ends[n]] for n in range(len(starts))]
+    chunks = [text[starts[n] : ends[n]] for n in range(len(starts))]
+    # a marker right before another one (both printed) starts no step of its own
+    return [c for n, c in enumerate(chunks) if n == len(chunks) - 1 or re.search(r"^ #", c, re.M)]
 
 
 def optimization_step(record):
@@ -2339,7 +2518,7 @@ def classify_failure(log, job_id, output, record):
     if output is None:
         return "crash", "The job ended without its output copied home."
     steps = output_steps(output.replace("\r\n", "\n"))
-    expected = len(linked_steps(record["input"]))
+    expected = output_step_count(record["input"])  # D279d: Opt Freq runs as two job steps
     if not steps:
         return "crash", "The output has no Gaussian job step."
     last, index = steps[-1], len(steps) - 1
@@ -2547,7 +2726,10 @@ def prepare_node_retry(request, policy, enabled, control):
     )
     # A TS child from a scan's top (D277b) starts from coordinates as a parent does, with the
     # TS job description's five steps and no freeze.
-    regenerated = kind == "parent" or (kind == "child" and bool(source.get("scan_attempt")))
+    # D279d: as does a TS child whose whole input ran on its parent's last geometry.
+    regenerated = kind == "parent" or (
+        kind == "child" and (bool(source.get("scan_attempt")) or not source["checkpoint_name"])
+    )
     values = kind_resources(read_resources(control), kind)
     builder = None  # a retry that reuses the job's input keeps the builder's name it had
     if kind == "scan":
@@ -2574,7 +2756,8 @@ def prepare_node_retry(request, policy, enabled, control):
                 text = freeze_distance(text, source["freeze_distance"])
         except ValueError as exc:
             raise ValueError(str(exc) + " Inspect " + str(folder)) from None
-        record["xyz_sha256"] = digest(xyz)
+        if "xyz_sha256" in record:  # a TS child of a parent's checkpoint has none (D279d)
+            record["xyz_sha256"] = digest(xyz)
     else:
         text = source["input"]
         if kind == "child":
@@ -3721,7 +3904,7 @@ def node_operation(request, policy):
     if operation == "node_status":
         return {**reply, "state": "prepared"}
     checkpoint = None
-    if record["kind"] == "child" and not record.get("scan_attempt"):
+    if record["kind"] == "child" and record.get("checkpoint_name"):
         # Only the parent's own copied-back checkpoint, unchanged since review, is staged; for
         # a retry (D272c), the retried child's own.
         origin = record.get("retry_of") or record["parent_attempt"]
@@ -4036,6 +4219,10 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "setup":
         print("Enrolled manual reference SHA-256:", install(Path(sys.argv[2])))
         return
+    if len(sys.argv) == 3 and sys.argv[1] == "init":
+        print("Enrolled the pilot for node jobs (D279a):", init(sys.argv[2]))
+        print("Next: enroll-builder (optional), then enroll-jobs MINIMUM.jd TS.jd [SP.jd].")
+        return
     if sys.argv[1:] == ["enable-submit"]:
         print("Enabled minimum submission for preparation", enable_submit())
         return
@@ -4085,7 +4272,8 @@ def main():
         return
     if len(sys.argv) != 1:
         raise ValueError(
-            "Usage: python3 saga_prepare.py [setup /path/to/min-test-.../NAME.inp "
+            "Usage: python3 saga_prepare.py [init /path/to/chembook3d-pilot "
+            "| setup /path/to/min-test-.../NAME.inp "
             "| check-wrapper | enable-submit | enroll-ts /path/to/review-bundle [--replace] "
             "| enroll-jobs MINIMUM.jd TS.jd [SP.jd] [--test FILE.xyz CHARGE MULTIPLICITY] "
             "| enroll-builder [PATH [--test FILE.xyz CHARGE MULTIPLICITY] | default] "

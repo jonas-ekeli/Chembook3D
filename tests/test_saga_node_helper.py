@@ -65,9 +65,9 @@ def test_check_node_input_refuses_changed_steps(before, after):
         helper.check_node_input(text.replace(before, after, 1), ATOMS, "guess", 0, 1)
 
 
-def test_check_node_input_needs_five_steps():
+def test_check_node_input_needs_one_optimization():
     one = generated().split("--Link1--\n")[0]
-    with pytest.raises(ValueError, match="five-step"):
+    with pytest.raises(ValueError, match="has 0 optimization steps"):
         helper.check_node_input(one, ATOMS, "guess", 0, 1)
 
 

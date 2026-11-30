@@ -561,6 +561,15 @@ python3 ~/.local/lib/chembook3d/saga_prepare.py enroll-builder
 
 The second command prints the enrolled builder, its digest and the job descriptions it passed. A builder enrolled before any job description waits for `enroll-jobs`, which tests it. The review of every node job ends with `Input builder NAME SHA-256 DIGEST`. Part 2 (the layout rule, the TS child for other layouts and `init`) follows; until then an enrolled builder must write the five steps.
 
+**As built, part 2 (FR-SSH-35, A207).** The helper and the keeper check every node input by the layout rule of Q127 instead of the five steps, and a minimum or TS input must also compute frequencies after its optimization (a separate step or `Freq` on its route), since the parent's modes and the checks of D272d need them; a relaxed scan drops that frequency. The freeze and scan constraints follow the molecule of the optimization step, before a basis set or effective core potential section when that step starts from coordinates. `Opt Freq` on one route prints two job steps (Gaussian's internal second step), and the readers of outputs count it so. When the TS input's optimization starts from coordinates, the TS child is the whole input, built a second time in the child's folder on the last geometry of the parent's checkpoint, with nothing staged; the workstation's archived-bundle check of the child runs only for Jonas's layout. A pilot without the hand-verified reference input is started with `init`, from the transferred helper:
+
+```
+python3 saga_prepare.py init /cluster/projects/nnXXXXk/USER/chembook3d-pilot
+python3 ~/.local/lib/chembook3d/saga_prepare.py enroll-jobs MINIMUM.jd TS.jd [SP.jd]
+```
+
+`init` installs the helper and the `geometries` folder as `setup` does and refuses when the account already has a pilot enrolled; the enrolled minimum, its submission and the archived TS replay refuse on such a pilot. The helper's SHA-256 changes again and the keeper's protocol is 14: reinstall `saga_prepare.py`, log out of Saga, close the app and start it again.
+
 ### Behaviour of the supplied preparation and submission scripts
 
 `submit_all_DFT.sh` explicitly handles XYZ and SDF and invokes the configured Java generator's `PrepareInputGaussian` task, writing its output messages to `<stem>.accLog`. With one selected geometry, the `nosub` branch exits successfully without checking the generator's status or validating the new input. For agent preparation, supply one geometry and one trusted project job file in a fresh attempt directory. Verify that this invocation produced a usable input before offering it for review or submission.

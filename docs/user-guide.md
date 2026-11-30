@@ -421,8 +421,10 @@ script on Saga with an enrolled job-details file (`.jd`) and a geometry. Chemboo
 standard one, `src/chembook3d/remote/saga_build_input.sh`, which runs the
 `PrepareInputGaussian` task of [AutoCompChem](https://github.com/denoptim-project/AutoCompChem).
 Setting up the helper and the pilot folder on Saga is described in
-[05 §9 of the specification](spec/05-data-and-calculation-integrations.md#9-gaussian-hpc-wrapper-workflow-d266).
-To use the standard builder:
+[05 §9 of the specification](spec/05-data-and-calculation-integrations.md#9-gaussian-hpc-wrapper-workflow-d266);
+without the hand-checked reference input that section's `setup` needs, copy `saga_prepare.py`
+to Saga and run `python3 saga_prepare.py init /cluster/projects/nnXXXXk/USER/chembook3d-pilot`
+once instead. To use the standard builder:
 
 1. Install AutoCompChem on Saga as its own
    [README](https://github.com/denoptim-project/AutoCompChem#readme) describes.
@@ -448,8 +450,9 @@ To use the standard builder:
 `~/tools/scripts/submit_all_DFT.sh`. A script of your own works too: it is called as
 `BUILDER JOB_FILE NAME.xyz nosub` in a folder holding only the XYZ, gets the node's charge and
 multiplicity and the job settings in `CHEMBOOK_*` variables, and must write `NAME.inp` within
-90 s. For now the input must have the five linked steps the helper expects (single point,
-single point, stability, optimization, frequency). Its messages are kept in `builder.log` in
+90 s. The input may start with single points or stability checks, must have exactly one
+optimization, and must then compute frequencies, in a step of its own or with `Freq` on the
+optimization's route; every step after the first reads the attempt's checkpoint. Its messages are kept in `builder.log` in
 the attempt's folder. Only you can enroll a builder, in your own Saga shell; Claude cannot, and
 each job's review shows the builder's name and SHA-256. If you edit the script, enroll it again.
 What the script itself runs is your responsibility.
