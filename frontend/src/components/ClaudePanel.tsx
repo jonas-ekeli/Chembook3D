@@ -93,8 +93,9 @@ export function AutonomyDialog({
         While this is on, Claude changes this {copy ? 'playground' : 'investigation'} without asking you first. It creates and changes nodes,
         edges, steps, branches, groups and analyses, imports files, and starts calculations on this computer. It also
         makes choices the app otherwise leaves to you, such as which pathway to follow or which conformer represents a
-        group, and notes each one as “Claude chose”. It also opens web pages without asking, and a page can mislead
-        it.
+        group, and notes each one as “Claude chose”. It also opens pages on trusted literature sites (journals,
+        preprints, reference data and program manuals) without asking, and a page can mislead it. Other sites still
+        ask you.
       </p>
       {copy ? (
         <p>

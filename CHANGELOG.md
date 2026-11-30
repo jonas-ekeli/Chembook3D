@@ -6,6 +6,15 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- While Claude works on its own, it opens web pages without asking only on trusted literature
+  sites (D275, your pick from the Saga safety review): DOI links, the main journals, arXiv and
+  ChemRxiv, PubMed, the NIST data, the Basis Set Exchange, Wikipedia and the manuals of
+  Gaussian, ORCA, xTB and CREST. Any other site asks in the terminal as it does with the switch
+  off, so a misleading page or file can no longer have Claude send your results to an unknown
+  address. Claude is told to leave such a page and list it in its summary. The list is
+  `LITERATURE_SITES` in `claude_panel.py` (A200, awaiting your confirmation; add or remove
+  sites there). Restart the Claude panel after pulling.
+
 - A Saga login now lasts 24 hours without use instead of 12 (A69), so it can last through a
   day-long job the app follows. The watcher's own checks still don't count as use. Your
   computer must stay awake and online: a connection that drops still needs a new login with
