@@ -1,5 +1,4 @@
 import {
-  applyNodeChanges,
   Background,
   BaseEdge,
   ConnectionMode,
@@ -16,15 +15,15 @@ import {
   ReactFlow,
   useConnection,
   useReactFlow,
-  useStore,
-  useStoreApi,
+  useNodesStore,
+  useReactFlowStoreApi,
   useUpdateNodeInternals,
   type Connection,
   type Edge,
   type EdgeProps,
   type InternalNode,
   type Node as FlowNode,
-  type NodeChange,
+  type NodeChangeset,
   type NodeProps,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
@@ -492,7 +491,7 @@ const StubNode = memo(function StubNode({ data }: NodeProps<FlowNode<StubData>>)
  * far, so the energy and the other marks stay on top of the line as on every other edge.
  */
 function useEdgeLevel(source: string, target: string): number {
-  return useStore((store) => {
+  return useNodesStore((store) => {
     const level = (id: string) => {
       const node = store.nodeLookup.get(id)
       return node?.parentId ? node.internals.z : 0
@@ -518,16 +517,15 @@ function cardRects(nodes: Iterable<InternalNode>): Rect[] {
 
 /**
  * D98: one placer per canvas puts the edge labels clear of one another and of the cards.
- * useStoreApi hands each component its own wrapper of the store, so the placer is kept by the
- * store's getState, which they share.
+ * It is kept by the canvas's nodes store, which every component of one canvas shares.
  */
 const placers = new WeakMap<object, LabelPlacer>()
 function useLabelPlacer(): LabelPlacer {
-  const { getState } = useStoreApi()
-  let placer = placers.get(getState)
+  const { nodesStore } = useReactFlowStoreApi()
+  let placer = placers.get(nodesStore)
   if (!placer) {
-    placer = new LabelPlacer(() => cardRects(getState().nodeLookup.values()))
-    placers.set(getState, placer)
+    placer = new LabelPlacer(() => cardRects(nodesStore.getState().nodeLookup.values()))
+    placers.set(nodesStore, placer)
   }
   return placer
 }
@@ -727,7 +725,8 @@ const edgeTypes = { transition: TransitionEdge }
 // Props of ReactFlow that never change, made once: React Flow copies some into its store, and
 // redraws parts, whenever one is a new object.
 const MULTI_SELECT_KEYS = ['Meta', 'Control', 'Shift']
-const FIT_VIEW = { maxZoom: 1.2, padding: 0.15 }
+// React Flow 13 reads a bare number as pixels; 6.5% is the old 0.15 (0.15 / 2.3 of each side).
+const FIT_VIEW = { maxZoom: 1.2, padding: '6.5%' } as const
 const PRO_OPTIONS = { hideAttribution: true }
 const MINIMAP_SIZE = { width: 150, height: 100 }
 const minimapColour = (n: FlowNode) => (n.data as { colour?: string }).colour ?? NO_BRANCH
@@ -853,22 +852,18 @@ function CanvasView({
   const flow = useReactFlow()
   const theme = useTheme() // D185: React Flow's own colours follow the theme
   const updateNodeInternals = useUpdateNodeInternals()
-  const store = useStoreApi()
+  const { nodesStore } = useReactFlowStoreApi()
   const placer = useLabelPlacer()
-  // Cards that move, appear or are measured can free or block a label's spot. A pan or zoom
-  // (only the view's transform), the canvas resized or an arrow being drawn moves none of them,
-  // so is skipped instead of measuring every card on each frame.
+  // Cards that move, appear or are measured can free or block a label's spot. React Flow keeps
+  // the cards in a store of their own, apart from the view's transform, the canvas size and an
+  // arrow being drawn, so a pan, zoom or resize does not measure every card on each frame.
   useEffect(() => {
-    const unsubscribe = store.subscribe((state, prev) => {
-      const moved = state.transform !== prev.transform || state.width !== prev.width || state.height !== prev.height
-      if (state.nodes === prev.nodes && (moved || state.connection !== prev.connection)) return
-      placer.cardsChanged()
-    })
+    const unsubscribe = nodesStore.subscribe(() => placer.cardsChanged())
     return () => {
       unsubscribe()
       placer.dispose()
     }
-  }, [store, placer])
+  }, [nodesStore, placer])
   // Handlers handed to React Flow, to the cards' data and to contexts keep one identity, so a
   // new function from the app redraws no card or arrow (and is not copied into React Flow's store).
   const pathChipClick = useStable((id: string) => (onOpenPaths ? onOpenPaths(id) : onSelect({ kind: 'edge', id })))
@@ -1464,7 +1459,7 @@ function CanvasView({
   }, [nodes, flow, updateNodeInternals])
 
   const onNodesChange = useCallback(
-    (changes: NodeChange[]) => setNodes((current) => applyNodeChanges(changes, current)),
+    (changes: NodeChangeset) => setNodes((current) => changes.applyTo(current)),
     [],
   )
 
@@ -1482,7 +1477,7 @@ function CanvasView({
     flow.screenToFlowPosition({ x: event.clientX, y: event.clientY })
 
   // The Controls' fit (everything), and the toolbar's Fit (the selection).
-  const fitAll = () => flow.fitView({ duration: 300, maxZoom: 1.2, padding: 0.15 })
+  const fitAll = () => flow.fitView({ ...FIT_VIEW, duration: 300 })
   const fitSelection = () => flow.fitView({ nodes: flow.getNodes().filter((n) => n.selected), duration: 300, maxZoom: 1.5 })
   /**
    * D199: Tidy the selection (two or more boxes on the open canvas), else everything on it. The
@@ -1602,7 +1597,7 @@ function CanvasView({
       const bounds = getNodesBounds(flow.getNodes())
       width = Math.min(8000, Math.max(400, Math.ceil(bounds.width * 1.1)))
       height = Math.min(8000, Math.max(300, Math.ceil(bounds.height * 1.1)))
-      transform = getViewportForBounds(bounds, width, height, 0.1, 2, 0.05)
+      transform = getViewportForBounds(bounds, width, height, 0.1, 2, '2.4%')
     }
     const options = {
       backgroundColor: colourToken('--bg'), // D185: as the canvas is shown
@@ -1712,7 +1707,7 @@ function CanvasView({
   useEffect(() => {
     if (shownCanvas.current === canvasId) return
     shownCanvas.current = canvasId
-    const timer = setTimeout(() => void flow.fitView({ duration: 200, maxZoom: 1.2, padding: 0.15 }), 80)
+    const timer = setTimeout(() => void flow.fitView({ ...FIT_VIEW, duration: 200 }), 80)
     return () => clearTimeout(timer)
   }, [canvasId, flow])
 
@@ -1842,7 +1837,8 @@ function CanvasView({
         fitView
         fitViewOptions={FIT_VIEW}
         proOptions={PRO_OPTIONS}
-        colorMode={theme}
+        forceColorMode={theme}
+        elevateEdgesOnSelect={false}
       >
         <Background gap={24} size={1} />
         <Controls showInteractive={false} />
