@@ -830,7 +830,9 @@ Routes for all of these are in `api/pathway.py`.
   (`checkpoint_ts.validate_checkpoint`) and sends `prepare_node_sp`; the record is kind `sp`,
   reviewed by `_node_summary`. In the helper, `enroll_jobs` takes an optional third (SP) job
   description, `prepare_node_sp` writes the checkpoint's geometry (`checkpoint_xyz`,
-  `fchk_sections`) and checks the generated input (`check_sp_input`); `START_LIMITS` holds the
+  `fchk_sections`) and checks the generated input (`check_sp_input`, which says whether the
+  first step reads `Geom=Check`; then `checkpoint_name` is set and `submit_node` stages the
+  verified checkpoint, D274); `START_LIMITS` holds the
   per-request starts. `saga_access.check_sp_preview` is the keeper's check. Tests:
   `tests/test_saga_verify.py`, the SP tests in `tests/test_saga_node_helper.py` and
   `test_saga_node_ts_is_verified_then_its_single_point_prepared` in `tests/test_remote.py`.

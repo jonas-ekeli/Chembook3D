@@ -594,7 +594,13 @@ def _node_summary(record: dict) -> str:
             f"{record['source_attempt']} (Slurm job {record['source_job_id']}): "
             f"{record['verdict']}. "
             f"Its output SHA-256 {record['output_sha256']}; geometry from its checkpoint SHA-256 "
-            f"{record['checkpoint_sha256']}. Job description {record['job_file']} SHA-256 "
+            f"{record['checkpoint_sha256']}"
+            + (
+                f", staged beside the input as {record['checkpoint_name']} (D274)"
+                if record.get("checkpoint_name")
+                else ""
+            )
+            + f". Job description {record['job_file']} SHA-256 "
             f"{record['job_sha256']}. Node request {record['request_id']}: at most 2 single "
             f"points are started. Directory {record['directory']}. Prepared input SHA-256 "
             f"{record['revision']}"
@@ -1317,9 +1323,18 @@ def _origin(attempt: str, job_id: str, record: dict) -> str:
             "STABLE" in {gaussian.keyword_of(w)[0] for w in gaussian.split_route_words(route)}
             for route in _routes(record["input"])
         )
+        first = _routes(record["input"])[:1]
+        read = bool(record.get("checkpoint_name")) and any(
+            gaussian.keyword_of(w) == ("GUESS", ["READ"])
+            for route in first
+            for w in gaussian.split_route_words(route)
+        )
         scf = (
             "Its job description has a stability step."
             if stable
+            else "Its first step reads the verified wavefunction from the staged checkpoint "
+            "(D274), as a guess at its own basis set; the job description has no stability step."
+            if read
             else "Its SCF started afresh: no step reads the verified wavefunction and the job "
             "description has no stability step, so check that the solution is the same state."
         )
@@ -1666,6 +1681,7 @@ async def prepare_saga_node_sp(server_id: str, attempt: str, request: Request):
                 "job_file",
                 "job_sha256",
                 "output_sha256",
+                "checkpoint_name",
                 "checkpoint_sha256",
                 *saga_access.RESOURCES,
             )

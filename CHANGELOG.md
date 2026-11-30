@@ -6,6 +6,14 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- A Saga single point can read the verified geometry from its checkpoint (D274, your pick).
+  Your SP job description's first step reads `Geom=Check Guess=Read`, which the helper refused
+  because nothing was staged beside a single point. The helper now accepts that first step
+  with the job description's own basis set, and at submission it stages the verified job's own
+  checkpoint beside the input, after checking its digest again. The review names it. The Saga
+  helper changes: after pulling, transfer and reinstall `saga_prepare.py`, then log out of Saga
+  and restart the app (05 §9). The enrollment stays as it is.
+
 - A Saga TS child for a migration can now be verified (D273, your answer to Q116). The frozen
   bond still has to meet the D269 floor. When the agent names at least two bonds as forming or
   breaking, a further bond only has to change that way, moving at least a 0.1 bond share,

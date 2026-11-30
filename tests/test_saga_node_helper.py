@@ -475,7 +475,7 @@ def sp_generated(state="0 1", stem="guess-sp"):
 
 
 def test_check_sp_input_accepts_a_single_point_on_the_geometry():
-    helper.check_sp_input(sp_generated(), SP_ATOMS, "guess-sp", 0, 1)
+    assert helper.check_sp_input(sp_generated(), SP_ATOMS, "guess-sp", 0, 1) is False
     with pytest.raises(ValueError, match="Step 1 of the generated single point has charge 0"):
         helper.check_sp_input(sp_generated(), SP_ATOMS, "guess-sp", 1, 2)
 
@@ -500,6 +500,30 @@ def test_check_sp_input_refuses_other_jobs_or_geometries(before, after, message)
     assert before in text
     with pytest.raises(ValueError, match=message):
         helper.check_sp_input(text.replace(before, after, 1), SP_ATOMS, "guess-sp", 0, 1)
+
+
+def sp_from_checkpoint(route="#p HF/Gen\n# SP Geom=Check Guess=Read", molecule="0 1"):
+    """D274: a single point whose first step reads the geometry from the staged checkpoint."""
+    first = f"%chk=guess-sp\n{route}\n\nStart\n\n{molecule}\n\nH O 0\nS 1 1.0\n 1.0 1.0\n****\n\n"
+    return first + "--Link1--\n" + sp_generated().split("--Link1--\n", 1)[1]
+
+
+def test_check_sp_input_accepts_a_first_step_that_reads_the_staged_checkpoint():
+    """D274: Geom=Check (with Guess=Read or none) and the job description's own basis set."""
+    assert helper.check_sp_input(sp_from_checkpoint(), SP_ATOMS, "guess-sp", 0, 1) is True
+    plain = sp_from_checkpoint("#p HF/Gen\n# SP Geom=Check")
+    assert helper.check_sp_input(plain, SP_ATOMS, "guess-sp", 0, 1) is True
+    rows = "\n".join(f"{s} {x:.10f} {y:.10f} {z:.10f}" for s, (x, y, z) in SP_ATOMS)
+    for text in (
+        sp_from_checkpoint("#p HF/ChkBasis\n# SP Geom=Check Guess=Read"),  # the TS's basis
+        sp_from_checkpoint("#p HF/Gen\n# SP Guess=Read"),  # the coordinates are missing
+        sp_from_checkpoint("#p HF/Gen\n# SP Geom=AllCheck"),
+        sp_from_checkpoint(molecule="0 1\n" + rows),  # coordinates as well as Geom=Check
+    ):
+        with pytest.raises(ValueError, match="checkpoint.s coordinates|not a fresh"):
+            helper.check_sp_input(text, SP_ATOMS, "guess-sp", 0, 1)
+    with pytest.raises(ValueError, match="Step 1 of the generated single point has charge 0"):
+        helper.check_sp_input(sp_from_checkpoint(), SP_ATOMS, "guess-sp", 1, 2)
 
 
 def test_checkpoint_xyz_reads_the_verified_geometry_and_state():
@@ -595,6 +619,30 @@ def test_single_point_is_generated_on_the_verified_geometry_and_limited(pilot):
         submit(pilot, third)
     with pytest.raises(ValueError, match="started its 2 single points"):
         sp(pilot, ts, output, checkpoint, attempt="f" * 32)
+
+
+@linux
+def test_single_point_that_reads_the_checkpoint_gets_the_verified_one_staged(pilot):
+    """D274: an SP job description whose first step reads Geom=Check gets the verified job's
+    own checkpoint staged beside it under the single point's name, checked again at submit."""
+    (pilot.jobs / "sp-project.jd").write_text("0 1 project SP checkpoint\n")
+    helper.enroll_jobs("min-project.jd", "ts-project.jd", "sp-project.jd")
+    parent, ts, output, checkpoint = _verified_child(pilot)
+    prepared = sp(pilot, ts, output, checkpoint)
+    assert prepared["checkpoint_name"] == "guess-ts-sp.fchk.gz"
+    assert "Geom=Check Guess=Read" in prepared["input"].split("--Link1--")[0]
+    assert sp(pilot, ts, output, checkpoint) == prepared  # a lost reply
+    receipt = submit(pilot, prepared)
+    assert receipt["state"] == "submitted"
+    staged = Path(receipt["directory"])
+    assert sorted(p.name for p in staged.iterdir()) == ["guess-ts-sp.fchk.gz", "guess-ts-sp.inp"]
+    verified = Path(ts["directory"]) / "submission" / "guess-ts.fchk.gz"
+    assert (staged / "guess-ts-sp.fchk.gz").read_bytes() == verified.read_bytes()
+    # The verified checkpoint changed after the preparation: nothing is submitted.
+    second = sp(pilot, ts, output, checkpoint, attempt="d" * 32)
+    verified.write_bytes(gzip.compress(preopt_fixture.water_fchk("9999")))
+    with pytest.raises(ValueError, match="checkpoint changed since the single point"):
+        submit(pilot, second)
 
 
 @linux

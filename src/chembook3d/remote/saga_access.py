@@ -445,6 +445,7 @@ NODE_SP_FIELDS = NODE_PREVIEW_FIELDS | {
     "source_attempt",
     "source_job_id",
     "output_sha256",
+    "checkpoint_name",  # D274: the verified checkpoint staged beside it, or None
     "checkpoint_sha256",
 }
 NODE_JOB_FIELDS = {"request", "attempt", "revision", *RESOURCES, "directory", "job_id", "detail"}
@@ -595,6 +596,7 @@ def check_sp_preview(result: dict, root: str, policy: NodePolicy, request: dict)
         or result["limits"] != saga_prepare.NODE_LIMITS
         or not saga_prepare.XYZ_NAME.fullmatch(result["geometry"])
         or result["input_name"] != result["geometry"][:-4] + ".inp"
+        or result["checkpoint_name"] not in (None, result["input_name"][:-4] + ".fchk.gz")
         or result["directory"] != posixpath.join(root, "node-" + request["attempt"])
         or not re.fullmatch(r"[1-9][0-9]{0,19}", result["source_job_id"])
         or not 0 < len(contents) <= saga_prepare.LIMIT
