@@ -821,7 +821,8 @@ Routes for all of these are in `api/pathway.py`.
   the mode from `preopt_modes._frequency_evidence`, the displaced geometry from `_displaced`;
   each bond's `rule` is `D269` or, for a further bond with a direction, `direction` with
   `DIRECTION_SHARE`, D273).
-  `import_node_result` in `api/hpc_jobs.py` runs it as it imports and writes the verdict
+  `import_node_result` in `api/hpc_jobs.py` runs it as it imports (a TS child's ChkBasis steps
+  take the parent's basis set, `_parent_basis`, A199) and writes the verdict
   (`_shown` drops the frequency geometry) to the notes and the import marker (`_write_marker`);
   `_verdict_follow_up` says what is left. `verify_saga_node_result`
   (`/attempts/{attempt}/verify`, `VerifyIn`) checks again; `BondIn` on `PrepareTSIn` stores a

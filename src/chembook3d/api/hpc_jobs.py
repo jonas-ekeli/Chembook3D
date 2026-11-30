@@ -9,6 +9,7 @@ import secrets
 import tempfile
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -18,7 +19,13 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from chembook3d.api import routes
 from chembook3d.api.remote import _check, _saved
 from chembook3d.api.routes import _investigation
-from chembook3d.models import Calculation, InvestigationInfo, Node
+from chembook3d.models import (
+    Calculation,
+    CalculationType,
+    InvestigationInfo,
+    LevelOfTheory,
+    Node,
+)
 from chembook3d.parsers import gaussian
 from chembook3d.remote import (
     checkpoint_ts,
@@ -1232,6 +1239,23 @@ def _verdict_follow_up(attempt: str, record: dict, verdict: dict) -> str:
     return "Report the reason to the person; do not resubmit it."
 
 
+def _parent_basis(db, record: dict) -> str | None:
+    """A199 (D104, as A76 for IRC jobs): a TS child reads its basis set from the parent's
+    checkpoint (ChkBasis), so its output names none; it takes the basis set of the parent's own
+    import, as that level stands now."""
+    if record.get("kind") != "child" or not record.get("parent_attempt"):
+        return None
+    marker = _marker(record["parent_attempt"]) or {}
+    found = [db.get(Calculation, c) for c in marker.get("calculation_ids", [])]
+    # The parent's optimization first: the child continues its geometry and checkpoint
+    found.sort(key=lambda c: c is None or c.type != CalculationType.OPTIMIZATION)
+    for calculation in found:
+        level = calculation and calculation.level_id and db.get(LevelOfTheory, calculation.level_id)
+        if level and (level.basis or "").strip():
+            return level.basis
+    return None
+
+
 def _imported(db, attempt: str) -> list[str]:
     """The calculations an earlier import of this attempt made that are still there."""
     try:
@@ -1439,21 +1463,30 @@ async def import_node_result(investigation, server_id: str, attempt: str, body: 
                     beside=output.parent,
                     device=server.name,
                 )
+                used, basis_note = options, ""
+                with investigation.sessions.begin() as db:
+                    basis = _parent_basis(db, record)
+                if basis:
+                    used = replace(options, missing_basis=basis)
+                    basis_note = (
+                        "A step that reads its basis set from the parent's checkpoint "
+                        f"(ChkBasis) is taken as {basis}, the parent's basis set (A199)."
+                    )
                 if body.preview:
                     with investigation.sessions.begin() as db:
-                        found = irc_ends.plan(db, investigation.folder, staged, options)
+                        found = irc_ends.plan(db, investigation.folder, staged, used)
                     found.pop("token", None)  # this route stages again; commit_import is not used
                     return found
                 with _importing, investigation.sessions.begin() as db:
                     if _imported(db, attempt):
                         raise HTTPException(409, "This attempt's output is imported already.")
-                    routed, _ = irc_ends.routed(db, investigation.folder, staged, options)
+                    routed, _ = irc_ends.routed(db, investigation.folder, staged, used)
                     committed = imports.commit(db, investigation.folder, staged, routed)
                     checked = saga_verify.note(verdict) if verdict else ""
                     for calculation_id in committed.calculation_ids:
                         calculation = db.get(Calculation, calculation_id)
                         calculation.notes = "\n\n".join(
-                            n for n in (calculation.notes, provenance, checked) if n
+                            n for n in (calculation.notes, provenance, basis_note, checked) if n
                         )
                     db.flush()
                     _write_marker(
