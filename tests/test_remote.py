@@ -22,6 +22,7 @@ from fastapi.testclient import TestClient
 from chembook3d.app import create_app
 from chembook3d.mcp_server import Bridge
 from chembook3d.mcp_tools import BY_NAME, PANEL_ALLOWED, READ_ONLY_TOOLS, TOOLS, input_schema
+from chembook3d.models import Calculation, LevelOfTheory
 from chembook3d.parsers import orca
 from chembook3d.remote import client, job_pilot, keeper, saga_access, saga_prepare, servers
 from tests import gaussian_text, preopt_fixture
@@ -3042,9 +3043,23 @@ def test_saga_node_ts_is_verified_then_its_single_point_prepared(at_work, saga, 
                 "prepare_saga_node_sp", attempt=child["attempt"]
             )
 
+            parent_import = await result("import_saga_node_result", attempt=parent["attempt"])
+            assert parent_import["verification"] is None  # a TS guess gets no verdict
+            # The parent's level names a basis set (here set as the person would override it;
+            # in the project's own inputs the first step names it).
+            with at_work.app.state.investigation.sessions.begin() as db:
+                for calculation_id in parent_import["calculation_ids"]:
+                    level = db.get(LevelOfTheory, db.get(Calculation, calculation_id).level_id)
+                    level.basis = "6-31G(D)"
             imported = await result("import_saga_node_result", attempt=child["attempt"])
             verdict = imported["verification"]
             assert verdict["verified"] and verdict["kind"] == "TS", verdict
+            # A199: the child's ChkBasis steps take the parent's basis set, so both share a level
+            with at_work.app.state.investigation.sessions.begin() as db:
+                made = [db.get(Calculation, c) for c in imported["calculation_ids"]]
+                levels = [db.get(LevelOfTheory, c.level_id) for c in made]
+                assert [(lv.method, lv.basis) for lv in levels] == [("B3LYP", "6-31G(D)")] * 2
+                assert all("the parent's basis set (A199)" in c.notes for c in made)
             assert [(b["atoms"], b["change"]) for b in verdict["bonds"]] == [([1, 2], "breaks")]
             assert verdict["follow_up"].startswith("Prepare its single point")
             # Asked again with a bond the mode does not move: not verified, and recorded so.
