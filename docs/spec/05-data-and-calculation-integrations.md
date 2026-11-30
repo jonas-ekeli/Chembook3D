@@ -551,6 +551,16 @@ The operator copies it outside the pilot, sets the one line that says how to sta
 
 **Tests.** The loopback stand-in and the Linux helper tests: a builder refused for each failed trust check, a changed builder refused before preparation, a retry refused across a re-enrolled builder, the variables a builder receives, an agent XYZ with a hostile comment line reaching the builder as the stem, a single-step `Opt Freq` builder and a two-step builder prepared, frozen, scanned and given a TS child, an enrollment refused when the test input breaks the rule, and `init` without a reference.
 
+**As built, part 1 (FR-SSH-34, A206).** The helper's SHA-256 changes, so update the workstation checkout, transfer its `src/chembook3d/remote/saga_prepare.py` and reinstall it with the same `install -m 600` command, then log out of Saga, close the app and start it again (the keeper's protocol is 13). Nothing else is needed: without `enroll-builder` the helper keeps using `~/tools/scripts/submit_all_DFT.sh` with the same checks as before. What changes for every node job is that the helper writes the XYZ itself (the stem as the comment line, 10 decimals), passes the `CHEMBOOK_*` variables, keeps the builder's messages in `builder.log` and stops it, with everything it started, after 90 s. `enroll-jobs` now tests the builder on each job description (built-in water as a neutral singlet; add `--test FILE.xyz CHARGE MULTIPLICITY` for job descriptions written for another state or that need other elements). To use another builder, for example the standard one, transfer `src/chembook3d/remote/saga_build_input.sh` from the workstation checkout as for the helper, into a folder outside the pilot such as `~/tools/scripts/`, set its `AUTOCOMPCHEM` line to how AutoCompChem starts on Saga, and run:
+
+```
+chmod 700 ~/tools/scripts/saga_build_input.sh
+python3 ~/.local/lib/chembook3d/saga_prepare.py enroll-builder ~/tools/scripts/saga_build_input.sh
+python3 ~/.local/lib/chembook3d/saga_prepare.py enroll-builder
+```
+
+The second command prints the enrolled builder, its digest and the job descriptions it passed. A builder enrolled before any job description waits for `enroll-jobs`, which tests it. The review of every node job ends with `Input builder NAME SHA-256 DIGEST`. Part 2 (the layout rule, the TS child for other layouts and `init`) follows; until then an enrolled builder must write the five steps.
+
 ### Behaviour of the supplied preparation and submission scripts
 
 `submit_all_DFT.sh` explicitly handles XYZ and SDF and invokes the configured Java generator's `PrepareInputGaussian` task, writing its output messages to `<stem>.accLog`. With one selected geometry, the `nosub` branch exits successfully without checking the generator's status or validating the new input. For agent preparation, supply one geometry and one trusted project job file in a fresh attempt directory. Verify that this invocation produced a usable input before offering it for review or submission.

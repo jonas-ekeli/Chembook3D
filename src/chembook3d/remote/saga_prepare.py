@@ -12,6 +12,7 @@ import os
 import re
 import secrets
 import selectors
+import shutil
 import signal
 import stat
 import subprocess
@@ -243,11 +244,19 @@ def private_read(path, limit=4096):
 
 
 def submission_wrapper(root):
+    path = trusted_executable(Path.home() / WRAPPER, root, "submission wrapper")
+    return {"wrapper": str(path), "wrapper_sha256": digest(read_file(path, FILE_LIMIT))}
+
+
+def trusted_executable(path, root, what):
+    """The resolved path of a regular executable owned by the operator or root, not writable by
+    others, outside the pilot and in a trusted chain of directories: the submission wrapper,
+    and an enrolled input builder (D279f)."""
     home = Path.home()
     try:
-        path = (home / WRAPPER).resolve(strict=True)
+        path = path.resolve(strict=True)
     except RuntimeError as exc:  # Symlink loop on Python 3.8
-        raise ValueError("Cannot resolve the configured submission wrapper.") from exc
+        raise ValueError("Cannot resolve the configured " + what + ".") from exc
     attrs = path.stat()
     # The observed Saga installation inherits group write inside a 2700 home.
     # Apply the exception only below the canonical, operator-only home directory.
@@ -267,7 +276,7 @@ def submission_wrapper(root):
         or (attrs.st_mode & 0o020 and attrs.st_nlink != 1)
         or not os.access(path, os.X_OK)
     ):
-        raise ValueError("Expected a trusted executable outside the pilot.")
+        raise ValueError("Expected a trusted executable outside the pilot: the " + what + ".")
     for parent in path.parents:
         attrs = parent.stat()
         sticky_root = attrs.st_uid == 0 and attrs.st_mode & stat.S_ISVTX
@@ -276,8 +285,8 @@ def submission_wrapper(root):
         if attrs.st_uid not in {0, os.getuid()} or (
             attrs.st_mode & forbidden_write and not sticky_root
         ):
-            raise ValueError("The submission wrapper must be in a trusted installation.")
-    return {"wrapper": str(path), "wrapper_sha256": digest(read_file(path, FILE_LIMIT))}
+            raise ValueError("The " + what + " must be in a trusted installation.")
+    return path
 
 
 def enrolled_submission(policy):
@@ -940,61 +949,313 @@ HEX32 = re.compile(r"[0-9a-f]{32}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 
 
+BUILDER = "tools/scripts/submit_all_DFT.sh"  # D279: the default input builder, in the home
+BUILDER_LOG = "builder.log"  # D279c: the builder's own messages, in the attempt folder
+BUILDER_LOG_LIMIT = 65_536
+BUILDER_TIMEOUT = 90
+BUILDER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,127}")  # as each review shows it
+BUILDER_KINDS = {"minimum": "parent", "ts": "child", "sp": "sp"}  # job description -> node kind
+# D279e: the built-in test geometry, a neutral singlet (tests/fixtures/gaussian/water-pilot.xyz)
+WATER = [("O", [0.0, 0.0, 0.0]), ("H", [0.757, 0.0, 0.586]), ("H", [-0.757, 0.0, 0.586])]
+TEST_STEM = "builder-test"
+
+
 def project_tools(root):
     """The operator's job directory beside the pilot and the generator in the home."""
     descriptions = root.parent / "jobdescriptions"
     if descriptions.is_symlink():
         raise ValueError("The reference and job directories must not be links.")
-    generator = Path.home() / "tools/scripts/submit_all_DFT.sh"
+    generator = Path.home() / BUILDER
     if root in generator.resolve(strict=True).parents:
         raise ValueError("The generator must be installed outside the pilot.")
     return descriptions, generator
 
 
-def enroll_jobs(minimum, ts, sp=None):
-    """Operator command: pin the project minimum and TS job descriptions (D271d) and, when
-    named, the single-point one (D272f)."""
+def read_node_marker(control):
+    """`.submit-node.json`, or None: the enrolled builder (D279b) and, once enroll-jobs ran, the
+    job descriptions, limits, wrapper and key."""
+    path = control / NODE_MARKER
+    if not os.path.lexists(path):
+        return None
+    marker = json.loads(private_read(path))
+    if (
+        not isinstance(marker, dict)
+        or ("builder" in marker and not isinstance(marker["builder"], str))
+        or not isinstance(marker.get("generator_sha256"), str)
+        or not HEX64.fullmatch(marker["generator_sha256"])
+    ):
+        raise ValueError("The node job enrollment is invalid.")
+    return marker
+
+
+def enrolled_builder(root, enabled):
+    """D279f: the pinned input builder and its digest, checked again before every preparation.
+    An enrolled script passes the wrapper's trust checks; without an enrollment it is the
+    default generator, checked as before D279."""
+    path = enabled.get("builder")
+    if path is None:
+        generator = project_tools(root)[1]
+        if digest(read_file(generator)) != enabled["generator_sha256"]:
+            raise ValueError("The generator changed since the job descriptions were enrolled.")
+        return str(generator)
+    found = trusted_executable(Path(path), root, "input builder")
+    if str(found) != path or digest(read_file(found, FILE_LIMIT)) != enabled["generator_sha256"]:
+        raise ValueError(
+            "The input builder " + path + " changed since it was enrolled. Ask the operator to "
+            "enroll it again (saga_prepare.py enroll-builder)."
+        )
+    return path
+
+
+def builder_name(command):
+    return Path(command[0]).name
+
+
+def builder_env(kind, charge, multiplicity, values):
+    """D279c: the fixed variables a builder gets on top of the helper's own environment."""
+    env = dict(os.environ)
+    env.update(
+        CHEMBOOK_KIND=NODE_KINDS[kind],
+        CHEMBOOK_CHARGE=str(charge),
+        CHEMBOOK_MULTIPLICITY=str(multiplicity),
+        CHEMBOOK_NODES=str(values["nodes"]),
+        CHEMBOOK_CORES=str(values["cores"]),
+        CHEMBOOK_HOURS=str(values["hours"]),
+    )
+    return env
+
+
+def builder_output(command, folder, env):
+    """Run the builder with no input stream; keep its first 64 KiB of messages. Returns the
+    messages and the exit status, or None when it ran past its 90 s."""
+    deadline = time.monotonic() + BUILDER_TIMEOUT
+    log = bytearray()
+    with subprocess.Popen(
+        command,
+        cwd=str(folder),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    ) as process:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ)
+                while selector.get_map() and time.monotonic() < deadline:
+                    if process.poll() is not None:  # a descendant may keep the pipe open
+                        deadline = min(deadline, time.monotonic() + 2)
+                    for event, _ in selector.select(max(0, min(0.5, deadline - time.monotonic()))):
+                        block = os.read(event.fd, 16_384)
+                        if not block:
+                            selector.unregister(event.fileobj)
+                        log.extend(block[: max(0, BUILDER_LOG_LIMIT - len(log))])
+            status = process.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            status = None
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+    return bytes(log), status
+
+
+def run_builder(folder, command, name, atoms, env):
+    """D279c: write the XYZ from the parsed atoms, with its stem as the comment line, so no
+    agent text reaches the builder; run `BUILDER JOB_FILE NAME.xyz nosub` once in the folder;
+    keep its messages in builder.log; read NAME.inp. Returns the input text and the XYZ."""
+    stem = name[:-4]
+    xyz = xyz_text(atoms, stem)
+    with (folder / name).open("xb") as stream:
+        stream.write(xyz)
+    log, status = builder_output(command + [name, "nosub"], folder, env)
+    path = folder / BUILDER_LOG
+    if os.path.lexists(path):
+        path.unlink()
+    with os.fdopen(os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+        out.write(log)
+    where = " Inspect " + BUILDER_LOG + " (and the builder's own log, such as the .accLog of "
+    where += Path(BUILDER).name + ") in " + str(folder)
+    if status is None:
+        raise ValueError("The input builder did not finish within 90 s." + where)
+    if status:
+        raise ValueError("The input builder failed with exit status " + str(status) + "." + where)
+    try:
+        data = read_file(folder / (stem + ".inp"))
+    except FileNotFoundError:
+        raise ValueError("The input builder wrote no " + stem + ".inp." + where) from None
+    try:
+        return data.decode("utf-8"), xyz
+    except UnicodeDecodeError:
+        raise ValueError("The generated input is not UTF-8 text." + where) from None
+
+
+def check_built(kind, text, atoms, stem, charge, multiplicity):
+    """The checks a preparation of this kind applies to the builder's input, on their own: for
+    the enrollment test (D279e)."""
+    if kind == "parent":
+        check_node_input(text, atoms, stem, charge, multiplicity)
+        freeze_distance(text, [1, 2])  # the freeze and a scan edit the optimization step
+    elif kind == "child":
+        check_node_input(text, atoms, stem, charge, multiplicity, ts=True)  # from a scan's top
+        child_input(text, stem, charge, multiplicity)  # from a parent's checkpoint
+    else:
+        check_sp_input(text, atoms, stem, charge, multiplicity)
+
+
+def try_builder(control, root, command, jobs, test):
+    """D279e: run the builder once per enrolled job description in a temporary folder on the
+    test geometry and apply a preparation's checks; nothing is submitted. Refuses with the
+    reason and keeps the folder when one fails."""
+    descriptions = project_tools(root)[0]
+    atoms, charge, multiplicity = test
+    settings = read_resources(control)
+    for kind, job in sorted(jobs.items()):
+        node_kind = BUILDER_KINDS[kind]
+        folder = Path(tempfile.mkdtemp(prefix="chembook3d-builder-test-"))
+        try:
+            data = read_file(descriptions / job["name"])
+            if digest(data) != job["sha256"]:
+                raise ValueError(
+                    "The enrolled job description " + job["name"] + " changed: enroll the job "
+                    "descriptions again (enroll-jobs)."
+                )  # fmt: skip
+            env = builder_env(node_kind, charge, multiplicity, kind_resources(settings, node_kind))
+            text, _ = run_builder(
+                folder, command + [str(descriptions / job["name"])], TEST_STEM + ".xyz", atoms, env
+            )
+            check_built(node_kind, text, atoms, TEST_STEM, charge, multiplicity)
+        except ValueError as exc:
+            raise ValueError(
+                "The input builder failed its test with " + job["name"] + " (" + kind + "): "
+                + str(exc) + " Nothing was enrolled; the test ran in " + str(folder) + ". To "
+                "test on a geometry of your own, add --test FILE.xyz CHARGE MULTIPLICITY."
+            ) from None  # fmt: skip
+        shutil.rmtree(str(folder))
+
+
+def trial_geometry(args):
+    """`--test FILE.xyz CHARGE MULTIPLICITY` from the command line, or the built-in water."""
+    if not args:
+        return WATER, 0, 1
+    if len(args) != 4 or args[0] != "--test":
+        raise ValueError("Give a test geometry as --test FILE.xyz CHARGE MULTIPLICITY.")
+    try:
+        charge, multiplicity = int(args[2], 10), int(args[3], 10)
+    except ValueError:
+        raise ValueError(
+            "Give the test geometry's charge and multiplicity as whole numbers."
+        ) from None
+    if not -20 <= charge <= 20 or not 1 <= multiplicity <= 20:
+        raise ValueError("Give a charge from -20 to 20 and a multiplicity from 1 to 20.")
+    return parse_xyz(read_file(Path(args[1]), FILE_LIMIT)), charge, multiplicity
+
+
+def enrollment_root(control):
+    policy = json.loads(private_read(control / MARKER))
+    enrolled_submission(policy)
+    root = Path(policy["work_root"])
+    check_root(root)
+    return policy, root
+
+
+def enroll_builder(*args):
+    """Operator command (D279b): `enroll-builder PATH [--test FILE.xyz CHARGE MULTIPLICITY]`
+    pins a script as the input builder of node jobs after the wrapper's trust checks and a test
+    on every enrolled job description; `enroll-builder default` goes back to the default
+    generator; `enroll-builder` alone shows what is enrolled."""
     control = checked_control()
     with policy_lock(control, ".submit-node.lock"):
-        policy = json.loads(private_read(control / MARKER))
-        enrolled_submission(policy)
-        root = Path(policy["work_root"])
-        check_root(root)
-        descriptions, generator = project_tools(root)
+        marker = read_node_marker(control)
+        _, root = enrollment_root(control)
+        if not args:
+            if marker is None or "builder" not in marker:
+                path, how = Path.home() / BUILDER, "the default; none enrolled with enroll-builder"
+            else:
+                path, how = Path(marker["builder"]), "enrolled"
+            found = {"builder": str(path), "how": how, "jobs": (marker or {}).get("jobs", {})}
+            if marker is not None:
+                found["sha256"] = marker["generator_sha256"]
+                try:
+                    enrolled_builder(root, marker)
+                except (OSError, ValueError) as exc:
+                    found["problem"] = str(exc)
+            return found
+        test = trial_geometry(args[1:])
+        default = args[0] == "default"
+        if default:
+            path = project_tools(root)[1].resolve(strict=True)
+        else:
+            path = trusted_executable(Path(args[0]).expanduser(), root, "input builder")
+            if not BUILDER_NAME.fullmatch(path.name):
+                raise ValueError(
+                    "Name the builder with letters, digits, dots, dashes and underscores only."
+                )
+        sha = digest(read_file(path, FILE_LIMIT))
+        jobs = (marker or {}).get("jobs", {})
+        try_builder(control, root, [str(path)], jobs, test)
+        updated = {k: v for k, v in (marker or {}).items() if k != "builder"}
+        if not default:
+            updated["builder"] = str(path)
+        updated["generator_sha256"] = sha
+        atomic_write(control / NODE_MARKER, json.dumps(updated).encode())
+        with open_directory(control, readable=True) as directory:
+            os.fsync(directory)
+    return {"builder": str(path), "how": "the default" if default else "enrolled",
+            "sha256": sha, "jobs": jobs}  # fmt: skip
+
+
+def enroll_jobs(minimum, ts, sp=None, test=None):
+    """Operator command: pin the project minimum and TS job descriptions (D271d) and, when
+    named, the single-point one (D272f), after testing the input builder on each (D279e)."""
+    control = checked_control()
+    with policy_lock(control, ".submit-node.lock"):
+        policy, root = enrollment_root(control)
+        descriptions = project_tools(root)[0]
+        marker = read_node_marker(control) or {}
+        if "builder" in marker:
+            command = [enrolled_builder(root, marker)]
+            sha = marker["generator_sha256"]
+        else:
+            generator = project_tools(root)[1]
+            command, sha = [str(generator)], digest(read_file(generator))
         jobs = {}
         named = [("minimum", minimum), ("ts", ts)] + ([("sp", sp)] if sp is not None else [])
         for kind, name in named:
             if not JD_NAME.fullmatch(name):
                 raise ValueError("Name a .jd file in the jobdescriptions directory: " + name)
             jobs[kind] = {"name": name, "sha256": digest(read_file(descriptions / name))}
-        marker = control / NODE_MARKER
-        key = secrets.token_hex(32)
-        if os.path.lexists(marker):
-            # Prepared attempts keep their reviewed bytes, so re-enrollment keeps the key.
-            key = submit_policy(marker)["key"]
+        try_builder(control, root, command, jobs, test or (WATER, 0, 1))
+        # Prepared attempts keep their reviewed bytes, so re-enrollment keeps the key.
+        key = marker.get("key")
+        if not isinstance(key, str) or not HEX64.fullmatch(key):
+            key = secrets.token_hex(32)
         enabled = {
             "work_root": str(root),
             "minimum_attempt": policy["attempt"],
             "jobs": jobs,
-            "generator_sha256": digest(read_file(generator)),
+            **({"builder": marker["builder"]} if "builder" in marker else {}),
+            "generator_sha256": sha,
             "limits": NODE_LIMITS,
             **submission_wrapper(root),
             "key": key,
         }
-        atomic_write(marker, json.dumps(enabled).encode())
+        atomic_write(control / NODE_MARKER, json.dumps(enabled).encode())
         with open_directory(control, readable=True) as directory:
             os.fsync(directory)
     return jobs
 
 
 def node_policy(control, policy):
-    path = control / NODE_MARKER
-    if not os.path.lexists(path):
+    enabled = read_node_marker(control)
+    if enabled is None or "jobs" not in enabled:
         raise ValueError("The operator has not enrolled the project job descriptions.")
-    enabled = submit_policy(path)
     jobs = enabled.get("jobs")
     if (
-        enabled.get("work_root") != policy["work_root"]
+        not isinstance(enabled.get("key"), str)
+        or not HEX64.fullmatch(enabled["key"])
+        or enabled.get("work_root") != policy["work_root"]
         or enabled.get("minimum_attempt") != policy["attempt"]
         or not isinstance(jobs, dict)
         or set(jobs) not in (REQUIRED_JOBS, REQUIRED_JOBS | {"sp"})
@@ -1075,8 +1336,12 @@ def largest_allocation(control):
 
 def as_asked(stored, computed):
     """A stored preparation without what the helper added, to compare with a request again
-    (the job settings pinned by D278 among them)."""
-    return {k: v for k, v in stored.items() if k not in RESOURCES and k not in computed}
+    (the job settings pinned by D278 and the builder's name of D279 among them)."""
+    return {
+        k: v
+        for k, v in stored.items()
+        if k not in RESOURCES and k != "builder" and k not in computed
+    }
 
 
 def record_resources(record):
@@ -1458,8 +1723,9 @@ def node_fields(request):
     return pair
 
 
-def generate(folder, claim_path, command, name, xyz):
-    """Run the pinned generator once in a fresh attempt directory on a copy of the XYZ."""
+def generate(folder, claim_path, command, name, atoms, env):
+    """Run the pinned builder once in a fresh attempt directory on an XYZ the helper writes
+    from `atoms` (D279c). Returns the input text and the XYZ bytes."""
     try:
         claim = os.open(str(claim_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
@@ -1470,27 +1736,12 @@ def generate(folder, claim_path, command, name, xyz):
     if os.path.lexists(folder):
         raise ValueError("Existing or incomplete attempt. Inspect " + str(folder))
     folder.mkdir(mode=0o700)
-    with (folder / name).open("xb") as stream:
-        stream.write(xyz)
-    result = subprocess.run(
-        command + [name, "nosub"],
-        cwd=str(folder),
-        timeout=90,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    if result.returncode:
-        raise ValueError("The generator failed. Inspect the .accLog in " + str(folder))
-    try:
-        return read_file(folder / (name[:-4] + ".inp")).decode("utf-8")
-    except UnicodeDecodeError:
-        raise ValueError("The generated input is not text. Inspect " + str(folder)) from None
+    return run_builder(folder, command, name, atoms, env)
 
 
-def commit_node(control, paths, record):
-    """Publish the preparation receipt and add the attempt to its node request."""
+def commit_node(control, paths, record, values=None, builder=None):
+    """Publish the preparation receipt and add the attempt to its node request, with the job
+    settings and the builder's name it was prepared with."""
     with policy_lock(control, ".submit-node.lock"):
         state_path, state = node_request_state(control, record["request"])
         if state is None:
@@ -1509,7 +1760,9 @@ def commit_node(control, paths, record):
             retries[record["retry_of"]] = record["attempt"]
         state["attempts"][record["attempt"]] = record["kind"]
         # D278: the values in force when it is prepared; a later set-resources leaves them
-        record.update(kind_resources(read_resources(control), record["kind"]))
+        record.update(values or kind_resources(read_resources(control), record["kind"]))
+        if builder is not None:  # D279b: shown in its review
+            record["builder"] = builder
         atomic_write(paths["done"], json.dumps(record).encode())
         atomic_write(state_path, json.dumps(state).encode())
         with open_directory(control, readable=True) as directory:
@@ -1540,16 +1793,15 @@ def check_request_open(control, request, charge, multiplicity, kind):
 
 
 def enrolled_tools(root, enabled, kind):
-    descriptions, generator = project_tools(root)
+    descriptions = project_tools(root)[0]
     job = enrolled_job(enabled, kind)
-    if digest(read_file(generator)) != enabled["generator_sha256"]:
-        raise ValueError("The generator changed since the job descriptions were enrolled.")
+    builder = enrolled_builder(root, enabled)
     if digest(read_file(descriptions / job["name"])) != job["sha256"]:
         raise ValueError(
             "The enrolled job description " + job["name"] + " changed. Ask the operator to "
             "enroll it again."
         )
-    return [str(generator), str(descriptions / job["name"])]
+    return [builder, str(descriptions / job["name"])]
 
 
 def enrolled_job(enabled, kind):
@@ -1600,7 +1852,9 @@ def prepare_node(request, policy, enabled, control):
     atoms = parse_xyz(xyz)
     if pair is not None and max(pair) > len(atoms):
         raise ValueError("Choose two distinct atom numbers from the XYZ geometry, from 1.")
-    text = generate(folder, paths["claim"], command, name, xyz)
+    values = kind_resources(read_resources(control), "parent")
+    env = builder_env("parent", record["charge"], record["multiplicity"], values)
+    text, xyz = generate(folder, paths["claim"], command, name, atoms, env)
     try:
         check_node_input(text, atoms, stem, record["charge"], record["multiplicity"])
         if pair is not None:
@@ -1612,7 +1866,7 @@ def prepare_node(request, policy, enabled, control):
         raise ValueError("The constrained input is too large.")
     atomic_write(folder / record["input_name"], data)
     record.update(revision=digest(data), xyz_sha256=digest(xyz))
-    commit_node(control, paths, record)
+    commit_node(control, paths, record, values, builder_name(command))
     return node_preview(folder, record)
 
 
@@ -1756,14 +2010,16 @@ def prepare_node_child(request, policy, enabled, control):
         xyz = read_file(Path("/proc/self/fd") / str(directory) / parent["geometry"], FILE_LIMIT)
     if digest(xyz) != parent["xyz_sha256"]:
         raise ValueError("The parent's copy of its XYZ changed.")
-    text = generate(folder, paths["claim"], command, record["geometry"], xyz)
+    values = kind_resources(read_resources(control), "child")
+    env = builder_env("child", record["charge"], record["multiplicity"], values)
+    text, _ = generate(folder, paths["claim"], command, record["geometry"], parse_xyz(xyz), env)
     try:
         data = child_input(text, stem, record["charge"], record["multiplicity"]).encode("utf-8")
     except ValueError as exc:
         raise ValueError(str(exc) + " Inspect " + str(folder)) from None
     atomic_write(folder / record["input_name"], data)
     record.update(revision=digest(data), parent_job_id=job_id)
-    commit_node(control, paths, record)
+    commit_node(control, paths, record, values, builder_name(command))
     return node_preview(folder, record)
 
 
@@ -1996,9 +2252,10 @@ def prepare_node_sp(request, policy, enabled, control):
         raise ValueError("The verified job's checkpoint differs from the one the app checked.")
     command = enrolled_tools(root, enabled, "sp")
     title = "Geometry of attempt " + source["attempt"] + " (Slurm job " + job_id + ")"
-    xyz = checkpoint_xyz(checkpoint, record["charge"], record["multiplicity"], title)
-    atoms = parse_xyz(xyz)
-    text = generate(folder, paths["claim"], command, record["geometry"], xyz)
+    atoms = parse_xyz(checkpoint_xyz(checkpoint, record["charge"], record["multiplicity"], title))
+    values = kind_resources(read_resources(control), "sp")
+    env = builder_env("sp", record["charge"], record["multiplicity"], values)
+    text, xyz = generate(folder, paths["claim"], command, record["geometry"], atoms, env)
     try:
         staged = check_sp_input(text, atoms, stem, record["charge"], record["multiplicity"])
     except ValueError as exc:
@@ -2010,7 +2267,7 @@ def prepare_node_sp(request, policy, enabled, control):
         raise ValueError("The single-point input is too large.")
     atomic_write(folder / record["input_name"], data)
     record.update(revision=digest(data), xyz_sha256=digest(xyz), source_job_id=job_id)
-    commit_node(control, paths, record)
+    commit_node(control, paths, record, values, builder_name(command))
     return node_preview(folder, record)
 
 
@@ -2264,6 +2521,11 @@ def prepare_node_retry(request, policy, enabled, control):
             "The operator enrolled another job description since this job: a retry keeps the "
             "method (D266), so none is made."
         )
+    if enabled["generator_sha256"] != source["generator_sha256"]:
+        raise ValueError(
+            "The operator enrolled another input builder since this job: a retry keeps the "
+            "method (D266, D279f), so none is made."
+        )
     source = with_input(root, source)
     failure = node_failure(control, root, source)
     if not failure["retry"]:
@@ -2286,8 +2548,10 @@ def prepare_node_retry(request, policy, enabled, control):
     # A TS child from a scan's top (D277b) starts from coordinates as a parent does, with the
     # TS job description's five steps and no freeze.
     regenerated = kind == "parent" or (kind == "child" and bool(source.get("scan_attempt")))
+    values = kind_resources(read_resources(control), kind)
+    builder = None  # a retry that reuses the job's input keeps the builder's name it had
     if kind == "scan":
-        text = retry_scan(root, enabled, folder, paths, source, record, output)
+        text, builder = retry_scan(root, enabled, folder, paths, source, record, output, values)
     elif regenerated:
         if point is None:  # stopped before the optimization: from the job's own start again
             with open_directory(root / ("node-" + source["attempt"])) as directory:
@@ -2300,7 +2564,9 @@ def prepare_node_retry(request, policy, enabled, control):
             record["retry_from"] = "the optimization step's last point"
         atoms = parse_xyz(xyz)
         command = enrolled_tools(root, enabled, kind)
-        text = generate(folder, paths["claim"], command, source["geometry"], xyz)
+        env = builder_env(kind, source["charge"], source["multiplicity"], values)
+        text, xyz = generate(folder, paths["claim"], command, source["geometry"], atoms, env)
+        builder = builder_name(command)
         try:
             check_node_input(text, atoms, source["input_name"][:-4], source["charge"],
                              source["multiplicity"], ts=kind == "child")  # fmt: skip
@@ -2356,7 +2622,7 @@ def prepare_node_retry(request, policy, enabled, control):
         raise ValueError("The retried input is too large.")
     atomic_write(folder / record["input_name"], data)
     record["revision"] = digest(data)
-    commit_node(control, paths, record)
+    commit_node(control, paths, record, values, builder)
     return node_preview(folder, record)
 
 
@@ -2550,7 +2816,9 @@ def prepare_node_scan(request, policy, enabled, control):
     atoms = parse_xyz(xyz)
     coordinate, lines = scan_plan(record["scan"], record["hold"], [a[1] for a in atoms])
     command = enrolled_tools(root, enabled, "scan")
-    text = generate(folder, paths["claim"], command, name, xyz)
+    values = kind_resources(read_resources(control), "scan")
+    env = builder_env("scan", record["charge"], record["multiplicity"], values)
+    text, xyz = generate(folder, paths["claim"], command, name, atoms, env)
     try:
         check_node_input(text, atoms, stem, record["charge"], record["multiplicity"])
         text = scan_input(text, lines)
@@ -2563,7 +2831,7 @@ def prepare_node_scan(request, policy, enabled, control):
     record.update(
         revision=digest(data), xyz_sha256=digest(xyz), coordinate=coordinate, constraints=lines
     )
-    commit_node(control, paths, record)
+    commit_node(control, paths, record, values, builder_name(command))
     return node_preview(folder, record)
 
 
@@ -2884,12 +3152,13 @@ def prepare_node_scan_top(request, policy, enabled, control):
     if [a[0] for a in top[2]] != [a[0] for a in parse_xyz(first)]:
         raise ValueError("The scan's top has other atoms than its starting XYZ.")
     title = "Top of scan attempt " + scan["attempt"] + ", point " + str(top[0])
-    xyz = xyz_text(top[2], title)
+    atoms = parse_xyz(xyz_text(top[2], title))
     command = enrolled_tools(root, enabled, "child")
-    text = generate(folder, paths["claim"], command, record["geometry"], xyz)
+    values = kind_resources(read_resources(control), "child")
+    env = builder_env("child", record["charge"], record["multiplicity"], values)
+    text, xyz = generate(folder, paths["claim"], command, record["geometry"], atoms, env)
     try:
-        check_node_input(text, parse_xyz(xyz), stem, record["charge"], record["multiplicity"],
-                         ts=True)  # fmt: skip
+        check_node_input(text, atoms, stem, record["charge"], record["multiplicity"], ts=True)
     except ValueError as exc:
         raise ValueError(str(exc) + " Inspect " + str(folder)) from None
     data = text.encode("utf-8")
@@ -2903,7 +3172,7 @@ def prepare_node_scan_top(request, policy, enabled, control):
         top={"point": top[0], "energy": top[1]},
         shape=shape,
     )
-    commit_node(control, paths, record)
+    commit_node(control, paths, record, values, builder_name(command))
     return node_preview(folder, record)
 
 
@@ -2939,13 +3208,15 @@ def scan_start_xyz(root, scan, atoms, title):
     return xyz_text(atoms, title)
 
 
-def scan_job_input(root, enabled, folder, paths, record, xyz):
+def scan_job_input(root, enabled, folder, paths, record, xyz, values):
     """The enrolled minimum generated on `xyz`, checked as for a parent, with the record's scan
-    and held coordinates written into step 4 (D277a); records the plan."""
+    and held coordinates written into step 4 (D277a); records the plan. Returns the input and
+    the builder's name."""
     atoms = parse_xyz(xyz)
     coordinate, lines = scan_plan(record["scan"], record["hold"], [a[1] for a in atoms])
     command = enrolled_tools(root, enabled, "scan")
-    text = generate(folder, paths["claim"], command, record["geometry"], xyz)
+    env = builder_env("scan", record["charge"], record["multiplicity"], values)
+    text, xyz = generate(folder, paths["claim"], command, record["geometry"], atoms, env)
     try:
         check_node_input(text, atoms, record["input_name"][:-4], record["charge"],
                          record["multiplicity"])  # fmt: skip
@@ -2953,7 +3224,7 @@ def scan_job_input(root, enabled, folder, paths, record, xyz):
     except ValueError as exc:
         raise ValueError(str(exc) + " Inspect " + str(folder)) from None
     record.update(xyz_sha256=digest(xyz), coordinate=coordinate, constraints=lines)
-    return text
+    return text, builder_name(command)
 
 
 def prepare_node_scan_next(request, policy, enabled, control):
@@ -3029,7 +3300,8 @@ def prepare_node_scan_next(request, policy, enabled, control):
     point = points[-1] if direction == "continue" else points[shape["parts"][-1][0] - 1]
     title = "Point " + str(point[0]) + " of scan attempt " + scan["attempt"]
     xyz = scan_start_xyz(root, scan, point[2], title)
-    text = scan_job_input(root, enabled, folder, paths, record, xyz)
+    values = kind_resources(read_resources(control), "scan")
+    text, builder = scan_job_input(root, enabled, folder, paths, record, xyz, values)
     data = text.encode("utf-8")
     if len(data) > LIMIT:
         raise ValueError("The scan's input is too large.")
@@ -3040,11 +3312,11 @@ def prepare_node_scan_next(request, policy, enabled, control):
         from_point={"point": point[0], "energy": point[1]},
         shape=shape,
     )
-    commit_node(control, paths, record)
+    commit_node(control, paths, record, values, builder)
     return node_preview(folder, record)
 
 
-def retry_scan(root, enabled, folder, paths, source, record, output):
+def retry_scan(root, enabled, folder, paths, source, record, output, values):
     """D277c: a scan's one retry (D272c) continues from its last converged point with the steps
     it has left, the same coordinate, step size and held coordinates; with no converged point
     it starts again from its own XYZ."""
@@ -3068,7 +3340,7 @@ def retry_scan(root, enabled, folder, paths, source, record, output):
         with open_directory(root / ("node-" + source["attempt"])) as directory:
             xyz = read_file(Path("/proc/self/fd") / str(directory) / source["geometry"])
         record["retry_from"] = "the scan's starting geometry, with all its steps"
-    return scan_job_input(root, enabled, folder, paths, record, xyz)
+    return scan_job_input(root, enabled, folder, paths, record, xyz, values)
 
 
 # ---------- D272a-b: the standing budget of node submissions ----------
@@ -3367,6 +3639,7 @@ def node_preview(folder, record):
     return {
         **record,
         **record_resources(record),  # D278: the values it was prepared with
+        "builder": record.get("builder", Path(BUILDER).name),  # D279b: before D279, the default
         "state": "prepared",
         "directory": str(folder),
         "input": data.decode("utf-8"),
@@ -3740,6 +4013,25 @@ def resources_text(found):
     return "\n".join(lines)
 
 
+def builder_text(found, enrolled):
+    """What enroll-builder prints (D279b)."""
+    lines = [
+        ("Enrolled the input builder " if enrolled else "Input builder: ") + found["builder"]
+        + " (" + found["how"] + ")" + (", SHA-256 " + found["sha256"] if "sha256" in found else "")
+    ]  # fmt: skip
+    if found["jobs"]:
+        names = ", ".join(job["name"] for _, job in sorted(found["jobs"].items()))
+        lines.append(("Tested with " if enrolled else "Job descriptions: ") + names + ".")
+    else:
+        lines.append(
+            "No job descriptions are enrolled yet: run enroll-jobs MINIMUM.jd TS.jd [SP.jd], "
+            "which tests the builder on each."
+        )
+    if "problem" in found:
+        lines.append("Node jobs are refused now: " + found["problem"])
+    return "\n".join(lines)
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "setup":
         print("Enrolled manual reference SHA-256:", install(Path(sys.argv[2])))
@@ -3763,10 +4055,22 @@ def main():
         check_root(root)
         print(json.dumps({"ok": True, **submission_wrapper(root)}))
         return
-    if len(sys.argv) in (4, 5) and sys.argv[1] == "enroll-jobs":
-        jobs = enroll_jobs(*sys.argv[2:])
+    if sys.argv[1:2] == ["enroll-jobs"]:
+        names = sys.argv[2:]
+        at = names.index("--test") if "--test" in names else len(names)
+        if not 2 <= at <= 3:
+            raise ValueError(
+                "Usage: python3 saga_prepare.py enroll-jobs MINIMUM.jd TS.jd [SP.jd] "
+                "[--test FILE.xyz CHARGE MULTIPLICITY]"
+            )
+        test = trial_geometry(names[at:]) if names[at:] else None
+        jobs = enroll_jobs(*names[:at], test=test)
         for kind, job in jobs.items():
             print("Enrolled", kind, "job description", job["name"], job["sha256"])
+        print("The input builder passed its test with each of them (D279e).")
+        return
+    if sys.argv[1:2] == ["enroll-builder"] and len(sys.argv) in (2, 3, 7):
+        print(builder_text(enroll_builder(*sys.argv[2:]), len(sys.argv) > 2))
         return
     if len(sys.argv) in (2, 3, 4) and sys.argv[1] == "set-budget":
         budget = set_budget(*sys.argv[2:])
@@ -3783,8 +4087,10 @@ def main():
         raise ValueError(
             "Usage: python3 saga_prepare.py [setup /path/to/min-test-.../NAME.inp "
             "| check-wrapper | enable-submit | enroll-ts /path/to/review-bundle [--replace] "
-            "| enroll-jobs MINIMUM.jd TS.jd [SP.jd] | set-budget [JOBS] [CORE_HOURS] "
-            "| set-resources [[KIND] NODES CORES HOURS | KIND default]]"
+            "| enroll-jobs MINIMUM.jd TS.jd [SP.jd] [--test FILE.xyz CHARGE MULTIPLICITY] "
+            "| enroll-builder [PATH [--test FILE.xyz CHARGE MULTIPLICITY] | default] "
+            "| set-budget [JOBS] [CORE_HOURS] | set-resources [[KIND] NODES CORES HOURS "
+            "| KIND default]]"
         )
     request = parse_request(sys.stdin.buffer.read(JSON_LIMIT + 1))
     policy = json.loads(read_file(control_dir() / MARKER, 4096))

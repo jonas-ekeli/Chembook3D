@@ -432,6 +432,7 @@ NODE_PREVIEW_FIELDS = {
     "job_file",
     "job_sha256",
     "generator_sha256",
+    "builder",  # D279b: the input builder's file name, shown beside its digest
     "input_name",
     "revision",
     "xyz_sha256",
@@ -496,6 +497,11 @@ FAILURE_CLASSES = {
 }
 
 
+def _builder_named(name) -> bool:
+    """D279b: the input builder's file name, as the review shows it."""
+    return isinstance(name, str) and bool(saga_prepare.BUILDER_NAME.fullmatch(name))
+
+
 @dataclass(frozen=True)
 class NodePolicy:
     """The operator's enrolled job descriptions and the key that signs node submissions."""
@@ -510,7 +516,7 @@ class NodePolicy:
 
 async def node_policy(sftp) -> NodePolicy | None:
     policy = await _policy(sftp, NODE_SUBMISSION_MARKER)
-    if policy is None:
+    if policy is None or "jobs" not in policy:  # D279b: a builder enrolled before the jobs
         return None
     try:
         jobs = policy["jobs"]
@@ -565,6 +571,7 @@ def check_node_preview(result: dict, root: str, policy: NodePolicy, request: dic
         or hashlib.sha256(contents).hexdigest() != result["revision"]
         or not re.fullmatch(r"[0-9a-f]{64}", result["xyz_sha256"])
         or not re.fullmatch(r"[0-9a-f]{64}", result["generator_sha256"])
+        or not _builder_named(result["builder"])
     ):
         raise ValueError("The Saga helper returned an invalid node preparation.")
     steps = electrons_in_steps(result["input"])
@@ -601,6 +608,7 @@ def check_child_preview(result: dict, root: str, policy: NodePolicy, request: di
         or not 0 < len(contents) <= saga_prepare.LIMIT
         or hashlib.sha256(contents).hexdigest() != result["revision"]
         or not re.fullmatch(r"[0-9a-f]{64}", result["generator_sha256"])
+        or not _builder_named(result["builder"])
     ):
         raise ValueError("The Saga helper returned an invalid TS child preparation.")
     saga_prepare.ts_checkpoint_directives(contents, result["input_name"])
@@ -634,6 +642,7 @@ def check_sp_preview(result: dict, root: str, policy: NodePolicy, request: dict)
         or hashlib.sha256(contents).hexdigest() != result["revision"]
         or not re.fullmatch(r"[0-9a-f]{64}", result["xyz_sha256"])
         or not re.fullmatch(r"[0-9a-f]{64}", result["generator_sha256"])
+        or not _builder_named(result["builder"])
     ):
         raise ValueError("The Saga helper returned an invalid single-point preparation.")
     if set(electrons_in_steps(result["input"])) != {
@@ -678,6 +687,7 @@ def check_scan_preview(result: dict, root: str, policy: NodePolicy, request: dic
         or hashlib.sha256(contents).hexdigest() != result["revision"]
         or not re.fullmatch(r"[0-9a-f]{64}", result["xyz_sha256"])
         or not re.fullmatch(r"[0-9a-f]{64}", result["generator_sha256"])
+        or not _builder_named(result["builder"])
         or not isinstance(coordinate, dict)
         or coordinate.keys() != {"type", "start", "end"}
         or any(type(coordinate[k]) not in (int, float) for k in ("start", "end"))
@@ -734,6 +744,7 @@ def check_top_preview(result: dict, root: str, policy: NodePolicy, request: dict
         or hashlib.sha256(contents).hexdigest() != result["revision"]
         or not re.fullmatch(r"[0-9a-f]{64}", result["xyz_sha256"])
         or not re.fullmatch(r"[0-9a-f]{64}", result["generator_sha256"])
+        or not _builder_named(result["builder"])
         or not isinstance(atoms, list)
         or len(atoms) not in saga_prepare.SCAN_LETTERS
         or result["freeze_distance"] != (atoms if len(atoms) == 2 else None)

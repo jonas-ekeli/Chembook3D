@@ -414,6 +414,46 @@ a copy such as `TS1_v2.gjf` and shows you the difference, and if you want files 
 you an `rm` command to copy and run yourself. Names starting with a dot are refused, and a file
 is at most 1 MB.
 
+### Your own input builder for Claude's Saga jobs
+
+Claude's Gaussian jobs on Saga (node jobs) build each input by running an *input builder*
+script on Saga with an enrolled job-details file (`.jd`) and a geometry. Chembook3D ships a
+standard one, `src/chembook3d/remote/saga_build_input.sh`, which runs the
+`PrepareInputGaussian` task of [AutoCompChem](https://github.com/denoptim-project/AutoCompChem).
+Setting up the helper and the pilot folder on Saga is described in
+[05 §9 of the specification](spec/05-data-and-calculation-integrations.md#9-gaussian-hpc-wrapper-workflow-d266).
+To use the standard builder:
+
+1. Install AutoCompChem on Saga as its own
+   [README](https://github.com/denoptim-project/AutoCompChem#readme) describes.
+2. Copy `saga_build_input.sh` to Saga, into a folder of yours outside the `chembook3d-pilot`
+   folder, for example `~/tools/scripts/`. Set its `AUTOCOMPCHEM=` line to the command that
+   starts AutoCompChem, for example its full path: the helper runs without your conda
+   environment. Then `chmod 700 ~/tools/scripts/saga_build_input.sh`.
+3. In the Saga terminal, enroll it with a test geometry of your own (an XYZ file, its charge
+   and multiplicity):
+
+   ```sh
+   python3 ~/.local/lib/chembook3d/saga_prepare.py enroll-builder ~/tools/scripts/saga_build_input.sh --test ~/ru-test.xyz 0 1
+   ```
+
+4. Enroll the job descriptions, which runs the builder once on each and refuses any whose
+   input fails the helper's checks:
+
+   ```sh
+   python3 ~/.local/lib/chembook3d/saga_prepare.py enroll-jobs MINIMUM.jd TS.jd SP.jd --test ~/ru-test.xyz 0 1
+   ```
+
+`enroll-builder` alone shows what is enrolled, and `enroll-builder default` goes back to
+`~/tools/scripts/submit_all_DFT.sh`. A script of your own works too: it is called as
+`BUILDER JOB_FILE NAME.xyz nosub` in a folder holding only the XYZ, gets the node's charge and
+multiplicity and the job settings in `CHEMBOOK_*` variables, and must write `NAME.inp` within
+90 s. For now the input must have the five linked steps the helper expects (single point,
+single point, stability, optimization, frequency). Its messages are kept in `builder.log` in
+the attempt's folder. Only you can enroll a builder, in your own Saga shell; Claude cannot, and
+each job's review shows the builder's name and SHA-256. If you edit the script, enroll it again.
+What the script itself runs is your responsibility.
+
 ## Claude in the app
 
 The **Claude** button opens a panel beside the notebook running

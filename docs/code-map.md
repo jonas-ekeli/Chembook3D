@@ -784,6 +784,18 @@ Routes for all of these are in `api/pathway.py`.
   (`freeze_distance`, a port of `job_pilot._freeze_optimization_distance`) and counts starts
   per request (`node-request-<id>.json`, D271c). Tests: `tests/test_saga_node_helper.py`,
   `tests/test_saga_node_transport.py` and the node scenarios in `tests/test_remote.py`.
+- The input builder of Saga node jobs (D279, FR-SSH-34), in `remote/saga_prepare.py`: the
+  operator command `enroll-builder` (`enroll_builder`, printed by `builder_text`) pins a script
+  in `.submit-node.json` (`builder`, `generator_sha256`) after `trusted_executable`, the
+  wrapper's trust checks, and `try_builder`, the test on each enrolled job description
+  (`check_built`, on `WATER` or `--test`, `trial_geometry`), which `enroll_jobs` also runs.
+  `enrolled_builder` checks it again before every preparation (the default `BUILDER` keeps the
+  pre-D279 checks); `generate` and `run_builder` write the XYZ (`xyz_text`, the stem as the
+  comment), run it with `builder_env`'s `CHEMBOOK_*` variables (`builder_output`, 90 s,
+  `builder.log`) and read the input. `commit_node` records the builder's name; `node_preview`
+  shows it, `saga_access` checks it (`_builder_named`) and `hpc_jobs._builder_text` adds it to
+  the review. The standard builder is `remote/saga_build_input.sh`. Tests:
+  `tests/test_saga_builder.py`.
 - The TS child of a Saga node parent (D271b, FR-SSH-25) reuses `inspect_preoptimization_modes`
   and `prepare_ts_from_preoptimization`: for a `saga_node` parent, `_saga_parent_evidence` in
   `api/hpc_jobs.py` copies the parent's log, output and `.fchk.gz` with the keeper's scoped

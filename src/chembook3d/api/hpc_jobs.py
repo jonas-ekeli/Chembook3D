@@ -413,6 +413,8 @@ async def _prepare_node_job(
                 "freeze_distance",
                 "job_file",
                 "job_sha256",
+                "generator_sha256",  # D279b: the input builder, shown in the review
+                "builder",
                 "limits",
                 *saga_access.RESOURCES,
             )
@@ -760,9 +762,16 @@ def _bonds_text(record: dict) -> str:
     return f"Also checked on the imaginary mode when it ends: {named}. "
 
 
+def _builder_text(record: dict) -> str:
+    """D279b: the input builder that wrote a node job's input; none before D279."""
+    if "builder" not in record:
+        return ""
+    return f". Input builder {record['builder']} SHA-256 {record['generator_sha256']}"
+
+
 def _summary(record: dict) -> str:
     if record.get("pilot") == _SAGA_NODE:
-        return _retry_text(record) + _node_summary(record)
+        return _retry_text(record) + _node_summary(record) + _builder_text(record)
     if record.get("pilot") in _SAGA_PILOTS:
         host, port, username = record["target"]
         summary = (
@@ -1273,6 +1282,8 @@ async def _prepare_saga_child(server_id: str, parent_attempt: str, parent: dict,
                 "input",
                 "job_file",
                 "job_sha256",
+                "generator_sha256",  # D279b: the input builder, shown in the review
+                "builder",
                 "checkpoint_name",
                 "checkpoint_sha256",
                 "output_sha256",
@@ -1381,6 +1392,8 @@ async def prepare_saga_scan_top(
                 "input",
                 "job_file",
                 "job_sha256",
+                "generator_sha256",  # D279b: the input builder, shown in the review
+                "builder",
                 "output_sha256",
                 *saga_access.RESOURCES,
             )
@@ -1486,6 +1499,8 @@ async def prepare_saga_scan_next(
                 "input",
                 "job_file",
                 "job_sha256",
+                "generator_sha256",  # D279b: the input builder, shown in the review
+                "builder",
                 "output_sha256",
                 *saga_access.RESOURCES,
             )
@@ -2151,6 +2166,8 @@ async def prepare_saga_node_sp(server_id: str, attempt: str, request: Request):
                 "geometry",
                 "job_file",
                 "job_sha256",
+                "generator_sha256",  # D279b: the input builder, shown in the review
+                "builder",
                 "output_sha256",
                 "checkpoint_name",
                 "checkpoint_sha256",
@@ -2299,6 +2316,8 @@ async def retry_saga_node_job(server_id: str, attempt: str, request: Request):
                 "xyz_sha256",
                 "output_sha256",
                 "checkpoint_sha256",
+                "generator_sha256",
+                "builder",
                 "scan",
                 "coordinate",
                 "constraints",
