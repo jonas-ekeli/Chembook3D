@@ -741,6 +741,38 @@ TOOLS: list[ToolSpec] = [
         },
     ),
     T(
+        "prepare_saga_node_scan",
+        "write",
+        "POST",
+        "/api/hpc-jobs/{server_id}/prepare-scan",
+        "Prepare a relaxed scan on Saga for one node of this investigation (D277), when the "
+        "mode check found no usable mode or you have no good guess for the length of the bond "
+        "that changes. The operator's enrolled project minimum job description runs on an XYZ "
+        "you wrote in the pilot's geometries directory; the helper checks it as for a parent, "
+        "adds ModRedundant to the optimization step, writes the scan and held lines itself "
+        "and drops the frequency step. You give fields, never input text. Limits (D277d, "
+        "A202): at most 10 steps; a bond 0.01-0.10 Å per step and 0.8-4.0 Å at both ends; an "
+        "angle 1-15° per step and 30-179° at both ends; a dihedral 1-30° per step and 360° in "
+        "all. One node request starts at most 2 scans beside its 2 parents and 2 TS "
+        "children. Returns the complete input, the scanned coordinate's start and end, the "
+        "ModRedundant lines, the attempt and the node request for submit_prepared_job. When "
+        "it ends, the app imports it into the node as a scan calculation with no verdict.",
+        help={
+            "node_id": "The node the scan is for; its charge and multiplicity are used.",
+            "geometry": "File name of the XYZ in the pilot's geometries directory, e.g. "
+            "'ru-mcb.xyz' (write it first with write_server_file).",
+            "scan": "{atoms: 2 atom numbers for a bond, 3 for an angle (the middle one at the "
+            "vertex) or 4 for a dihedral, from 1; steps: 1 to 10; step: the signed step size in "
+            "Å or degrees, positive to lengthen or open, e.g. 0.025 (3 decimals for a bond, 1 "
+            "for an angle or dihedral)}.",
+            "hold": "Up to 2 further bonds, angles or dihedrals held at their starting values, "
+            "each a list of 2 to 4 atom numbers; none may name the scanned coordinate.",
+            "request_id": "The request_id of the node's request when it has one already; leave "
+            "out to open a new node request.",
+            "seed": "Where the XYZ came from (D271f), as for prepare_saga_node_parent.",
+        },
+    ),
+    T(
         "prepare_gaussian_job",
         "write",
         "POST",

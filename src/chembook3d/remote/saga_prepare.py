@@ -910,12 +910,14 @@ def ts_operation(request, policy):
 # and optionally one distance to freeze. The pinned generator writes the input, and every
 # check below runs here, independently of the workstation.
 
-NODE_KINDS = {"parent": "minimum", "child": "ts", "sp": "sp"}
+NODE_KINDS = {"parent": "minimum", "child": "ts", "sp": "sp", "scan": "minimum"}
 NODE_LIMITS = {"parent": 2, "child": 2}  # Starts per node request (D271c)
 # D272f: a node request also starts at most 2 single points, each on a verified geometry. Kept
 # apart from NODE_LIMITS, which the enrollment pins, so an enrollment without one stays valid.
-START_LIMITS = {**NODE_LIMITS, "sp": 2}
-PLURAL = {"parent": "constrained parents", "child": "TS children", "sp": "single points"}
+# D277c: and at most 2 relaxed scans, beside the parents, children and single points.
+START_LIMITS = {**NODE_LIMITS, "sp": 2, "scan": 2}
+PLURAL = {"parent": "constrained parents", "child": "TS children", "sp": "single points",
+          "scan": "relaxed scans"}  # fmt: skip
 REQUIRED_JOBS = {"minimum", "ts"}  # the SP job description (D272f) is enrolled when needed
 # D272f: a single point's steps neither move the geometry nor compute frequencies.
 MOVES = {"OPT", "FREQ", "IRC", "IRCMAX", "SCAN", "ADMP", "BOMD"}
@@ -1181,9 +1183,15 @@ def check_node_input(text, atoms, stem, charge, multiplicity):
 
 def freeze_distance(text, pair):
     """Port of job_pilot._freeze_optimization_distance: freeze one distance in step 4."""
+    return constrain_optimization(text, ["B " + str(pair[0]) + " " + str(pair[1]) + " F"])
+
+
+def constrain_optimization(text, lines, drop_frequency=False, what="the distance freeze"):
+    """Add ModRedundant to step 4's one optimization keyword and the constraint lines after its
+    molecule section; for a relaxed scan (D277a) also drop step 5, the frequency step."""
     links = list(re.finditer(r"^[ \t]*--link1--[ \t]*\r?\n", text, re.I | re.M))
     if len(links) != 4:
-        raise ValueError("A distance freeze requires the five-step linked minimum.")
+        raise ValueError(what[0].upper() + what[1:] + " requires the five-step linked minimum.")
     start, end = links[2].end(), links[3].start()
     step = text[start:end]
     route_start = re.search(r"^[ \t]*#", step, re.M).start()
@@ -1199,18 +1207,18 @@ def freeze_distance(text, pair):
         )
     )
     if len(matches) != 1 or opt_words != [re.sub(r"\s*=\s*", "=", matches[0].group(0))]:
-        raise ValueError("Expected one supported optimization keyword for the distance freeze.")
+        raise ValueError("Expected one supported optimization keyword for " + what + ".")
     for option in route_keyword(opt_words[0])[1]:
         if not re.fullmatch(r"TIGHT|(?:RECALCFC|MAXCYCLES)=[0-9]+", option):
-            raise ValueError("Unsupported optimization option for the distance freeze: " + option)
+            raise ValueError("Unsupported optimization option for " + what + ": " + option)
     match = matches[0]
     existing = match.group(2) or match.group(3)
     options = "(" + existing + ",ModRedundant)" if existing else "ModRedundant"
     route = route[: match.start()] + match.group(1) + "=" + options + route[match.end() :]
     newline = "\r\n" if "\r\n" in step else "\n"
-    constraint = "B " + str(pair[0]) + " " + str(pair[1]) + " F"
     revised = step[:route_start] + route + rest.rstrip(" \t\r\n") + newline * 2
-    return text[:start] + revised + constraint + newline * 2 + text[end:]
+    tail = "" if drop_frequency else text[end:]
+    return text[:start] + revised + newline.join(lines) + newline * 2 + tail
 
 
 def node_paths(control, attempt):
@@ -1852,7 +1860,7 @@ def prepare_node_sp(request, policy, enabled, control):
 
 # The public markers of Slurm and Gaussian 16 (Q100 is open: the rule is A197, awaiting Jonas).
 RETRYABLE = {"parent": {"wall_time", "unconverged"}, "child": {"wall_time", "unconverged"},
-             "sp": {"wall_time", "wall_time_no_output"}}  # fmt: skip
+             "sp": {"wall_time", "wall_time_no_output"}, "scan": set()}  # fmt: skip
 STARTED = re.compile(r"^Starting job ([0-9]+) on \S+ on Saga at .+$", re.M)
 SLURM_CANCEL = re.compile(r"\*\*\* JOB ([0-9]+) ON \S+ CANCELLED AT ")
 GAUSSIAN_STEP = re.compile(r"^ Entering Link 1 = ", re.M)
@@ -2179,6 +2187,213 @@ def prepare_node_retry(request, policy, enabled, control):
     return node_preview(folder, record)
 
 
+# ---------- D277: a relaxed scan from the enrolled minimum job description ----------
+# The agent names the scanned coordinate and the coordinates held fixed by their atoms; the
+# helper writes every ModRedundant line itself and refuses anything past the limits of D277d
+# and A202.
+
+SCAN_LETTERS = {2: "B", 3: "A", 4: "D"}  # a bond, an angle or a dihedral, by its atom count
+SCAN_STEPS = 10  # at most, per scan (D277d)
+# The step size and the range of each coordinate (A202): a bond in Å, an angle and a dihedral
+# in degrees. The written step keeps `places` decimals, so the agent's step is the one run.
+SCAN_LIMITS = {
+    "B": {"step": (0.01, 0.10), "range": (0.8, 4.0), "places": 3},
+    "A": {"step": (1.0, 15.0), "range": (30.0, 179.0), "places": 1},
+    "D": {"step": (1.0, 30.0), "turn": 360.0, "places": 1},
+}
+SCAN_NAMES = {"B": "bond", "A": "angle", "D": "dihedral"}
+ARTICLES = {"B": "A bond", "A": "An angle", "D": "A dihedral"}
+HELD = 2  # further coordinates held fixed, at most
+
+
+def coordinate_atoms(atoms, count):
+    """One coordinate's 1-based atom numbers: 2 to 4 distinct ones within the geometry."""
+    if (
+        not isinstance(atoms, list)
+        or len(atoms) not in SCAN_LETTERS
+        or any(type(atom) is not int or not 1 <= atom <= count for atom in atoms)
+        or len(set(atoms)) != len(atoms)
+    ):
+        raise ValueError(
+            "Name a bond, an angle or a dihedral by 2, 3 or 4 distinct atom numbers of the "
+            "XYZ geometry, from 1."
+        )
+    return SCAN_LETTERS[len(atoms)]
+
+
+def coordinate_value(positions, atoms):
+    """A bond in Å, an angle or a dihedral in degrees, of 0-based positions."""
+    points = [positions[atom - 1] for atom in atoms]
+
+    def minus(a, b):
+        return [a[k] - b[k] for k in range(3)]
+
+    def dot(a, b):
+        return sum(a[k] * b[k] for k in range(3))
+
+    def cross(a, b):
+        return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+
+    if len(points) == 2:
+        return math.sqrt(dot(minus(points[0], points[1]), minus(points[0], points[1])))
+    if len(points) == 3:
+        a, b = minus(points[0], points[1]), minus(points[2], points[1])
+        size = math.sqrt(dot(a, a) * dot(b, b))
+        if size < 1e-8:
+            raise ValueError("The angle's atoms coincide in the XYZ geometry.")
+        return math.degrees(math.acos(max(-1.0, min(1.0, dot(a, b) / size))))
+    b1, b2, b3 = (minus(points[n + 1], points[n]) for n in range(3))
+    n1, n2 = cross(b1, b2), cross(b2, b3)
+    length = math.sqrt(dot(b2, b2))
+    if length < 1e-8 or dot(n1, n1) < 1e-12 or dot(n2, n2) < 1e-12:
+        raise ValueError("The dihedral's atoms are collinear in the XYZ geometry.")
+    m1 = cross(n1, [b2[k] / length for k in range(3)])
+    return math.degrees(math.atan2(dot(m1, n2), dot(n1, n2)))
+
+
+def scan_fields(request):
+    """The fields of prepare_node_scan, without the geometry's own checks."""
+    fields = {"operation", "request", "attempt", "geometry", "charge", "multiplicity", "scan",
+              "hold"}  # fmt: skip
+    if set(request) != fields:
+        raise ValueError("Unexpected fields for prepare_node_scan.")
+    scan, hold = request["scan"], request["hold"]
+    if (
+        any(
+            not isinstance(request[k], str) or not HEX32.fullmatch(request[k])
+            for k in ("request", "attempt")
+        )
+        or not isinstance(request["geometry"], str)
+        or not XYZ_NAME.fullmatch(request["geometry"])
+        or type(request["charge"]) is not int
+        or not -20 <= request["charge"] <= 20
+        or type(request["multiplicity"]) is not int
+        or not 1 <= request["multiplicity"] <= 20
+        or not isinstance(scan, dict)
+        or set(scan) != {"atoms", "steps", "step"}
+        or type(scan["steps"]) is not int
+        or type(scan["step"]) not in (int, float)
+        or not isinstance(hold, list)
+    ):
+        raise ValueError("Invalid node request, attempt, geometry, charge, multiplicity or scan.")
+
+
+def scan_plan(scan, hold, positions):
+    """D277a, d and A202: the scanned coordinate's letter, start and end, checked against the
+    limits, and the ModRedundant lines that run it: the scan first, then each held coordinate,
+    frozen at its value in the starting geometry."""
+    count = len(positions)
+    letter = coordinate_atoms(scan["atoms"], count)
+    limits, name = SCAN_LIMITS[letter], SCAN_NAMES[letter]
+    steps, step = scan["steps"], scan["step"]
+    if not 1 <= steps <= SCAN_STEPS:
+        raise ValueError("A scan takes 1 to " + str(SCAN_STEPS) + " steps (D277d).")
+    low, high = limits["step"]
+    unit = " Å" if letter == "B" else "°"
+    if not isinstance(step, (int, float)) or not low - 1e-9 <= abs(step) <= high + 1e-9:
+        raise ValueError(
+            f"{ARTICLES[letter]} scan takes steps of {low:g} to {high:g}{unit}, signed for the "
+            "direction "
+            "(A202)."
+        )
+    if abs(round(step, limits["places"]) - step) > 1e-9:
+        raise ValueError(
+            "Give the step to " + str(limits["places"]) + " decimals for "
+            + ARTICLES[letter].lower() + " scan."
+        )  # fmt: skip
+    if not isinstance(hold, list) or len(hold) > HELD:
+        raise ValueError("Hold at most " + str(HELD) + " further coordinates fixed (D277a).")
+    named = [sorted(scan["atoms"])]
+    for atoms in hold:
+        coordinate_atoms(atoms, count)
+        if sorted(atoms) in named:
+            raise ValueError("Name each coordinate once: the scanned and held ones differ (A202).")
+        named.append(sorted(atoms))
+    start = coordinate_value(positions, scan["atoms"])
+    end = start + steps * step
+    if letter == "D":
+        if abs(steps * step) > limits["turn"] + 1e-9:
+            raise ValueError("A dihedral scan turns at most 360° in all (A202).")
+    else:
+        bottom, top = limits["range"]
+        for value in (start, end):
+            if not bottom <= value <= top:
+                raise ValueError(
+                    f"{ARTICLES[letter]} scan stays between {bottom:g} and {top:g}{unit} at both "
+                    "ends; "
+                    f"this one runs from {start:.3f} to {end:.3f}{unit} (D277d, A202)."
+                )
+    for atoms in hold:  # a coordinate Gaussian could not hold: linear, or atoms in a line
+        if not 0.5 < coordinate_value(positions, atoms) < 179.5 and len(atoms) == 3:
+            raise ValueError("A held angle must not be linear.")
+    written = format(step, "." + str(limits["places"]) + "f")
+    lines = [letter + " " + " ".join(str(a) for a in scan["atoms"]) + f" S {steps} {written}"]
+    lines += [SCAN_LETTERS[len(a)] + " " + " ".join(str(n) for n in a) + " F" for a in hold]
+    coordinate = {"type": name, "start": round(start, 4), "end": round(end, 4)}
+    return coordinate, lines
+
+
+def scan_input(text, lines):
+    """The four steps of the enrolled minimum with the scan's lines in step 4 (D277a)."""
+    return constrain_optimization(text, lines, drop_frequency=True, what="a relaxed scan")
+
+
+def prepare_node_scan(request, policy, enabled, control):
+    """D277: a relaxed scan of a node request from the agent's XYZ with the enrolled minimum."""
+    scan_fields(request)
+    root = Path(policy["work_root"])
+    check_root(root)
+    attempt, name = request["attempt"], request["geometry"]
+    stem = name[:-4]
+    job = enabled["jobs"][NODE_KINDS["scan"]]
+    record = {
+        "kind": "scan",
+        "request": request["request"],
+        "attempt": attempt,
+        "geometry": name,
+        "charge": request["charge"],
+        "multiplicity": request["multiplicity"],
+        "freeze_distance": None,
+        "scan": request["scan"],
+        "hold": request["hold"],
+        "job_file": job["name"],
+        "job_sha256": job["sha256"],
+        "generator_sha256": enabled["generator_sha256"],
+        "input_name": stem + ".inp",
+    }
+    paths = node_paths(control, attempt)
+    folder = root / ("node-" + attempt)
+    computed = ("revision", "xyz_sha256", "coordinate", "constraints")
+    if os.path.lexists(paths["done"]):
+        stored = prepared_node(control, attempt)
+        if {k: v for k, v in stored.items() if k not in computed} != record:
+            raise ValueError("This node attempt was prepared with different arguments.")
+        return node_preview(folder, stored)
+    check_request_open(control, record["request"], record["charge"], record["multiplicity"], "scan")
+    inbox = root / "geometries"
+    if inbox.is_symlink():
+        raise ValueError("The geometries directory must be inside the pilot.")
+    xyz = read_file(inbox / name, FILE_LIMIT)
+    atoms = parse_xyz(xyz)
+    coordinate, lines = scan_plan(record["scan"], record["hold"], [a[1] for a in atoms])
+    command = enrolled_tools(root, enabled, "scan")
+    text = generate(folder, paths["claim"], command, name, xyz)
+    try:
+        check_node_input(text, atoms, stem, record["charge"], record["multiplicity"])
+        text = scan_input(text, lines)
+    except ValueError as exc:
+        raise ValueError(str(exc) + " Inspect " + str(folder)) from None
+    data = text.encode("utf-8")
+    if len(data) > LIMIT:
+        raise ValueError("The scan's input is too large.")
+    atomic_write(folder / record["input_name"], data)
+    record.update(
+        revision=digest(data), xyz_sha256=digest(xyz), coordinate=coordinate, constraints=lines
+    )
+    commit_node(control, paths, record)
+    return node_preview(folder, record)
+
+
 # ---------- D272a-b: the standing budget of node submissions ----------
 
 BUDGET_FILE = ".node-budget.json"  # private to the operator; the helper keeps its ledger here
@@ -2479,6 +2694,8 @@ def node_operation(request, policy):
         return prepare_node_sp(request, policy, enabled, control)
     if operation == "prepare_node_retry":
         return prepare_node_retry(request, policy, enabled, control)
+    if operation == "prepare_node_scan":
+        return prepare_node_scan(request, policy, enabled, control)
     if operation == "node_budget":
         if set(request) != {"operation"}:
             raise ValueError("Unexpected fields for node_budget.")
@@ -2869,6 +3086,7 @@ def main():
         "prepare_node_child",
         "prepare_node_sp",
         "prepare_node_retry",
+        "prepare_node_scan",
         "submit_node",
         "node_status",
         "node_failure",

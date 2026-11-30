@@ -48,6 +48,7 @@ SAGA_NODE_OPERATIONS = {
     "prepare_node_child",
     "prepare_node_sp",
     "prepare_node_retry",
+    "prepare_node_scan",  # D277
     "submit_node",
     "node_status",
     "node_failure",

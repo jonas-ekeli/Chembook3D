@@ -2976,6 +2976,119 @@ def test_saga_watcher_follows_the_agents_node_jobs(at_work, saga, monkeypatch, t
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
+def test_saga_relaxed_scan_is_prepared_reviewed_and_imported(at_work, saga, monkeypatch):
+    """D277, T-SSH-49: the agent gives the scanned and held coordinates; the helper writes the
+    lines, the review shows them, and the finished scan is imported into the node with no
+    verdict."""
+    from chembook3d import saga_watch
+
+    tool = BY_NAME["prepare_saga_node_scan"]
+    schema = input_schema(tool)
+    assert set(schema["properties"]) == {
+        "server_id",
+        "node_id",
+        "geometry",
+        "scan",
+        "hold",
+        "request_id",
+        "seed",
+    }
+    assert set(schema["required"]) == {"server_id", "node_id", "geometry", "scan", "seed"}
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=at_work.app), base_url=APP
+        ) as http:
+            bridge = Bridge(APP, http=http)
+
+            async def call(name, **params):
+                return await bridge.call(name, {"server_id": "saga", **params})
+
+            async def result(name, **params):
+                answer = await call(name, **params)
+                assert not answer.is_error, answer.content
+                return json.loads(answer.content[0].text)
+
+            work = _enroll_saga(saga, install_helper=True)
+            marker = enable_saga_node(saga, SAGA_WORK, monkeypatch)
+            response = await http.post(
+                "/api/nodes", json={"label": "TS1", "charge": 0, "multiplicity": 1}, headers=ORIGIN
+            )
+            ts1 = response.json()["id"]
+            (work / "geometries/guess.xyz").write_text(
+                "3\nwater guess\nO 0 0 0\nH 0 0.757 0.587\nH 0 -0.757 0.587\n"
+            )
+            seed = {"source": "the parent's last point", "reason": "no mode passed D269"}
+            args = {
+                "node_id": ts1,
+                "geometry": "guess.xyz",
+                "scan": {"atoms": [1, 2], "steps": 4, "step": 0.05},
+                "hold": [[2, 1, 3]],
+                "seed": seed,
+            }
+            for wrong, message in [
+                ({"scan": {"atoms": [1, 2], "steps": 11, "step": 0.05}}, "less than or equal"),
+                ({"scan": {"atoms": [1, 1], "steps": 4, "step": 0.05}}, "distinct atoms"),
+                ({"hold": [[1, 2], [1, 3], [2, 3]]}, "at most 2"),
+                ({"scan": {"atoms": [1, 2], "steps": 4, "step": 0.5}}, "0.01 to 0.1 Å"),
+                ({"hold": [[2, 1]]}, "Name each coordinate once"),
+            ]:
+                answer = await call(tool.name, **{**args, **wrong})
+                assert answer.is_error and message in answer.content[0].text, answer.content
+            scan = await result(tool.name, **args)
+            assert scan["kind"] == "scan" and scan["node_id"] == ts1
+            assert scan["constraints"] == ["B 1 2 S 4 0.050", "A 2 1 3 F"]
+            assert scan["coordinate"] == {"type": "bond", "start": 0.9579, "end": 1.1579}
+            assert "Freq" not in scan["input"] and "ModRedundant" in scan["input"]
+            expected = [
+                "Submit the relaxed scan guess.inp for node TS1 (charge 0, multiplicity 1)",
+                "scan the bond of atoms 1 and 2 from 0.958 to 1.158 Å in 4 steps of +0.05 Å",
+                "holding the angle of atoms 2, 1 and 3 at its starting value",
+                "ModRedundant lines in step 4: B 1 2 S 4 0.050; A 2 1 3 F.",
+                f"Job description min-project.jd SHA-256 {marker['jobs']['minimum']['sha256']}, "
+                "steps 1 to 4: the frequency step is dropped (D277a)",
+                f"Node request {scan['request']}: at most 2 relaxed scans are started (D277c)",
+                "Seed: the parent's last point. Why: no mode passed D269",
+            ]
+            status, _ = await _review_saga_node(http, bridge, scan, True, expected)
+            assert status == "done"
+            # A scan is no parent: no modes, no TS child from its frequencies (D277b is PR 2).
+            answer = await call("inspect_preoptimization_modes", parent_attempt=scan["attempt"])
+            assert answer.is_error and "constrained pre-optimization" in answer.content[0].text
+
+            folder = str(at_work.app.state.investigation.folder)
+            [entry] = saga_watch.entries(folder)
+            assert entry["kind"] == "scan" and entry["job_id"] == "72412"
+            stage = saga.root / scan["directory"].lstrip("/") / "submission"
+            energies = [-76.40, -76.39, -76.38, -76.385, -76.39]
+            (stage / "guess.out").write_text(
+                gaussian_text.relaxed_scan([1, 2], 0.05, energies), encoding="ascii"
+            )
+            (stage / "guess.log").write_text(
+                "Starting job 72412 on pilot-node on Saga at Tue Nov 24 09:00:00 CET 2026\n"
+                "JobName: guess\nChecking normal termination:\n -> guess.out\n normally "
+                "terminated\nCopying './guess.out' to submission folder...\n"
+                "Job exited normally.\nJob 72412 completed at noon\n",
+                encoding="ascii",
+            )
+            on = {"on": True, "job_limit": 3600, "cloud": False}
+            assert (await http.put("/api/claude/autonomy", json=on, headers=ORIGIN)).is_success
+            [looked] = await saga_watch.check(at_work.app, force=True)
+            assert looked["ending"] == "completed", looked
+            assert looked["verification"] is None
+            text = saga_watch.ended_text(looked)
+            assert "“Saga relaxed scan of node TS1” (Slurm job 72412) completed" in text
+            assert "TS guess with no verdict (D277)" in text
+            calculations = await _calculations(http, ts1)
+            assert {c["id"] for c in calculations} == set(looked["imported"]["calculation_ids"])
+            notes = " ".join(c["notes"] for c in calculations)
+            assert f"Saga relaxed scan (D277). Attempt {scan['attempt']} (Slurm job 72412)" in notes
+            assert "A relaxed scan is a TS guess: not checked as a TS or minimum." in notes
+
+    anyio.run(exercise)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
 def test_saga_node_ts_is_verified_then_its_single_point_prepared(at_work, saga, monkeypatch):
     """D272d–f, T-SSH-46: the app checks the TS child as it imports it, again with further
     bonds when asked, and only a verified TS gets a single point: on its own checkpoint's

@@ -718,6 +718,97 @@ def end_point_opt_freq(direction: str, number: int, energy: float, imaginary: bo
     )
 
 
+# ---------- a relaxed scan (D277) ----------
+
+
+def scan_point_geometry(atoms, pair, distance):
+    """`atoms` with the second atom of `pair` moved along the bond to `distance` Å."""
+    i, j = (n - 1 for n in pair)
+    a, b = atoms[i][2:], atoms[j][2:]
+    length = math.dist(a, b)
+    moved_to = tuple(a[k] + (b[k] - a[k]) * distance / length for k in range(3))
+    return [(*atom[:2], *moved_to) if n == j else atom for n, atom in enumerate(atoms)]
+
+
+def relaxed_scan_step(
+    route, start, pair, step_size, energies, *, converged=None, jumps=(), terminate=True
+) -> str:
+    """One relaxed-scan step as Gaussian 16 prints it: for each scan point a first structure,
+    then its optimized one with "Step number ... on scan point P out of Q" after each SCF and
+    "Optimization completed." after the last; the summary when every point converged.
+    `energies` holds each point's optimized SCF energy; `converged` (default all) the number of
+    points that converged before the job stopped. A point in `jumps` also turns the first
+    other atom by 0.6 Å, as a fall into another conformer does."""
+    total = len(energies)
+    done = total if converged is None else converged
+    atoms0 = WATER if start is None else start
+    first, second = pair
+    lines = (
+        step(
+            route,
+            [],
+            terminate=False,
+            body=[
+                " The following ModRedundant input section has been read:",
+                f" B {first} {second} S {total - 1} {step_size:.4f}",
+                "",
+            ],
+        )
+        .rstrip("\n")
+        .splitlines()
+    )
+    base = math.dist(atoms0[first - 1][2:], atoms0[second - 1][2:])
+    shifted = list(atoms0)
+    for point in range(1, total + 1):
+        atoms = scan_point_geometry(shifted, pair, base + (point - 1) * step_size)
+        if point in jumps:
+            other = next(n for n in range(len(atoms)) if n + 1 not in pair)
+            name, number, x, y, z = atoms[other]
+            shifted[other] = atoms[other] = (name, number, x + 0.6, y, z)
+        energy = energies[point - 1]
+        stopped = point > done
+        for number, (structure, value) in enumerate(
+            [(moved(atoms, 0.003), energy + 0.0004), (atoms, energy)], start=1
+        ):
+            lines += orientation(structure)
+            lines.append(f" SCF Done:  E(RB3LYP) =  {value:.9f}     A.U. after   10 cycles")
+            lines.append(
+                f" Step number {number:3d} out of a maximum of  100 on scan point"
+                f" {point:5d} out of {total:5d}"
+            )
+            if stopped:
+                break
+        if stopped:
+            lines += [
+                " Optimization stopped.",
+                "    -- Number of steps exceeded,  NStep= 100",
+                " Error termination via Lnk1e in /g16/l103.exe at Tue Nov 24 20:00:00 2026.",
+            ]
+            return "\n".join(lines) + "\n"
+        lines += [" Optimization completed.", "    -- Stationary point found."]
+    lines.append(" Summary of Optimized Potential Surface Scan (add -76.0 to energies):")
+    for start_at in range(0, total, 5):
+        chunk = energies[start_at : start_at + 5]
+        lines.append(" " + "".join(f"{start_at + n + 1:>10d}" for n in range(len(chunk))))
+        lines.append("     Eigenvalues --" + "".join(f"{e + 76.0:>10.5f}" for e in chunk))
+    if terminate:
+        lines.append(" Normal termination of Gaussian 16 at Tue Nov 24 20:00:00 2026.")
+    return "\n".join(lines) + "\n"
+
+
+def relaxed_scan(pair, step_size, energies, **options) -> str:
+    """The four steps of a Saga node scan (D277a): SP, SP, stability and the relaxed scan."""
+    common = "#p B3LYP/ChkBasis Geom=Check Guess=Read"
+    return output(
+        step("#p HF/Gen SP", [WATER]),
+        step(common + " SP", [WATER]),
+        step(common + " Stable=(Opt,RRHF)", [WATER]),
+        relaxed_scan_step(
+            common + " Opt=(Tight,ModRedundant)", WATER, pair, step_size, energies, **options
+        ),
+    )
+
+
 CHECKPOINT_FILES = {
     "TS_a_chk.out": lambda: checkpoint_ts(0.4),
     "TS_b_chk.out": lambda: checkpoint_ts(0.8),

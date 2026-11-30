@@ -179,7 +179,7 @@ def unreported(folder: Path | str) -> list[dict]:
     return [e for e in entries(folder) if e["state"] == "ended" and not e.get("reported")]
 
 
-KINDS = {"child": "TS child", "sp": "single point"}
+KINDS = {"child": "TS child", "sp": "single point", "scan": "relaxed scan"}
 
 
 def name(entry: dict) -> str:
@@ -194,6 +194,8 @@ def _verdict_text(entry: dict) -> str:
         return f". The app's check: {verdict['reason']}. Next: {verdict['follow_up']}"
     if entry.get("kind") == "sp":
         return "; its notes say how the SCF started (D272f)"
+    if entry.get("kind") == "scan":
+        return "; as a relaxed scan it is a TS guess with no verdict (D277): read its curve"
     return "; as a constrained parent it is a TS guess, not checked as a TS or minimum"
 
 

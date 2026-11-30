@@ -848,6 +848,17 @@ Routes for all of these are in `api/pathway.py`.
   the notes. `saga_watch.check_one` stores the class as `failure`, which `ended_text` tells
   Claude. Tests: `tests/test_saga_retry.py` and
   `test_saga_node_job_that_did_not_converge_is_retried_once` in `tests/test_remote.py`.
+- A relaxed scan of a Saga node request (D277, FR-SSH-31): `prepare_saga_node_scan` in
+  `mcp_tools.py` calls `prepare_saga_node_scan` (`/prepare-scan`, `PrepareScanIn`, `ScanIn`) in
+  `api/hpc_jobs.py`, which shares `_prepare_node_job` with the parent route; the record is kind
+  `scan` and `_scan_text` writes the review and the notes. In the helper, `prepare_node_scan`
+  (`scan_fields`, `scan_plan` with `SCAN_LIMITS`, `coordinate_value`) checks the input as for a
+  parent and `scan_input` writes the lines with `constrain_optimization` (which
+  `freeze_distance` also uses) and drops step 5; `START_LIMITS['scan']` counts the scans.
+  `saga_access.check_scan_preview` (`scan_lines`, `constraint_lines`) is the keeper's check.
+  `saga_watch.KINDS` names it. Tests: `tests/test_saga_scan.py`,
+  `test_saga_relaxed_scan_is_prepared_reviewed_and_imported` in `tests/test_remote.py`;
+  `gaussian_text.relaxed_scan` writes a synthetic scan output.
 - The standing budget and unattended Saga submissions (D272a–b, FR-SSH-30): in the helper,
   `set_budget` (`set-budget` command), `read_budget`, `charge_budget` (in `node_operation`'s
   submit lock), `budget_state` and `line_charge` (`job_times`: `slurm` for sacct and squeue,

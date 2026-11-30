@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import math
 import posixpath
 import re
 import shlex
@@ -448,6 +449,8 @@ NODE_SP_FIELDS = NODE_PREVIEW_FIELDS | {
     "checkpoint_name",  # D274: the verified checkpoint staged beside it, or None
     "checkpoint_sha256",
 }
+# D277: a relaxed scan; its coordinate and lines are the helper's, checked again here
+NODE_SCAN_FIELDS = NODE_PREVIEW_FIELDS | {"scan", "hold", "coordinate", "constraints"}
 NODE_JOB_FIELDS = {"request", "attempt", "revision", *RESOURCES, "directory", "job_id", "detail"}
 # D272c: what a retry adds to the preview of its kind
 RETRY_FIELDS = {"retry_of", "retry_class", "retry_evidence", "retry_job_id", "retry_from"}
@@ -611,6 +614,101 @@ def check_sp_preview(result: dict, root: str, policy: NodePolicy, request: dict)
         raise ValueError("The single point must keep the node's charge and spin and fix nothing.")
 
 
+CONSTRAINT_LINE = re.compile(
+    r"[ \t]*[BAD](?:[ \t]+[0-9]+){2,4}[ \t]+(?:F|S[ \t]+\S+[ \t]+\S+)[ \t]*"
+)
+
+
+def constraint_lines(text: str) -> list[str]:
+    """Every ModRedundant-like line of an input (a frozen or scanned coordinate)."""
+    return [line.strip() for line in text.splitlines() if CONSTRAINT_LINE.fullmatch(line)]
+
+
+def check_scan_preview(result: dict, root: str, policy: NodePolicy, request: dict) -> None:
+    """D277: the scan echoes its request, runs the enrolled minimum's first four steps with the
+    node's state, and its only constraint lines are those the request makes, within the
+    limits, read again from the helper's own start and end."""
+    contents = result["input"].encode("utf-8")
+    expected = {
+        k: request[k]
+        for k in ("request", "attempt", "geometry", "charge", "multiplicity", "scan", "hold")
+    }
+    job = policy.jobs[saga_prepare.NODE_KINDS["scan"]]
+    coordinate = result["coordinate"]
+    if (
+        result.keys() != NODE_SCAN_FIELDS
+        or result["kind"] != "scan"
+        or result["state"] != "prepared"
+        or any(type(result[k]) is not type(v) or result[k] != v for k, v in expected.items())
+        or result["freeze_distance"] is not None
+        or result["job_file"] != job["name"]
+        or result["job_sha256"] != job["sha256"]
+        or result["limits"] != saga_prepare.NODE_LIMITS
+        or result["input_name"] != request["geometry"][:-4] + ".inp"
+        or result["directory"] != posixpath.join(root, "node-" + request["attempt"])
+        or not 0 < len(contents) <= saga_prepare.LIMIT
+        or hashlib.sha256(contents).hexdigest() != result["revision"]
+        or not re.fullmatch(r"[0-9a-f]{64}", result["xyz_sha256"])
+        or not re.fullmatch(r"[0-9a-f]{64}", result["generator_sha256"])
+        or not isinstance(coordinate, dict)
+        or coordinate.keys() != {"type", "start", "end"}
+        or any(type(coordinate[k]) not in (int, float) for k in ("start", "end"))
+    ):
+        raise ValueError("The Saga helper returned an invalid scan preparation.")
+    scan = request["scan"]
+    letter = saga_prepare.SCAN_LETTERS.get(len(scan["atoms"]))
+    if letter is None or coordinate["type"] != saga_prepare.SCAN_NAMES[letter]:
+        raise ValueError("The Saga helper returned an invalid scan preparation.")
+    # The plan again, on a stand-in geometry with the helper's starting value: same lines,
+    # same limits, and the end the steps reach.
+    start = coordinate["start"]
+    if abs(coordinate["end"] - (start + scan["steps"] * scan["step"])) > 1e-3:
+        raise ValueError("The scan's end does not follow from its start and steps.")
+    lines = scan_lines(scan, request["hold"], start)
+    if result["constraints"] != lines or constraint_lines(result["input"]) != lines:
+        raise ValueError("The prepared input does not carry exactly the requested scan.")
+    steps = electrons_in_steps(result["input"])
+    if len(steps) != len(saga_prepare.STAGES) - 1 or set(steps) != {
+        (request["charge"], request["multiplicity"])
+    }:
+        raise ValueError("The scan must run four steps with the node's charge and multiplicity.")
+    for number, step in enumerate(saga_prepare.linked_steps(result["input"]), 1):
+        header = re.split(r"\n(?:[ \t]*\n)+", step.strip())[0].splitlines()
+        at = next((i for i, line in enumerate(header) if line.lstrip().startswith("#")), None)
+        words = [] if at is None else saga_prepare.route_words(" ".join(header[at:]))
+        keys = dict(saga_prepare.route_keyword(word) for word in words)
+        if "FREQ" in keys or ("MODREDUNDANT" in keys.get("OPT", [])) != (number == 4):
+            raise ValueError("Only the scan's optimization step may carry ModRedundant.")
+
+
+def scan_lines(scan: dict, hold: list, start: float) -> list[str]:
+    """The helper's ModRedundant lines for a scan starting at `start`, from its own plan."""
+    letter = saga_prepare.SCAN_LETTERS[len(scan["atoms"])]
+    if letter == "B":
+        positions = [[0.0, 0.0, 0.0], [0.0, 0.0, start]]
+    elif letter == "A":
+        angle = math.radians(start)
+        positions = [[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [math.cos(angle), math.sin(angle), 0.0]]
+    else:
+        angle = math.radians(start)
+        positions = [
+            [1.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 0.0],
+            [math.cos(angle), math.sin(angle), 0.0],
+        ]
+    # Held coordinates are frozen at their own value, which the lines do not carry; a
+    # stand-in far from every limit lets the plan check only the scanned one.
+    count = max([len(positions)] + [max(a) for a in [scan["atoms"], *hold] if a])
+    stand_in = [[10.0 * n, 3.0 * (n % 2), 0.0] for n in range(count)]
+    for atom, position in zip(scan["atoms"], positions, strict=True):
+        stand_in[atom - 1] = position
+    _, lines = saga_prepare.scan_plan(scan, [], stand_in)
+    return lines + [
+        saga_prepare.SCAN_LETTERS[len(a)] + " " + " ".join(str(n) for n in a) + " F" for a in hold
+    ]
+
+
 def check_retry_preview(result: dict, root: str, policy: NodePolicy, request: dict) -> None:
     """D272c: the retry is a preview of its kind with the same checks, of the requested job,
     for a class the helper retries."""
@@ -657,16 +755,19 @@ async def prepare_node(connection, root: str, policy: NodePolicy, request: dict)
     child = "parent_attempt" in request
     sp = "source_attempt" in request
     retry = "retry_of" in request
+    scan = "scan" in request
     operation = {
-        (True, False, False): "prepare_node_retry",
-        (False, True, False): "prepare_node_sp",
-        (False, False, True): "prepare_node_child",
-    }.get((retry, sp, child), "prepare_node")
+        (True, False, False, False): "prepare_node_retry",
+        (False, True, False, False): "prepare_node_sp",
+        (False, False, True, False): "prepare_node_child",
+        (False, False, False, True): "prepare_node_scan",
+    }.get((retry, sp, child, scan), "prepare_node")
     answer = await _request(connection, {"operation": operation, **request})
     if not answer["ok"]:
         return answer
     try:
         check = {
+            "prepare_node_scan": check_scan_preview,
             "prepare_node_retry": check_retry_preview,
             "prepare_node_sp": check_sp_preview,
             "prepare_node_child": check_child_preview,

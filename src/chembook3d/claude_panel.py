@@ -224,6 +224,11 @@ calculation the guess comes from and why; with none, build one from the adjacent
 with the guess tools and name them. Use submit_prepared_job for the returned attempt. Pass the
 returned request_id for a second parent of the same node; a node request starts at most 2
 parents and 2 TS children.
+When the mode check finds no usable mode, or there is no good guess for the length of the
+bond that changes, prepare_saga_node_scan runs a relaxed scan of that bond, angle or dihedral
+with the enrolled minimum (D277): at most 10 steps, up to 2 further coordinates held, at most
+2 scans per node request. You give the fields; the helper writes the lines. A scan is
+imported with no verdict.
 When the parent has finished, inspect_preoptimization_modes and
 prepare_ts_from_preoptimization work on it as on the local pilot, with 40 cores and 24 hours.
 When a parent or TS child has finished, import_saga_node_result brings its output into the

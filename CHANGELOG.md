@@ -6,6 +6,16 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Claude can run a relaxed scan on Saga for a difficult transition state (D277, part 1 of 3).
+  It names the bond, angle or dihedral to scan, the number of steps and the step size, and up
+  to two coordinates to hold; the helper writes the ModRedundant lines into your enrolled
+  minimum job description itself and drops the frequency step. It refuses more than 10 steps
+  and anything outside the limits you agreed (A202), and a node request runs at most 2 scans.
+  You review each scan as any node job, with its coordinate, start, end and lines, and the
+  app imports the finished scan into the node with no verdict. The TS child from the top of a
+  scan and the continuation and reversal come in the next two parts. The Saga helper and the
+  keeper change; reinstall the helper once after the last part (05 §9).
+
 - Claude can submit Saga node jobs without asking you each time, within a standing budget you
   set on Saga (D272a–b, the last part of D272). Run `saga_prepare.py set-budget 4 4000` on
   Saga (jobs at once and core-hours, Chembook's own limit, not the project's quota), then tick
