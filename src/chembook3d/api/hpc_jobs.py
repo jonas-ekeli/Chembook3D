@@ -383,10 +383,7 @@ async def _prepare_node_job(
             or any(result[k] != v for k, v in wire.items())
             or result["freeze_distance"] != extra.get("freeze_distance")
             or hashlib.sha256(contents.encode()).hexdigest() != result["revision"]
-            or any(
-                type(result[k]) is not int or result[k] != n
-                for k, n in saga_access.RESOURCES.items()
-            )
+            or not saga_access.resources_within(result)  # D278: the operator's job settings
             or not re.fullmatch(
                 rf"/cluster/projects/[A-Za-z0-9_-]+/{re.escape(target[2])}/chembook3d-pilot/"
                 rf"node-{attempt}",
@@ -633,7 +630,7 @@ def _node_summary(record: dict) -> str:
             f"Submit the TS optimization and frequency {record['input_name']} from the top of a "
             f"relaxed scan, for node {record['node_label'] or record['node_id']} (charge "
             f"{record['charge']}, multiplicity {record['multiplicity']}) on "
-            f"{record['server_id']} ({username}@{host}, port {port}), {record['nodes']} node, "
+            f"{record['server_id']} ({username}@{host}, port {port}), {_nodes(record)}, "
             f"{record['cores']} cores, {record['hours']} h. Scan attempt "
             f"{record['scan_attempt']} (Slurm job {record['scan_job_id']}) along the {kind} of "
             f"atoms {_atoms_text(record['coordinate_atoms'])}; top at point "
@@ -652,7 +649,7 @@ def _node_summary(record: dict) -> str:
             f"Submit the unconstrained TS optimization and frequency {record['input_name']} "
             f"for node {record['node_label'] or record['node_id']} (charge {record['charge']}, "
             f"multiplicity {record['multiplicity']}) on {record['server_id']} "
-            f"({username}@{host}, port {port}), {record['nodes']} node, {record['cores']} "
+            f"({username}@{host}, port {port}), {_nodes(record)}, {record['cores']} "
             f"cores, {record['hours']} h. Parent attempt {record['parent_attempt']} (Slurm job "
             f"{record['parent_job_id']}). Mode {record['mode_index']} "
             f"({mode['frequency_cm1']:g} cm⁻¹), atoms {first} and {second}, bond projection "
@@ -670,7 +667,7 @@ def _node_summary(record: dict) -> str:
             f"Submit the single point {record['input_name']} for node "
             f"{record['node_label'] or record['node_id']} (charge {record['charge']}, "
             f"multiplicity {record['multiplicity']}) on {record['server_id']} "
-            f"({username}@{host}, port {port}), {record['nodes']} node, {record['cores']} "
+            f"({username}@{host}, port {port}), {_nodes(record)}, {record['cores']} "
             f"cores, {record['hours']} h. On the verified {record['source_kind']} of attempt "
             f"{record['source_attempt']} (Slurm job {record['source_job_id']}): "
             f"{record['verdict']}. "
@@ -691,7 +688,7 @@ def _node_summary(record: dict) -> str:
             f"Submit the relaxed scan {record['input_name']} for node "
             f"{record['node_label'] or record['node_id']} (charge {record['charge']}, "
             f"multiplicity {record['multiplicity']}) on {record['server_id']} "
-            f"({username}@{host}, port {port}), {record['nodes']} node, {record['cores']} "
+            f"({username}@{host}, port {port}), {_nodes(record)}, {record['cores']} "
             f"cores, {record['hours']} h. {_scan_text(record)} Job description "
             f"{record['job_file']} SHA-256 {record['job_sha256']}, steps 1 to 4: the frequency "
             f"step is dropped (D277a). Node request {record['request_id']}: at most "
@@ -710,7 +707,7 @@ def _node_summary(record: dict) -> str:
     return (
         f"Submit {record['input_name']} for node {record['node_label'] or record['node_id']} "
         f"(charge {record['charge']}, multiplicity {record['multiplicity']}) on "
-        f"{record['server_id']} ({username}@{host}, port {port}), {record['nodes']} node, "
+        f"{record['server_id']} ({username}@{host}, port {port}), {_nodes(record)}, "
         f"{record['cores']} cores, {record['hours']} h. {what}. Job description "
         f"{record['job_file']} SHA-256 {record['job_sha256']}. Node request "
         f"{record['request_id']}: at most {limits['parent']} parents and {limits['child']} TS "
@@ -770,7 +767,7 @@ def _summary(record: dict) -> str:
         host, port, username = record["target"]
         summary = (
             f"Submit {record['input_name']} on {record['server_id']} ({username}@{host}, "
-            f"port {port}), {record['nodes']} node, {record['cores']} cores, {record['hours']} h. "
+            f"port {port}), {_nodes(record)}, {record['cores']} cores, {record['hours']} h. "
             f"Directory {record['directory']}. Prepared input SHA-256 {record['revision']}"
         )
         if record["pilot"] == _SAGA_TS:
@@ -1095,7 +1092,8 @@ async def _action(request: Request, server_id: str, attempt: str, operation: str
     if record.get("pilot") == _SAGA_NODE:
         payload["revision"] = record["revision"]
         if operation == "submit":
-            payload.update(operation="submit_node", **saga_access.RESOURCES)
+            # D278: the job settings its preparation pinned, which the helper checks again
+            payload.update(operation="submit_node", **{k: record[k] for k in saga_access.RESOURCES})
         else:
             payload["operation"] = "node_status"
     elif record.get("pilot") in _SAGA_PILOTS:
@@ -1169,8 +1167,7 @@ async def submit(server_id: str, attempt: str, request: Request):
 
 async def _prepare_saga_child(server_id: str, parent_attempt: str, parent: dict, body):
     """D271b: the unconstrained TS child of a Saga node parent, from a mode the agent chose."""
-    if (body.cores, body.hours) != (saga_access.RESOURCES["cores"], saga_access.RESOURCES["hours"]):
-        raise HTTPException(422, "Saga node calculations use 1 node, 40 cores and 24 hours.")
+    # D278: the operator's set-resources values on Saga, not the request's cores and hours
     with tempfile.TemporaryDirectory(prefix="chembook3d-parent-") as folder:
         inspection, job_id = await _saga_parent_evidence(
             server_id, parent_attempt, parent, Path(folder)
@@ -1224,6 +1221,7 @@ async def _prepare_saga_child(server_id: str, parent_attempt: str, parent: dict,
             result.keys()
             != saga_access.NODE_CHILD_FIELDS | {"submission_enabled", *saga_access.RESOURCES}
             or result["submission_enabled"] is not True
+            or not saga_access.resources_within(result)  # D278
             or reply.get("target") != parent["target"]
             or key_id != parent["key_id"]
             or any(result[k] != v for k, v in wire.items())
@@ -1345,6 +1343,7 @@ async def prepare_saga_scan_top(
             result.keys()
             != saga_access.NODE_TOP_FIELDS | {"submission_enabled", *saga_access.RESOURCES}
             or result["submission_enabled"] is not True
+            or not saga_access.resources_within(result)  # D278
             or reply.get("target") != scan["target"]
             or key_id != scan["key_id"]
             or any(result[k] != v for k, v in wire.items())
@@ -1445,6 +1444,7 @@ async def prepare_saga_scan_next(
             result.keys()
             != saga_access.NODE_NEXT_FIELDS | {"submission_enabled", *saga_access.RESOURCES}
             or result["submission_enabled"] is not True
+            or not saga_access.resources_within(result)  # D278
             or reply.get("target") != scan["target"]
             or key_id != scan["key_id"]
             or any(result[k] != v for k, v in wire.items() if k != "steps")
@@ -2101,6 +2101,7 @@ async def prepare_saga_node_sp(server_id: str, attempt: str, request: Request):
             result.keys()
             != saga_access.NODE_SP_FIELDS | {"submission_enabled", *saga_access.RESOURCES}
             or result["submission_enabled"] is not True
+            or not saga_access.resources_within(result)  # D278
             or reply.get("target") != source["target"]
             or key_id != source["key_id"]
             or any(result[k] != v for k, v in wire.items())
@@ -2338,23 +2339,60 @@ async def saga_budget(server_id: str, target: list) -> dict | None:
     result = response.get("result")
     if not isinstance(result, dict) or "budget" not in result:
         raise HTTPException(409, "The helper did not return the budget.")
-    saga_watch.keep_budget(server_id, result["budget"])
+    resources = result.get("resources")  # D278; a helper from before it sends none
+    saga_watch.keep_budget(server_id, result["budget"], resources)
+    _last_resources[server_id] = resources
     return result["budget"]
 
 
-def _budget_text(budget: dict | None) -> str:
+# D278: the job settings in force per kind, as the last budget read found them, by server
+_last_resources: dict[str, dict | None] = {}
+
+
+def _nodes(values: dict) -> str:
+    return "1 node" if values["nodes"] == 1 else f"{values['nodes']} nodes"
+
+
+def resources_text(resources: dict | None) -> str:
+    """D278: what each kind of node job asks for now, as the operator set it on Saga."""
+    if not resources:
+        return "Node jobs ask for 1 node, 40 cores and 24 h (the helper reports no settings)."
+
+    def one(values: dict) -> str:
+        return f"{_nodes(values)}, {values['cores']} cores per node and {values['hours']} h"
+
+    kinds = {"parent": "parents", "child": "TS children", "sp": "single points",
+             "scan": "relaxed scans"}  # fmt: skip
+    if len({json.dumps(v, sort_keys=True) for v in resources.values()}) == 1:
+        return f"Node jobs ask for {one(next(iter(resources.values())))}."
+    return (
+        "Node jobs ask for: "
+        + "; ".join(f"{kinds.get(kind, kind)} {one(values)}" for kind, values in resources.items())
+        + "."
+    )
+
+
+_SETTINGS_HOW = (
+    " Only the operator changes them, on Saga: python3 ~/.local/lib/chembook3d/saga_prepare.py "
+    "set-resources [KIND] NODES CORES HOURS; a change applies to new preparations only."
+)
+
+
+def _budget_text(budget: dict | None, resources: dict | None = None) -> str:
+    settings = resources_text(resources) + _SETTINGS_HOW
     if budget is None:
         return (
             "No standing budget is set on Saga, so every node submission asks for the person's "
             "Confirm. The operator sets one on Saga with: python3 "
-            "~/.local/lib/chembook3d/saga_prepare.py set-budget 4 4000"
+            "~/.local/lib/chembook3d/saga_prepare.py set-budget 4 4000. " + settings
         )
     return (
         f"{budget['left']} of {budget['core_hours']} core-hours left since {budget['renewed']} "
-        f"({budget['spent']} used or held by jobs in flight; a node job holds "
-        f"{budget['allocation']} while it runs), {budget['in_flight']} of {budget['jobs']} jobs "
-        f"at once in flight. Chembook's own limit, not the project's quota. The operator renews "
-        f"it on Saga with: {budget['renew']}"
+        f"({budget['spent']} used or held by jobs in flight; a node job holds nodes x cores x "
+        f"hours of its own preparation while it runs, at most {budget['allocation']} with the "
+        f"current settings), {budget['in_flight']} of {budget['jobs']} jobs at once in flight. "
+        f"Chembook's own limit, not the project's quota. The operator renews it on Saga with: "
+        f"{budget['renew']}. {settings}"
     )
 
 
@@ -2365,7 +2403,8 @@ async def get_saga_budget(server_id: str, request: Request):
     _check(request, page_only=False)
     target = _target(server_id)
     budget = await saga_budget(server_id, target)
-    return {"budget": budget, "text": _budget_text(budget)}
+    resources = _last_resources.get(server_id)
+    return {"budget": budget, "resources": resources, "text": _budget_text(budget, resources)}
 
 
 def unattended_submission(session, params: dict, saga_jobs: bool) -> bool:

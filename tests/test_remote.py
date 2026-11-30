@@ -2594,6 +2594,66 @@ async def _review_saga_node(http, bridge, job, confirm, expected):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
+def test_saga_node_jobs_ask_for_the_operators_job_settings(at_work, saga, monkeypatch):
+    """D278, T-SSH-51: set-resources on Saga reaches the review, the signed submission and the
+    wrapper through the keeper and the app; the agent reads the settings but has no way to
+    change them; a preparation keeps its values after a change."""
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=at_work.app), base_url=APP
+        ) as http:
+            bridge = Bridge(APP, http=http)
+
+            async def result(name, **params):
+                answer = await bridge.call(name, {"server_id": "saga", **params})
+                assert not answer.is_error, answer.content
+                return json.loads(answer.content[0].text)
+
+            work = _enroll_saga(saga, install_helper=True)
+            enable_saga_node(saga, SAGA_WORK, monkeypatch)
+            response = await http.post(
+                "/api/nodes", json={"label": "TS1", "charge": 0, "multiplicity": 1}, headers=ORIGIN
+            )
+            ts1 = response.json()["id"]
+            (work / "geometries/guess.xyz").write_text(
+                "3\nguess\nO 0 0 0\nH 0 0.757 0.587\nH 0 -0.757 0.587\n"
+            )
+            seed = {"source": "built by hand", "reason": "a test"}
+            args = {"node_id": ts1, "geometry": "guess.xyz", "seed": seed}
+            saga_prepare.set_resources("2", "20", "48")
+            first = await result("prepare_saga_node_parent", **args)
+            assert (first["nodes"], first["cores"], first["hours"]) == (2, 20, 48)
+            found = await result("get_saga_budget")
+            assert found["budget"] is None
+            assert found["resources"]["scan"] == {"nodes": 2, "cores": 20, "hours": 48}
+            assert "Node jobs ask for 2 nodes, 20 cores per node and 48 h." in found["text"]
+            # A later change applies to new preparations; the first keeps its values.
+            saga_prepare.set_resources("parent", "1", "40", "24")
+            more = {**args, "request_id": first["request"]}
+            second = await result("prepare_saga_node_parent", **more)
+            assert (second["nodes"], second["cores"], second["hours"]) == (1, 40, 24)
+            found = await result("get_saga_budget")
+            assert (
+                "parents 1 node, 40 cores per node and 24 h; TS children 2 nodes" in (found["text"])
+            )
+            stage = saga.root / first["directory"].lstrip("/") / "submission"
+            status, reply = await _review_saga_node(
+                http, bridge, first, True, ["2 nodes, 20 cores, 48 h"]
+            )
+            assert status == "done" and not reply.is_error, reply.content
+            assert (stage / "scheduler-calls.txt").read_text().splitlines() == [
+                "guess.inp -n 2 -c 20 -t 48"
+            ]
+            receipt = await result("get_prepared_job", attempt=first["attempt"])
+            assert (receipt["nodes"], receipt["cores"], receipt["hours"]) == (2, 20, 48)
+            # No tool sets them: the agent's tools name no job settings to write.
+            assert not [t.name for t in TOOLS if "resources" in t.name]
+
+    anyio.run(exercise)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
 def test_saga_node_parent_is_prepared_reviewed_and_limited(at_work, saga, monkeypatch):
     """D271, T-SSH-42: the agent prepares parents for one node; each start needs a review."""
     tool = BY_NAME["prepare_saga_node_parent"]
@@ -2797,7 +2857,6 @@ def test_saga_node_ts_child_from_the_inspected_parent_mode(at_work, saga, monkey
             assert mode["eligible"] and mode["frequency_cm1"] == -425.0
             body = {**ids, "mode_index": 1, "output_sha256": modes["output_sha256"]}
             tool = "prepare_ts_from_preoptimization"
-            assert "40 cores" in await refused(tool, **body, cores=4, hours=24)
             assert "changed" in await refused(
                 tool, **{**body, "output_sha256": "0" * 64}, cores=40, hours=24
             )

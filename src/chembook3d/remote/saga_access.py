@@ -148,7 +148,14 @@ RESOURCES = saga_prepare.RESOURCES
 
 
 def _resources_match(data: dict) -> bool:
+    """The D266 pilot's fixed 1 node, 40 cores and 24 h."""
     return all(type(data.get(k)) is int and data[k] == v for k, v in RESOURCES.items())
+
+
+def resources_within(data: dict) -> bool:
+    """D278: a node job's nodes, cores and hours inside the helper's bounds (A205), in place of
+    the fixed values; the helper pins and signs the operator's choice."""
+    return saga_prepare.resources_within({k: data.get(k) for k in RESOURCES})
 
 
 async def submission_policy(sftp, *, ts: bool = False) -> SubmissionPolicy | None:
@@ -516,7 +523,8 @@ async def node_policy(sftp) -> NodePolicy | None:
                 for job in jobs.values()
             )
             or not re.fullmatch(r"[0-9a-f]{64}", policy["key"])
-            or not _resources_match(policy)
+            # D278: an enrollment from before set-resources pinned 1/40/24
+            or (RESOURCES.keys() & policy.keys() and not _resources_match(policy))
             or policy["limits"] != saga_prepare.NODE_LIMITS
         ):
             raise ValueError
@@ -919,6 +927,11 @@ async def prepare_node(connection, root: str, policy: NodePolicy, request: dict)
     if not answer["ok"]:
         return answer
     try:
+        result = answer["result"]
+        if not RESOURCES.keys() & result.keys():
+            result.update(RESOURCES)  # a helper from before D278 prepares 1/40/24
+        if not resources_within(result):
+            raise ValueError("The Saga helper returned job settings outside its bounds.")
         check = {
             "prepare_node_scan_top": check_top_preview,
             "prepare_node_scan_next": check_next_preview,
@@ -927,7 +940,7 @@ async def prepare_node(connection, root: str, policy: NodePolicy, request: dict)
             "prepare_node_sp": check_sp_preview,
             "prepare_node_child": check_child_preview,
         }.get(operation, check_node_preview)
-        check(answer["result"], root, policy, request)
+        check({k: v for k, v in result.items() if k not in RESOURCES}, root, policy, request)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
     except (AttributeError, KeyError, TypeError, RecursionError):
@@ -946,7 +959,16 @@ def _count(value) -> bool:
 
 def check_budget(result: dict) -> None:
     """D272a-b: the helper's account of the standing budget, or None when none is set."""
-    if not isinstance(result, dict) or result.keys() != {"budget"}:
+    if not isinstance(result, dict) or result.keys() not in ({"budget"}, {"budget", "resources"}):
+        raise ValueError
+    if "resources" in result and (  # D278: the job settings in force per kind
+        not isinstance(result["resources"], dict)
+        or result["resources"].keys() != saga_prepare.NODE_KINDS.keys()
+        or not all(
+            isinstance(v, dict) and saga_prepare.resources_within(v)
+            for v in result["resources"].values()
+        )
+    ):
         raise ValueError
     budget = result["budget"]
     if budget is None:
@@ -1017,7 +1039,7 @@ async def node_job(connection, root: str, policy: NodePolicy, request: dict) -> 
         or not job_pilot.ATTEMPT.fullmatch(request["attempt"])
         or not isinstance(request["revision"], str)
         or not re.fullmatch(r"[0-9a-f]{64}", request["revision"])
-        or (submitting and not _resources_match(request))
+        or (submitting and not resources_within(request))
     ):
         return {"ok": False, "error": "The request does not match the prepared node attempt."}
     if submitting or cancel:
@@ -1062,7 +1084,8 @@ async def node_job(connection, root: str, policy: NodePolicy, request: dict) -> 
             or result["revision"] != request["revision"]
             or not job_pilot.ATTEMPT.fullmatch(result["request"])
             or result["directory"] != expected_dir
-            or not _resources_match(result)
+            or not resources_within(result)
+            or (submitting and any(result[k] != request[k] for k in RESOURCES))
             or state not in ("prepared", "submitted", "rejected", "uncertain")
             or (submitting and state == "prepared")
             or (result["detail"] is not None and not isinstance(result["detail"], str))

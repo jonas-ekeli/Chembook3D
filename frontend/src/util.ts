@@ -167,19 +167,39 @@ export function sagaWatchText(
 
 /** D272a-b: the standing budget of unattended Saga node jobs in one line, as last read. */
 export function sagaBudgetText(
-  kept: { server: string; budget: SagaBudgetLine | null } | null | undefined,
+  kept: { server: string; budget: SagaBudgetLine | null; resources?: SagaResources | null } | null | undefined,
 ): string | null {
   if (!kept) return null
   const budget = kept.budget
-  if (!budget) return `No standing budget is set on ${kept.server}, so each Saga submission asks you.`
+  const settings = kept.resources ? ` ${sagaResourcesText(kept.resources)}` : ''
+  if (!budget) return `No standing budget is set on ${kept.server}, so each Saga submission asks you.${settings}`
   const jobs = budget.jobs === 1 ? '1 job' : `${budget.jobs} jobs`
   return (
     `Saga budget: ${budget.left} of ${budget.core_hours} core-hours left, ${budget.in_flight} of ${jobs} ` +
-    `at once in flight (Chembook's own limit, not the project's quota).`
+    `at once in flight (Chembook's own limit, not the project's quota).${settings}`
   )
 }
 
 type SagaBudgetLine = { jobs: number; core_hours: number; left: number; in_flight: number }
+type SagaJobValues = { nodes: number; cores: number; hours: number }
+/** D278: the job settings each kind of Saga node job is prepared with, as the operator set them. */
+export type SagaResources = Record<string, SagaJobValues>
+
+const SAGA_KINDS: Record<string, string> = {
+  parent: 'parents',
+  child: 'TS children',
+  sp: 'single points',
+  scan: 'relaxed scans',
+}
+
+/** D278: "Jobs ask for 1 node × 40 cores × 24 h." or each kind's when they differ. */
+export function sagaResourcesText(resources: SagaResources): string {
+  const one = (v: SagaJobValues) => `${v.nodes} ${v.nodes === 1 ? 'node' : 'nodes'} × ${v.cores} cores × ${v.hours} h`
+  const entries = Object.entries(resources)
+  if (entries.length === 0) return ''
+  if (new Set(entries.map(([, v]) => one(v))).size === 1) return `Jobs ask for ${one(entries[0][1])}.`
+  return `Jobs ask for ${entries.map(([kind, v]) => `${SAGA_KINDS[kind] ?? kind} ${one(v)}`).join(', ')}.`
+}
 
 /** "just now", "5 min ago", "2 h ago", "yesterday", "4 days ago", then the date. */
 export function relativeTime(iso: string, now: Date = new Date()): string {

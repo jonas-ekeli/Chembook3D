@@ -28,7 +28,11 @@ TS_MARKER = ".submit-ts.json"
 NODE_MARKER = ".submit-node.json"
 CHECKPOINT_LIMIT = 64 * 1024 * 1024
 TS_IDENTITY = ("attempt", "revision", "checkpoint_sha256", "review_sha256")
+# The D266 pilot operations keep 1 node, 40 cores and 24 h; node jobs take the operator's
+# set-resources values, these when none are set (D278, A205).
 RESOURCES = {"nodes": 1, "cores": 40, "hours": 24}
+RESOURCE_BOUNDS = {"nodes": (1, 4), "cores": (1, 64), "hours": (1, 168)}  # Saga normal: 7 days
+RESOURCES_FILE = ".node-resources.json"
 # A replaced TS enrollment keeps every field but its signing key (D270).
 TS_RETIRED_FIELDS = (
     "work_root",
@@ -415,7 +419,7 @@ def prepared_snapshot(folder, name, control, record):
     return data
 
 
-def stage_and_submit(folder, name, data, wrapper, checkpoint=None):
+def stage_and_submit(folder, name, data, wrapper, checkpoint=None, resources=RESOURCES):
     # Hold the directories by descriptor across staging and launch. A pre-existing
     # directory (including a link or matching checkpoint) consumes this claim safely.
     try:
@@ -441,11 +445,11 @@ def stage_and_submit(folder, name, data, wrapper, checkpoint=None):
                     wrapper,
                     name,
                     "-n",
-                    str(RESOURCES["nodes"]),
+                    str(resources["nodes"]),
                     "-c",
-                    str(RESOURCES["cores"]),
+                    str(resources["cores"]),
                     "-t",
-                    str(RESOURCES["hours"]),
+                    str(resources["hours"]),
                 ]
                 try:
                     return scheduler_outcome(*scheduler_output(args, cwd))
@@ -543,7 +547,9 @@ def minimum_operation(request, policy):
     return claim_and_submit(record, receipt, claim, folder, name, data, pin["wrapper"])
 
 
-def claim_and_submit(record, receipt, claim, folder, name, data, wrapper, checkpoint=None):
+def claim_and_submit(
+    record, receipt, claim, folder, name, data, wrapper, checkpoint=None, resources=RESOURCES
+):
     with open_directory(claim.parent, readable=True) as directory:
         try:
             fd = os.open(claim.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
@@ -554,7 +560,7 @@ def claim_and_submit(record, receipt, claim, folder, name, data, wrapper, checkp
         finally:
             os.close(fd)
         os.fsync(directory)
-        state, job_id, detail = stage_and_submit(folder, name, data, wrapper, checkpoint)
+        state, job_id, detail = stage_and_submit(folder, name, data, wrapper, checkpoint, resources)
         outcome = {"state": state, "job_id": job_id, "detail": detail}
         atomic_write(receipt, json.dumps(outcome).encode())
         os.fsync(directory)
@@ -971,7 +977,6 @@ def enroll_jobs(minimum, ts, sp=None):
             "minimum_attempt": policy["attempt"],
             "jobs": jobs,
             "generator_sha256": digest(read_file(generator)),
-            **RESOURCES,
             "limits": NODE_LIMITS,
             **submission_wrapper(root),
             "key": key,
@@ -1002,11 +1007,150 @@ def node_policy(control, policy):
             or not HEX64.fullmatch(job["sha256"])
             for job in jobs.values()
         )
-        or any(type(enabled.get(k)) is not int or enabled[k] != v for k, v in RESOURCES.items())
+        # D278: an enrollment from before set-resources pinned 1/40/24 and stays valid
+        or any(
+            k in enabled and (type(enabled[k]) is not int or enabled[k] != v)
+            for k, v in RESOURCES.items()
+        )  # fmt: skip
         or enabled.get("limits") != NODE_LIMITS
     ):
         raise ValueError("The node job enrollment belongs to a different pilot or is invalid.")
     return enabled
+
+
+# ---------- D278: the operator's node job settings (05 §9, A205) ----------
+
+
+def resources_within(values):
+    """Nodes, cores per node and hours, each a whole number inside RESOURCE_BOUNDS."""
+    return (
+        isinstance(values, dict)
+        and set(values) == set(RESOURCE_BOUNDS)
+        and all(
+            type(values[k]) is int and low <= values[k] <= high
+            for k, (low, high) in RESOURCE_BOUNDS.items()
+        )
+    )
+
+
+def read_resources(control):
+    """The operator's set-resources values: one set for every node job and a kind's own; 1 node,
+    40 cores and 24 h when none were set (A205)."""
+    try:
+        data = json.loads(
+            private_read(control / RESOURCES_FILE, 16384), object_pairs_hook=distinct_fields
+        )
+    except FileNotFoundError:
+        return {"default": dict(RESOURCES), "kinds": {}}
+    if (
+        not isinstance(data, dict)
+        or set(data) != {"default", "kinds"}
+        or not resources_within(data["default"])
+        or not isinstance(data["kinds"], dict)
+        or any(
+            kind not in NODE_KINDS or not resources_within(v) for kind, v in data["kinds"].items()
+        )
+    ):
+        raise ValueError("Invalid node job settings. Ask the operator to run set-resources again.")
+    return data
+
+
+def kind_resources(settings, kind):
+    return dict(settings["kinds"].get(kind, settings["default"]))
+
+
+def resources_in_force(settings):
+    """The values each kind of node job is prepared with now."""
+    return {kind: kind_resources(settings, kind) for kind in NODE_KINDS}
+
+
+def allocation(values):
+    """Core-hours a job with these values holds while it is in flight (D278d)."""
+    return values["nodes"] * values["cores"] * values["hours"]
+
+
+def largest_allocation(control):
+    return max(allocation(v) for v in resources_in_force(read_resources(control)).values())
+
+
+def as_asked(stored, computed):
+    """A stored preparation without what the helper added, to compare with a request again
+    (the job settings pinned by D278 among them)."""
+    return {k: v for k, v in stored.items() if k not in RESOURCES and k not in computed}
+
+
+def record_resources(record):
+    """The values a node preparation pinned; 1/40/24 for one prepared before D278."""
+    if not any(k in record for k in RESOURCES):
+        return dict(RESOURCES)
+    values = {k: record.get(k) for k in RESOURCES}
+    if not resources_within(values):
+        raise ValueError("Invalid node preparation receipt.")
+    return values
+
+
+def resources_command(args=()):
+    return " ".join(["python3 ~/.local/lib/chembook3d/saga_prepare.py set-resources", *args])
+
+
+def resource_values(numbers):
+    """NODES CORES HOURS from the command line, inside the bounds of A205."""
+    values = None
+    if len(numbers) == len(RESOURCES):
+        try:
+            values = {k: int(numbers[i], 10) for i, k in enumerate(RESOURCES)}
+        except ValueError:
+            pass
+    if not resources_within(values):
+        raise ValueError(
+            "Give whole numbers: 1 to 4 nodes, 1 to 64 cores per node and 1 to 168 hours, "
+            "for example: " + resources_command(["1", "40", "24"])
+        )
+    return values
+
+
+def set_resources(*args):
+    """Operator command (D278): `set-resources NODES CORES HOURS` sets every node job,
+    `set-resources KIND NODES CORES HOURS` one kind's own, `set-resources KIND default` drops it
+    again and `set-resources` alone shows what is set. A change applies to new preparations only.
+    Returns the settings and the values in force per kind."""
+    control = checked_control()
+    with policy_lock(control, ".submit-node.lock"):
+        settings = read_resources(control)
+        if args:
+            kind = None
+            if args[0] in NODE_KINDS:
+                kind, args = args[0], args[1:]
+            elif not args[0].isdigit():
+                raise ValueError(
+                    "Name a kind of node job (" + ", ".join(NODE_KINDS) + ") or give "
+                    "NODES CORES HOURS."
+                )
+            if kind is not None and list(args) == ["default"]:
+                settings["kinds"].pop(kind, None)
+            elif len(args) != 3:
+                raise ValueError(
+                    "Usage: " + resources_command(["[KIND]", "NODES", "CORES", "HOURS"]) + " | "
+                    + resources_command(["KIND", "default"]) + " | " + resources_command()
+                )  # fmt: skip
+            elif kind is None:
+                settings["default"] = resource_values(args)
+            else:
+                settings["kinds"][kind] = resource_values(args)
+            atomic_write(control / RESOURCES_FILE, json.dumps(settings).encode())
+            with open_directory(control, readable=True) as directory:
+                os.fsync(directory)
+        found = {"default": settings["default"], "kinds": settings["kinds"],
+                 "in_force": resources_in_force(settings)}  # fmt: skip
+        budget = read_budget(control)
+        largest = max(allocation(v) for v in found["in_force"].values())
+        if budget is not None and budget["core_hours"] < largest:
+            found["note"] = (
+                "The standing budget of " + str(budget["core_hours"]) + " core-hours is below "
+                "the largest allocation, " + str(largest) + ": raise it with "
+                + budget_command(budget["jobs"], largest) + "."
+            )  # fmt: skip
+    return found
 
 
 def parse_xyz(data):
@@ -1364,6 +1508,8 @@ def commit_node(control, paths, record):
                 raise ValueError("This job was retried already (D272c).")
             retries[record["retry_of"]] = record["attempt"]
         state["attempts"][record["attempt"]] = record["kind"]
+        # D278: the values in force when it is prepared; a later set-resources leaves them
+        record.update(kind_resources(read_resources(control), record["kind"]))
         atomic_write(paths["done"], json.dumps(record).encode())
         atomic_write(state_path, json.dumps(state).encode())
         with open_directory(control, readable=True) as directory:
@@ -1440,7 +1586,7 @@ def prepare_node(request, policy, enabled, control):
     folder = root / ("node-" + attempt)
     if os.path.lexists(paths["done"]):
         stored = prepared_node(control, attempt)
-        if {k: v for k, v in stored.items() if k not in ("revision", "xyz_sha256")} != record:
+        if as_asked(stored, ("revision", "xyz_sha256")) != record:
             raise ValueError("This node attempt was prepared with different arguments.")
         return node_preview(folder, stored)
     check_request_open(
@@ -1594,7 +1740,7 @@ def prepare_node_child(request, policy, enabled, control):
     folder = root / ("node-" + attempt)
     if os.path.lexists(paths["done"]):
         stored = prepared_node(control, attempt)
-        if {k: v for k, v in stored.items() if k not in ("revision", "parent_job_id")} != record:
+        if as_asked(stored, ("revision", "parent_job_id")) != record:
             raise ValueError("This node attempt was prepared with different arguments.")
         return node_preview(folder, stored)
     check_request_open(
@@ -1839,7 +1985,7 @@ def prepare_node_sp(request, policy, enabled, control):
     if os.path.lexists(paths["done"]):
         stored = prepared_node(control, attempt)
         derived = ("revision", "xyz_sha256", "source_job_id", "checkpoint_name")
-        if {k: v for k, v in stored.items() if k not in derived} != record:
+        if as_asked(stored, derived) != record:
             raise ValueError("This node attempt was prepared with different arguments.")
         return node_preview(folder, stored)
     check_request_open(control, record["request"], record["charge"], record["multiplicity"], "sp")
@@ -2393,7 +2539,7 @@ def prepare_node_scan(request, policy, enabled, control):
     computed = ("revision", "xyz_sha256", "coordinate", "constraints")
     if os.path.lexists(paths["done"]):
         stored = prepared_node(control, attempt)
-        if {k: v for k, v in stored.items() if k not in computed} != record:
+        if as_asked(stored, computed) != record:
             raise ValueError("This node attempt was prepared with different arguments.")
         return node_preview(folder, stored)
     check_request_open(control, record["request"], record["charge"], record["multiplicity"], "scan")
@@ -2710,7 +2856,7 @@ def prepare_node_scan_top(request, policy, enabled, control):
     computed = ("revision", "xyz_sha256", "scan_job_id", "top", "shape")
     if os.path.lexists(paths["done"]):
         stored = prepared_node(control, request["attempt"])
-        if {k: v for k, v in stored.items() if k not in computed} != record:
+        if as_asked(stored, computed) != record:
             raise ValueError("This node attempt was prepared with different arguments.")
         return node_preview(folder, stored)
     check_request_open(control, record["request"], record["charge"], record["multiplicity"],
@@ -2860,7 +3006,7 @@ def prepare_node_scan_next(request, policy, enabled, control):
                 "from_point", "shape")  # fmt: skip
     if os.path.lexists(paths["done"]):
         stored = prepared_node(control, request["attempt"])
-        if {k: v for k, v in stored.items() if k not in computed} != record:
+        if as_asked(stored, computed) != record:
             raise ValueError("This node attempt was prepared with different arguments.")
         return node_preview(folder, stored)
     check_request_open(control, record["request"], record["charge"], record["multiplicity"],
@@ -2929,8 +3075,6 @@ def retry_scan(root, enabled, folder, paths, source, record, output):
 
 BUDGET_FILE = ".node-budget.json"  # private to the operator; the helper keeps its ledger here
 DEFAULT_BUDGET = {"jobs": 4, "core_hours": 4000}  # D272b
-CORES = RESOURCES["nodes"] * RESOURCES["cores"]
-ALLOCATION = CORES * RESOURCES["hours"]  # core-hours a node job may use
 IN_FLIGHT = {"PENDING", "RUNNING", "REQUEUED", "RESIZING", "SUSPENDED", "CONFIGURING",
              "COMPLETING", "STAGE_OUT", "SIGNALING", "REQUEUE_HOLD", "REQUEUE_FED"}  # fmt: skip
 SLURM_TIME = "%Y-%m-%dT%H:%M:%S"
@@ -2967,11 +3111,14 @@ def set_budget(jobs=None, core_hours=None):
     line."""
     jobs = DEFAULT_BUDGET["jobs"] if jobs is None else int(jobs)
     core_hours = DEFAULT_BUDGET["core_hours"] if core_hours is None else int(core_hours)
-    if not 1 <= jobs <= 100 or not ALLOCATION <= core_hours <= 10_000_000:
-        raise ValueError(
-            "Give 1 to 100 jobs at once and at least " + str(ALLOCATION) + " core-hours."
-        )
     control = checked_control()
+    # D278d: at least one allocation, the largest of the operator's current job settings
+    least = largest_allocation(control)
+    if not 1 <= jobs <= 100 or not least <= core_hours <= 10_000_000:
+        raise ValueError(
+            "Give 1 to 100 jobs at once and at least " + str(least) + " core-hours, the largest "
+            "allocation of the current job settings (nodes x cores x hours)."
+        )  # fmt: skip
     with policy_lock(control, ".submit-node.lock"):
         policy = json.loads(private_read(control / MARKER))
         node_policy(control, policy)  # the project job descriptions are enrolled
@@ -3076,16 +3223,26 @@ def job_times(root, record, job_id):
     return False, start, log[1]
 
 
+def line_resources(line):
+    """The values a ledger charge was made with; a charge from before D278 has 1/40/24."""
+    values = {k: line.get(k) for k in RESOURCES}
+    return values if resources_within(values) else dict(RESOURCES)
+
+
 def line_charge(control, root, line, since):
     """What one ledger charge counts in the period from `since`, and whether its job is in
-    flight: in flight, the rest of its allocation; ended, 40 cores times its elapsed hours,
-    rounded up; uncertain, the whole allocation. `line` gains the times once the job ended."""
+    flight: in flight, the rest of its allocation (nodes x cores x hours of its own record,
+    D278d); ended, its nodes x cores times its elapsed hours, rounded up; uncertain, the whole
+    allocation. `line` gains the times once the job ended."""
+    values = line_resources(line)
+    cores = values["nodes"] * values["cores"]
+    held = allocation(values)
     paths = node_paths(control, line["attempt"])
     outcome = saved_outcome(paths["receipt"], paths["submit_claim"])
     if outcome is None or outcome["state"] == "rejected":
         return 0, False
     if outcome["state"] != "submitted":  # until the operator reconciles it
-        return ALLOCATION, True
+        return held, True
     if "ended" in line:
         in_flight, (start, end) = False, line["ended"]
     else:
@@ -3095,11 +3252,11 @@ def line_charge(control, root, line, since):
             line["ended"] = [start, end]
     if in_flight:
         used = 0 if start is None else max(0.0, since - start) / 3600
-        return max(0, ALLOCATION - math.floor(CORES * used)), True
+        return max(0, held - math.floor(cores * used)), True
     if start is None or end is None:  # ended, times unknown: its whole allocation, once
-        return (ALLOCATION if parse_local(line["at"]) >= since else 0), False
+        return (held if parse_local(line["at"]) >= since else 0), False
     hours = math.ceil(max(0.0, end - max(start, since)) / 3600)
-    return min(ALLOCATION, CORES * hours), False
+    return min(held, cores * hours), False
 
 
 def budget_state(control, root, budget):
@@ -3121,15 +3278,16 @@ def budget_state(control, root, budget):
         "spent": spent,
         "left": max(0, budget["core_hours"] - spent),
         "in_flight": flying,
-        "allocation": ALLOCATION,
+        "allocation": largest_allocation(control),  # D278d: of the current settings
         "charges": charges[-20:],
         "renew": budget_command(budget["jobs"], budget["core_hours"]),
     }
 
 
-def charge_budget(control, root, budget, attempt):
+def charge_budget(control, root, budget, attempt, values):
     """Inside the submit lock: refuse a node submission past the budget, saying what is spent
-    and left and how to renew it; else add its charge to the ledger before the claim."""
+    and left and how to renew it; else add its charge, with the values its preparation pinned
+    (D278), to the ledger before the claim."""
     if any(line.get("attempt") == attempt for line in budget["ledger"]):
         return  # charged already; the claim decides what happened
     found = budget_state(control, root, budget)
@@ -3140,29 +3298,33 @@ def charge_budget(control, root, budget, attempt):
             "The standing budget allows " + str(budget["jobs"]) + " node jobs at once and "
             + str(found["in_flight"]) + " are in flight (D272b). Wait for one to end. " + renew
         )  # fmt: skip
-    if found["spent"] + ALLOCATION > budget["core_hours"]:
+    held = allocation(values)
+    if found["spent"] + held > budget["core_hours"]:
         raise ValueError(
             "The standing budget is spent: " + str(found["spent"]) + " of "
             + str(budget["core_hours"]) + " core-hours used or held by jobs in flight since "
-            + budget["renewed"] + ", " + str(found["left"]) + " left, and a node job holds "
-            + str(ALLOCATION) + " while it runs (D272b). " + renew
+            + budget["renewed"] + ", " + str(found["left"]) + " left, and this job holds "
+            + str(held) + " (" + str(values["nodes"]) + " x " + str(values["cores"]) + " cores x "
+            + str(values["hours"]) + " h) while it runs (D272b, D278d). " + renew
         )  # fmt: skip
     budget["ledger"].append({"type": "charge", "at": now_stamp(), "attempt": attempt,
-                             **RESOURCES})  # fmt: skip
+                             **values})  # fmt: skip
     atomic_write(control / BUDGET_FILE, json.dumps(budget).encode())
 
 
 def node_budget(control, policy):
     """D272a-b: the budget as it stands, or None when the operator set none."""
     with policy_lock(control, ".submit-node.lock"):
+        # D278: the job settings in force per kind, which the agent reads but cannot change
+        resources = resources_in_force(read_resources(control))
         budget = read_budget(control)
         if budget is None:
-            return {"budget": None}
+            return {"budget": None, "resources": resources}
         root = Path(policy["work_root"])
         check_root(root)
         found = budget_state(control, root, budget)
         atomic_write(control / BUDGET_FILE, json.dumps(budget).encode())
-    return {"budget": found}
+    return {"budget": found, "resources": resources}
 
 
 def cancel_node(control, root, record, policy):
@@ -3204,6 +3366,7 @@ def node_preview(folder, record):
         raise ValueError("The prepared input changed. Prepare a new attempt for review.")
     return {
         **record,
+        **record_resources(record),  # D278: the values it was prepared with
         "state": "prepared",
         "directory": str(folder),
         "input": data.decode("utf-8"),
@@ -3247,12 +3410,13 @@ def node_operation(request, policy):
     attempt = request["attempt"]
     paths = node_paths(control, attempt)
     record = prepared_node(control, attempt)
+    values = record_resources(record)  # D278: as pinned when it was prepared
     if (
         type(request["revision"]) is not str
         or request["revision"] != record["revision"]
         or any(
             type(request[k]) is not int or request[k] != v
-            for k, v in RESOURCES.items()
+            for k, v in values.items()
             if k in request
         )
     ):
@@ -3271,7 +3435,7 @@ def node_operation(request, policy):
         "request": record["request"],
         "attempt": attempt,
         "revision": record["revision"],
-        **RESOURCES,
+        **values,
         "directory": str(folder / "submission"),
         "job_id": None,
         "detail": None,
@@ -3322,7 +3486,7 @@ def node_operation(request, policy):
             )
         budget = read_budget(control)
         if budget is not None:  # D272b: once set, every node submission is charged to it
-            charge_budget(control, root, budget, attempt)
+            charge_budget(control, root, budget, attempt, values)
         if first:
             # Count the start before the claim, so a crash cannot free the slot.
             state["started"][attempt] = kind
@@ -3336,6 +3500,7 @@ def node_operation(request, policy):
             snapshot,
             pin["wrapper"],
             checkpoint,
+            values,
         )
 
 
@@ -3560,6 +3725,21 @@ def parse_request(raw):
     return request
 
 
+def resources_text(found):
+    """What set-resources prints: the values each kind of node job is prepared with now."""
+    lines = ["Node job settings (D278), used by new preparations; prepared jobs keep theirs:"]
+    for kind, values in found["in_force"].items():
+        own = " (its own)" if kind in found["kinds"] else ""
+        lines.append(
+            "  " + kind + ": " + str(values["nodes"]) + " node(s), " + str(values["cores"])
+            + " cores per node, " + str(values["hours"]) + " h, " + str(allocation(values))
+            + " core-hours" + own
+        )  # fmt: skip
+    if "note" in found:
+        lines.append(found["note"])
+    return "\n".join(lines)
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "setup":
         print("Enrolled manual reference SHA-256:", install(Path(sys.argv[2])))
@@ -3595,11 +3775,16 @@ def main():
             budget["core_hours"], "core-hours from", budget["renewed"],
         )  # fmt: skip
         return
+    if len(sys.argv) <= 6 and sys.argv[1:2] == ["set-resources"]:
+        found = set_resources(*sys.argv[2:])
+        print(resources_text(found))
+        return
     if len(sys.argv) != 1:
         raise ValueError(
             "Usage: python3 saga_prepare.py [setup /path/to/min-test-.../NAME.inp "
             "| check-wrapper | enable-submit | enroll-ts /path/to/review-bundle [--replace] "
-            "| enroll-jobs MINIMUM.jd TS.jd [SP.jd] | set-budget [JOBS] [CORE_HOURS]]"
+            "| enroll-jobs MINIMUM.jd TS.jd [SP.jd] | set-budget [JOBS] [CORE_HOURS] "
+            "| set-resources [[KIND] NODES CORES HOURS | KIND default]]"
         )
     request = parse_request(sys.stdin.buffer.read(JSON_LIMIT + 1))
     policy = json.loads(read_file(control_dir() / MARKER, 4096))

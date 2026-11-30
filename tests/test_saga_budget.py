@@ -12,7 +12,7 @@ from chembook3d.remote import saga_prepare as helper
 from tests.test_saga_node_helper import linux, pilot, prepare, submit  # noqa: F401
 from tests.test_saga_retry import _ended, failure, parent_output, retry
 
-FULL = helper.ALLOCATION  # 40 cores x 24 h
+FULL = helper.allocation(helper.RESOURCES)  # 40 cores x 24 h, without set-resources
 
 
 def stamp(seconds):
@@ -102,7 +102,7 @@ def test_submissions_past_the_budget_are_refused_with_the_renewal(pilot, slurm):
     helper.set_budget(3, FULL + FULL // 2)
     with pytest.raises(ValueError, match="standing budget is spent: 960 of 1440") as e:
         submit(pilot, second)
-    assert "480 left, and a node job holds 960" in str(e.value)
+    assert "480 left, and this job holds 960 (1 x 40 cores x 24 h)" in str(e.value)
     assert "set-budget 3 1440" in str(e.value)
     # The first ended after 2 h 10 min: it counts 3 h of 40 cores.
     start = helper.parse_local(helper.read_budget(pilot.control)["renewed"])
