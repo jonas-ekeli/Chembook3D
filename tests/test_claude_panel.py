@@ -167,9 +167,13 @@ def test_runs_claude_in_the_investigation_folder(local, fake_claude, config_dir,
         "--strict-mcp-config",
         "--settings",
         "chembook3d-settings.json",
+        "--tools",
+        "WebSearch",
+        "WebFetch",
+        "ToolSearch",
     ]
     settings = json.loads((work / "chembook3d-settings.json").read_text("utf-8"))
-    for tool in ("Bash", "PowerShell", "Edit", "Write", "NotebookEdit"):
+    for tool in ("Bash", "PowerShell", "Monitor", "Edit", "Write", "NotebookEdit", "Read"):
         assert tool in settings["permissions"]["deny"]
     # D230: the web is open for the literature; a search is not asked about, a page is.
     assert "WebSearch" in settings["permissions"]["allow"]
@@ -310,3 +314,22 @@ def test_workspace_differs_per_folder(tmp_path):
     first = claude_panel.workspace(tmp_path / "a" / "inv")
     second = claude_panel.workspace(tmp_path / "b" / "inv")
     assert first != second and first.name.startswith("inv-")
+
+
+def test_only_the_web_and_the_notebook_tools_are_offered(monkeypatch):
+    """T-PANEL-19 (D276): Claude Code starts with an explicit list of its own tools, none of
+    which runs a command or reads a file, and the settings deny those tools by name too."""
+    argv = claude_panel.command("/usr/bin/claude", resume=True)
+    at = argv.index("--tools")
+    assert argv[at + 1 : at + 1 + len(claude_panel.PANEL_TOOLS)] == list(claude_panel.PANEL_TOOLS)
+    assert argv[-1] == "--continue"
+    assert set(claude_panel.PANEL_TOOLS) == {"WebSearch", "WebFetch", "ToolSearch"}
+    shells = {"Bash", "PowerShell", "Monitor", "Read", "Glob", "Grep", "Task", "Agent"}
+    assert shells <= set(claude_panel.DENIED_TOOLS)
+    assert not set(claude_panel.PANEL_TOOLS) & set(claude_panel.DENIED_TOOLS)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("COMSPEC", "cmd.exe")
+    argv = claude_panel.command("C:/npm/claude.cmd", resume=False)
+    assert argv[:3] == ["cmd.exe", "/c", "C:/npm/claude.cmd"]
+    assert not [a for a in argv if "," in a]  # cmd.exe would split it
+    assert argv[argv.index("--tools") + 1 :] == list(claude_panel.PANEL_TOOLS)
