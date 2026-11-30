@@ -20,6 +20,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from chembook3d import settings as app_settings
 from chembook3d.app import create_app
 from chembook3d.mcp_server import Bridge
 from chembook3d.mcp_tools import BY_NAME, PANEL_ALLOWED, READ_ONLY_TOOLS, TOOLS, input_schema
@@ -666,6 +667,68 @@ def test_the_keeper_logs_out_after_the_idle_time_and_ends_when_empty(
     assert not thread.is_alive()
     assert not (folder / keeper.KEEPER_FILE).exists()
     loop.close()
+
+
+def test_the_login_time_is_the_apps_setting_read_at_each_check(saga, config_dir, home, monkeypatch):
+    """D278e, T-SSH-50: without --idle the keeper reads `idle_hours` from the app's settings at
+    each check, so a shorter time set after the login logs it out with no restart."""
+    monkeypatch.setattr(keeper, "WATCH_EVERY", 0.1)
+    monkeypatch.setattr(keeper, "HOUR", 0.5)  # an "hour" of half a second
+    config_dir.mkdir(parents=True, exist_ok=True)
+    settings_file = config_dir / app_settings.SETTINGS_FILE
+    settings_file.write_text(json.dumps({"idle_hours": 72}), encoding="utf-8")  # 36 s
+    folder = config_dir / "remote"
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(
+        target=lambda: loop.run_until_complete(keeper.serve(folder, grace=1.0)), daemon=True
+    )
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not (folder / keeper.KEEPER_FILE).exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+
+    async def log_in() -> dict:
+        server = {"id": "saga", "name": "Saga", "host": "127.0.0.1", "port": saga.port}
+        step = await client.call("login", server=server | {"username": USER})
+        step = await client.call("trust", login=step["login"])
+        step = await client.call("answer", login=step["login"], answers=[PASSWORD])
+        return await client.call("answer", login=step["login"], answers=[CODE])
+
+    assert asyncio.run(log_in())["kind"] == "connected"
+    time.sleep(1.5)  # three "hours" without use: still logged in at 72
+    assert asyncio.run(client.status())["sessions"]
+    settings_file.write_text(json.dumps({"idle_hours": 1}), encoding="utf-8")
+    deadline = time.monotonic() + 10
+    while asyncio.run(client.status())["sessions"]:  # now past one "hour": logged out
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    thread.join(10)
+    assert not thread.is_alive()
+    loop.close()
+
+
+def test_the_login_time_setting_is_kept_within_its_bounds(local, config_dir):
+    """D278e, T-SSH-50: 1-72 h, by default 24 (A69); the page refuses other values, a settings
+    file is clamped, and no MCP tool offers the route (tests/test_mcp.py NOT_OFFERED)."""
+    assert local.get("/api/settings").json()["idle_hours"] == 24
+    assert app_settings.idle_hours(config_dir) == 24  # no settings file yet
+    config_dir.mkdir(parents=True, exist_ok=True)
+    for hours in (0, 73):
+        assert local.put("/api/settings", json={"idle_hours": hours}).status_code == 422
+    answer = local.put("/api/settings", json={"idle_hours": 48}).json()
+    assert (answer["idle_hours"], answer["idle_hours_range"]) == (48, [1, 72])
+    assert app_settings.idle_hours(config_dir) == 48
+    local.put("/api/settings", json={"theme": "dark"})  # another setting keeps it
+    assert app_settings.idle_hours(config_dir) == 48
+    for saved, read in ((500, 72), (0.2, 1), (6.4, 6), ("12", 24), (True, 24), (None, 24)):
+        (config_dir / app_settings.SETTINGS_FILE).write_text(
+            json.dumps({"idle_hours": saved}), encoding="utf-8"
+        )
+        assert app_settings.idle_hours(config_dir) == read
+        assert local.get("/api/settings").json()["idle_hours"] == read
+    (config_dir / app_settings.SETTINGS_FILE).write_text("[1, 2]", encoding="utf-8")
+    assert app_settings.idle_hours(config_dir) == 24
 
 
 def test_a_wrong_token_gets_nothing(saga, config_dir, home):

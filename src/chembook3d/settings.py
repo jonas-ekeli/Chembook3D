@@ -121,6 +121,11 @@ def config_dir() -> Path:
 
 TIDY_ARROW_ROOM = 220
 TIDY_ARROW_ROOM_RANGE = (40, 1000)
+# D278e: the keeper logs out of a server after this many hours without use (A69), set on the
+# Settings page only (no MCP tool), so Claude cannot lengthen its own login.
+IDLE_HOURS = 24
+IDLE_HOURS_RANGE = (1, 72)
+SETTINGS_FILE = "settings.json"
 
 
 @dataclass
@@ -146,6 +151,8 @@ class Settings:
     steric_colours: str = "blue"
     # D209: room between two boxes an arrow joins when Tidy uses springs (px, D207/D208)
     tidy_arrow_room: int = TIDY_ARROW_ROOM
+    # D278e: hours without use before the keeper logs out of a server (A69)
+    idle_hours: int = IDLE_HOURS
     theme: str = "system"
     batch_suffixes: list[str] = field(default_factory=lambda: list(BATCH_SUFFIXES))
     profile_style: dict = field(default_factory=lambda: dict(PROFILE_PRESETS["screen"]))
@@ -204,7 +211,26 @@ def clean_recent_info(data: object, recent: list[str]) -> dict[str, dict]:
 
 
 def _path() -> Path:
-    return config_dir() / "settings.json"
+    return config_dir() / SETTINGS_FILE
+
+
+def clean_idle_hours(value: object) -> int:
+    """D278e: the login time from a settings file, a whole number of hours kept within
+    IDLE_HOURS_RANGE; anything but a number is the default (A69)."""
+    if not isinstance(value, int | float) or isinstance(value, bool) or value != value:
+        return IDLE_HOURS
+    low, high = IDLE_HOURS_RANGE
+    return round(min(high, max(low, value)))
+
+
+def idle_hours(folder: Path) -> int:
+    """D278e: the login time saved in the app's settings in the config folder `folder`, read
+    by the keeper at each idle check so a change applies to logins already made."""
+    try:
+        data = json.loads((folder / SETTINGS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return IDLE_HOURS
+    return clean_idle_hours(data.get("idle_hours") if isinstance(data, dict) else None)
 
 
 def load() -> Settings:
@@ -238,6 +264,8 @@ def load() -> Settings:
     if isinstance(room, int | float) and not isinstance(room, bool) and room == room:
         low, high = TIDY_ARROW_ROOM_RANGE
         settings.tidy_arrow_room = round(min(high, max(low, room)))
+    if "idle_hours" in data:
+        settings.idle_hours = clean_idle_hours(data["idle_hours"])
     if data.get("theme") in THEMES:
         settings.theme = data["theme"]
     suffixes = data.get("batch_suffixes")

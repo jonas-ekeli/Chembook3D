@@ -142,6 +142,7 @@ export function SettingsDialog({
     ),
     rows: [sameGeometry],
   }
+  const [idleLow, idleHigh] = settings.idle_hours_range ?? [1, 72]
   const computer: SettingSection[] = [
     {
       id: 'general',
@@ -290,6 +291,35 @@ export function SettingsDialog({
               unit="px"
               value={settings.tidy_arrow_room}
               onSave={(room) => save({ tidy_arrow_room: Math.min(1000, Math.max(40, Math.round(room))) })}
+            />
+          ),
+        },
+      ],
+    },
+    {
+      id: 'servers',
+      title: SETTINGS_SECTIONS.servers,
+      icon: 'terminal',
+      scope: 'computer',
+      badge: 'All servers',
+      rows: [
+        {
+          // D278e, A69
+          name: 'Log out after',
+          help: 'Hours without use before the app logs out of a server such as Saga.',
+          more: (
+            <>
+              From {idleLow} to {idleHigh} hours; the default is 24. Typing in its terminal, copying a file and
+              Claude reading files count as use; watching a Saga job does not. A change applies to the logins
+              open now as well. Claude cannot change it.
+            </>
+          ),
+          control: (
+            <NumberSetting
+              label="Log out after (hours)"
+              unit="h"
+              value={settings.idle_hours}
+              onSave={(hours) => save({ idle_hours: Math.min(idleHigh, Math.max(idleLow, Math.round(hours))) })}
             />
           ),
         },
