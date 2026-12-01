@@ -67,20 +67,47 @@ def test_a_windows_shortcut_runs_the_launcher_with_its_icon(tmp_path):
     target = str(shortcut.base_python(windowless=True))
     arguments = f'-I "{Path(launcher.__file__)}"'
     icon = str(shortcut.ASSETS / "chembook3d.ico")
-    shortcut.write_lnk(exe, str(link), target, arguments, str(launcher.REPO), icon)
+    import time as _t
+    import ctypes as _c
+
+    log = open(os.environ.get("SHORTCUT_TIMES", "shortcut-times.txt"), "a")
+
+    def timed(label, fn):
+        start = _t.perf_counter()
+        try:
+            fn()
+            res = "ok"
+        except Exception as e:  # noqa: BLE001
+            res = repr(e)[:200]
+        print(f"{_t.strftime('%H:%M:%S')} {label:<16} {_t.perf_counter() - start:7.2f} s {res}", file=log, flush=True)
+
+    stdin = _c.windll.kernel32.GetStdHandle(-10)
+    print(f"worker {os.environ.get('PYTEST_XDIST_WORKER')} stdin handle {stdin} threads ?", file=log, flush=True)
+
+    def ps(script, **kw):
+        subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, timeout=120, **kw)
+
+    timed("ps 1 devnull", lambda: ps("1", stdin=subprocess.DEVNULL))
+    timed("ps 1 inherit", lambda: ps("1"))
+    timed("cmd devnull", lambda: subprocess.run(["cmd", "/c", "exit"], capture_output=True, stdin=subprocess.DEVNULL))
+    timed("write_lnk", lambda: shortcut.write_lnk(exe, str(link), target, arguments, str(launcher.REPO), icon))
+    timed("ps 1 again", lambda: ps("1", stdin=subprocess.DEVNULL))
     quoted = shortcut.ps_quote(str(link))
     script = (
         f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut({quoted});"
         " $s.TargetPath; $s.Arguments; $s.IconLocation"
     )
-    lines = subprocess.run(
+    out = {}
+    timed("read back", lambda: out.setdefault("r", subprocess.run(
         [exe, "-NoProfile", "-NonInteractive", "-Command", script],
         capture_output=True,
         text=True,
         check=True,
-    ).stdout.splitlines()
+    )))
+    lines = out["r"].stdout.splitlines()
     assert lines[0].lower() == target.lower()
     assert lines[1] == arguments
     assert lines[2].lower() == f"{icon},0".lower()
-    folders = shortcut.windows_folders(exe)
+    timed("folders", lambda: out.setdefault("f", shortcut.windows_folders(exe)))
+    folders = out["f"]
     assert Path(folders["Desktop"]).is_dir() and Path(folders["Programs"]).is_dir()

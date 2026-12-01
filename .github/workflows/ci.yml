@@ -7,30 +7,24 @@ permissions:
   contents: read
 
 jobs:
-  diag-ui:
-    name: page-scroll diagnostic (windows-latest)
+  diag:
+    name: shortcut test timing in the suite (windows-latest)
     runs-on: windows-latest
-    timeout-minutes: 50
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
       - run: uv sync --locked
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - run: uv run python scripts/build_frontend.py
-      - run: npx playwright install --with-deps chromium
-        working-directory: frontend
-      - name: page-commands then the instrumented page-scroll, 14 times
-        working-directory: frontend
+      - name: alone
         shell: pwsh
         run: |
-          $fails = 0
-          for ($i = 1; $i -le 14; $i++) {
-            "=== round $i"
-            npx playwright test e2e/page-commands.spec.ts e2e/zz-diag-scroll.spec.ts --trace off --reporter list
-            if ($LASTEXITCODE -ne 0) { $fails++ }
-          }
-          "rounds failed: $fails"
+          $env:SHORTCUT_TIMES = "$PWD\alone.txt"
+          uv run pytest -W error tests/test_shortcut.py -q -p no:cacheprovider
+          Get-Content alone.txt
+      - name: in the suite, twice
+        shell: pwsh
+        run: |
+          $env:SHORTCUT_TIMES = "$PWD\suite.txt"
+          uv run pytest -W error -n auto -q -p no:cacheprovider --durations=30
+          uv run pytest -W error -n auto -q -p no:cacheprovider --durations=5
+          Get-Content suite.txt
