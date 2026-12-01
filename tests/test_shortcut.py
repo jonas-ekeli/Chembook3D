@@ -67,8 +67,8 @@ def test_a_windows_shortcut_runs_the_launcher_with_its_icon(tmp_path):
     target = str(shortcut.base_python(windowless=True))
     arguments = f'-I "{Path(launcher.__file__)}"'
     icon = str(shortcut.ASSETS / "chembook3d.ico")
-    import time as _t
     import ctypes as _c
+    import time as _t
 
     def note(text):
         with open(os.environ.get("SHORTCUT_TIMES", "shortcut-times.txt"), "a") as f:

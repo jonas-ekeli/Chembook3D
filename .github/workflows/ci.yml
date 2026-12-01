@@ -15,16 +15,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
       - run: uv sync --locked
-      - name: alone
-        shell: pwsh
+      - name: exactly as CI, twice
+        env:
+          CHEMBOOK3D_SLOW_REQUESTS: 2
+          SHORTCUT_TIMES: ${{ github.workspace }}\suite.txt
         run: |
-          $env:SHORTCUT_TIMES = "$PWD\alone.txt"
-          uv run pytest -W error tests/test_shortcut.py -q -p no:cacheprovider; "exit $LASTEXITCODE"
-          Get-Content alone.txt
-      - name: in the suite, twice
-        shell: pwsh
-        run: |
-          $env:SHORTCUT_TIMES = "$PWD\suite.txt"
-          uv run pytest -W error -n auto -q -p no:cacheprovider --durations=30; "exit $LASTEXITCODE"
-          uv run pytest -W error -n auto -q -p no:cacheprovider --durations=5; "exit $LASTEXITCODE"
+          uv run pytest -W error -n auto --durations=25
+          uv run pytest -W error -n auto --durations=25
           Get-Content suite.txt
