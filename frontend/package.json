@@ -18,7 +18,7 @@
     "@xterm/addon-web-links": "^0.12.0",
     "@xterm/xterm": "^6.0.0",
     "@xyflow/react": "^13.0.2",
-    "3dmol": "^2.5.5",
+    "3dmol": "^3.0.0",
     "elkjs": "0.12.1",
     "events": "3.3.0",
     "html-to-image": "1.11.13",
