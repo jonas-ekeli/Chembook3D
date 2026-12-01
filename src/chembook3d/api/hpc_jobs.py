@@ -104,7 +104,7 @@ async def _prepare_saga(server_id: str, request: Request, *, ts: bool):
                 or not job_pilot.ATTEMPT.fullmatch(result["attempt"])
                 or not isinstance(result["directory"], str)
                 or not re.fullmatch(
-                    rf"/cluster/projects/[A-Za-z0-9_-]+/{re.escape(target[2])}/chembook3d-pilot/"
+                    rf"/cluster/projects/[A-Za-z0-9_-]+/{re.escape(target[2])}/{saga_access.WORKSPACE}/"
                     rf"ts-{result['attempt']}",
                     result["directory"],
                 )
@@ -385,7 +385,7 @@ async def _prepare_node_job(
             or hashlib.sha256(contents.encode()).hexdigest() != result["revision"]
             or not saga_access.resources_within(result)  # D278: the operator's job settings
             or not re.fullmatch(
-                rf"/cluster/projects/[A-Za-z0-9_-]+/{re.escape(target[2])}/chembook3d-pilot/"
+                rf"/cluster/projects/[A-Za-z0-9_-]+/{re.escape(target[2])}/{saga_access.WORKSPACE}/"
                 rf"node-{attempt}",
                 result["directory"],
             )

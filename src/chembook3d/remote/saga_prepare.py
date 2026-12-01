@@ -59,6 +59,9 @@ JSON_LIMIT = 6 * FILE_LIMIT + 32_768  # One MiB of JSON-escaped text and its pat
 MAX_LISTED = 2000
 XYZ_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}\.xyz")
 PROJECTS = Path("/cluster/projects")
+# D281: the operator names the work folder; it sits directly in their project folder, beside
+# the jobdescriptions folder (A208).
+WORKSPACE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
 
 def digest(data):
@@ -100,8 +103,15 @@ def control_dir():
 
 
 def check_root(root):
-    if root.name != "chembook3d-pilot" or root != root.resolve(strict=True):
-        raise ValueError("Select a canonical chembook3d-pilot directory.")
+    if (
+        not WORKSPACE_NAME.fullmatch(root.name)
+        or root.name == "jobdescriptions"
+        or root != root.resolve(strict=True)
+    ):
+        raise ValueError(
+            "Select the work folder itself, named with letters, digits, '-' and '_' and not "
+            "jobdescriptions (D281)."
+        )
     if (
         len(root.parents) < 3
         or root.parents[2] != PROJECTS
@@ -173,13 +183,13 @@ def init(folder):
     enrollment pins. The D266 operations (enrolled minimum, archived TS replay) refuse on it."""
     path = Path(folder).expanduser()
     if path.is_symlink():
-        raise ValueError("Name the chembook3d-pilot directory itself, not a link to it.")
-    root = path.resolve(strict=True)
-    check_root(root)
+        raise ValueError("Name the work folder itself, not a link to it.")
+    root = fresh_root(path)
     if os.path.lexists(control_dir() / MARKER):
         raise ValueError(
-            "This account has a pilot enrolled already: init only starts one. Its node jobs "
-            "keep their enrollment (enroll-builder, enroll-jobs)."
+            "This account has a work folder enrolled already: init only starts one. Its node "
+            "jobs keep their enrollment (enroll-builder, enroll-jobs). To move to a new work "
+            "folder, run init NEW_FOLDER --switch (D281)."
         )
     private = install_helper(root)
     policy = {"work_root": str(root), "attempt": secrets.token_hex(16), "node_only": True}
@@ -187,6 +197,91 @@ def init(folder):
     with open_directory(private, readable=True) as directory:
         os.fsync(directory)
     return root
+
+
+def fresh_root(path):
+    """D281: a work folder for init: a real directory, named and placed as check_root says,
+    holding nothing yet but, at most, its own geometries directory, so node jobs never write
+    among the operator's own files."""
+    if path.is_symlink():
+        raise ValueError("Name the work folder itself, not a link to it.")
+    root = path.resolve(strict=True)
+    check_root(root)
+    if not root.is_dir() or any(entry.name != "geometries" for entry in root.iterdir()):
+        raise ValueError(
+            "Give init a new, empty folder: " + root.name + " already holds files (D281)."
+        )
+    return root
+
+
+# D281: the operator's own enrollment files that belong to one work folder; a switch keeps
+# them in a retired-<attempt> directory beside the helper, never deletes them.
+WORKSPACE_FILES = (MARKER, SUBMIT_MARKER, TS_MARKER, ".node-budget.json")
+
+
+def jobs_in_flight(control, root):
+    """D281: the Slurm job IDs of node jobs from this work folder still queued or running, and
+    how many submissions are uncertain (claimed with no receipt)."""
+    busy, uncertain = [], 0
+    for claim in sorted(control.glob("node-*.submit.claim")):
+        attempt = claim.name[len("node-") : -len(".submit.claim")]
+        if not HEX32.fullmatch(attempt):
+            continue
+        paths = node_paths(control, attempt)
+        outcome = saved_outcome(paths["receipt"], paths["submit_claim"])
+        if outcome is None or outcome["state"] == "rejected":
+            continue
+        if outcome["state"] == "uncertain":
+            uncertain += 1
+            continue
+        try:
+            record = prepared_node(control, attempt)
+        except ValueError:
+            continue
+        if job_times(root, record, outcome["job_id"])[0]:
+            busy.append(outcome["job_id"])
+    return busy, uncertain
+
+
+def switch(folder):
+    """Operator command (D281): `init NEW_FOLDER --switch` moves the enrollment to a new, empty
+    work folder once no node job of the current one is queued or running. The current
+    folder and its results stay as they are; its enrollment files go to retired-<attempt>.
+    The input builder stays enrolled; the job descriptions and the budget are enrolled again
+    for the new folder (enroll-jobs, set-budget)."""
+    control = checked_control()
+    with policy_lock(control, ".submit-node.lock"):
+        try:
+            policy = json.loads(private_read(control / MARKER))
+        except FileNotFoundError:
+            raise ValueError("No work folder is enrolled yet: run init NEW_FOLDER.") from None
+        old = Path(policy["work_root"])
+        path = Path(folder).expanduser()
+        if not path.is_symlink() and path.resolve() == old:
+            raise ValueError("That is the work folder enrolled now.")
+        root = fresh_root(path)
+        busy, uncertain = jobs_in_flight(control, old)
+        if busy:
+            raise ValueError(
+                "Node jobs from " + old.name + " are still queued or running (Slurm "
+                + ", ".join(busy) + "): wait for them to end, or Stop them in the app, then "
+                "switch (D281)."
+            )  # fmt: skip
+        marker = read_node_marker(control)
+        retired = control / ("retired-" + policy["attempt"])
+        retired.mkdir(mode=0o700)
+        for name in WORKSPACE_FILES + (NODE_MARKER,):
+            if os.path.lexists(control / name):
+                os.replace(control / name, retired / name)
+        install_helper(root)
+        fresh = {"work_root": str(root), "attempt": secrets.token_hex(16), "node_only": True}
+        atomic_write(control / MARKER, json.dumps(fresh).encode())
+        if marker is not None:  # the builder stays; job descriptions are enrolled again
+            kept = {k: marker[k] for k in ("builder", "generator_sha256") if k in marker}
+            atomic_write(control / NODE_MARKER, json.dumps(kept).encode())
+        with open_directory(control, readable=True) as directory:
+            os.fsync(directory)
+    return {"old": str(old), "new": str(root), "retired": str(retired), "uncertain": uncertain}
 
 
 def node_enrollment(policy):
@@ -1213,7 +1308,7 @@ def enrollment_root(control):
         policy = json.loads(private_read(control / MARKER))
     except FileNotFoundError:
         raise ValueError(
-            "Enroll the pilot first: saga_prepare.py init /cluster/projects/.../chembook3d-pilot"
+            "Enroll the work folder first: saga_prepare.py init /cluster/projects/.../FOLDER"
         ) from None
     node_enrollment(policy)
     root = Path(policy["work_root"])
@@ -4220,8 +4315,21 @@ def main():
         print("Enrolled manual reference SHA-256:", install(Path(sys.argv[2])))
         return
     if len(sys.argv) == 3 and sys.argv[1] == "init":
-        print("Enrolled the pilot for node jobs (D279a):", init(sys.argv[2]))
+        print("Enrolled the work folder for node jobs (D279a):", init(sys.argv[2]))
         print("Next: enroll-builder (optional), then enroll-jobs MINIMUM.jd TS.jd [SP.jd].")
+        return
+    if len(sys.argv) == 4 and sys.argv[1] == "init" and sys.argv[3] == "--switch":
+        moved = switch(sys.argv[2])
+        print("Node jobs now use the work folder", moved["new"], "(D281).")
+        print("The old folder", moved["old"], "stays as it is; its enrollment files are kept in",
+              moved["retired"] + ".")  # fmt: skip
+        if moved["uncertain"]:
+            print("Note:", moved["uncertain"], "earlier submissions had no receipt; check them "
+                  "in the old folder.")  # fmt: skip
+        print(
+            "Next: enroll-jobs MINIMUM.jd TS.jd [SP.jd], then set-budget, then log out of "
+            "Saga in the app and start it again. The app reads only the new folder now."
+        )
         return
     if sys.argv[1:] == ["enable-submit"]:
         print("Enabled minimum submission for preparation", enable_submit())
@@ -4272,7 +4380,7 @@ def main():
         return
     if len(sys.argv) != 1:
         raise ValueError(
-            "Usage: python3 saga_prepare.py [init /path/to/chembook3d-pilot "
+            "Usage: python3 saga_prepare.py [init /path/to/WORK_FOLDER [--switch] "
             "| setup /path/to/min-test-.../NAME.inp "
             "| check-wrapper | enable-submit | enroll-ts /path/to/review-bundle [--replace] "
             "| enroll-jobs MINIMUM.jd TS.jd [SP.jd] [--test FILE.xyz CHARGE MULTIPLICITY] "

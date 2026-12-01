@@ -6,6 +6,16 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Name the Saga work folder as you like and move Claude's node jobs to a new one (D281, your
+  pick). Any name of letters, digits, `-` and `_` works, still directly in your project folder;
+  `init` now takes only a new, empty folder. `saga_prepare.py init NEW_FOLDER --switch` moves
+  node jobs there once none of the current folder's jobs is queued or running: the old folder
+  and its results stay as they are, your input builder and job settings stay, and you run
+  `enroll-jobs` and `set-budget` again. Import finished node jobs before switching, since the
+  app then reads only the new folder. The helper changes: transfer and reinstall
+  `saga_prepare.py`, then log out of Saga, close the app and start it again (05 §9). The details
+  are A208, awaiting your confirmation.
+
 - Claude knows what to do when a Saga minimum ends as another structure (D280), for example
   a complex that falls into the next intermediate. It optimizes a guess here first (MACE when
   installed), compares the imported minimum with its guess, and calls one whose bonds changed

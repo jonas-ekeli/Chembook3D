@@ -42,6 +42,7 @@ CONTROL = ".local/lib/chembook3d/"
 SUBMISSION_MARKER = saga_prepare.SUBMIT_MARKER
 TS_SUBMISSION_MARKER = saga_prepare.TS_MARKER
 NODE_SUBMISSION_MARKER = saga_prepare.NODE_MARKER
+WORKSPACE = saga_prepare.WORKSPACE_NAME.pattern  # D281: the work folder the operator named
 TS_PREVIEW_FIELDS = {
     *saga_prepare.TS_IDENTITY,
     "state",
@@ -89,7 +90,7 @@ async def enrolled_root(sftp, username: str) -> str | None:
         return None
     try:
         root = policy["work_root"]
-        pattern = r"/cluster/projects/[a-zA-Z0-9_-]+/" + re.escape(username) + "/chembook3d-pilot"
+        pattern = r"/cluster/projects/[a-zA-Z0-9_-]+/" + re.escape(username) + "/" + WORKSPACE
         if not re.fullmatch(pattern, root) or await sftp.realpath(root) != root:
             raise ValueError
     except (KeyError, TypeError, ValueError, RecursionError) as exc:
