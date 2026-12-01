@@ -522,12 +522,20 @@ export function EnergyDrawer({
   const storedKey = JSON.stringify({ paths: storedOf(paths), reference_id: kept })
   useEffect(() => {
     if (!openId || lastSaved.current === null || lastSaved.current === storedKey) return
+    type Stored = { paths: ProfilePath[]; reference_id: string | null }
+    const before = JSON.parse(lastSaved.current) as Stored
     lastSaved.current = storedKey
-    const body = JSON.parse(storedKey) as { paths: ProfilePath[]; reference_id: string | null }
+    const whole = JSON.parse(storedKey) as Stored
+    // Only what changed here is sent: the reference the drawer adopts for a profile without one
+    // (D205) must not send its pathways too, which would undo a change Claude made meanwhile.
+    const body: Partial<Stored> = {}
+    if (JSON.stringify(before.paths) !== JSON.stringify(whole.paths)) body.paths = whole.paths
+    if (before.reference_id !== whole.reference_id) body.reference_id = whole.reference_id
     // The kept copy takes the change at once, not when the save comes back: a profile opened
     // again before then must open as it was left, not as it was last saved.
-    // D221: its pathways that lost a node are among `body.paths` from now on.
-    setStored((current) => current?.map((p) => (p.id === openId ? { ...p, ...body, lost: [] } : p)) ?? null)
+    // D221: its pathways that lost a node are among `body.paths` from now on, when sent.
+    const lost = body.paths ? { lost: [] } : {}
+    setStored((current) => current?.map((p) => (p.id === openId ? { ...p, ...body, ...lost } : p)) ?? null)
     saving.current = saving.current
       .then(() => inInvestigation(() => api.updateEnergyProfile(openId, body)))
       .then(

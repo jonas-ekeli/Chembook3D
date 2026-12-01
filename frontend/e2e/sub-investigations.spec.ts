@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { E2E_DIR, openDemo, investigationCommand, canvasNode } from './helpers.ts'
+import { E2E_DIR, openDemo, investigationCommand, canvasNode, canvasSettled } from './helpers.ts'
 
 // T-UI-68 (D193): a sub-investigation is a box with a canvas of its own. Made from a node's menu,
 // it is drawn where the node was; "Expand here" shows its inside on this canvas, Open switches
@@ -63,6 +63,9 @@ test('a sub-investigation: made from a node, expanded here, opened and dissolved
   await page.getByRole('group', { name: 'Outside: A-S1' }).click()
   await expect(crumbs).toHaveCount(0)
   await expect(page.getByLabel('Node inspector').getByRole('heading', { name: 'A-S1' })).toBeVisible()
+  // The main canvas is fitted into view and A-S1 centred: a double click sent while it moves
+  // misses the box (CI 2026-11-30).
+  await canvasSettled(page)
 
   // The open canvas is remembered; Esc with nothing selected goes back up.
   await box(page, 'Side path').dblclick()
