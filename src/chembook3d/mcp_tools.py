@@ -748,7 +748,8 @@ TOOLS: list[ToolSpec] = [
         "/api/hpc-jobs/{server_id}/prepare-scan",
         "Prepare a relaxed scan on Saga for one node of this investigation (D277), when the "
         "mode check found no usable mode or you have no good guess for the length of the bond "
-        "that changes. The operator's enrolled project minimum job description runs on an XYZ "
+        "that changes, or when a minimum slipped into another structure twice (D280). The "
+        "operator's enrolled project minimum job description runs on an XYZ "
         "you wrote in the pilot's geometries directory; the helper checks it as for a parent, "
         "adds ModRedundant to the optimization step, writes the scan and held lines itself "
         "and drops the frequency step. You give fields, never input text. Limits (D277d, "
