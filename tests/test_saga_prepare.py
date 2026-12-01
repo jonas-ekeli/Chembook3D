@@ -196,7 +196,8 @@ def test_only_the_exact_prepare_request_is_allowed(enrollment, monkeypatch, requ
 @pytest.mark.parametrize(
     ("field", "value", "error"),
     [
-        ("work_root", "pilot-with-wrong-name", "canonical chembook3d-pilot"),
+        ("work_root", "pilot.with.dot", "work folder itself"),  # D281: names are free, but plain
+        ("work_root", "jobdescriptions", "work folder itself"),
         ("reference_dir", "min-test-ref/../another", "manual min-test directory"),
         ("stem", "sample.xyz", "manual min-test directory"),
         ("stem", "../sample", "manual min-test directory"),
@@ -207,7 +208,7 @@ def test_enrollment_paths_stay_in_the_expected_layout(enrollment, monkeypatch, f
     wrapper = mock_generator(monkeypatch, enrollment)
     if field == "work_root":
         value = str(enrollment.root.with_name(value))
-        Path(value).mkdir()
+        Path(value).mkdir(exist_ok=True)
 
     with pytest.raises(ValueError, match=error):
         helper.prepare(REQUEST, {**enrollment.policy, field: value})

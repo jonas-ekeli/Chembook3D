@@ -806,6 +806,12 @@ Routes for all of these are in `api/pathway.py`.
   `layout`; `preopt_modes.preoptimization_modes(rule=True)` and `checkpoint_ts.node_parent_geometry`
   read parents of any layout. `init` (`install_helper`, `NODE_ONLY`, `node_enrollment`) enrolls a
   pilot without the D266 reference (D279a). Tests: `tests/test_saga_builder_layout.py`.
+- The Saga work folder (D281, FR-SSH-36), in `remote/saga_prepare.py`: `check_root` takes any
+  `WORKSPACE_NAME` beside `jobdescriptions`; `fresh_root` gives `init` only an empty folder;
+  `switch` (`init NEW_FOLDER --switch`) refuses while `jobs_in_flight` finds a queued or running
+  node job, moves `WORKSPACE_FILES` and `.submit-node.json` to `retired-<attempt>` and keeps the
+  builder. `saga_access.WORKSPACE` is the same pattern for the keeper's enrollment check and the
+  app's preview checks in `api/hpc_jobs.py`. Tests: `tests/test_saga_workspace.py`.
 - The TS child of a Saga node parent (D271b, FR-SSH-25) reuses `inspect_preoptimization_modes`
   and `prepare_ts_from_preoptimization`: for a `saga_node` parent, `_saga_parent_evidence` in
   `api/hpc_jobs.py` copies the parent's log, output and `.fchk.gz` with the keeper's scoped

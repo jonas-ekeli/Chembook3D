@@ -570,6 +570,19 @@ python3 ~/.local/lib/chembook3d/saga_prepare.py enroll-jobs MINIMUM.jd TS.jd [SP
 
 `init` installs the helper and the `geometries` folder as `setup` does and refuses when the account already has a pilot enrolled; the enrolled minimum, its submission and the archived TS replay refuse on such a pilot. The helper's SHA-256 changes again and the keeper's protocol is 14: reinstall `saga_prepare.py`, log out of Saga, close the app and start it again.
 
+### Your work folder (D281)
+
+The work folder of node jobs can have any name of letters, digits, `-` and `_` (FR-SSH-36, A208); it still sits directly in the operator's project folder, beside `jobdescriptions`. `init` takes only a new, empty folder. To move node jobs to a new folder, the operator imports every finished node job first, then runs, in their own Saga shell:
+
+```
+mkdir /cluster/projects/nnXXXXk/USER/NEW_FOLDER
+python3 ~/.local/lib/chembook3d/saga_prepare.py init /cluster/projects/nnXXXXk/USER/NEW_FOLDER --switch
+python3 ~/.local/lib/chembook3d/saga_prepare.py enroll-jobs MINIMUM.jd TS.jd [SP.jd]
+python3 ~/.local/lib/chembook3d/saga_prepare.py set-budget 4 4000
+```
+
+The switch is refused while a node job of the current folder is queued or running. The old folder and its results stay as they are, and its enrollment files are kept in `~/.local/lib/chembook3d/retired-<attempt>/`. The input builder and the job settings stay enrolled. The helper's SHA-256 changes with D281: reinstall `saga_prepare.py`, log out of Saga, close the app and start it again, both after installing and after a switch.
+
 ### Behaviour of the supplied preparation and submission scripts
 
 `submit_all_DFT.sh` explicitly handles XYZ and SDF and invokes the configured Java generator's `PrepareInputGaussian` task, writing its output messages to `<stem>.accLog`. With one selected geometry, the `nosub` branch exits successfully without checking the generator's status or validating the new input. For agent preparation, supply one geometry and one trusted project job file in a fresh attempt directory. Verify that this invocation produced a usable input before offering it for review or submission.

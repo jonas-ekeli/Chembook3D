@@ -446,6 +446,23 @@ and the release notes or a pull request say its SHA-256 changed.
 3. Remove the copy with `rm ~/saga_prepare.py`, then log out of Saga in the app, close the app
    and start it again.
 
+The work folder can have any name of letters, digits, `-` and `_` (D281), as long as it is a
+new, empty folder directly in your project folder; `chembook3d-pilot` above is only an example.
+
+To move Claude's node jobs to a new work folder later, first import every finished node job into
+its investigation, then run, in the Saga terminal:
+
+```sh
+mkdir /cluster/projects/nnXXXXk/USERNAME/ru-cycle
+python3 ~/.local/lib/chembook3d/saga_prepare.py init /cluster/projects/nnXXXXk/USERNAME/ru-cycle --switch
+python3 ~/.local/lib/chembook3d/saga_prepare.py enroll-jobs MINIMUM.jd TS.jd SP.jd
+python3 ~/.local/lib/chembook3d/saga_prepare.py set-budget 4 4000
+```
+
+The switch waits until no node job of the old folder is queued or running. The old folder and
+its results stay as they are; your input builder and job settings stay enrolled. Then log out of
+Saga in the app, close the app and start it again.
+
 After the first install, enroll the job descriptions (they live in the `jobdescriptions` folder
 beside `chembook3d-pilot`) and, if you use one, your input builder, as the next section
 describes. The longer procedure, including `setup` with a hand-checked reference input for the
