@@ -6,6 +6,15 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Claude knows what to do when a Saga minimum ends as another structure (D280), for example
+  a complex that falls into the next intermediate. It optimizes a guess here first (MACE when
+  installed), compares the imported minimum with its guess, and calls one whose bonds changed
+  slipped, not verified, whatever its frequencies. It then tries once more from the guess moved
+  away from the structure it fell into, and if that slips too, runs a relaxed scan of the
+  changed coordinate to show whether such a minimum exists at this level, and stops. It never
+  holds a coordinate fixed to pass a structure off as a minimum. Instructions only: nothing
+  changes on Saga. Restart the Claude panel after pulling.
+
 - Claude can follow a Saga relaxed scan that has no top (D277, part 3 of 3). A scan that
   climbs to its end is continued outward from its last converged point; one that falls after
   a sudden drop is reversed from the first point after the drop, back toward its start. The

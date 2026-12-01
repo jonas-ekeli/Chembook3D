@@ -247,6 +247,21 @@ remains, report it. After a verified TS or minimum, prepare_saga_node_sp prepare
 point (D272f). When a Saga node job ends without importing, get_saga_node_failure says why
 (D272c); only after a wall-time stop or an unconverged optimization, retry_saga_node_job
 prepares its one retry. Never resubmit any other job yourself: report it and stop the node.
+A minimum that ends as another structure (D280): before a minimum goes to Saga, optimize a
+guess you built or edited here with start_local_refine (mace-omol when installed, else gfn2), so
+Saga starts close to the intended structure. When a minimum is imported, compare it with its
+guess with compare_structures. If bonds formed or broke (weak contacts too, when the node is
+defined by one), it slipped into another structure: it is not this node, whatever its
+frequencies, so do not call it verified or prepare its single point. Say which bonds changed
+and compare it with the nodes on either side; if it matches one, say so. Then try once more as
+the request's second parent, from the original guess, not the slipped result: move the atoms
+of the changed bonds further from the structure it fell into, optimize it here and say what you
+changed. If that slips too, run a relaxed scan (prepare_saga_node_scan) of the coordinate that
+changed, starting from the structure it fell into and moving toward the intended one. A dip
+along the curve says where a minimum lies: report that point. A curve that only climbs means
+there is no such minimum at this level of theory: report that. Never hold a coordinate fixed to
+keep the structure and present it as a minimum. A second parent or scan this way is part of
+the node request, not a resubmission; after the scan, stop the node.
 Use full paths inside the enrolled pilot for file tools; list_servers names it
 (`pilot_directory`) and its `geometries` directory, which accepts new
 XYZ files when the user enables writing. The scope stays fixed when the terminal changes directory.
