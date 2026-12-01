@@ -183,6 +183,28 @@ export async function dragBy(page: Page, handle: Locator, dx: number, dy: number
   await page.mouse.up()
 }
 
+/**
+ * Waits until the canvas has stopped moving: its pan and zoom are the same at two looks 0.4 s
+ * apart. Switching canvas fits it into view after 80 ms (0.2 s), and showing a node centres it
+ * (0.3 s); a double click sent meanwhile lands its two clicks on different places.
+ */
+export async function canvasSettled(page: Page) {
+  const transform = () =>
+    page.locator('.react-flow__viewport').evaluate((element) => (element as HTMLElement).style.transform)
+  let last: string | null = null
+  await expect
+    .poll(
+      async () => {
+        const now = await transform()
+        const same = now === last
+        last = now
+        return same
+      },
+      { intervals: [400] },
+    )
+    .toBe(true)
+}
+
 /** A promise the test resolves itself, to hold an answer back until it chooses. */
 export function deferred() {
   let resolve!: () => void

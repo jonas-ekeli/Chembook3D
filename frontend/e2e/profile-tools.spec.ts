@@ -83,3 +83,50 @@ test('the open drawer shows what Claude does to the saved profiles', async ({ pa
   await expect(picker.locator('option')).toHaveText(['Both rotamers'])
   await expect(pathways).toHaveCount(2)
 })
+
+test("the drawer's own save never undoes a change Claude made just before it", async ({ page }) => {
+  // CI 2026-11-28: a profile made with no reference takes the first node shown as its own
+  // (D205), and that save sent the drawer's pathways too. Landing after Claude's change, it put
+  // the old pathways back. Here the drawer's save is held until Claude's change is in.
+  await openDemo(page)
+  const a = await idsOf(page, ['T-S0', 'A-S1', 'A-S2', 'A-S3'])
+  const b = await idsOf(page, ['T-S0', 'B-S1', 'B-S2', 'B-S3'])
+  let release = () => {}
+  const held = new Promise<void>((resolve) => (release = resolve))
+  const sent: Record<string, unknown>[] = []
+  await page.route(/\/api\/energy-profiles\/[^/]+$/, async (route) => {
+    if (route.request().method() !== 'PATCH') return route.fallback()
+    sent.push(route.request().postDataJSON() as Record<string, unknown>)
+    await held
+    await route.fallback()
+  })
+  await page.getByRole('button', { name: 'Profile and table' }).click()
+  const drawer = page.getByLabel('Energy drawer')
+  const pathways = drawer.getByRole('group', { name: /^Pathway / })
+  const made = await page.request.post('/api/energy-profiles', {
+    data: { name: 'Rotamer A', paths: [{ ids: a }] },
+    headers: CLAUDE,
+  })
+  const profile = (await made.json()) as Profile & { reference_id: string | null }
+  expect(profile.reference_id).toBeNull()
+  await expect(pathways).toHaveCount(1)
+  // The drawer adopts T-S0 as the reference; its save waits.
+  await expect.poll(() => sent.length).toBeGreaterThan(0)
+  expect(sent[0]).toEqual({ reference_id: a[0] })
+  const changed = await page.request.patch(`/api/energy-profiles/${profile.id}`, {
+    data: { paths: [{ ids: a }, { ids: b }] },
+    headers: CLAUDE,
+  })
+  expect(changed.status(), await changed.text()).toBe(200)
+  release()
+  await expect(pathways).toHaveCount(2)
+  await expect
+    .poll(async () => {
+      const stored = (await (await page.request.get('/api/energy-profiles')).json()) as {
+        reference_id: string | null
+        paths: unknown[]
+      }[]
+      return [stored[0].paths.length, stored[0].reference_id]
+    })
+    .toEqual([2, a[0]])
+})
