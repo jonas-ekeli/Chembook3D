@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { openDemo, pageSettled } from './helpers.ts'
+import { openDemo } from './helpers.ts'
 
 // T-UI-63, D187: the app stays locked to the window. Every pane scrolls on its own and the page
 // is never taller than the window, so the wheel anywhere leaves the page at the top.
@@ -28,7 +28,27 @@ async function wheelOver(page: Page, target: Locator) {
   await page.mouse.wheel(0, 2000)
   // The page has had the wheel and done what it does with it before reading the scroll.
   await expect.poll(() => wheels(page)).toBe(before + 1)
-  await pageSettled(page)
+  const t0 = Date.now()
+  const settled = page
+    .evaluate(() => new Promise<string>((resolve) => requestAnimationFrame(() => requestIdleCallback(() => resolve('idle')))))
+    .catch((e: Error) => 'error ' + e.message)
+  const late = new Promise<string>((resolve) => setTimeout(() => resolve('late'), 6000))
+  const how = await Promise.race([settled, late])
+  if (how !== 'idle') {
+    const diag = await Promise.race([
+      page.evaluate(() => (window as unknown as { diag: () => unknown }).diag()),
+      new Promise((resolve) => setTimeout(() => resolve('evaluate did not answer in 5 s'), 5000)),
+    ])
+    console.log('DIAG', how, Date.now() - t0, JSON.stringify(diag, null, 1))
+    const later = await Promise.race([settled, new Promise<string>((r) => setTimeout(() => r('still late'), 10000))])
+    console.log('DIAG then', later, Date.now() - t0)
+    const diag2 = await Promise.race([
+      page.evaluate(() => (window as unknown as { diag: () => unknown }).diag()),
+      new Promise((resolve) => setTimeout(() => resolve('evaluate did not answer in 5 s'), 5000)),
+    ])
+    console.log('DIAG2', JSON.stringify(diag2, null, 1))
+    throw new Error('page never idle: ' + how)
+  }
   expect(await pageScroll(page)).toEqual({ extra: 0, top: 0 })
 }
 
@@ -37,6 +57,44 @@ test.afterEach(async ({ request }) => {
 })
 
 test('the wheel never scrolls the page past the app', async ({ page }) => {
+  page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') console.log('PAGE', m.type(), m.text().slice(0, 300)) })
+  page.on('pageerror', (e) => console.log('PAGEERROR', e.message))
+  page.on('crash', () => console.log('PAGE CRASHED'))
+  await page.addInitScript(() => {
+    const w = window as unknown as Record<string, unknown>
+    const since = performance.now()
+    const raf: Record<string, number> = {}
+    const ro: Record<string, number> = {}
+    let longMs = 0
+    let longN = 0
+    let frames = 0
+    let lastFrame = 0
+    const where = () => (new Error().stack ?? '').split('\n').slice(2, 5).map((l) => l.trim().slice(0, 120)).join(' < ')
+    const origRaf = window.requestAnimationFrame.bind(window)
+    window.requestAnimationFrame = (cb) => {
+      const k = where()
+      raf[k] = (raf[k] ?? 0) + 1
+      return origRaf((t) => { frames += 1; lastFrame = performance.now(); cb(t) })
+    }
+    const OrigRO = window.ResizeObserver
+    window.ResizeObserver = class extends OrigRO {
+      constructor(cb: ResizeObserverCallback) {
+        const k = where()
+        super((entries, obs) => { ro[k] = (ro[k] ?? 0) + 1; cb(entries, obs) })
+      }
+    }
+    try {
+      new PerformanceObserver((list) => { for (const e of list.getEntries()) { longMs += e.duration; longN += 1 } }).observe({ type: 'longtask', buffered: true })
+    } catch { /* none */ }
+    const top = (o: Record<string, number>) => Object.entries(o).sort((a, b) => b[1] - a[1]).slice(0, 6)
+    w.diag = () => {
+      const out = { t: Math.round(performance.now() - since), frames, sinceLastFrame: Math.round(performance.now() - lastFrame), longN, longMs: Math.round(longMs), raf: top(raf), ro: top(ro), canvases: document.querySelectorAll('canvas').length, extra: document.scrollingElement!.scrollHeight - window.innerHeight, hidden: document.hidden, focus: document.hasFocus() }
+      for (const k of Object.keys(raf)) delete raf[k]
+      for (const k of Object.keys(ro)) delete ro[k]
+      frames = 0; longMs = 0; longN = 0
+      return out
+    }
+  })
   await page.addInitScript(() => {
     const counted = window as unknown as { wheels: number }
     counted.wheels = 0
