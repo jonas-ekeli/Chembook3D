@@ -1,6 +1,7 @@
 """`chembook3d shortcut` (D107, FR-RUN-01): the Chembook3D shortcut that runs the launcher.
 
-- Windows: on the desktop and in the Start menu, running `launcher.py` with a windowless Python.
+- Windows: on the desktop and in the Start menu, running `launcher.py` with a windowless Python,
+  written through the Shell's own link object in this process.
 - Linux: an entry in the app menu (`~/.local/share/applications`), with no terminal.
 - WSL: a Windows shortcut on the desktop and in the Start menu, whose small script starts the
   launcher inside WSL with its console window hidden.
@@ -11,6 +12,7 @@ it again repairs the shortcut, for example after uv, Node.js or the checkout mov
 """
 
 import argparse
+import ctypes
 import json
 import os
 import shutil
@@ -116,16 +118,155 @@ def windows_shortcuts(exe: str, target: str, arguments: str, workdir: str, icon:
     return made
 
 
+# ---------- Windows, in this process ----------
+# On Windows itself the shortcut is written through the Shell's own COM object, here, rather
+# than by starting PowerShell: no process to start (PowerShell took up to a minute to start on a
+# busy CI runner) and nothing that a PowerShell policy such as Constrained Language Mode, which
+# forbids COM objects, can refuse. WSL still goes through powershell.exe above.
+
+_CLSID_SHELL_LINK = "{00021401-0000-0000-C000-000000000046}"
+_IID_SHELL_LINK_W = "{000214F9-0000-0000-C000-000000000046}"
+_IID_PERSIST_FILE = "{0000010B-0000-0000-C000-000000000046}"
+_KNOWN_FOLDERS = {
+    "Desktop": "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}",
+    "Programs": "{A77F5D77-2E2B-44C3-A6A2-ABA601054A51}",
+}
+# Places in the interfaces' method tables (after IUnknown's QueryInterface, AddRef, Release).
+_QUERY_INTERFACE, _RELEASE = 0, 2
+_GET_DESCRIPTION, _SET_DESCRIPTION, _GET_WORKDIR, _SET_WORKDIR = 6, 7, 8, 9
+_GET_ARGUMENTS, _SET_ARGUMENTS, _GET_ICON, _SET_ICON, _SET_PATH, _GET_PATH = 10, 11, 16, 17, 20, 3
+_LOAD, _SAVE = 5, 6  # IPersistFile
+
+
+class _Com:
+    """The calls this module needs from a COM interface pointer, through ctypes alone."""
+
+    def __init__(self, pointer):
+        self.pointer = pointer
+
+    def call(self, index: int, *args, types=()):
+        table = ctypes.cast(self.pointer, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+        function = ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, *types)(table[index])
+        return function(self.pointer, *args)
+
+    def release(self) -> None:
+        table = ctypes.cast(self.pointer, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+        ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[_RELEASE])(self.pointer)
+
+
+def _guid(text: str):
+    buffer = (ctypes.c_byte * 16)()
+    ctypes.oledll.ole32.CLSIDFromString(ctypes.c_wchar_p(text), ctypes.byref(buffer))
+    return buffer
+
+
+class _ShellLink:
+    """A Shell link (IShellLinkW and its IPersistFile) for one block of work on this thread."""
+
+    def __enter__(self):
+        ole32 = ctypes.oledll.ole32
+        try:
+            ole32.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED
+            self.initialized = True
+        except OSError:  # this thread's apartment was set otherwise; the Shell link works in it
+            self.initialized = False
+        self.link = self.file = None
+        try:
+            pointer = ctypes.c_void_p()
+            ole32.CoCreateInstance(
+                ctypes.byref(_guid(_CLSID_SHELL_LINK)),
+                None,
+                1,  # CLSCTX_INPROC_SERVER
+                ctypes.byref(_guid(_IID_SHELL_LINK_W)),
+                ctypes.byref(pointer),
+            )
+            self.link = _Com(pointer)
+            file = ctypes.c_void_p()
+            self.link.call(
+                _QUERY_INTERFACE,
+                ctypes.byref(_guid(_IID_PERSIST_FILE)),
+                ctypes.byref(file),
+                types=(ctypes.c_void_p, ctypes.c_void_p),
+            )
+            self.file = _Com(file)
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def __exit__(self, *exc) -> None:
+        for interface in (self.file, self.link):
+            if interface is not None:
+                interface.release()
+        if self.initialized:
+            ctypes.oledll.ole32.CoUninitialize()
+
+    def set(self, index: int, text: str) -> None:
+        self.link.call(index, text, types=(ctypes.c_wchar_p,))
+
+    def get(self, index: int, *more, types=()) -> str:
+        buffer = ctypes.create_unicode_buffer(1024)
+        self.link.call(
+            index, buffer, len(buffer), *more, types=(ctypes.c_wchar_p, ctypes.c_int, *types)
+        )
+        return buffer.value
+
+
+def write_lnk_here(link: str, target: str, arguments: str, workdir: str, icon: str) -> None:
+    """A Windows .lnk file, written through the Shell's link object in this process."""
+    with _ShellLink() as shell:
+        shell.set(_SET_PATH, target)
+        shell.set(_SET_ARGUMENTS, arguments)
+        shell.set(_SET_WORKDIR, workdir)
+        shell.set(_SET_DESCRIPTION, DESCRIPTION)
+        shell.link.call(_SET_ICON, icon, 0, types=(ctypes.c_wchar_p, ctypes.c_int))
+        shell.file.call(_SAVE, link, True, types=(ctypes.c_wchar_p, ctypes.c_int))
+
+
+def read_lnk_here(link: str) -> dict[str, str | int]:
+    """What a .lnk file holds, read back through the Shell's link object (for the tests)."""
+    with _ShellLink() as shell:
+        shell.file.call(_LOAD, link, 0, types=(ctypes.c_wchar_p, ctypes.c_ulong))  # STGM_READ
+        index = ctypes.c_int()
+        icon = shell.get(_GET_ICON, ctypes.byref(index), types=(ctypes.c_void_p,))
+        return {
+            # SLGP_RAWPATH: the path as stored, environment variables not expanded
+            "target": shell.get(_GET_PATH, None, 4, types=(ctypes.c_void_p, ctypes.c_ulong)),
+            "arguments": shell.get(_GET_ARGUMENTS),
+            "workdir": shell.get(_GET_WORKDIR),
+            "description": shell.get(_GET_DESCRIPTION),
+            "icon": icon,
+            "icon_index": index.value,
+        }
+
+
+def known_folders() -> dict[str, str]:
+    """The Windows desktop and Start menu programs folders (also when the desktop is moved to
+    OneDrive)."""
+    found = {}
+    for name, folder_id in _KNOWN_FOLDERS.items():
+        path = ctypes.c_wchar_p()
+        ctypes.oledll.shell32.SHGetKnownFolderPath(
+            ctypes.byref(_guid(folder_id)), 0, None, ctypes.byref(path)
+        )
+        try:
+            found[name] = path.value
+        finally:
+            ctypes.windll.ole32.CoTaskMemFree(path)
+    return found
+
+
 def make_windows() -> list[str]:
-    exe = shutil.which("powershell") or shutil.which("powershell.exe")
-    if exe is None:
-        raise ShortcutError("PowerShell was not found")
     python = base_python(windowless=True)
     # -I: the launcher's folder is not put on sys.path, so nothing there shadows the library.
     arguments = f'-I "{Path(launcher.__file__)}"'
-    return windows_shortcuts(
-        exe, str(python), arguments, str(launcher.REPO), str(ASSETS / "chembook3d.ico")
-    )
+    icon = str(ASSETS / "chembook3d.ico")
+    made = []
+    for folder in known_folders().values():
+        link = folder.rstrip("\\") + f"\\{NAME}.lnk"
+        write_lnk_here(link, str(python), arguments, str(launcher.REPO), icon)
+        made.append(link)
+    return made
 
 
 def wsl_script(distro: str, python: str, script: str) -> str:

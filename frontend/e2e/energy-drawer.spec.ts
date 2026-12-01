@@ -241,6 +241,14 @@ test('energy drawer: a pathway can always go on after Undo step or a new edge', 
   const id = (label: string) => canvas.nodes.find((n: { label: string }) => n.label === label).id
   const closing = await page.request.post('/api/transitions', { data: { source_id: id('B-S3'), target_id: id('T-S0') } })
   expect(closing.ok()).toBe(true)
+  // The drawer saves each change in turn (D190), here one per Undo step above: Pathway B is
+  // saved last, and a reload before then loses it (Windows CI 2026-12-01).
+  await expect
+    .poll(async () => {
+      const stored = (await (await page.request.get('/api/energy-profiles')).json()) as { paths: unknown[] }[]
+      return stored[0]?.paths.length
+    })
+    .toBe(2)
   await page.reload()
   // D105: the drawer comes back open, with its pathways.
   const again = page.getByLabel('Energy drawer').getByRole('group', { name: 'Pathway B' })

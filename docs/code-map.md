@@ -1069,7 +1069,7 @@ Routes for all of these are in `api/pathway.py`.
   - rebuild when `git rev-parse HEAD:frontend` differs from `frontend/dist/.chembook3d-build` (written by `scripts/build_frontend.py`; a failed rebuild puts the old build back);
   - then `uv run chembook3d --launched` with no window, waiting for it;
   - everything in `launcher.log` in the config folder.
-- `shortcut.py` is `chembook3d shortcut` (Windows .lnk through PowerShell's WScript.Shell, Linux .desktop, WSL a .lnk to a hidden VBScript running `wsl.exe`) and saves uv's path and the tools' folders in `launcher.json`.
+- `shortcut.py` is `chembook3d shortcut` (Windows .lnk through the Shell's link object in-process via ctypes, Linux .desktop, WSL a .lnk to a hidden VBScript running `wsl.exe`, written by powershell.exe) and saves uv's path and the tools' folders in `launcher.json`.
 - `api/lifetime.py`: tabs long-poll `GET /api/presence` and send a goodbye beacon on `pagehide`.
   - Every request with a known tab's `X-Chembook-Client` counts as a word from it. A tab with a request still running is never dropped as silent (`TabRequests` middleware, `Lifetime.asking`/`answered`), since its long poll may wait behind it for one of the browser's six connections.
   - A `--launched` server stops `GRACE` s after the last goodbye or `SILENCE` s without a tab.
