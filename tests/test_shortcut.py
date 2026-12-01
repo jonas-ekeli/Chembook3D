@@ -4,7 +4,6 @@ import json
 import os
 import shlex
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -61,26 +60,37 @@ def test_the_wsl_script_hides_the_console_and_quotes_paths():
 
 @pytest.mark.skipif(sys.platform != "win32", reason="a Windows .lnk file")
 def test_a_windows_shortcut_runs_the_launcher_with_its_icon(tmp_path):
-    exe = shutil.which("powershell")
-    assert exe is not None
+    # Written and read back in this process, through the Shell's link object: no PowerShell to
+    # start, which on a busy CI runner once took over a minute.
     link = tmp_path / "Chembook3D.lnk"
     target = str(shortcut.base_python(windowless=True))
     arguments = f'-I "{Path(launcher.__file__)}"'
     icon = str(shortcut.ASSETS / "chembook3d.ico")
-    shortcut.write_lnk(exe, str(link), target, arguments, str(launcher.REPO), icon)
-    quoted = shortcut.ps_quote(str(link))
-    script = (
-        f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut({quoted});"
-        " $s.TargetPath; $s.Arguments; $s.IconLocation"
-    )
-    lines = subprocess.run(
-        [exe, "-NoProfile", "-NonInteractive", "-Command", script],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.splitlines()
-    assert lines[0].lower() == target.lower()
-    assert lines[1] == arguments
-    assert lines[2].lower() == f"{icon},0".lower()
-    folders = shortcut.windows_folders(exe)
+    shortcut.write_lnk_here(str(link), target, arguments, str(launcher.REPO), icon)
+    saved = shortcut.read_lnk_here(str(link))
+    assert str(saved["target"]).lower() == target.lower()
+    assert saved["arguments"] == arguments
+    assert str(saved["workdir"]).lower() == str(launcher.REPO).lower()
+    assert str(saved["icon"]).lower() == icon.lower() and saved["icon_index"] == 0
+    assert saved["description"] == shortcut.DESCRIPTION
+    folders = shortcut.known_folders()
     assert Path(folders["Desktop"]).is_dir() and Path(folders["Programs"]).is_dir()
+
+
+def test_wsl_writes_its_windows_shortcut_with_quoted_paths(monkeypatch):
+    # From WSL the shortcut still goes through powershell.exe; its script quotes every path.
+    scripts = []
+    monkeypatch.setattr(shortcut, "powershell", lambda exe, script: scripts.append(script) or "")
+    shortcut.write_lnk(
+        "powershell.exe",
+        r"C:\Users\O'Neil\Chembook3D.lnk",
+        "wscript.exe",
+        '"a b.vbs"',
+        r"C:\x",
+        r"C:\x\i.ico",
+    )
+    [script] = scripts
+    assert "CreateShortcut('C:\\Users\\O''Neil\\Chembook3D.lnk')" in script
+    assert "$s.Arguments = '\"a b.vbs\"'" in script
+    assert "$s.IconLocation = 'C:\\x\\i.ico,0'" in script
+    assert script.endswith("$s.Save()")
