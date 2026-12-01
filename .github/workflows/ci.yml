@@ -23,5 +23,8 @@ jobs:
           try { Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, AMRunningMode } catch { "no Defender: $_" }
           [System.Environment]::OSVersion
       - run: uv run python scripts/diag_ps.py idle
-      - run: uv run python scripts/diag_ps.py burn
+      - name: the shortcut test alone, 5 times
+        shell: pwsh
+        run: |
+          for ($i = 0; $i -lt 5; $i++) { uv run pytest -W error tests/test_shortcut.py --durations=3 -q -p no:cacheprovider }
       - run: uv run python scripts/diag_ps.py suite
