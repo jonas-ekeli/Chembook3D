@@ -70,7 +70,9 @@ def test_a_windows_shortcut_runs_the_launcher_with_its_icon(tmp_path):
     import time as _t
     import ctypes as _c
 
-    log = open(os.environ.get("SHORTCUT_TIMES", "shortcut-times.txt"), "a")
+    def note(text):
+        with open(os.environ.get("SHORTCUT_TIMES", "shortcut-times.txt"), "a") as f:
+            print(text, file=f)
 
     def timed(label, fn):
         start = _t.perf_counter()
@@ -79,10 +81,10 @@ def test_a_windows_shortcut_runs_the_launcher_with_its_icon(tmp_path):
             res = "ok"
         except Exception as e:  # noqa: BLE001
             res = repr(e)[:200]
-        print(f"{_t.strftime('%H:%M:%S')} {label:<16} {_t.perf_counter() - start:7.2f} s {res}", file=log, flush=True)
+        note(f"{_t.strftime('%H:%M:%S')} {label:<16} {_t.perf_counter() - start:7.2f} s {res}")
 
     stdin = _c.windll.kernel32.GetStdHandle(-10)
-    print(f"worker {os.environ.get('PYTEST_XDIST_WORKER')} stdin handle {stdin} threads ?", file=log, flush=True)
+    note(f"worker {os.environ.get('PYTEST_XDIST_WORKER')} stdin handle {stdin}")
 
     def ps(script, **kw):
         subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, timeout=120, **kw)

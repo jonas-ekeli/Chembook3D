@@ -19,12 +19,12 @@ jobs:
         shell: pwsh
         run: |
           $env:SHORTCUT_TIMES = "$PWD\alone.txt"
-          uv run pytest -W error tests/test_shortcut.py -q -p no:cacheprovider
+          uv run pytest -W error tests/test_shortcut.py -q -p no:cacheprovider; "exit $LASTEXITCODE"
           Get-Content alone.txt
       - name: in the suite, twice
         shell: pwsh
         run: |
           $env:SHORTCUT_TIMES = "$PWD\suite.txt"
-          uv run pytest -W error -n auto -q -p no:cacheprovider --durations=30
-          uv run pytest -W error -n auto -q -p no:cacheprovider --durations=5
+          uv run pytest -W error -n auto -q -p no:cacheprovider --durations=30; "exit $LASTEXITCODE"
+          uv run pytest -W error -n auto -q -p no:cacheprovider --durations=5; "exit $LASTEXITCODE"
           Get-Content suite.txt
