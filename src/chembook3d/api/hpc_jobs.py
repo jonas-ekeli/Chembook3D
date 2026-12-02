@@ -89,7 +89,12 @@ async def _prepare_saga(server_id: str, request: Request, *, ts: bool):
             raise HTTPException(
                 409, "The open HPC login uses an older keeper. See the Saga test procedure."
             ) from exc
-        raise HTTPException(409, str(exc)) from exc
+        # D290: this is the operator's test job, which an agent reaches for a node by mistake
+        raise HTTPException(
+            409,
+            f"{exc} This prepares only the operator's enrolled test job (D266); for a node of "
+            "the notebook use prepare_saga_node_parent.",
+        ) from exc
     if not isinstance(reply.get("result"), dict):
         raise HTTPException(409, "The keeper returned an invalid Saga preparation.")
     result = dict(reply["result"])
@@ -422,7 +427,52 @@ async def _prepare_node_job(
         **{k: result[k] if v is None else v for k, v in kept.items()},
     }
     _store_record(attempt, record)
-    return {**result, "node_id": opened["node_id"]}
+    answer = {**result, "node_id": opened["node_id"]}
+    pair = extra.get("freeze_distance")
+    if pair:
+        frozen = _frozen_bond(contents, pair)
+        if frozen is not None:
+            answer["frozen_bond"] = frozen
+    return answer
+
+
+def _frozen_bond(contents: str, pair: list[int]) -> dict | None:
+    """D292: the frozen pair as the input's first step holds it, so the agent sees the distance
+    it freezes; a pair already bonded there, or far apart, is named, since a TS guess keeps the
+    forming or breaking bond stretched. None when the input cannot be read so."""
+    from chembook3d.services import atom_matching
+
+    try:
+        step = saga_prepare.linked_steps(contents)[0]
+        sections = re.split(r"\n(?:[ \t]*\n)+", step.strip())
+        atoms = []
+        for line in sections[2].splitlines()[1:]:
+            parts = line.split()
+            if len(parts) < 4:
+                break
+            element = re.match(r"[A-Za-z]+", parts[0])
+            atoms.append((element.group(0).capitalize(), *map(float, parts[-3:])))
+        (ea, *a), (eb, *b) = atoms[pair[0] - 1], atoms[pair[1] - 1]
+    except (AttributeError, IndexError, ValueError):
+        return None
+    distance = sum((x - y) ** 2 for x, y in zip(a, b, strict=True)) ** 0.5
+    ra = atom_matching.RADII.get(ea, atom_matching.DEFAULT_RADIUS)
+    rb = atom_matching.RADII.get(eb, atom_matching.DEFAULT_RADIUS)
+    bond = atom_matching.BOND_SCALE * (ra + rb)
+    frozen = {"atoms": list(pair), "elements": [ea, eb], "distance": round(distance, 3)}
+    if distance < bond:
+        frozen["note"] = (
+            f"Atoms {pair[0]} and {pair[1]} are bonded in this geometry ({distance:.2f} Å), "
+            "and the pre-optimization keeps that distance. A TS guess usually has the forming "
+            "or breaking bond stretched (about 1.8 to 2.5 Å): check the pair, or write a "
+            "geometry with it stretched, before submitting; tell the person if unsure."
+        )
+    elif distance > 3.5:
+        frozen["note"] = (
+            f"Atoms {pair[0]} and {pair[1]} are {distance:.2f} Å apart in this geometry, far "
+            "for a forming or breaking bond: check the pair before submitting."
+        )
+    return frozen
 
 
 class PrepareIn(BaseModel):

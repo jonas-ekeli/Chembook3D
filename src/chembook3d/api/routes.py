@@ -1077,7 +1077,7 @@ def _get_node(session: Session, node_id: str) -> Node:
     try:
         return node_service.get(session, node_id)
     except node_service.NodeNotFound as exc:
-        raise HTTPException(404, "Node not found") from exc
+        raise HTTPException(404, "Node not found." + history.gone(session, node_id)) from exc
 
 
 @router.get("/nodes/{node_id}", response_model=NodeOut)

@@ -1,6 +1,6 @@
 """D282: what Claude needs to work on its own in a long investigation: a record by its name,
 a record's edges, answers short enough to read whole, and a node's Saga attempts
-(T-MCP-59…62)."""
+(T-MCP-59…63, T-PANEL-23; D291, D293)."""
 
 import json
 import secrets
@@ -314,3 +314,55 @@ def test_claude_waits_for_its_jobs(tmp_path, monkeypatch):
     monkeypatch.delenv("MCP_TOOL_TIMEOUT", raising=False)
     assert int(claude_panel.environment()["MCP_TOOL_TIMEOUT"]) > 30 * 60 * 1000
     assert "Never build a timer of your own" in claude_panel.AUTONOMY_GUIDE
+
+
+def test_the_guides_follow_the_persons_request_and_pass_on_warnings():
+    """T-PANEL-23 (D288, D290, D292, D293): the panel's guide sets a node's role before its
+    Saga parent, reads the frozen pair's note, puts bare XYZ names in the geometries folder and
+    keeps the operator's test jobs off nodes; working alone, the person's named method and the
+    single point are not questions, and every warning is named in the summary."""
+    from chembook3d import claude_panel
+    from chembook3d.mcp_tools import BY_NAME as TOOLS
+
+    guide = " ".join(claude_panel.NOTEBOOK_GUIDE.split())
+    assert "set the role first with update_node" in guide and "`frozen_bond`, D292" in guide
+    assert "a bare name such as guess.xyz goes there (D290)" in guide
+    assert "without asking whether it is wanted (D293)" in guide
+    alone = " ".join(claude_panel.AUTONOMY_GUIDE.split())
+    assert "is the one you use, even when you would pick another" in alone
+    assert "name each one in your next message and in your summary" in alone
+    for test_job in ("prepare_saga_minimum", "prepare_saga_ts"):
+        assert "for a node" in TOOLS[test_job].description
+    assert "bare name such as guess.xyz" in TOOLS["write_server_file"].description
+
+
+def test_a_gone_node_says_why(open_client):
+    """T-MCP-63 (D291): an id from the history of a deleted node, or of one merged into
+    another, says so instead of a bare 'not found'."""
+    from chembook3d.models import HistoryEntry
+
+    gone = node(open_client, "old guess")
+    assert open_client.delete(f"/api/nodes/{gone}").status_code in (200, 204)
+    answer = open_client.get(f"/api/nodes/{gone}")
+    assert answer.status_code == 404 and "It was deleted (" in answer.json()["detail"]
+    assert f"get_history with record_id {gone}" in answer.json()["detail"]
+    measured = open_client.post(
+        "/api/measurements",
+        json={"node_ids": [gone], "measurements": [{"kind": "distance", "atoms": [1, 2]}]},
+    )
+    assert measured.status_code == 404 and "It was deleted" in measured.text, measured.text
+
+    kept = node(open_client, "kept")
+    with open_client.app.state.investigation.sessions.begin() as db:
+        db.add(
+            HistoryEntry(
+                record_type="node",
+                record_id=kept,
+                action="merge_nodes",
+                new_value={"from_id": "a" * 32, "into_label": "kept"},
+            )
+        )
+    answer = open_client.get(f"/api/nodes/{'a' * 32}")
+    assert answer.status_code == 404
+    assert f"It was merged into “kept” ({kept})" in answer.json()["detail"]
+    assert open_client.get(f"/api/nodes/{'b' * 32}").json()["detail"] == "Node not found."

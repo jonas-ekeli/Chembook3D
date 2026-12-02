@@ -1876,11 +1876,16 @@ def test_saga_enrollment_routes_agent_files_through_the_pinned_helper(at_work, s
     [listed] = at_work.get("/api/server-files").json()["servers"]
     assert listed["pilot_directory"] == SAGA_WORK
     assert listed["geometries"] == f"{SAGA_WORK}/geometries"
-    refused = _write(at_work, "manual.xyz", WATER)
+    refused = _write(at_work, "manual/guess.xyz", WATER)
     assert f"outside the enrolled Saga pilot directory {SAGA_WORK}" in refused.text
     assert f"new XYZ files go in {SAGA_WORK}/geometries" in refused.text
+    # D290: a bare XYZ name goes in the geometries folder, wherever the terminal is.
+    bare = _write(at_work, "manual.xyz", WATER)
+    assert bare.is_success, bare.text
+    assert bare.json()["path"] == f"saga:{SAGA_WORK}/geometries/manual.xyz"
+    assert (work / "geometries" / "manual.xyz").is_file()
+    assert _write(at_work, ".hidden.xyz", WATER).status_code == 409
     for path in (
-        "manual.xyz",
         f"{results}/other.xyz",
         f"{SAGA_WORK}/geometries/deep/other.xyz",
         f"{SAGA_WORK}/geometries/other.inp",
@@ -2789,6 +2794,10 @@ def test_saga_node_parent_is_prepared_reviewed_and_limited(at_work, saga, monkey
             assert first["state"] == "prepared" and first["submission_enabled"] is True
             assert first["node_id"] == ts1 and first["charge"] == 0
             assert "\nB 1 3 F\n" in first["input"]
+            # T-SSH-56, D292: the frozen pair's distance, named as a bond in this water guess
+            assert first["frozen_bond"]["atoms"] == [1, 3]
+            assert first["frozen_bond"]["distance"] == pytest.approx(0.957, abs=0.01)
+            assert "are bonded in this geometry" in first["frozen_bond"]["note"]
             assert marker["key"] not in json.dumps(first) and "key_id" not in first
             request_id = first["request"]
             stage_path = first["directory"] + "/submission"

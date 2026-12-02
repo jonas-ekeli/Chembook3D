@@ -518,6 +518,14 @@ async def refresh_saga_scope(session: Session) -> None:
     session.saga_work = root
 
 
+def _bare_xyz(path: str) -> bool:
+    """D290: a file name alone, ending in .xyz, which the agent means for the geometries
+    folder of the enrolled Saga pilot."""
+    return (
+        "/" not in path and "\\" not in path and path.endswith(".xyz") and not path.startswith(".")
+    )
+
+
 def _saga_path(session: Session, path: object) -> str:
     """Translate terminal-relative names for the helper, which opens the path on Saga."""
     if session.shell is None or not session.shell.cwd or not session.shell.cwd.startswith("/"):
@@ -1358,7 +1366,11 @@ class Keeper:
         if not isinstance(path, str) or not path.strip():
             return {"ok": False, "error": "Name the file to write."}
         if session.saga_work is not None:
-            target = _saga_path(session, path)
+            if session.saga_work and _bare_xyz(path):
+                # D290: a bare XYZ name means the geometries folder, wherever the terminal is
+                target = posixpath.join(session.saga_work, "geometries", path)
+            else:
+                target = _saga_path(session, path)
             reply = await saga_access.file_request(
                 session.conn,
                 {"operation": "create_xyz", "path": target, "text": text},

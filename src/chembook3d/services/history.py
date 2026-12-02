@@ -55,3 +55,29 @@ def entries(session: Session, record_id: str | None = None, limit: int = 200) ->
             (HistoryEntry.record_id == record_id) | HistoryEntry.record_id.in_(calculations)
         )
     return list(session.scalars(query))
+
+
+def gone(session: Session, record_id: str | None) -> str:
+    """D291: why a node or group id no longer opens, from the history: deleted (with when) or
+    merged into another node (with which); "" when the history does not say."""
+    if not record_id:
+        return ""
+    deleted = session.scalars(
+        select(HistoryEntry)
+        .where(HistoryEntry.record_id == record_id, HistoryEntry.action == "delete")
+        .order_by(HistoryEntry.id.desc())
+    ).first()
+    if deleted is not None:
+        when = deleted.timestamp.strftime("%Y-%m-%d %H:%M UTC")
+        return (
+            f" It was deleted ({when}); get_history with record_id {record_id} shows what it held."
+        )
+    for entry in session.scalars(
+        select(HistoryEntry)
+        .where(HistoryEntry.action == "merge_nodes")  # node_merge.ACTION (D262)
+        .order_by(HistoryEntry.id.desc())
+    ):
+        if isinstance(entry.new_value, dict) and entry.new_value.get("from_id") == record_id:
+            label = entry.new_value.get("into_label") or "another node"
+            return f" It was merged into “{label}” ({entry.record_id})."
+    return ""
