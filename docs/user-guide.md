@@ -12,10 +12,12 @@ README's [How energies are computed](../README.md#how-energies-are-computed).
 - [Calculations on this computer](#calculations-on-this-computer)
 - [Sync investigations between computers](#sync-investigations-between-computers)
 - [Share a read-only copy](#share-a-read-only-copy)
+- [Settings](#settings)
 - [Saga and other SSH servers](#saga-and-other-ssh-servers)
 - [Claude in the app](#claude-in-the-app)
   - [Calculations in the cloud](#calculations-in-the-cloud)
   - [Claude Code in your own terminal, or Claude Desktop](#claude-code-in-your-own-terminal-or-claude-desktop)
+- [When something goes wrong](#when-something-goes-wrong)
 
 ## Find your way around
 
@@ -336,6 +338,45 @@ the folders and file paths on your computer, the output files themselves and the
 
 After updating Chembook3D, build the interface again (`uv run python scripts/build_frontend.py`),
 since the viewer inside the file is built with it.
+
+## Settings
+
+**Settings**, in the top bar, has two groups: settings of this computer, which hold for every
+investigation, and settings of the open investigation, which are saved in it and synced with it,
+each change recorded in its History. With no investigation open, the investigation's settings are
+what new investigations start with. The search box at the top finds a setting by name.
+
+On this computer:
+
+- **General**: **Energy unit** of relative energies (kcal/mol by default; kJ/mol, eV or
+  hartree; absolute energies are shown in hartree), and **Theme** (light, dark, or as this
+  computer is set; saved images and the read-only copy stay light).
+- **Geometry matching**: **Possible duplicate**, the RMSD after alignment within which an
+  import is flagged as a possible duplicate of another node (0.05 Å by default).
+- **Structures**: **Hydrogens** in the 3D views and structure cards: show all, hide those bonded
+  to carbon (hydrides, O–H, N–H and C–H close to a metal stay), or hide all.
+- **Steric maps**: **Map colours**, from low to high; difference maps stay blue–grey–red.
+- **CREST import**: **Conformers kept on import**, how many of an ensemble's lowest conformers
+  are ticked in the import preview (10 by default).
+- **Canvas**: **Arrow length for Tidy with springs**, the room between two boxes an arrow joins
+  (40 to 1000 px, 220 by default); Tidy in step columns keeps its own spacing.
+- **Servers**: **Log out after**, the hours without use before the app logs out of a server such
+  as Saga (1 to 72, 24 by default). Typing in its terminal, copying a file and Claude reading
+  files count as use; watching a Saga job does not. Claude cannot change it.
+- **Local calculations**: installing the tools, g-xTB and MACE-OMOL-0 (see
+  [Calculations on this computer](#calculations-on-this-computer)), and the **Cores** and
+  **Memory** each local job may use (by default every core but one).
+
+In the open investigation:
+
+- **Thermochemistry**: **Temperature** and **Frequency cutoff** of the quasi-harmonic G_qh
+  (298.15 K and 100 cm⁻¹ by default), and **Standard state of G and G_qh**: 1 atm, as in the
+  output files, or 1 M, which adds RT ln(V_m / 1 L mol⁻¹), 1.894 kcal/mol at 298.15 K, to every
+  node and free species, so it changes relative free energies only where species join or leave;
+  E and H are not changed. A free species can be given a concentration of its own in its panel.
+  **Use this investigation's for new ones** makes these values the start of new investigations.
+- **Geometry tolerance**: **Same geometry**, the RMSD after alignment within which a calculation
+  is at a node's geometry (0.001 Å by default).
 
 ## Saga and other SSH servers
 
@@ -770,3 +811,58 @@ this to its `claude_desktop_config.json` (Settings → Developer → Edit Config
 Start the app and open an investigation first; otherwise Claude's tools say the app is not
 running. If the app runs on another port, add `--url http://127.0.0.1:<port>` after `mcp`
 (in the JSON, as two more entries in `args`).
+
+## When something goes wrong
+
+What the app says, and what to do about it.
+
+**Starting and updating**
+
+- **The shortcut started the old version.** The start page says why it did not update (git not
+  found, not a git checkout, not on `main`, local changes, no network, or `git pull` failed). It
+  updates only a checkout on `main` with no local changes; otherwise it starts the version you
+  have.
+- **"The interface could not be built"**, **"could not be rebuilt"**, **"did not start in
+  time"** or **"stopped while starting"**: the details are in `launcher.log` in the app's config
+  folder (`%LOCALAPPDATA%\chembook3d` on Windows, `~/.config/chembook3d` on Linux and WSL). In
+  WSL, a build that fails with "UNC paths are not supported" ran the Windows Node.js: install
+  Node.js inside WSL (see the README's [WSL](../README.md#wsl) setup).
+- **The shortcut stopped working**, after moving the checkout or reinstalling uv, Python or
+  Node.js: run `uv run chembook3d shortcut` again from the checkout.
+- **The app stopped by itself.** Started from the shortcut, it stops about 10 seconds after the
+  last Chembook3D tab closes, after 5 minutes without a tab, or while a browser keeps a tab asleep
+  for long. Start it again with the shortcut.
+- **No browser tab opened** (usual in WSL): open http://127.0.0.1:8765 yourself.
+- **The page looks old after a `git pull` by hand**: rebuild the interface with
+  `uv run python scripts/build_frontend.py` and start the app again.
+- **An older investigation was upgraded.** Opening it backed up its database in its `backups`
+  folder before the upgrade.
+
+**Saga and other servers**
+
+- **"… refused the login"**: check the password and the one-time code, then log in again. The
+  app never tries again by itself, since Sigma2 blocks addresses that keep failing.
+- **"The host key of … is not the one trusted before"**: the server may have been reinstalled,
+  or someone may be in the middle of the connection. Check the key with the server's
+  administrators; the app will not connect until the old key is removed from `known_hosts`.
+- **Something new is missing after an update**: log out of Saga in the app and in again, so the
+  background connection picks up the new version. When the update says the helper's SHA-256
+  changed, reinstall the helper ([how](#install-or-update-the-saga-helper)); a message that the
+  running keeper expects another helper SHA-256 means the installed helper and your checkout
+  differ.
+- **"The input builder … changed since it was enrolled"**: enroll it again with
+  `enroll-builder` ([how](#your-own-input-builder-for-claudes-saga-jobs)).
+- **A Saga submission is past the budget**: the refusal shows what is spent and left and the
+  `set-budget` command that renews it.
+- **X11 windows do not open**: start Xming, then press **New shell** in the Saga tab; the tab
+  says when no X server answers.
+
+**Claude**
+
+- **The panel says Claude Code is not installed**: install it, then run `claude` once in a
+  terminal to sign in ([how](#claude-in-the-app)); in WSL, inside WSL.
+- **Claude says the local tools are not installed**: install them in Settings → **Local
+  calculations**. Claude cannot install them.
+- **A cloud session's push was refused**: install the [Claude GitHub App](https://github.com/apps/claude)
+  on the investigation's repository, then ask Claude to tell the session to push again; its
+  results wait there.

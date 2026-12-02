@@ -1,6 +1,6 @@
 ---
 name: using-chembook
-description: "How to do things in the Chembook3D app: the canvas, outline and inspector, nodes, edges, steps, branches and groups, energy profiles and the table, analyses (energetic span, selectivity, buried volume), the 3D view and step movie, and playgrounds (make, merge, undo a merge). Use when the person asks how to do something in the app, or where a button or setting is."
+description: "How to do things in the Chembook3D app: the canvas, outline and inspector, nodes, edges, steps, branches and groups, energy profiles and the table, analyses (energetic span, selectivity, buried volume), the 3D view and step movie, and playgrounds (make, merge, undo a merge). Use when the person asks how to do something in the app, or where a button is."
 ---
 
 <!-- Written by scripts/make_skills.py from the docs; do not edit. -->

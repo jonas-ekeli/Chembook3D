@@ -6,6 +6,11 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Claude's help skills now also explain how values are computed and checked (why a G is n/a,
+  what a warning means, what the app supports), what to do when something goes wrong, and every
+  setting (D295, your ask). The user guide gains the sections "Settings" and "When something
+  goes wrong" they come from. Pull and restart the app.
+
 - Claude in the panel answers questions about the app from the docs (D294, your ask). Six help
   skills, loaded only when a question needs them: using the app, installing and sharing it,
   installing local methods (MACE, xTB, local DFT), connecting to Saga, the Saga helper, and the
