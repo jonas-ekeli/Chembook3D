@@ -172,6 +172,7 @@ def test_runs_claude_in_the_investigation_folder(local, fake_claude, config_dir,
         "WebSearch",
         "WebFetch",
         "ToolSearch",
+        "Skill",  # D294
     ]
     settings = json.loads((work / "chembook3d-settings.json").read_text("utf-8"))
     for tool in ("Bash", "PowerShell", "Monitor", "Edit", "Write", "NotebookEdit", "Read"):
@@ -324,7 +325,7 @@ def test_only_the_web_and_the_notebook_tools_are_offered(monkeypatch):
     at = argv.index("--tools")
     assert argv[at + 1 : at + 1 + len(claude_panel.PANEL_TOOLS)] == list(claude_panel.PANEL_TOOLS)
     assert argv[-1] == "--continue"
-    assert set(claude_panel.PANEL_TOOLS) == {"WebSearch", "WebFetch", "ToolSearch"}
+    assert set(claude_panel.PANEL_TOOLS) == {"WebSearch", "WebFetch", "ToolSearch", "Skill"}
     shells = {"Bash", "PowerShell", "Monitor", "Read", "Glob", "Grep", "Task", "Agent"}
     assert shells <= set(claude_panel.DENIED_TOOLS)
     # D285: no Claude in Chrome, by option and by name

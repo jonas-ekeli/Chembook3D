@@ -37,8 +37,9 @@ WEB_FETCH = "WebFetch"
 # built-in tool is not offered at all, so no tool Claude Code adds later can give it a shell,
 # read files on this computer (such as the keeper's token in the config folder) or start other
 # agents; it works through the notebook's MCP tools. ToolSearch only loads the schemas of those
-# MCP tools when Claude Code defers them.
-PANEL_TOOLS = (WEB_SEARCH, WEB_FETCH, "ToolSearch")
+# MCP tools when Claude Code defers them. D294: Skill only loads the text of a skill (the help
+# skills of `write_skills`); a skill's inline shell commands are turned off (`SKILL_SETTINGS`).
+PANEL_TOOLS = (WEB_SEARCH, WEB_FETCH, "ToolSearch", "Skill")
 # A second layer (D92, D276): built-in tools denied in the settings too, in case a version of
 # Claude Code ignored `--tools`: shells and tools that run commands or code, file reading and
 # editing, other agents and scheduled or remote sessions.
@@ -106,6 +107,18 @@ MCP_CONFIG_NAME = "chembook3d-mcp.json"
 # `.claude/commands/` on every start; each file is a playbook loaded only for its task.
 COMMANDS = Path(__file__).parent / "assets" / "commands"
 COMMANDS_DIR = Path(".claude") / "commands"
+# D294: the help skills (how to use the app, install local methods, connect to Saga, set up the
+# Saga helper), written by `scripts/make_skills.py` from the docs and copied into the working
+# folder's `.claude/skills/`. Claude Code lists only their names and descriptions and loads a
+# skill's text when a question needs it, so the guide below stays short.
+SKILLS = Path(__file__).parent / "assets" / "skills"
+SKILLS_DIR = Path(".claude") / "skills"
+# The skills the app wrote last, so a skill it no longer ships is removed at the next start.
+SKILLS_WRITTEN = ".chembook3d-skills.json"
+# D294: Claude Code's own settings for skills. A skill's inline shell commands (`!` lines) are
+# never run (Bash is denied anyway), and Claude Code's bundled skills, written for coding
+# sessions, stay out of the list.
+SKILL_SETTINGS = {"disableSkillShellExecution": True, "disableBundledSkills": True}
 INSTALL_DOCS = "https://code.claude.com/docs/en/setup"
 INSTALL_COMMANDS = {
     "windows": "irm https://claude.ai/install.ps1 | iex",
@@ -123,6 +136,12 @@ Work on the notebook only through the `chembook3d` MCP tools. They act on the in
 open in the app, with the same rules and history as a click in its window. If you have no
 `chembook3d` tools, say that the notebook tools are not installed in this version of
 Chembook3D, and answer from what the person tells you.
+
+Questions about the app itself (D294): when the person asks how to do something in
+Chembook3D, how to install or update it or a local method, how to connect to Saga or another
+cluster, or how to set up the Saga helper, load the matching skill (`using-chembook`,
+`chembook-setup-and-sharing`, `install-local-methods`, `connect-to-hpc`, `saga-helper`,
+`chembook-claude-panel`) and answer from its text; never guess a step, a button or a command.
 
 Rules of the notebook:
 - A reaction step is a stage of the mechanism (a column that lines up branches); a transition
@@ -658,7 +677,10 @@ def prepare(
     allow.append(WEB_SEARCH)
     if alone is not None:
         allow += [f"{WEB_FETCH}(domain:{host})" for host in LITERATURE_SITES]
-    settings: dict = {"permissions": {"allow": allow, "deny": list(DENIED_TOOLS)}}
+    settings: dict = {
+        "permissions": {"allow": allow, "deny": list(DENIED_TOOLS)},
+        **SKILL_SETTINGS,
+    }
     if alone is not None:
         settings["hooks"] = stop_hook(app_url)
         settings["env"] = {STOP_HOOK_CAP_NAME: str(STOP_HOOK_CAP)}
@@ -680,6 +702,7 @@ def prepare(
     _write(work / SETTINGS_NAME, json.dumps(settings, indent=2) + "\n")
     _write(work / "CLAUDE.md", guide)
     write_commands(work)
+    write_skills(work)
     return work
 
 
@@ -690,6 +713,28 @@ def write_commands(work: Path) -> None:
     target.mkdir(parents=True, exist_ok=True)
     for source in sorted(COMMANDS.glob("*.md")):
         _write(target / source.name, source.read_text(encoding="utf-8"))
+
+
+def write_skills(work: Path) -> None:
+    """D294: the help skills as Claude Code's project skills of the working folder, one
+    `SKILL.md` each, written over on every start so they follow the app's version. A skill the
+    app wrote before and no longer ships is removed; any other folder there is left alone."""
+    target = work / SKILLS_DIR
+    target.mkdir(parents=True, exist_ok=True)
+    names = sorted(p.parent.name for p in SKILLS.glob("*/SKILL.md"))
+    record = target / SKILLS_WRITTEN
+    try:
+        before = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        before = []
+    for old in before if isinstance(before, list) else []:
+        if isinstance(old, str) and old not in names and re.fullmatch(r"[a-z0-9-]+", old):
+            shutil.rmtree(target / old, ignore_errors=True)
+    for name in names:
+        (target / name).mkdir(exist_ok=True)
+        text = (SKILLS / name / "SKILL.md").read_text(encoding="utf-8")
+        _write(target / name / "SKILL.md", text)
+    _write(record, json.dumps(names) + "\n")
 
 
 def stop_hook(app_url: str) -> dict:

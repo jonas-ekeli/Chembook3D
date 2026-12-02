@@ -348,6 +348,7 @@ _Chembook3D specification pack · v1.1 · 2026-09-29. Each requirement has a sta
 | FR-PANEL-12 | Claude can wait inside a turn with `wait_for_jobs` (up to 30 minutes, until a job it started ends or the person writes), and the Claude panel never offers Claude in Chrome. | D285 | after 5 |
 | FR-PANEL-13 | While Claude works on its own, a message the person sends during Claude's turn ends the keep-going check at once, so it reaches Claude without waiting for jobs | D287 | after 5 |
 | FR-PANEL-14 | Working alone, Claude uses the method the person named, prepares a node's single point without asking, and names every warning in a tool's answer in its next message and summary | D293 | after 5 |
+| FR-PANEL-15 | The Claude panel gives Claude help skills, cut from the README and user guide, on using the app, installing and sharing it, installing local methods, connecting to Saga, the Saga helper and the panel itself, loaded only when a question needs them; skills run no shell command | D294 | after 5 |
 
 **AC:** with Claude Code installed and signed in, open the demo, "Claude", "New conversation": Claude Code starts in the panel; asking it to run a shell command is refused; hide and show the panel and the conversation is still there.
 

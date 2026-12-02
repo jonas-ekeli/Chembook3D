@@ -1,0 +1,227 @@
+---
+name: using-chembook
+description: "How to do things in the Chembook3D app: the canvas, outline and inspector, nodes, edges, steps, branches and groups, energy profiles and the table, analyses (energetic span, selectivity, buried volume), the 3D view and step movie, and playgrounds (make, merge, undo a merge). Use when the person asks how to do something in the app, or where a button or setting is."
+---
+
+<!-- Written by scripts/make_skills.py from the docs; do not edit. -->
+
+The text below is Chembook3D's own documentation (README and user guide), copied by
+`scripts/make_skills.py`. It is written to the person: "you" is the person, and "Claude" is you.
+Answer from it, in a few sentences, with its exact button names, menu paths and commands; never
+add a step it does not have. Give the link to the section you used. If it does not answer the
+question, say so and point to the [user guide](https://github.com/jonas-ekeli/Chembook3D/blob/main/docs/user-guide.md).
+
+You can do much of this for the person with the notebook tools; when they ask how to do it themselves, answer from this text.
+
+## Find your way around
+
+The start screen creates or opens an investigation folder, and lists the ones opened recently.
+A folder that was moved or deleted shows **Not found**; the **×** at the end of any row takes it off
+the list (the folder and its files are not touched). Inside an investigation:
+
+- the **outline** on the left lists reaction steps, branches, groups and nodes, with **Add node**
+  and **Import…** at its top;
+- the **canvas** in the middle holds the node cards and the transitions between them; the tabs
+  above it switch to **Analyses** and **History**;
+- the **inspector** on the right shows what is selected: a node's structure, calculations and
+  energies, or a group, branch or transition;
+- the **top bar** holds the investigation menu (click the investigation's name: sync, basis sets,
+  read-only copy, **Shut down Chembook3D**), Settings, Local jobs, and the optional HPC and Claude
+  panels.
+
+Most actions are also in a right-click menu on a card, an arrow or the empty canvas, and every
+command can be found by name in the command palette (Ctrl+K, ⌘K on a Mac). Press **?** for the
+keyboard shortcuts. Settings marks which settings belong to this computer and which to the open
+investigation.
+
+## Build the mechanism
+
+**Nodes.** **Add node** makes an empty node; **Import…** reads an output file into a new node, or
+a CREST ensemble into a group. You can also drop files on the canvas, or on a selected node's
+inspector to add calculations to it. The preview shows which node each job goes to and its level
+of theory before anything is written; see the README for how a file is
+[matched to a node](https://github.com/jonas-ekeli/Chembook3D/blob/main/README.md#from-output-file-to-energy). A whole folder is imported with
+**Import this folder…** in the import dialog's file browser.
+
+**Transitions, steps and branches.** Draw an arrow from one card to another to add a transition.
+Reaction steps (the stages of the mechanism) are listed in the outline, where you can reorder
+them; a node is placed on a step. Branches hold lines of descent, for example one per catalyst;
+**Split into branches…** on a node starts new ones from it. Free species that join or leave on a
+transition (ethylene, a product) are added with **Free species…** on the transition, or imported
+with **Import free species…**.
+
+**Groups.** Select conformers or rotamers and use **Create group…** (or **Add to group…** for an
+existing one). A representative stands for the group on the canvas, and the cards can show each
+member's Boltzmann population. **Order members…** sets their order; **Expand groups** /
+**Collapse groups** in the canvas bar opens or closes them all.
+
+**Keeping a large canvas readable.**
+
+- **Tidy** in the canvas bar lays the canvas out **In step columns**, **With springs** (a new
+  layout where a cycle comes out as a loop), or **With springs, in place**; **Undo tidy** puts it
+  back. **Tidy selection** and **Tidy canvas** are in the right-click menus, and **Arrange branch**
+  in a branch's inspector.
+- **Move into new sub-investigation…** folds a part of the mechanism into one box; **Expand here**
+  opens it in place, and **Remove sub-investigation…** dissolves it again.
+- **Add pinned note** pins a note to a card; notes can hold text and images.
+
+**History and undo.** Every change is listed in the **History** tab, marked as made by you, an
+import or Claude. A single field can be set back with **Restore old value**; an import, or a whole
+batch import, is undone with **Undo import** or **Undo batch** on its entry, after a preview of
+what will be removed.
+
+## Energy profiles and the table
+
+**Profile and table** in the canvas bar opens the energy drawer under the canvas. The canvas bar
+also chooses the level of theory, the energy type (E, H, G or G_qh), the reference node, and
+whether counterpoise-corrected values are used (**with BSSE**).
+
+1. Right-click the first node of a pathway and choose **Start energy pathway here**.
+2. In the drawer, continue the pathway one step at a time (**Continue with**), or add a branch
+   pathway beside it. A pathway that comes back to its first state closes the cycle. An arrow
+   into a group takes the group, valued by its representative.
+3. The **Profile** tab draws it; the **Table** tab lists relative values, step barriers and the
+   absolute energies behind them, with a Check column for the warnings.
+
+A point shows **n/a** when its atoms or charge are not those of the profile's reference, and the
+note **W-COMPARE** above the profile says what differs (for example "C2H4 more"). Usually an arrow
+on the way lacks a free species that joins or leaves there, or the pathway belongs to another
+system and needs a profile of its own.
+
+Click a step in a pathway's list to select it on the canvas and open its menu:
+
+- **Swap for** puts another node or group in its place: another conformer of its group, the
+  group itself, or any node the arrows join to the steps before and after it.
+- **Branch off here** adds a second pathway with the steps up to this one, so you can take
+  another way on without building the shared steps again.
+- **Start the pathway here** and **End the pathway here** drop the steps before or after it.
+  On a closed cycle, **Start the cycle here** draws the same cycle from another step.
+- **Move along the axis** brings out the ← and → buttons that move the step, and every step
+  after it, later in the figure; **Done** puts them away.
+
+**Start before** lists the nodes with an arrow in to the first node, so a pathway started in the
+middle can grow backwards. A pathway normally follows the arrows; the menus of the first and
+the last step also offer the arrows drawn the other way (**against an arrow**).
+
+✕ removes a pathway from the profile; **Undo** under the list puts the last one removed back.
+A pathway that is already in the profile is not added twice. If a node on a pathway is deleted,
+the pathway stays in the list as **Not drawn** until you remove it.
+
+A drawer can keep several saved profiles, each with its own pathways and reference: **New**, and
+the profile menu's **Rename**, **Duplicate** and **Delete…**. **Style…** changes the profile's
+look, and **Export** writes **Profile as PNG**, **Profile as SVG** or **Table as CSV**.
+
+Temperature, the quasi-harmonic cutoff and the standard state (1 atm or 1 M) are set per
+investigation in Settings → **Thermochemistry**; every change is recorded in the history.
+
+## Analyses
+
+The **Analyses** tab holds analyses that are saved with the investigation and carry the warnings
+of the values they use:
+
+- **New selectivity**: ΔΔG‡ and ee/de between outcomes, each a set of transition states (also
+  **Selectivity…** on a multi-selection).
+- **New turnover**: the energetic span model (TOF, TDTS, TDI) of a closed cycle.
+- **New conformer equilibrium**: populations and equilibration times between conformers (also
+  **Conformer equilibrium…** on a multi-selection).
+
+**Sterics.** **Compare sterics** on a selection, or in a branch's inspector, computes the buried
+volume and steric maps; **Choose its atoms…** picks the centre and the atoms left out (the other
+ligands). Settings → **Steric maps** sets the map colours.
+
+## Structures in 3D
+
+Selecting a node shows its structure in the inspector (Space opens it larger). The 3D view
+measures distances, angles and dihedrals, plays an optimization, scan or IRC step by step,
+animates normal modes, and can be popped out into its own window. **Overlay in 3D** on a selection of
+2 to 12 nodes aligns them in one view; **Save as new set…** keeps the alignment. **Match atoms…**
+on two selected nodes finds which atom in one is which atom in the other. Choose which one is
+renumbered to match the other, check the match side by side (click an atom in each view to fix a
+pair), then **Save** it: a node without calculations takes the new atom order in place, and one
+with calculations stays as it is while a new node gets the new order.
+
+**Editing a structure.** Coordinates can be edited as text, copied (**Copy xyz**) or saved
+(**Save .xyz**). **Edit structure in 3D…** opens the structure editor: change distances, angles
+and dihedrals, swap elements, add fragments or a molecule from **SMILES…**, **Add hydrogens**,
+**Flip** a fragment, and **Minimize** (a quick force-field clean-up) with chosen atoms frozen and
+distances, angles or dihedrals held. **Draw…** opens a 2D drawing
+editor (Ketcher), and **Draw from this structure…** starts it from the current structure.
+Editing a node that already has calculations makes a new, derived node.
+
+**IRC.** **IRC…** on a transition-state node opens the IRC window. It keeps the TS's IRC apart
+from the node: **Import IRC…** adds the path in each direction, and **Import end-point job…** the
+optimization and frequency job at each end. The chart joins both directions through the TS.
+
+**Scan editor.** The **Scan editor** in the top bar joins several scan outputs into one path,
+which can be reversed, trimmed and split, and saves it; files can come from this computer or from an SSH server (see
+[Join scans](https://github.com/jonas-ekeli/Chembook3D/blob/main/docs/user-guide.md#join-scans)). **Scan path…** on two nodes joined by a transition asks a cloud session
+for an xTB path between them (see [Calculations in the cloud](https://github.com/jonas-ekeli/Chembook3D/blob/main/docs/user-guide.md#calculations-in-the-cloud)).
+
+**Inspect** reads an output file without importing it: the job steps, the optimization with its
+energy and convergence criteria, and the normal modes. It is offered in the import dialog's file
+browser, in the HPC tab and for local jobs.
+
+## Playgrounds: try things in a copy
+
+A playground is a full working copy of an investigation, for trying something out without
+touching the original (D235). On the start screen, open the **⋯** menu of an investigation's row
+and choose **New playground…**, give it a name (the first is "Playground 1") and press **Make and
+open**. It copies everything as it is now: nodes, calculations, files, notes, analyses, the
+canvas and the view.
+
+- It lives in the original's own folder, under `playgrounds/<name>/`, so it moves, zips and
+  copies with the original. Its files are hard links of the original's, so they take no extra
+  room on the same disk (on a disk without hard links they are copied, and the app says so).
+- The start screen lists it indented under its original, with when it was made and how much the
+  original has changed since ("original changed 3 things since"). Click it to open it.
+- While one is open, a band under the top bar says which playground of which investigation it
+  is, and **Open original** opens the original. It works like any investigation, except that it
+  is never synced to GitHub and has no cloud jobs; a linked original gets `playgrounds/` in its
+  `.gitignore`. Local jobs run in the playground's own folder, and jobs still running in the
+  original bring their results to the original only.
+- A playground cannot have playgrounds of its own.
+- **Discard…**, in the band or in the playground's **⋯** menu on the start screen, sends its
+  folder to the recycle bin after showing its folder and size (its files shared with the
+  original free no room). The original is not changed. If the recycle bin cannot take it, as on
+  some network drives, nothing is deleted.
+
+### Let Claude work in a playground
+
+When you tick **Work on its own** in the Claude panel, the warning offers **Make a playground
+first**. That makes a playground of the open investigation and opens it with the switch on there,
+with the job limit you picked, so Claude's changes stay in the copy. Start Claude in the
+playground once it opens (a new conversation: Claude's conversations belong to each folder).
+In a playground the switch makes no backup, since the original is the copy. Claude is told it
+works in a playground; only you can merge or discard one.
+
+### Merge a playground into its original
+
+**Merge…**, in the band or in the playground's **⋯** menu on the start screen, opens the
+original (pulled from GitHub first when it is synced) and shows what the playground added,
+changed and removed since it was made, grouped by node, with a tick box each.
+
+- New and changed things are ticked; removals are not, so tick each one you want gone too.
+- A thing changed in both the playground and the original is a **conflict**: pick the
+  playground's or the original's version. Merge waits until every conflict has one.
+- Ticking something brings what it needs (an edge brings its nodes); unticking a node unticks
+  what needs it. The dialog says when it does either.
+- A removal you cannot tick says why, such as a note the original added to that node since.
+- **Preview** says what merging would add, change and remove, without changing anything.
+- **Merge** first saves a copy of the original in its `backups` folder, then writes the ticked
+  changes in one go. They appear in the original's history as they were made in the playground
+  (by you, Claude or an import), after one "merged from playground" entry.
+
+A playground merges once. Afterwards it still opens, read-only, so you can look at it; make a
+new playground from the original to go on.
+
+### Undo a merge
+
+In the original's **History**, the "Merged from playground" line has **Undo merge**. It first
+lists what the undo does: what the merge added is removed, what it removed comes back, and the
+fields it changed go back to their values before. A field changed again after the merge is kept
+as it is, and the list says so. **Undo merge** saves a copy of the original in `backups` first.
+
+The undo is refused, with a list of what is in the way, while later work builds on the merge:
+for example an edge, a calculation or a note added to a node the merge brought, or a merged node
+changed since. Undo or remove those first. Afterwards the playground opens for changes again and
+can be merged again, with different ticks if you like.

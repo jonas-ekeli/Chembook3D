@@ -508,6 +508,49 @@ the attempt's folder. Only you can enroll a builder, in your own Saga shell; Cla
 each job's review shows the builder's name and SHA-256. If you edit the script, enroll it again.
 What the script itself runs is your responsibility.
 
+### Job settings and budget for Claude's Saga jobs
+
+Every node job asks Saga for 1 node, 40 cores and 24 hours unless you change it. Only you can
+change it, in the Saga terminal; Claude reads the values (and the budget below) but cannot set
+them:
+
+```sh
+python3 ~/.local/lib/chembook3d/saga_prepare.py set-resources 1 40 24
+python3 ~/.local/lib/chembook3d/saga_prepare.py set-resources scan 1 40 48
+python3 ~/.local/lib/chembook3d/saga_prepare.py set-resources scan default
+python3 ~/.local/lib/chembook3d/saga_prepare.py set-resources
+```
+
+The numbers are nodes, cores per node and wall time in hours (1 to 4 nodes, 1 to 64 cores, 1 to
+168 hours). The first line sets every node job; the second gives one kind of job (`parent`,
+`child`, `sp` or `scan`) its own values; the third drops them again; the last prints what is
+set, with each kind's core-hours. A change applies to jobs prepared after it; prepared and
+running jobs keep their own values.
+
+To let Claude submit node jobs without the **Submit job** dialog while it works on its own, set
+a standing budget once in the Saga terminal:
+
+```sh
+python3 ~/.local/lib/chembook3d/saga_prepare.py set-budget 4 4000
+```
+
+The two numbers are the jobs at once and the core-hours in total (4 and 4,000 when left out). The
+core-hours must cover at least the largest job of the current settings. This is Chembook3D's own
+limit, not your project's Sigma2 quota. A job holds nodes × cores × hours while it is pending or
+running, and counts nodes × cores × its elapsed hours, rounded up, once it ends. Running the
+command again renews the budget; jobs still in flight carry over with what is left of their
+allocation. A submission past the budget is refused on Saga with what is spent and left and the
+`set-budget` command that renews it, and Claude stops and tells you.
+
+Then tick **Also submit Saga node jobs without asking, within the standing budget set on Saga**
+in the warning of **Work on its own** (see [Let Claude work on its own](#let-claude-work-on-its-own)).
+It can be ticked only there, and is cleared when the switch goes off or the app restarts. Each
+job Claude submits this way is listed in the Claude panel with a **Stop**, which cancels that
+job on Saga; a stopped job is never retried. Without a budget the dialog shows as before.
+
+How long the app stays logged in to a server without use is **Settings** → **Servers** → **Log
+out after** (1 to 72 hours, 24 by default).
+
 ## Claude in the app
 
 The **Claude** button opens a panel beside the notebook running

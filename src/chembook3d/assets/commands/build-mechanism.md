@@ -1,5 +1,7 @@
 ---
 description: Build a mechanism in this playground from a folder of outputs (D263)
+# D294: only the person starts it (typed, or by "Build mechanism from folder…"), never Claude
+disable-model-invocation: true
 argument-hint: <folder> [--no-literature] [--no-gaps]
 ---
 
