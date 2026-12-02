@@ -56,6 +56,13 @@ def test_the_topics_go_to_the_right_skill():
     assert "\n## Merge a playground into its original" not in texts["using-chembook"]
     assert "### Merge a playground into its original" in texts["using-chembook"]
     assert "Work on its own" in texts["chembook-claude-panel"]
+    # D295: what the docs explain beyond the user guide's how-to
+    energies = texts["chembook-energies-and-checks"]
+    assert "G(SP // opt)" in energies and "W-IMAG-TS" in energies and "## Limits" in energies
+    assert "mermaid" not in energies and "<table>" not in energies and "<img" not in energies
+    trouble = texts["chembook-troubleshooting"]
+    assert "launcher.log" in trouble and "refused the login" in trouble
+    assert "**Log out after**" in texts["chembook-settings"]
 
 
 def test_the_panel_gets_the_skills(tmp_path, monkeypatch):

@@ -58,7 +58,7 @@ SKILLS = (
             "edges, steps, branches and groups, energy profiles and the table, analyses "
             "(energetic span, selectivity, buried volume), the 3D view and step movie, and "
             "playgrounds (make, merge, undo a merge). Use when the person asks how to do "
-            "something in the app, or where a button or setting is."
+            "something in the app, or where a button is."
         ),
         note=(
             "You can do much of this for the person with the notebook tools; when they ask "
@@ -72,6 +72,62 @@ SKILLS = (
             (GUIDE, "Structures in 3D"),
             (GUIDE, "Playgrounds: try things in a copy"),
         ),
+    ),
+    Skill(
+        name="chembook-settings",
+        description=(
+            "Every setting in Chembook3D's Settings and where it is kept: energy unit (kcal/mol, "
+            "kJ/mol, eV, hartree), theme, hydrogens, steric map colours, CREST conformers kept, "
+            "Tidy arrow length, Saga log-out time, local job cores and memory, and the "
+            "investigation's temperature, frequency cutoff, standard state (1 atm or 1 M) and "
+            "geometry tolerances. Use when the person asks how to change how something is shown "
+            "or computed."
+        ),
+        note=(
+            "Some of these you can set with the notebook tools when the person asks (the "
+            "thermochemistry); the rest only the person changes, in Settings."
+        ),
+        sections=((GUIDE, "Settings"),),
+    ),
+    Skill(
+        name="chembook-energies-and-checks",
+        description=(
+            "What Chembook3D is and how it computes: the programs it imports (Gaussian, ORCA, "
+            "xTB, CREST, ioChem-BD), its key ideas (node, transition, reaction step, branch, "
+            "group, level of theory), relative energies within one level, E/H/G/G_qh, "
+            "quasi-harmonic G, the 1 atm or 1 M standard state, units, the warnings (W-IMAG-TS, "
+            "W-NOFREQ and the rest), validation and limits. Use when the person asks what the "
+            "app supports, why a value is n/a or flagged, or how an energy is computed."
+        ),
+        note=(
+            "Take values from the app with the notebook tools; this text explains them. Your "
+            "own rules in CLAUDE.md come first where they say more. Where to change a unit, the "
+            "temperature or the standard state is the `chembook-settings` skill."
+        ),
+        sections=(
+            (README, "What it does"),
+            (README, "Key ideas"),
+            (README, "How it is built"),
+            (README, "From output file to energy"),
+            (README, "How energies are computed"),
+            (README, "Validation and checks"),
+            (README, "Limits"),
+        ),
+    ),
+    Skill(
+        name="chembook-troubleshooting",
+        description=(
+            "What to do when something in Chembook3D goes wrong: the app or shortcut does not "
+            "start or update, the interface build fails, launcher.log, a refused Saga login or "
+            "changed host key, Saga features missing after an update, the helper or input "
+            "builder refused, X11, Claude Code not installed, local tools missing, a refused "
+            "cloud push. Use when the person reports an error message or something not working."
+        ),
+        note=(
+            "Quote the message the person sees if they give it. When the text does not cover "
+            "the problem, say so, and ask for the message or `launcher.log`; never guess a fix."
+        ),
+        sections=((GUIDE, "When something goes wrong"),),
     ),
     Skill(
         name="chembook-setup-and-sharing",
@@ -194,6 +250,7 @@ def section(source: str, title: str, skip: tuple[str, ...] = ()) -> str:
         if start < i < end and text in skip:
             stop = next((j for j, lv2, _ in marks if j > i and lv2 <= lv), len(lines))
             dropped.update(range(i, min(stop, end)))
+    dropped.update(pictures(lines, start, end))
     shift = level - 2
     out, fenced = [], False
     for index in range(start, end):
@@ -211,6 +268,22 @@ def section(source: str, title: str, skip: tuple[str, ...] = ()) -> str:
                 continue
         out.append(line.rstrip())
     return "\n".join(out).strip() + "\n"
+
+
+def pictures(lines: list[str], start: int, end: int) -> set[int]:
+    """Lines of `start:end` that only draw: Mermaid diagrams (the text beside them says the same)
+    and HTML tables of screenshots, which the panel cannot show."""
+    found: set[int] = set()
+    index = start
+    while index < end:
+        line = lines[index].strip()
+        if line.startswith("```mermaid") or line == "<table>":
+            close = "```" if line.startswith("```") else "</table>"
+            last = next(j for j in range(index + 1, end) if lines[j].strip() == close)
+            found.update(range(index, last + 1))
+            index = last
+        index += 1
+    return found
 
 
 def absolute(source: str, target: str) -> str:
