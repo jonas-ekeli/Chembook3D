@@ -27,6 +27,7 @@ This file is loaded into every session, so keep it short. Detail belongs in `doc
 - A change to the order `imports.commit` writes in must keep `tests/test_import_undo.py` green.
 - Download file names built from the user's text go through `api/downloads.py` and its mirror `fileName` in `frontend/src/util.ts`.
 - Imported files are copied to `files/<source-file-id>/<name>`; the stored path uses `/`.
+- The Claude panel's help skills (`src/chembook3d/assets/skills/`) are cut from README.md and docs/user-guide.md: after editing either, run `uv run python scripts/make_skills.py` (D294).
 
 ## Commands
 - Backend setup: `uv sync`

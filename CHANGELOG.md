@@ -6,6 +6,15 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Claude in the panel answers questions about the app from the docs (D294, your ask). Six help
+  skills, loaded only when a question needs them: using the app, installing and sharing it,
+  installing local methods (MACE, xTB, local DFT), connecting to Saga, the Saga helper, and the
+  Claude panel itself. Their text is copied from the README and the user guide, so Claude gives
+  the guide's own buttons and commands. The user guide gains a section on the helper's job
+  settings and budget (`set-resources`, `set-budget`). Claude still cannot install anything or
+  run commands; it tells you the steps. Pull and restart the app. The details are A211,
+  awaiting your confirmation.
+
 - Name the Saga work folder as you like and move Claude's node jobs to a new one (D281, your
   pick). Any name of letters, digits, `-` and `_` works, still directly in your project folder;
   `init` now takes only a new, empty folder. `saga_prepare.py init NEW_FOLDER --switch` moves

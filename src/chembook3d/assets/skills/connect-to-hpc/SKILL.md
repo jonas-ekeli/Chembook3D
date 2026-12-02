@@ -1,0 +1,91 @@
+---
+name: connect-to-hpc
+description: "Connecting Chembook3D to Saga or another SSH cluster (HPC): logging in with the password and one-time code, the host key, staying logged in, adding a cluster, importing and sending files, X11 windows, Inspect, joining scans, and letting Claude read or write files there. Use when the person asks how to connect to Saga or an HPC, or how to work with files on it."
+---
+
+<!-- Written by scripts/make_skills.py from the docs; do not edit. -->
+
+The text below is Chembook3D's own documentation (README and user guide), copied by
+`scripts/make_skills.py`. It is written to the person: "you" is the person, and "Claude" is you.
+Answer from it, in a few sentences, with its exact button names, menu paths and commands; never
+add a step it does not have. Give the link to the section you used. If it does not answer the
+question, say so and point to the [user guide](https://github.com/jonas-ekeli/Chembook3D/blob/main/docs/user-guide.md).
+
+You cannot log in to a server or type in its terminal: the person logs in in the HPC tab. Setting up Claude's own Saga jobs is the `saga-helper` skill.
+
+## Saga and other SSH servers
+
+The **HPC** button opens a tab in the side panel (beside Claude) where you choose the cluster
+(Saga first) and log in to it with your password and the one-time code from your authenticator app, as `ssh` asks for them. Fill
+in your user name once; the host is `saga.sigma2.no`. The first time, the app shows Saga's host
+key fingerprint: compare it with the one Sigma2 publishes, then trust it. Once logged in, the tab
+is a terminal on Saga with your usual login environment, and shows the directory you are in.
+The button and the tab then carry the cluster's name (**Saga**); **+** beside the tab logs in to
+another cluster at the same time.
+
+The connection stays open in a small background process on this computer, so closing
+Chembook3D and starting it again brings back the same terminal without a new login. A restart
+of the computer, sleep that drops the network, or Saga closing the connection needs a new
+login; **Log out** ends it, and it logs itself out after 24 hours without use. Your password
+and code are sent once and never saved, and a refused login is never tried again by itself
+(Sigma2 blocks addresses that keep failing). **Add a cluster…** in the tab's Cluster list adds
+another server; Betzy and Olivia are offered ready-filled.
+
+### Import and send files
+
+**Import from here** lists the output files (`.log`, `.out`, `.output`, `.xyz`, `.cml`; tick
+**Show every file** for the rest) in the directory the terminal is in. Pick one to import it as from the file browser, or several for a batch
+import that matches each to a node. The files are copied into the investigation with
+`saga:/cluster/…` as their origin; nothing on Saga changes.
+
+**Send to Saga**, beside Save .xyz in a node's coordinates, writes the node's structure as
+`<label>.xyz` into the same directory, ready for an input file. If a file of that name is
+already there, the app asks before replacing it; it never deletes anything on Saga.
+
+### X11 windows
+
+Tick **X11 windows** in the Saga tab and start Xming, and programs such as Molden typed in
+the terminal (`molden TS1-2.out &`) open their windows on this computer, as from a terminal with
+Xming. The display is `localhost:0.0`, Xming's own. The change takes effect in a new shell; the
+tab offers **New shell** and says when no X server answers.
+
+### Inspect a job
+
+**Inspect** a file without importing it: type `inspect TS1-2.out` in the terminal, or pick a file
+in **Import from here** or in the import dialog's file browser and press **Inspect**. The window
+shows the job steps, plays the optimization with its energy and convergence criteria (as Molden
+shows them), and animates the normal modes. For a job still running, **Refresh** (or **Every
+30 s**) reads it again; **Import this file** goes on to the import. It also opens xyz files and
+xTB's `xtbopt.log`. Nothing is imported and nothing on Saga changes.
+
+To look at several jobs, type `inspect *.log` (any wildcard or several names), tick several files
+in **Import from here**, or type a filter such as `*.log` in the file browser and press **Inspect
+the N matching files**. The window then steps through them with **Previous file** and **Next
+file**, or a list to jump to one.
+
+### Join scans
+
+To join scans in the scan editor, type `scans MCB_1_scan.log MCB_1_scan2.log` (or `scans *scan*.log`)
+in the terminal, or tick the files in **Import from here** and press **Scan editor**. In the
+editor, **Add from Saga…** adds more files from the terminal's directory, **Refresh** reads a scan
+still running again and the path follows it, and **Save to Saga** writes the joined path into the
+terminal's directory, never over a file there (a name taken becomes `_v2`). After updating Chembook3D, log out of Saga and in again
+so the background connection picks up the new version.
+
+### Claude and files on Saga
+
+While you are logged in, the Claude panel can read the files
+in the directory the Saga terminal is in, and in the directories below it, without importing
+them: "did TS1 converge?", "why did the job in opt2 stop?", "how many imaginary frequencies has
+the last frequency job?". `cd` in the terminal to where the jobs are first; Claude cannot read
+above that directory, cannot log in, and never deletes or runs anything on Saga. When you ask
+it to import outputs from there, it copies them down and shows the import's plan, as **Import
+from here** does, with Saga and the file's path there as its origin.
+
+Tick **Let Claude write new files here** in the Saga tab and Claude may create new files
+(inputs, job scripts, xyz files, notes) in the terminal's directory and in new or existing
+folders below it, until you log out or press **Stop**; it is off again at every login. The tab
+lists what Claude wrote. Claude never replaces, edits or deletes a file: for a change it writes
+a copy such as `TS1_v2.gjf` and shows you the difference, and if you want files deleted it gives
+you an `rm` command to copy and run yourself. Names starting with a dot are refused, and a file
+is at most 1 MB.
