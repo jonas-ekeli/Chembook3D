@@ -204,3 +204,34 @@ def test_typing_in_the_panel_ends_a_wait_for_saga(local, monkeypatch):  # noqa: 
 
     assert claude._typed("continue\r") and claude._typed("\x1b") and claude._typed("\r")
     assert not claude._typed("\x1b[I") and not claude._typed("\x1b[A") and not claude._typed("")
+
+
+def test_a_message_sent_while_claude_works_ends_the_next_check(local, monkeypatch):  # noqa: F811
+    """T-PANEL-22 (D287): the person wrote while Claude still worked, so Claude Code holds the
+    message until the turn ends. The UserPromptSubmit hook told the app what Claude was last
+    given, so the stop check ends the turn at once instead of waiting with the jobs, and only
+    once."""
+    monkeypatch.setattr(keep_going, "WAIT", 0.2)
+    monkeypatch.setattr(keep_going, "LOCAL_EVERY", 0.05)
+    _follow(local)
+    local.put("/api/claude/autonomy", json=ON, headers=ORIGIN)
+    live = local.app.state.live
+
+    seen = local.post("/api/claude/prompt-seen", json={"session_id": "s"}, headers=HOOK)
+    assert seen.status_code == 204, seen.text
+    live.panel_typed += 5  # a message written while Claude worked, before the hook started
+    started = time.monotonic()
+    assert local.post(CHECK, json={"session_id": "s"}, headers=HOOK).json()["decision"] == "stop"
+    assert time.monotonic() - started < 1
+    # It reached Claude as the next message (the hook said so), or the check counts it as
+    # seen: either way the next check waits with the jobs again.
+    assert local.post(CHECK, json={"session_id": "s"}, headers=HOOK).json()["decision"] == "wait"
+    live.panel_typed += 1
+    local.post("/api/claude/prompt-seen", json={"session_id": "s"}, headers=HOOK)
+    assert local.post(CHECK, json={"session_id": "s"}, headers=HOOK).json()["decision"] == "wait"
+    # Typed while the check waited for Saga (D272g) counts as seen too.
+    live.panel_typed += 1
+    assert local.post(CHECK, json={"session_id": "s"}, headers=HOOK).json()["decision"] == "stop"
+    assert local.post(CHECK, json={"session_id": "s"}, headers=HOOK).json()["decision"] == "wait"
+    other = {"Origin": "http://evil.example"}
+    assert local.post("/api/claude/prompt-seen", json={}, headers=other).status_code == 403

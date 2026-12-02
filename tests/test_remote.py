@@ -2676,7 +2676,9 @@ def test_saga_node_jobs_ask_for_the_operators_job_settings(at_work, saga, monkey
             work = _enroll_saga(saga, install_helper=True)
             enable_saga_node(saga, SAGA_WORK, monkeypatch)
             response = await http.post(
-                "/api/nodes", json={"label": "TS1", "charge": 0, "multiplicity": 1}, headers=ORIGIN
+                "/api/nodes",
+                json={"label": "TS1", "charge": 0, "multiplicity": 1, "role": "minimum"},
+                headers=ORIGIN,
             )
             ts1 = response.json()["id"]
             (work / "geometries/guess.xyz").write_text(
@@ -2693,8 +2695,9 @@ def test_saga_node_jobs_ask_for_the_operators_job_settings(at_work, saga, monkey
             assert "Node jobs ask for 2 nodes, 20 cores per node and 48 h." in found["text"]
             # A later change applies to new preparations; the first keeps its values.
             saga_prepare.set_resources("parent", "1", "40", "24")
-            more = {**args, "request_id": first["request"]}
-            second = await result("prepare_saga_node_parent", **more)
+            # D289: without request_id, the node's request with room is continued.
+            second = await result("prepare_saga_node_parent", **args)
+            assert second["request"] == first["request"] and "D289" in second["request_note"]
             assert (second["nodes"], second["cores"], second["hours"]) == (1, 40, 24)
             found = await result("get_saga_budget")
             assert (
@@ -2718,7 +2721,8 @@ def test_saga_node_jobs_ask_for_the_operators_job_settings(at_work, saga, monkey
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
 def test_saga_node_parent_is_prepared_reviewed_and_limited(at_work, saga, monkeypatch):
-    """D271, T-SSH-42: the agent prepares parents for one node; each start needs a review."""
+    """D271, T-SSH-42, T-SSH-55: the agent prepares parents for one node; each start needs a
+    review."""
     tool = BY_NAME["prepare_saga_node_parent"]
     schema = input_schema(tool)
     assert set(schema["properties"]) == {
@@ -2754,7 +2758,7 @@ def test_saga_node_parent_is_prepared_reviewed_and_limited(at_work, saga, monkey
                 return response.json()["id"]
 
             work = _enroll_saga(saga, install_helper=True)
-            ts1 = await node(label="TS1", charge=0, multiplicity=1)
+            ts1 = await node(label="TS1", charge=0, multiplicity=1, role="transition_state")
             unset = await node(label="no state")
             ylide = await node(label="ylide", charge=0, multiplicity=1)
             seed = {
@@ -2825,8 +2829,13 @@ def test_saga_node_parent_is_prepared_reviewed_and_limited(at_work, saga, monkey
             ]
 
             again = {**args, "request_id": request_id, "freeze_distance": [1, 2]}
-            other = await node(label="other", charge=0, multiplicity=1)
+            other = await node(label="other", charge=0, multiplicity=1, role="minimum")
             assert "another node" in await refused(tool.name, **{**again, "node_id": other})
+            # D288: the parent follows the node's role
+            no_role = {**args, "node_id": ylide, "seed": {**seed, "neighbour_ids": [ts1]}}
+            assert "“ylide” has no role" in await refused(tool.name, **no_role)
+            plain = {k: v for k, v in again.items() if k != "freeze_distance"}
+            assert "is a transition state" in await refused(tool.name, **plain)
             second = await result(tool.name, **again)
             assert second["request"] == request_id
             third = await result(tool.name, **again)
@@ -2875,7 +2884,9 @@ def test_saga_node_ts_child_from_the_inspected_parent_mode(at_work, saga, monkey
             work = _enroll_saga(saga, install_helper=True)
             enable_saga_node(saga, SAGA_WORK, monkeypatch)
             response = await http.post(
-                "/api/nodes", json={"label": "TS1", "charge": 0, "multiplicity": 1}, headers=ORIGIN
+                "/api/nodes",
+                json={"label": "TS1", "charge": 0, "multiplicity": 1, "role": "transition_state"},
+                headers=ORIGIN,
             )
             ts1 = response.json()["id"]
             (work / "geometries/guess.xyz").write_text(
@@ -3007,7 +3018,9 @@ def test_saga_watcher_follows_the_agents_node_jobs(at_work, saga, monkeypatch, t
             work = _enroll_saga(saga, install_helper=True)
             enable_saga_node(saga, SAGA_WORK, monkeypatch)
             response = await http.post(
-                "/api/nodes", json={"label": "TS1", "charge": 0, "multiplicity": 1}, headers=ORIGIN
+                "/api/nodes",
+                json={"label": "TS1", "charge": 0, "multiplicity": 1, "role": "minimum"},
+                headers=ORIGIN,
             )
             ts1 = response.json()["id"]
             (work / "geometries/guess.xyz").write_text(
@@ -3492,7 +3505,9 @@ def test_saga_node_ts_is_verified_then_its_single_point_prepared(at_work, saga, 
             work = _enroll_saga(saga, install_helper=True)
             enable_saga_node(saga, SAGA_WORK, monkeypatch, sp=True)
             response = await http.post(
-                "/api/nodes", json={"label": "TS1", "charge": 0, "multiplicity": 1}, headers=ORIGIN
+                "/api/nodes",
+                json={"label": "TS1", "charge": 0, "multiplicity": 1, "role": "transition_state"},
+                headers=ORIGIN,
             )
             ts1 = response.json()["id"]
             (work / "geometries/guess.xyz").write_text(
@@ -3642,7 +3657,9 @@ def test_saga_node_job_that_did_not_converge_is_retried_once(at_work, saga, monk
             work = _enroll_saga(saga, install_helper=True)
             enable_saga_node(saga, SAGA_WORK, monkeypatch)
             response = await http.post(
-                "/api/nodes", json={"label": "TS1", "charge": 0, "multiplicity": 1}, headers=ORIGIN
+                "/api/nodes",
+                json={"label": "TS1", "charge": 0, "multiplicity": 1, "role": "minimum"},
+                headers=ORIGIN,
             )
             ts1 = response.json()["id"]
             (work / "geometries/guess.xyz").write_text(
@@ -3748,7 +3765,9 @@ def test_saga_node_jobs_go_unattended_within_the_budget_and_the_person_stops_the
             work = _enroll_saga(saga, install_helper=True)
             enable_saga_node(saga, SAGA_WORK, monkeypatch)
             response = await http.post(
-                "/api/nodes", json={"label": "TS1", "charge": 0, "multiplicity": 1}, headers=ORIGIN
+                "/api/nodes",
+                json={"label": "TS1", "charge": 0, "multiplicity": 1, "role": "minimum"},
+                headers=ORIGIN,
             )
             ts1 = response.json()["id"]
             (work / "geometries/guess.xyz").write_text(

@@ -292,6 +292,20 @@ class StopCheckIn(BaseModel):
     stop_hook_active: bool = False
 
 
+@router.post("/prompt-seen", status_code=204)
+async def prompt_seen(body: StopCheckIn, request: Request) -> None:
+    """D287: asked by the panel's UserPromptSubmit hook (`chembook3d claude-prompt`) each time
+    Claude Code gives Claude a message while it works on its own: what the person typed so far
+    has reached Claude. A stop check then ends the turn at once if they typed more since. Not
+    an MCP tool: Claude Code itself calls it, from this computer."""
+    refusal = _refusal(request.scope, request.headers)
+    if refusal is not None:
+        raise HTTPException(403, refusal)
+    live = request.app.state.live
+    live.prompt_typed[body.session_id] = live.panel_typed
+    live.saga_waits.pop(body.session_id, None)  # what was typed during a wait has reached it
+
+
 class StopCheckOut(BaseModel):
     # "stop": the turn ends; "block": Claude goes on, told `reason`; "wait": only Saga jobs of
     # Claude's run, and the hook asks again without waking Claude (D272g)
@@ -319,7 +333,11 @@ async def stop_check(body: StopCheckIn, request: Request) -> StopCheckOut:
     # D272g: the person typed in the panel while the hook waited for Saga jobs, or since it was
     # last told to wait: the turn ends, so what they wrote reaches Claude
     typed = live.panel_typed
-    if live.saga_waits.pop(body.session_id, typed) != typed:
+    # D287: or they wrote since Claude was last given a message (sent while it still worked,
+    # so Claude Code holds it until the turn ends): end the turn now, and count it as seen
+    waited = live.saga_waits.pop(body.session_id, typed)
+    if waited != typed or live.prompt_typed.get(body.session_id, typed) != typed:
+        live.prompt_typed[body.session_id] = typed
         return stop
     local, cloud, saga = _job_lists(request, folder)
 

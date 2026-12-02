@@ -2296,6 +2296,8 @@ export type CalculationRemoval = {
   calculation: RemovedCalculation
   linked: RemovedCalculation[]
   files: string[]
+  /** D286: the import of a calculation that goes gave the node its coordinates; these go back */
+  earlier_coordinates: { file: string | null; atoms: number } | null
 }
 
 /** D262: what merging one node into another would do (the preview), or did. */
@@ -3211,7 +3213,8 @@ export const api = {
   calculations: (nodeId: string) => request<Calculation[]>('GET', `/nodes/${nodeId}/calculations`),
   /** D259: what removing a calculation takes with it, and the removal itself */
   calculationRemoval: (id: string) => request<CalculationRemoval>('GET', `/calculations/${id}/removal`),
-  removeCalculation: (id: string) => request<CalculationRemoval>('DELETE', `/calculations/${id}`),
+  removeCalculation: (id: string, keepCoordinates = false) =>
+    request<CalculationRemoval>('DELETE', `/calculations/${id}`, { keep_coordinates: keepCoordinates }),
   /** D262: what merging `sourceId` into `intoId` would do, and the merge (the source dissolves). */
   previewNodeMerge: (sourceId: string, intoId: string, options: MergeOptions = {}) =>
     request<MergePreview>('POST', `/nodes/${sourceId}/merge-preview`, { into_id: intoId, ...options }),

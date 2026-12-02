@@ -99,6 +99,12 @@ def test_the_panel_writes_the_hook_only_while_claude_works_alone(tmp_path):
     assert hook["type"] == "command" and hook["command"] == sys.executable
     assert hook["args"] == ["-m", "chembook3d.cli", "claude-stop", "--url", "http://127.0.0.1:8765"]
     assert hook["timeout"] > keep_going.WAIT + 60
+    (prompt,) = settings["hooks"]["UserPromptSubmit"]  # D287
+    (hook,) = prompt["hooks"]
+    assert hook["command"] == sys.executable and hook["timeout"] <= 10
+    assert hook["args"] == [
+        "-m", "chembook3d.cli", "claude-prompt", "--url", "http://127.0.0.1:8765"
+    ]  # fmt: skip
     assert "45 minutes" in guide
     # Claude Code's own cap of 9 blocked stops in a row would end a run with many jobs.
     assert settings["env"] == {"CLAUDE_CODE_STOP_HOOK_BLOCK_CAP": "1000"}
