@@ -432,11 +432,12 @@ function RemoveCalculation({ calculation, onRemoved }: { calculation: Calculatio
   const [asked, setAsked] = useState<CalculationRemoval | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [keep, setKeep] = useState(false)
   const typeOf = (type: string) => (CALCULATION_TYPES[type] ?? type).toLowerCase()
   const remove = () => {
     setBusy(true)
     api
-      .removeCalculation(calculation.id)
+      .removeCalculation(calculation.id, keep)
       .then(
         () => {
           setAsked(null)
@@ -451,7 +452,10 @@ function RemoveCalculation({ calculation, onRemoved }: { calculation: Calculatio
       <div className="buttons">
         <button
           className="danger"
-          onClick={() => api.calculationRemoval(calculation.id).then(setAsked, (err: unknown) => setError(errorText(err)))}
+          onClick={() => {
+            setKeep(false)
+            api.calculationRemoval(calculation.id).then(setAsked, (err: unknown) => setError(errorText(err)))
+          }}
         >
           Remove…
         </button>
@@ -485,7 +489,21 @@ function RemoveCalculation({ calculation, onRemoved }: { calculation: Calculatio
               too.
             </p>
           )}
-          <p className="muted small">The node keeps its coordinates and its other calculations.</p>
+          {asked.earlier_coordinates ? (
+            <>
+              <p>
+                The node’s coordinates came from {asked.earlier_coordinates.file ?? 'this import'}, so it gets back the coordinates it
+                had before.
+              </p>
+              <label className="check">
+                <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} />
+                Keep the coordinates from {asked.earlier_coordinates.file ?? 'the import'} instead
+              </label>
+              <p className="muted small">The node keeps its other calculations.</p>
+            </>
+          ) : (
+            <p className="muted small">The node keeps its coordinates and its other calculations.</p>
+          )}
           {error && <p role="alert">{error}</p>}
         </Modal>
       )}

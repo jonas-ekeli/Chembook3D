@@ -15,6 +15,9 @@ hook (`claude_panel.prepare`). Each time Claude is about to end its turn, the ho
 - With nothing running, it asks Claude once to check whether part of the request is still open,
   and again only after Claude did more work in the notebook (so it never loops).
 - With the switch off, another investigation open, or the app gone, the turn ends as usual.
+- D287: the person wrote in the panel since Claude was last given a message (`chembook3d
+  claude-prompt`, the UserPromptSubmit hook, tells the app when that was): the turn ends at
+  once, so what they wrote reaches Claude rather than waiting behind the check.
 
 The wording of what Claude is told is factual, not an order: the person asked for the work, the
 app only reminds Claude of it and of the jobs.
@@ -41,6 +44,7 @@ LOCAL_EVERY = 2.0  # seconds between looks at the local jobs
 CLOUD_EVERY = 60.0  # seconds between looks at cloud jobs (each one fetches from GitHub)
 MAX_AGE = 24 * 3600.0  # a job older than this is no longer waited for (it may have hung)
 PATH = "/api/claude/stop-check"
+PROMPT_PATH = "/api/claude/prompt-seen"  # D287
 
 
 @dataclass(frozen=True)
@@ -236,3 +240,26 @@ def hook_main(argv: list[str]) -> None:
         time.sleep(max(0.0, AGAIN_AFTER - (time.monotonic() - asked)))
     if answer.get("decision") == "block" and answer.get("reason"):
         print(json.dumps({"decision": "block", "reason": answer["reason"]}))
+
+
+def prompt_main(argv: list[str]) -> None:
+    """D287: `chembook3d claude-prompt --url <app>`, the panel's UserPromptSubmit hook while
+    Claude works on its own: tell the app that Claude now has what the person typed so far.
+    Prints nothing (Claude Code would add it to the message), and any failure is ignored."""
+    import argparse
+
+    import httpx
+
+    parser = argparse.ArgumentParser(prog="chembook3d claude-prompt")
+    parser.add_argument("--url", required=True)
+    args = parser.parse_args(argv)
+    try:
+        data = json.load(sys.stdin)
+        httpx.post(
+            args.url.rstrip("/") + PROMPT_PATH,
+            json={"session_id": str(data.get("session_id") or "")},
+            headers={"X-Chembook-Client": "claude-stop"},
+            timeout=5.0,
+        )
+    except (ValueError, OSError, httpx.HTTPError):
+        return

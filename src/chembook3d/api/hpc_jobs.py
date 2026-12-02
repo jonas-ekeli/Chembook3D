@@ -9,6 +9,7 @@ import secrets
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Literal
@@ -25,6 +26,7 @@ from chembook3d.models import (
     InvestigationInfo,
     LevelOfTheory,
     Node,
+    Role,
 )
 from chembook3d.parsers import gaussian
 from chembook3d.remote import (
@@ -223,6 +225,46 @@ def _open_node_request(body: PrepareNodeIn, opened: dict) -> str:
     return body.request_id
 
 
+_REQUEST_STATE = ("server_id", "target", "investigation_id", "node_id", "charge", "multiplicity")
+
+
+def _request_with_room(opened: dict, kind: str) -> str | None:
+    """D289: the node's latest request for this electronic state that has started fewer than
+    the helper's limit of this kind of job (D271c), by this computer's records; None when
+    there is none. Each preparation counts as a start, as on Saga."""
+    folder = servers.folder()
+    requests = []
+    for path in (folder / "saga-node-requests").glob("*.json"):
+        try:
+            record = json.loads(path.read_text("utf-8"))
+            mtime = path.stat().st_mtime
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict) and all(record.get(k) == opened.get(k) for k in _REQUEST_STATE):
+            requests.append((mtime, str(record.get("request_id"))))
+    if not requests:
+        return None
+    started: dict[str, int] = {}
+    for path in (folder / "prepared-jobs").glob("*.json"):
+        try:
+            record = json.loads(path.read_text("utf-8"))
+        except (OSError, ValueError):
+            continue
+        if (
+            isinstance(record, dict)
+            and record.get("pilot") == _SAGA_NODE
+            and record.get("kind", "parent") == kind
+        ):
+            request_id = str(record.get("request_id"))
+            started[request_id] = started.get(request_id, 0) + 1
+    for _, request_id in sorted(requests, reverse=True):
+        if re.fullmatch(_HEX32, request_id) and started.get(
+            request_id, 0
+        ) < saga_prepare.START_LIMITS.get(kind, 0):
+            return request_id
+    return None
+
+
 def _store_node_request(request_id: str, opened: dict) -> None:
     path = _node_request_path(request_id)
     path.parent.mkdir(exist_ok=True, parents=True)
@@ -279,8 +321,37 @@ async def prepare_saga_node(server_id: str, body: PrepareNodeIn, request: Reques
     """D271: prepare a parent for node X from the agent's XYZ with the enrolled minimum job."""
     extra = {} if body.freeze_distance is None else {"freeze_distance": body.freeze_distance}
     return await _prepare_node_job(
-        server_id, request, body, extra, saga_access.NODE_PREVIEW_FIELDS, {}
+        server_id,
+        request,
+        body,
+        extra,
+        saga_access.NODE_PREVIEW_FIELDS,
+        {},
+        lambda node: _parent_fits_role(node, body.freeze_distance),
     )
+
+
+def _parent_fits_role(node: Node, freeze: list[int] | None) -> None:
+    """D288: a parent's kind follows the node's role, so a transition state is never
+    optimized to a minimum (its starting geometry replaced by the result, D286): a node with no
+    role is refused until its role is set, and a transition state's parent is the constrained
+    pre-optimization."""
+    if node.role == Role.UNSPECIFIED:
+        raise HTTPException(
+            409,
+            f"“{node.label}” has no role. Set it first with update_node (minimum or "
+            "transition_state): a minimum's parent is a plain optimization, a transition "
+            "state's a constrained pre-optimization with freeze_distance (D288). Its label and "
+            "its neighbours (get_neighbours) usually tell; ask the person only when they do "
+            "not, and say which you chose.",
+        )
+    if node.role == Role.TRANSITION_STATE and freeze is None:
+        raise HTTPException(
+            409,
+            f"“{node.label}” is a transition state: its parent is a constrained "
+            "pre-optimization. Pass freeze_distance with the bond that forms or breaks (D288); "
+            "measure_nodes on it and its neighbours shows which.",
+        )
 
 
 class ScanIn(BaseModel):
@@ -328,7 +399,13 @@ async def prepare_saga_node_scan(server_id: str, body: PrepareScanIn, request: R
 
 
 async def _prepare_node_job(
-    server_id: str, request: Request, body, extra: dict, fields: set, kept: dict
+    server_id: str,
+    request: Request,
+    body,
+    extra: dict,
+    fields: set,
+    kept: dict,
+    fits: Callable[[Node], None] | None = None,
 ) -> dict:
     """A parent (D271) or a relaxed scan (D277) of node X: open or continue its node request,
     have the helper prepare it and store the preview for the review. `kept` names what the
@@ -348,6 +425,8 @@ async def _prepare_node_job(
             raise HTTPException(
                 409, "Set the node's charge and multiplicity first: the helper checks them (D271a)."
             )
+        if fits is not None:
+            fits(node)
         opened.update(
             node_id=node.id,
             node_label=node.label,
@@ -356,6 +435,13 @@ async def _prepare_node_job(
         )
         seed = _seed(db, node, body.seed)
     request_id = _open_node_request(body, opened)
+    # D289: without request_id, the node's request with room for this job is continued, so
+    # its starts stay counted together (D271c); a new one opens only when none has room
+    continued = None
+    if body.request_id is None:
+        continued = _request_with_room(opened, kept.get("kind") or "parent")
+        if continued is not None:
+            request_id = continued
     attempt = secrets.token_hex(16)
     wire = {
         "request": request_id,
@@ -366,9 +452,19 @@ async def _prepare_node_job(
         **extra,
     }
     try:
-        reply = await client.call(
-            "saga_prepare_node", server=server_id, target=target, request=wire, timeout=115
-        )
+        try:
+            reply = await client.call(
+                "saga_prepare_node", server=server_id, target=target, request=wire, timeout=115
+            )
+        except client.KeeperError as exc:
+            if continued is None or "(D271c)" not in str(exc):
+                raise
+            # Saga counted a start this computer has no record of: open a new request.
+            request_id = wire["request"] = secrets.token_hex(16)
+            continued = None
+            reply = await client.call(
+                "saga_prepare_node", server=server_id, target=target, request=wire, timeout=115
+            )
     except client.KeeperError as exc:
         if "Unknown operation" in str(exc):
             raise HTTPException(
@@ -428,6 +524,11 @@ async def _prepare_node_job(
     }
     _store_record(attempt, record)
     answer = {**result, "node_id": opened["node_id"]}
+    if continued is not None:
+        answer["request_note"] = (
+            "Continued this node's request, which had room for this job (D289); pass "
+            "request_id to name another."
+        )
     pair = extra.get("freeze_distance")
     if pair:
         frozen = _frozen_bond(contents, pair)

@@ -695,14 +695,22 @@ def write_commands(work: Path) -> None:
 def stop_hook(app_url: str) -> dict:
     """D231: while Claude works on its own, each end of its turn asks the app first (the app's
     own Python runs `chembook3d claude-stop`, in exec form, so no shell is involved). The app
-    waits there while a job Claude started runs and wakes Claude when it ends."""
+    waits there while a job Claude started runs and wakes Claude when it ends. D287: each
+    message Claude is given tells the app (`chembook3d claude-prompt`), so a message the person
+    writes after it ends the next wait at once."""
     hook = {
         "type": "command",
         "command": sys.executable,
         "args": ["-m", "chembook3d.cli", "claude-stop", "--url", app_url],
         "timeout": keep_going.HOOK_TIMEOUT,
     }
-    return {"Stop": [{"hooks": [hook]}]}
+    prompt = {
+        "type": "command",
+        "command": sys.executable,
+        "args": ["-m", "chembook3d.cli", "claude-prompt", "--url", app_url],
+        "timeout": 10,
+    }
+    return {"Stop": [{"hooks": [hook]}], "UserPromptSubmit": [{"hooks": [prompt]}]}
 
 
 def _write(path: Path, text: str) -> None:
