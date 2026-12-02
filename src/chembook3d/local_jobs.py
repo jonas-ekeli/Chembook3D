@@ -1475,20 +1475,32 @@ def ts_guess_estimate(method: str, atoms: int, cores: int) -> dict[str, Any]:
 def create_ts_guess(
     session: Session,
     folder: Path,
-    start_id: str,
-    end_id: str,
+    start_id: str | None,
+    end_id: str | None,
     method: str = "mace-omol",
     pairs: list[list[int]] | None = None,
     start_member_id: str | None = None,
     end_member_id: str | None = None,
     limit: int | None = None,
     correct: bool = False,
+    ts_id: str | None = None,
 ) -> dict[str, Any]:
     """D238: start a TS guess between two structures joined by an edge, in the start's atom
     order (D113's match): both ends optimized with the method, an IDPP band, Sella's saddle
     search from its top and a check of the saddle's mode on the reacting atoms; D239: with
-    `correct`, the saddle is then corrected along its forming bond with DFT single points."""
+    `correct`, the saddle is then corrected along its forming bond with DFT single points.
+    D283: for a TS node (`ts_id`), between the structures on its two sides, its result
+    imported onto that node when it numbers its atoms as the start does."""
     from chembook3d.services import scan_path
+
+    through = None
+    if ts_id is not None:
+        try:
+            through, start_id, end_id = scan_path.ts_sides(session, ts_id, start_id, end_id)
+        except RecordError as exc:
+            raise LocalJobError(str(exc)[:1].upper() + str(exc)[1:]) from exc
+    elif start_id is None or end_id is None:
+        raise LocalJobError("Name start_id and end_id, or ts_id for a transition state node")
 
     offered = TS_GUESS_METHODS | (
         TS_GUESS_TEST_METHODS if os.environ.get("CHEMBOOK3D_LOCAL_STUB") == "1" else set()
@@ -1500,7 +1512,9 @@ def create_ts_guess(
     if local_tools.worker_python("mace-omol") is None:
         raise LocalJobError(_install_first("mace-omol"))
     try:
-        plan = scan_path.plan(session, start_id, end_id, pairs, start_member_id, end_member_id)
+        plan = scan_path.plan(
+            session, start_id, end_id, pairs, start_member_id, end_member_id, through=through
+        )
     except RecordError as exc:
         message = str(exc).replace("a scan path runs", "a TS guess runs")
         raise LocalJobError(message[:1].upper() + message[1:]) from exc
@@ -1523,6 +1537,7 @@ def create_ts_guess(
             [r[1:4] for r in rows], float
         )
         reacting = sorted(moving_atoms(moved))
+    into_ts = through is not None and _same_numbering(through.node.geometry, rows)
     resources = local_tools.resources()
     if limit is not None:
         found = ts_guess_estimate(method, len(rows), resources.cores)
@@ -1568,6 +1583,8 @@ def create_ts_guess(
                 "match_rmsd": round(float(plan.match.rmsd), 3),
             },
         }
+        if through is not None:  # D283
+            job["ts_guess"].update(ts_id=through.node.id, ts_label=through.name, into_ts=into_ts)
         if correct:  # D239: the tests' engine has stand-in single points
             job["ts_guess"]["correct"] = "stub" if method in TS_GUESS_TEST_METHODS else "pbe"
         if history.SOURCE.get() != "manual":
@@ -1579,6 +1596,22 @@ def create_ts_guess(
         shutil.copyfile(WORKER_SOURCE, path / WORKER)
     _spawn(path)
     return job_status(folder, job_id)
+
+
+def _same_numbering(ts_rows: list[list[Any]] | None, rows: list[list[Any]]) -> bool:
+    """D283: whether a TS node numbers its atoms as the guess's start does, so the guess can
+    become its geometry without renumbering it."""
+    from chembook3d.services import atom_matching
+
+    if not ts_rows or len(ts_rows) != len(rows):
+        return False
+    if [r[0] for r in ts_rows] != [r[0] for r in rows]:
+        return False
+    try:
+        found = atom_matching.match(rows, ts_rows)
+    except RecordError:
+        return False
+    return list(found.mapping) == list(range(len(rows)))
 
 
 def ts_guess_notes(job: dict[str, Any], result: dict[str, Any]) -> str:
@@ -1681,11 +1714,36 @@ def _import_ts_guess(
         b = _place(session, end) if end is not None else (a[0] + 400.0, a[1])
         options.pos_x = a[0] + TS_GUESS_OFFSET * (b[0] - a[0])
         options.pos_y = a[1] + TS_GUESS_OFFSET * (b[1] - a[1])
+    ts = session.get(Node, spec["ts_id"]) if spec.get("into_ts") else None
+    if ts is not None:
+        # D283: onto the TS node it was run for: its geometry when it has no calculations yet
+        # (ID-6), else a derived node of it; the notes go on the calculations.
+        options = imports.ImportOptions(
+            target_node_id=ts.id,
+            origin_path=str(path),
+            original_name=f"{slug(f'ts guess {ts.label}', 60)}.json",
+            role=Role.TRANSITION_STATE,
+        )
     correction = (result.get("ts_guess") or {}).get("correction") or {}
-    if not correction.get("coordinates"):
+    if ts is not None:
+        imported = _commit_file(session, folder, job_id, path, options)
+        _note_calculations(session, imported["calculation_ids"], ts_guess_notes(job, result))
+        # a corrected frame becomes a node of its own beside the TS node
+        placement = imports.ImportOptions(
+            step_id=ts.step_id,
+            branch_id=ts.branch_id,
+            canvas_id=ts.canvas_id,
+            pos_x=ts.pos_x,
+            pos_y=ts.pos_y,
+        )
+        if not correction.get("coordinates"):
+            return _commit_done(folder, job_id, imported)
+    elif not correction.get("coordinates"):
         return _commit(session, folder, job_id, path, options)
-    # D239: the raw guess first, recorded as the job's import; then the corrected one beside it
-    imported = _commit_file(session, folder, job_id, path, options)
+    else:
+        # D239: the raw guess first, recorded as the job's import; then the corrected one
+        imported = _commit_file(session, folder, job_id, path, options)
+        placement = options
     update_job(folder, job_id, imported=imported, import_error=None)
     a, b = correction["bond"]
     value = correction["frames"][correction["picked"]]["value"]
@@ -1713,16 +1771,26 @@ def _import_ts_guess(
         status=Status.PLANNED,
         duplicate_action="new",
         notes=correction_notes(job, result),
-        step_id=options.step_id,
-        branch_id=options.branch_id,
-        canvas_id=options.canvas_id,
-        pos_x=options.pos_x,
-        pos_y=None if options.pos_y is None else options.pos_y + CORRECTED_DY,
+        step_id=placement.step_id,
+        branch_id=placement.branch_id,
+        canvas_id=placement.canvas_id,
+        pos_x=placement.pos_x,
+        pos_y=None if placement.pos_y is None else placement.pos_y + CORRECTED_DY,
     )
     found = _commit_file(session, folder, job_id, corrected, second)
     imported = {**imported, "corrected_node_id": found["node_id"]}
     update_job(folder, job_id, imported=imported, import_error=None)
     return {**job_status(folder, job_id), "imported": imported}
+
+
+def _note_calculations(session: Session, calculation_ids: list[str], text: str) -> None:
+    from chembook3d.models import Calculation
+
+    for calculation_id in calculation_ids:
+        calculation = session.get(Calculation, calculation_id)
+        if calculation is not None:
+            calculation.notes = "\n\n".join(n for n in (calculation.notes, text) if n)
+    session.flush()
 
 
 def _commit_file(
@@ -1750,7 +1818,10 @@ def _commit_file(
 def _commit(
     session: Session, folder: Path, job_id: str, path: Path, options: imports.ImportOptions
 ) -> dict[str, Any]:
-    imported = _commit_file(session, folder, job_id, path, options)
+    return _commit_done(folder, job_id, _commit_file(session, folder, job_id, path, options))
+
+
+def _commit_done(folder: Path, job_id: str, imported: dict[str, Any]) -> dict[str, Any]:
     update_job(folder, job_id, imported=imported, import_error=None)
     return {**job_status(folder, job_id), "imported": imported}
 

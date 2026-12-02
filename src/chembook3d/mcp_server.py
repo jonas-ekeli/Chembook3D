@@ -7,6 +7,7 @@ the app's tabs show it at once. It never opens the database itself.
 """
 
 import argparse
+import copy
 import json
 import time
 from typing import Any
@@ -104,6 +105,13 @@ Rules:
   geometry level and convergence and a summary per column; use reference_node_id or SMARTS
   when the nodes number their atoms differently, rather than matching atoms yourself.
 - "This node", "these", "the selected": call get_selection first.
+- Waiting for a job (D285): wait_for_jobs waits up to 30 minutes until a job you started
+  (local, cloud or Saga) ends. Never build a timer of your own.
+- A record by its name (D282): find_nodes gives the id of a node, free species or group from
+  its name or part of it (case, dashes and Greek letters do not matter: "pi" finds π), and
+  get_neighbours a record's edges with the node or group at each other end. Use them rather
+  than long lists. No answer is longer than about 40,000 characters: a longer one comes back
+  shortened with a note saying what was left out, so ask again with a filter.
 - The app's page (D226): show_in_app selects a record and brings it into view, open_canvas
   opens a sub-investigation's canvas, open_groups expands or collapses groups, set_view
   changes the cards, the energy view and the Profile and table drawer, and tidy_canvas runs
@@ -191,6 +199,115 @@ def _json_text(value: Any) -> str:
     return text
 
 
+# D282: Claude Code keeps an answer over its size limit in a file, and the Claude panel has no
+# tool that reads files, so such an answer is lost with every id in it. No answer is longer
+# than this: the longest texts in it are cut first (inputs, coordinates), then the longest
+# lists, each with a note saying what was left out.
+MAX_ANSWER = 40_000
+LONG_TEXT = 1_000  # texts shorter than this are never cut
+INPUT_HEAD = 12  # D282: a Saga or HPC input keeps its first lines and every route line
+
+
+def _size(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+
+
+def _places(value: Any, kind: type) -> list[tuple[Any, Any]]:
+    """(container, key) of every value of this type inside, depth first."""
+    found: list[tuple[Any, Any]] = []
+    items = value.items() if isinstance(value, dict) else enumerate(value)
+    for key, item in items:
+        if isinstance(item, kind):
+            found.append((value, key))
+        if isinstance(item, dict | list):
+            found += _places(item, kind)
+    return found
+
+
+def _fitted(value: Any) -> tuple[Any, str | None]:
+    """The answer made short enough to read whole, and a note saying what was cut (D282)."""
+    if len(_json_text(value)) <= MAX_ANSWER:
+        return value, None
+    value = copy.deepcopy(value)
+    cut: list[str] = []
+    if isinstance(value, dict | list):
+        total = _size(value)
+        texts = [
+            (container, key)
+            for container, key in _places(value, str)
+            if len(container[key]) >= LONG_TEXT
+        ]
+        texts.sort(key=lambda place: -len(place[0][place[1]]))
+        for container, key in texts:
+            if total <= MAX_ANSWER:
+                break
+            text = container[key]
+            container[key] = f"[{len(text):,} characters left out so the answer fits]"
+            total -= _size(text) - _size(container[key])
+            cut.append(str(key))
+        whole = {"": value}  # so the answer itself, when a list, can be cut too
+        while total > MAX_ANSWER:
+            lists = [(c, k) for c, k in _places(whole, list) if len(c[k]) > 1]
+            if not lists:
+                break
+            container, key = max(lists, key=lambda place: _size(place[0][place[1]]))
+            items = container[key]
+            room = MAX_ANSWER - (total - _size(items)) - 200
+            kept, used = [], 0
+            for item in items:
+                used += _size(item) + 1
+                if used > room and kept:
+                    break
+                kept.append(item)
+            if len(kept) == len(items):
+                kept = items[: len(items) // 2]
+            left = len(items) - len(kept)
+            container[key] = [*kept, f"... {left} more left out so the answer fits"]
+            total = _size(whole[""])
+            cut.append(f"{left} of {len(items)} items of {key or 'the list'}")
+        value = whole[""]
+    else:
+        text = str(value)
+        value = text[:MAX_ANSWER] + f"\n... {len(text) - MAX_ANSWER:,} more characters left out"
+        cut.append("the end of the text")
+    note = (
+        "This answer was too long for you to read whole, so it was shortened (left out: "
+        + "; ".join(dict.fromkeys(cut))
+        + "). Ask for less: the tool's filters, find_nodes for a record by its name, "
+        "get_neighbours for one record's edges."
+    )
+    return value, note
+
+
+def short_input(text: str) -> str:
+    """D282: a job input as Claude reads it: its first lines, then only the route, Link1 and
+    % lines of the rest; the person sees the whole input in the app's review."""
+    lines = text.splitlines()
+    if len(text) < 4 * LONG_TEXT:
+        return text
+    kept = lines[:INPUT_HEAD]
+    shown = 0
+    for line in lines[INPUT_HEAD:]:
+        if line.lstrip().startswith(("#", "%", "--Link1--")) and shown < 60:
+            kept.append(line)
+            shown += 1
+    return "\n".join(kept) + (
+        f"\n[{len(lines)} lines and {len(text):,} characters in all; the lines above are its "
+        "start and the route and Link1 lines of its steps. The person sees the whole input in "
+        "the app's review before it is submitted.]"
+    )
+
+
+def _shortened_inputs(spec: ToolSpec, value: Any) -> Any:
+    """D282: the HPC tools' answers keep their attempt ids, never a whole input."""
+    if not spec.path.startswith("/api/hpc-jobs/") or not isinstance(value, dict):
+        return value
+    for container, key in _places({"": value}, str):
+        if key == "input":
+            container[key] = short_input(container[key])
+    return value
+
+
 def _detail(response: httpx.Response) -> str:
     try:
         detail = response.json().get("detail", response.json())
@@ -207,9 +324,12 @@ def _answer(value: Any) -> types.CallToolResult:
     """A JSON answer as text; pictures in its `images` (D232: PNG pages of a PDF, each with a
     `page`) follow as image content, which Claude sees, each after a line naming it."""
     images = value.pop("images", None) if isinstance(value, dict) else None
+    value, note = _fitted(value)
     content: list[types.TextContent | types.ImageContent] = [
         types.TextContent(type="text", text=_json_text(value))
     ]
+    if note:
+        content.insert(0, types.TextContent(type="text", text=note))
     for image in images or []:
         what = f"Page {image['page']}" if "page" in image else "Picture"
         if image.get("region"):
@@ -283,14 +403,20 @@ class Bridge:
         if fields is not None:
             body = {k: args.pop(k) for k in list(args) if k in fields}
         params = {k: v for k, v in args.items() if v is not None}
-        response = await self.request(spec.method, path, params=params or None, json=body)
+        extra: dict[str, Any] = {}
+        if spec.name == "wait_for_jobs":  # D285: longer than the usual request
+            minutes = params.get("minutes", 30)
+            if isinstance(minutes, int | float):
+                extra["timeout"] = httpx.Timeout(float(minutes) * 60 + 120, connect=5.0)
+        response = await self.request(spec.method, path, params=params or None, json=body, **extra)
         if not response.is_success:
             return _text(f"The app refused ({response.status_code}): {_detail(response)}", True)
         if response.status_code == 204 or not response.content:
             return _text("Done.")
         if "json" in response.headers.get("content-type", ""):
-            return _answer(response.json())
-        return _text(response.text)
+            return _answer(_shortened_inputs(spec, response.json()))
+        text, note = _fitted(response.text)
+        return _text(text if note is None else f"{note}\n{text}")
 
     async def _ask(self, spec: ToolSpec, arguments: dict[str, Any]) -> types.CallToolResult:
         """D91: the app shows the request; only the user's Confirm there does it."""

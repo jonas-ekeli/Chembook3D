@@ -57,6 +57,9 @@ DENIED_TOOLS = (
     "Workflow",
     "CronCreate",
     "RemoteTrigger",
+    # D285: Claude Code's own Claude in Chrome would let Claude act in the person's browser
+    # (it once opened one to time its own wait); the panel never offers it
+    "mcp__claude-in-chrome",
 )
 # D275: the sites whose pages open without asking while Claude works on its own; every other
 # site still asks, so nothing is sent to an unknown address while nobody is at the panel. Each
@@ -128,6 +131,12 @@ Rules of the notebook:
   (e.g. QZ//DZ); never mix levels. Take energies from the app; do not recompute them.
 - Never choose or rebuild branch lineage from energies (for example from per-step minima).
 - Deleting anything is confirmed by the person in the app window; you cannot confirm it.
+- Finding records (D282): `find_nodes` gives the id of a node, free species or group from its
+  name or part of it (case, dashes and Greek letters do not matter: "pi" finds π), and
+  `get_neighbours` a record's edges with the node at each other end (a TS node's minima on its
+  two sides). Use them rather than the long lists. An answer too long to read whole comes back
+  shortened, with a note saying what was left out: ask again with a filter, never for the
+  file it would have been kept in (you have no tool that reads files).
 
 Calculations on this computer (D213, D222): `start_local_refine` optimizes a node's geometry
 here, with the tools the person installed in Settings, Local calculations: GFN2-xTB (minutes),
@@ -148,6 +157,21 @@ refined, rather than a cloud job.
    before saying that a job is stuck or wandering. The app imports a finished result onto
    the node by itself: a node with other calculations gets a derived node, a scan a node of
    its own. Say what came out, including a result that did not converge.
+
+A transition state guess (D284): there is always more than one way, so never stop because
+one of them lacks something (an edge, a frequency job, a scan). Cheapest first:
+- From a structure near the TS (the TS node's own coordinates, a frame of a scan, a structure
+  you built from a neighbour): `start_local_refine` with transition true and method mace-omol
+  (else gxtb or gfn2) and `reacting`, the atoms of the bonds that change, counted from 0
+  there (the person's atoms 62 and 63 are 61 and 62): a saddle search from that structure,
+  with its mode check and frequencies, imported onto the node. Minutes with MACE.
+- Between the two minima on its sides: `start_local_ts_guess` with ts_id for a TS node drawn
+  between them (D283), or start_id and end_id for two minima joined by an edge: an IDPP band
+  and a saddle search from its top. Tens of minutes.
+- On Saga: a constrained parent with the forming or breaking bond frozen
+  (`prepare_saga_node_parent` freeze_distance), its mode check and the TS child; a relaxed
+  scan when no length is known (`prepare_saga_node_scan`).
+When the person names the bonds (e.g. "62-63 or 1-63"), say which one the guess's mode moves.
 
 The page itself (D226): some things only the open page does, and you ask it. `show_in_app`
 selects a record and brings it into view, so the person sees what you mean; `open_canvas`
@@ -221,9 +245,12 @@ To find a transition state for a node on Saga (D271), write the guess as a new X
 pilot's geometries directory, then use prepare_saga_node_parent with the node's ID, the XYZ
 name and freeze_distance for the forming or breaking bond. Pass seed: which frame or
 calculation the guess comes from and why; with none, build one from the adjacent intermediates
-with the guess tools and name them. Use submit_prepared_job for the returned attempt. Pass the
-returned request_id for a second parent of the same node; a node request starts at most 2
-parents and 2 TS children.
+with the guess tools and name them. For a TS node already drawn between two minima,
+start_local_ts_guess with its ts_id (D283) runs MACE between the nodes on its two sides and
+makes the saddle that node's geometry: write that as the XYZ and freeze the bond the step forms
+or breaks (check it in the guess's notes and mode). Use submit_prepared_job for the returned
+attempt. Pass the returned request_id for a second parent of the same node; a node request
+starts at most 2 parents and 2 TS children.
 When the mode check finds no usable mode, or there is no good guess for the length of the
 bond that changes, prepare_saga_node_scan runs a relaxed scan of that bond, angle or dihedral
 with the enrolled minimum (D277): at most 10 steps, up to 2 further coordinates held, at most
@@ -244,9 +271,13 @@ the app says so. For a step that forms or breaks more than the frozen bond, name
 (`bonds`) on prepare_ts_from_preoptimization, or check again with verify_saga_node_result. A
 minimum with one imaginary frequency gets one more minimum from its displaced_xyz; if one
 remains, report it. After a verified TS or minimum, prepare_saga_node_sp prepares its single
-point (D272f). When a Saga node job ends without importing, get_saga_node_failure says why
-(D272c); only after a wall-time stop or an unconverged optimization, retry_saga_node_job
-prepares its one retry. Never resubmit any other job yourself: report it and stop the node.
+point (D272f). Every prepare answers with its attempt ID and only the start and route lines of
+the input (D282); the person sees the whole input in the review. list_saga_node_attempts lists
+a node's attempts with their state: submit one still 'prepared' with submit_prepared_job rather
+than preparing it again, which uses one more of the request's starts. When a Saga node job ends
+without importing, get_saga_node_failure says why (D272c); only after a wall-time stop or an
+unconverged optimization, retry_saga_node_job prepares its one retry. Never resubmit any other
+job yourself: report it and stop the node.
 A minimum that ends as another structure (D280): before a minimum goes to Saga, optimize a
 guess you built or edited here with start_local_refine (mace-omol when installed, else gfn2), so
 Saga starts close to the intended structure. When a minimum is imported, compare it with its
@@ -414,6 +445,9 @@ to ask, to show the person something first, or to wait for them to agree.
 - Do not stop to ask for permission or guidance. Decide and carry on. Stop only when the task
   is done, when the app refuses something you cannot work around, or when you need something
   only the person has (a file path, a login, tools that are not installed).
+- Never ask the person for what a tool can find (D282): an id from a name (`find_nodes`), the
+  nodes next to one (`get_neighbours`), an attempt ID (`list_saga_node_attempts`), a selection
+  in the app. When an answer comes back shortened, ask again for less.
 - Choices the notebook otherwise leaves to the person (X5): which pathway, a branch's lineage,
   a group's representative, which conformers to keep. You may make them, from energies when
   that is the sound basis, always at one level of theory. Write each one into the notes of the
@@ -453,6 +487,9 @@ to ask, to show the person something first, or to wait for them to agree.
   each one every 30 minutes, imports what completed into its node and wakes you only when one
   ends. Do not check them in a loop or wake yourself to say they still run; end the turn with
   one line. While the login is gone the app waits for the person to log in again.
+- Waiting (D285): to wait inside a turn, call wait_for_jobs (up to 30 minutes; it returns
+  when a job you started ends or the person writes). Never build a timer of your own, with a
+  browser, a web page or repeated checks: you have no browser, and the app keeps the time.
 - Finish with a summary: what you built, every "Claude chose" decision, what failed or was
   refused, and what is left for the person.
 """
@@ -669,6 +706,7 @@ def command(executable: str, resume: bool) -> list[str]:
         SETTINGS_NAME,
         # One argument per tool (the option takes several): a comma would split the argument
         # again in cmd.exe below.
+        "--no-chrome",  # D285: never Claude in Chrome (it is not an MCP server of the config)
         "--tools",
         *PANEL_TOOLS,
     ]
@@ -688,11 +726,21 @@ def command(executable: str, resume: bool) -> list[str]:
 # while a job of Claude's runs, or once after Claude did more work.
 STOP_HOOK_CAP_NAME = "CLAUDE_CODE_STOP_HOOK_BLOCK_CAP"
 STOP_HOOK_CAP = 1000
+# D282: the chembook3d tools answer in at most `mcp_server.MAX_ANSWER` characters; Claude Code's
+# own limit, in tokens, is raised so such an answer always fits, even one dense with ids (about
+# 1.6 characters a token), since the panel cannot read the file a longer answer is kept in.
+MCP_OUTPUT_NAME = "MAX_MCP_OUTPUT_TOKENS"
+MCP_OUTPUT_TOKENS = 40_000
+# D285: wait_for_jobs waits up to 30 minutes; Claude Code lets a tool call run this long.
+MCP_TIMEOUT_NAME = "MCP_TOOL_TIMEOUT"
+MCP_TIMEOUT_MS = 40 * 60 * 1000
 
 
 def environment() -> dict[str, str]:
     env = dict(os.environ)
     env.setdefault(STOP_HOOK_CAP_NAME, str(STOP_HOOK_CAP))
+    env.setdefault(MCP_OUTPUT_NAME, str(MCP_OUTPUT_TOKENS))
+    env.setdefault(MCP_TIMEOUT_NAME, str(MCP_TIMEOUT_MS))
     env["TERM"] = "xterm-256color"
     env["COLORTERM"] = "truecolor"
     # Started from inside another Claude Code session, the CLI would think it is nested.

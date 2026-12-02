@@ -177,7 +177,8 @@ TOOLS: list[ToolSpec] = [
         "/api/nodes",
         "All nodes and free species: id, label, kind, role, status, charge, multiplicity, "
         "formula, atom count, calculation count, tags, warning codes, step, branch, group. "
-        "Coordinates only with include_xyz (large); get_node gives one node's in full.",
+        "Coordinates only with include_xyz (large); get_node gives one node's in full. To find "
+        "a node by its name use find_nodes (D282).",
         help={
             "include_xyz": "Also each node's XYZ text.",
             "brief": "Leave out notes, canvas places, times and warning messages (D149).",
@@ -381,7 +382,45 @@ TOOLS: list[ToolSpec] = [
         "on them and balance warnings. `direct` means no TS at either end ('no TS'). "
         "`scan_paths` lists the scan path nodes run on each edge (D121) with `top`, the path's "
         "highest point above its first kept point in hartree at the path's own xTB level: it is "
-        "not the edge's barrier and never compares with DFT energies.",
+        "not the edge's barrier and never compares with DFT energies. Long in a big "
+        "investigation: for one node's or group's edges use get_neighbours (D282).",
+    ),
+    T(
+        "find_nodes",
+        "read",
+        "GET",
+        "/api/lookup/nodes",
+        "Find nodes, free species and groups by name (D282): the id, role, status, group and "
+        "calculation count of each whose label is the name, starts with it or holds it "
+        "(exact matches first). Case, accents, spaces, dashes and other signs do not matter, "
+        "and a Greek letter may be typed spelled out: 'ru pi com bridge' finds "
+        "'Ru-π-com-bridge-1'. Use it whenever you have a name and need the id; never ask the "
+        "person to select a record you can find by name.",
+    ),
+    T(
+        "get_neighbours",
+        "read",
+        "GET",
+        "/api/lookup/neighbours/{record_id}",
+        "A node's or group's edges in a few lines each (D282): per edge its id, direction "
+        "('in' or 'out'), status, free species joining or leaving, and the node or group at the "
+        "other end with its label and role (through_group: the edge ends at the group this "
+        "node is a member of). For a TS node, the minima on its two sides. Use it instead of "
+        "list_transitions for one record's edges.",
+        help={"record_id": "Id of the node or group (find_nodes finds it by name)."},
+    ),
+    T(
+        "wait_for_jobs",
+        "read",
+        "GET",
+        "/api/claude/wait",
+        "Wait (D285): until a local job, cloud session or Saga job you started ends, the person "
+        "writes in the panel, or `minutes` are over (1 to 30, default 30); at once when none "
+        "runs. Says what ended, what still runs and what to do next. This is the way to wait: "
+        "never build a timer of your own (a browser, a loop of checks). The app also looks at "
+        "Saga jobs every 30 minutes by itself and, while you work on your own, wakes you when "
+        "one ends after you end your turn.",
+        help={"minutes": "How long to wait at most, 1 to 30."},
     ),
     T(
         "list_groups",
@@ -705,10 +744,10 @@ TOOLS: list[ToolSpec] = [
         "POST",
         "/api/hpc-jobs/{server_id}/prepare-ts",
         "Prepare the single reviewed TS input and checkpoint enrolled by the operator on Saga. "
-        "Returns the full Gaussian input, parent Slurm receipt, selected mode and frozen atom "
-        "pair, checkpoint and output digests, destination, fixed resources and attempt ID. "
-        "Use submit_prepared_job for app confirmation. After a submission claim, get_prepared_job "
-        "recovers its receipt or reports uncertainty.",
+        "Returns the Gaussian input (shortened, D282), parent Slurm receipt, selected mode and "
+        "frozen atom pair, checkpoint and output digests, destination, fixed resources and "
+        "attempt ID. Use submit_prepared_job for app confirmation. After a submission claim, "
+        "get_prepared_job recovers its receipt or reports uncertainty.",
     ),
     T(
         "prepare_saga_node_parent",
@@ -722,7 +761,8 @@ TOOLS: list[ToolSpec] = [
         "coordinates against the XYZ and the node's charge "
         "and multiplicity in every step, and with freeze_distance freezes that one distance in "
         "the optimization step (a constrained pre-optimization, the TS guess). Returns the "
-        "complete input, its SHA-256, the attempt and the node request for submit_prepared_job. "
+        "input (shortened to its start and route lines, D282), its SHA-256, the attempt and the "
+        "node request for submit_prepared_job. "
         "One node request starts at most 2 parents and 2 TS children; pass its request_id for "
         "a second parent of the same node.",
         help={
@@ -746,20 +786,20 @@ TOOLS: list[ToolSpec] = [
         "write",
         "POST",
         "/api/hpc-jobs/{server_id}/prepare-scan",
-        "Prepare a relaxed scan on Saga for one node of this investigation (D277), when the "
-        "mode check found no usable mode or you have no good guess for the length of the bond "
-        "that changes, or when a minimum slipped into another structure twice (D280). The "
-        "operator's enrolled project minimum job description runs on an XYZ "
-        "you wrote in the pilot's geometries directory; the helper checks it as for a parent, "
-        "adds ModRedundant to the optimization step, writes the scan and held lines itself "
-        "and drops the frequency step. You give fields, never input text. Limits (D277d, "
-        "A202): at most 10 steps; a bond 0.01-0.10 Å per step and 0.8-4.0 Å at both ends; an "
-        "angle 1-15° per step and 30-179° at both ends; a dihedral 1-30° per step and 360° in "
-        "all. One node request starts at most 2 scans beside its 2 parents and 2 TS "
-        "children. Returns the complete input, the scanned coordinate's start and end, the "
-        "ModRedundant lines, the attempt and the node request for submit_prepared_job. When "
-        "it ends, the app imports it into the node as a scan calculation with no verdict; "
-        "prepare_saga_scan_top then prepares the TS child from its top.",
+        "Prepare a relaxed scan on Saga for one node of this investigation (D277), when the mode "
+        "check found no usable mode or you have no good guess for the length of the bond that "
+        "changes, or when a minimum slipped into another structure twice (D280). The operator's "
+        "enrolled project minimum job description runs on an XYZ you wrote in the pilot's "
+        "geometries directory; the helper checks it as for a parent, adds ModRedundant to the "
+        "optimization step, writes the scan and held lines itself and drops the frequency step. "
+        "You give fields, never input text. Limits (D277d, A202): at most 10 steps; a bond "
+        "0.01-0.10 Å per step and 0.8-4.0 Å at both ends; an angle 1-15° per step and 30-179° at "
+        "both ends; a dihedral 1-30° per step and 360° in all. One node request starts at most 2 "
+        "scans beside its 2 parents and 2 TS children. Returns the input (shortened, D282), the "
+        "scanned coordinate's start and end, the ModRedundant lines, the attempt and the node "
+        "request for submit_prepared_job. When it ends, the app imports it into the node as a "
+        "scan calculation with no verdict; prepare_saga_scan_top then prepares the TS child from "
+        "its top.",
         help={
             "node_id": "The node the scan is for; its charge and multiplicity are used.",
             "geometry": "File name of the XYZ in the pilot's geometries directory, e.g. "
@@ -856,15 +896,15 @@ TOOLS: list[ToolSpec] = [
         "write",
         "POST",
         "/api/hpc-jobs/{server_id}/attempts/{parent_attempt}/prepare-ts",
-        "Prepare the local pilot's unconstrained project TS optimization and frequency job "
-        "from the selected pre-optimization. Choose an eligible mode from "
-        "inspect_preoptimization_modes whose motion fits the intended step, and pass the "
-        "output digest from the same inspection. Returns a new attempt, its parent receipt, "
-        "mode and checkpoint evidence, and the complete input with requested resources for "
-        "app confirmation via submit_prepared_job. For a Saga node parent the helper keeps "
-        "steps 4 and 5 of the enrolled project TS job description and stages only the parent's "
-        "own copied-back checkpoint; it asks for the nodes, cores and hours the operator set on "
-        "Saga (D278; cores and hours given here are ignored), shown in the preview.",
+        "Prepare the local pilot's unconstrained project TS optimization and frequency job from "
+        "the selected pre-optimization. Choose an eligible mode from "
+        "inspect_preoptimization_modes whose motion fits the intended step, and pass the output "
+        "digest from the same inspection. Returns a new attempt, its parent receipt, mode and "
+        "checkpoint evidence, and the input (shortened, D282) with requested resources for app "
+        "confirmation via submit_prepared_job. For a Saga node parent the helper keeps steps 4 "
+        "and 5 of the enrolled project TS job description and stages only the parent's own "
+        "copied-back checkpoint; it asks for the nodes, cores and hours the operator set on Saga "
+        "(D278; cores and hours given here are ignored), shown in the preview.",
         help={
             "parent_attempt": "Attempt ID from the constrained prepare_gaussian_job or "
             "prepare_saga_node_parent.",
@@ -923,7 +963,7 @@ TOOLS: list[ToolSpec] = [
         "freeze; a TS child from its own copied-back checkpoint at that point; a single point "
         "as it was. Refused after a cancellation, an SCF failure, a crash, without a Slurm "
         "receipt, a second time, for a retry, or once the job description was enrolled again. "
-        "A retry is not counted toward the request's limits. Returns the complete input for "
+        "A retry is not counted toward the request's limits. Returns the input (shortened) for "
         "submit_prepared_job.",
         help={"attempt": "Attempt ID of the ended job, from get_saga_node_failure."},
     ),
@@ -958,7 +998,9 @@ TOOLS: list[ToolSpec] = [
         "verified job's own checkpoint, in the node's charge and multiplicity. The app checks "
         "the recorded verdict, that the output is the verified one and that the checkpoint "
         "holds its geometry; the helper checks every step keeps the node's state and moves "
-        "nothing. Returns the complete input for submit_prepared_job. A node request starts "
+        "nothing. Returns the attempt ID and the input (shortened, D282) for submit_prepared_job; "
+        "the attempt stays prepared until submitted (list_saga_node_attempts). A node request "
+        "starts "
         "at most 2 single points.",
         help={"attempt": "Attempt ID of the verified TS child or minimum."},
     ),
@@ -970,6 +1012,20 @@ TOOLS: list[ToolSpec] = [
         "Read the state of an enrolled Saga or local HPC pilot attempt, including after a lost "
         "submission reply. A receipt includes the arguments for check_server_job. "
         "For an uncertain attempt reconcile it with the scheduler before any new submission.",
+    ),
+    T(
+        "list_saga_node_attempts",
+        "read",
+        "GET",
+        "/api/hpc-jobs/{server_id}/node-attempts",
+        "The Saga node attempts prepared for this investigation, or for one node (D282), oldest "
+        "first: attempt ID, kind (parent, child, sp, scan), node, request, the attempt it "
+        "came from, and state: 'prepared' (never submitted from this app), 'submitted', "
+        "'running', how it ended, or 'imported', with the Slurm job ID and any verdict. Before "
+        "you prepare a job for a node, look here: submit a prepared one with "
+        "submit_prepared_job rather than preparing it again, which uses one more of the node "
+        "request's starts. Reads this computer's records only; get_prepared_job asks Saga.",
+        help={"node_id": "Only this node's attempts; left out, every node's."},
     ),
     T(
         "import_saga_node_result",
@@ -2082,7 +2138,13 @@ TOOLS: list[ToolSpec] = [
         "the user asks) then holds the forming bond at six lengths 0.1 Å apart from the saddle "
         "toward the separated end, minimizes each with MACE and keeps the one with the highest "
         "PBE-D3M(BJ)/def2-SVP single point as a second TS node (its time is ts_guess's "
-        "correction_seconds, about half an hour for 70 atoms).",
+        "correction_seconds, about half an hour for 70 atoms). D283: for a TS node already "
+        "drawn between two minima, give ts_id (find_nodes finds it by name) instead of the "
+        "ends: the guess runs between the structures joined to it on its two sides (or "
+        "start_id and end_id among them) and is imported onto that TS node, as its geometry "
+        "while it has no calculations, else as a derived node of it; when the TS node "
+        "numbers its atoms otherwise than the start, it becomes a new node as above. Use its "
+        "geometry for the TS node's Saga parent, freezing the bond the step forms or breaks.",
     ),
     T(
         "start_local_fix_mode",

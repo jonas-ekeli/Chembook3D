@@ -63,7 +63,7 @@ NOT_OFFERED = re.compile(
     r"|groups/[^/]+/delete-preview|sub-investigations/[^/]+/delete-preview|steric-profiles/[^/]+/table\.csv"
     r"|energies/table\.csv|history/[^/]+/undo|node-merges/[^/]+/undo|turnovers/[^/]+/table\.csv|custom-bases/[^/]+/file"
     r"|page/commands/[^/]+/(claim|report|file)"  # D226: the tab's own side of what Claude asks it
-    r"|claude(/.*)?"  # the Claude panel (D92): Claude never starts terminals
+    r"|claude(/(?!wait$).*)?"  # the Claude panel (D92): Claude never starts terminals; D285
     r"|remote(/.*)?"  # D122: logging in to a server is for the app's own page only
     r"|inspections(/.*)?"  # D123c: the Inspect window, the page's own like the server's
     r"|scan-editor(/.*)?"  # D135: the scan editor window, the page's own as Inspect
