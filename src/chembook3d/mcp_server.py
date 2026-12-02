@@ -205,6 +205,7 @@ def _json_text(value: Any) -> str:
 # lists, each with a note saying what was left out.
 MAX_ANSWER = 40_000
 LONG_TEXT = 1_000  # texts shorter than this are never cut
+LEFT_OUT = "left out"  # the key of the note in an object that was cut
 INPUT_HEAD = 12  # D282: a Saga or HPC input keeps its first lines and every route line
 
 
@@ -246,26 +247,58 @@ def _fitted(value: Any) -> tuple[Any, str | None]:
             total -= _size(text) - _size(container[key])
             cut.append(str(key))
         whole = {"": value}  # so the answer itself, when a list, can be cut too
+        # The longest lists, then the longest objects (such as the energy view's values by id),
+        # keep their first entries and end in a note, which is not one of their entries: kept
+        # here with how many real entries each holds and had, so one down to a single entry is
+        # never picked again. (Before, such a list was cut again forever, and the MCP server
+        # answered nothing more: Jonas's get_energy_view, 2026-12-02.)
+        shortened: dict[int, tuple[Any, int, int]] = {}
+        list_cuts: dict[int, str] = {}
+
+        def counts(found: Any) -> tuple[int, int]:
+            """(entries it holds now, entries it had in the app's answer)"""
+            _, real, had = shortened.get(id(found), (found, len(found), len(found)))
+            return real, had
+
         while total > MAX_ANSWER:
-            lists = [(c, k) for c, k in _places(whole, list) if len(c[k]) > 1]
-            if not lists:
+            places = [
+                (c, k)
+                for c, k in _places(whole, list) + _places(whole, dict)
+                if counts(c[k])[0] > 1 and not (c is whole and isinstance(c[k], dict))
+            ]  # the answer's own fields stay; what they hold is cut
+            if not places:
                 break
-            container, key = max(lists, key=lambda place: _size(place[0][place[1]]))
-            items = container[key]
-            room = MAX_ANSWER - (total - _size(items)) - 200
+            container, key = max(places, key=lambda place: _size(place[0][place[1]]))
+            before = container[key]
+            real, had = counts(before)
+            entries = list(before.items() if isinstance(before, dict) else before)[:real]
+            # at most half at a time, so the cuts are shared among the longest
+            room = max(MAX_ANSWER - (total - _size(before)) - 200, _size(before) // 2)
             kept, used = [], 0
-            for item in items:
-                used += _size(item) + 1
+            for entry in entries:
+                used += _size(entry) + 1
                 if used > room and kept:
                     break
-                kept.append(item)
-            if len(kept) == len(items):
-                kept = items[: len(items) // 2]
-            left = len(items) - len(kept)
-            container[key] = [*kept, f"... {left} more left out so the answer fits"]
+                kept.append(entry)
+            if len(kept) == len(entries):
+                kept = entries[: len(entries) // 2]
+            left = had - len(kept)
+            note = f"... {left} more left out so the answer fits"
+            shorter: Any = (
+                {**dict(kept), LEFT_OUT: note} if isinstance(before, dict) else [*kept, note]
+            )
+            container[key] = shorter
+            shortened[id(shorter)] = (shorter, len(kept), had)
+            what = "items" if isinstance(before, list) else "entries"
+            list_cuts[id(shorter)] = f"{left} of {had} {what} of {key or 'the answer'}"
+            list_cuts.pop(id(before), None)
             total = _size(whole[""])
-            cut.append(f"{left} of {len(items)} items of {key or 'the list'}")
+        cut += list_cuts.values()
         value = whole[""]
+        if total > MAX_ANSWER:  # no list or long text left to cut: the end of the text goes
+            text = _json_text(value)
+            value = text[:MAX_ANSWER] + f"\n... {len(text) - MAX_ANSWER:,} more characters left out"
+            cut.append("the end of the answer")
     else:
         text = str(value)
         value = text[:MAX_ANSWER] + f"\n... {len(text) - MAX_ANSWER:,} more characters left out"
@@ -325,8 +358,9 @@ def _answer(value: Any) -> types.CallToolResult:
     `page`) follow as image content, which Claude sees, each after a line naming it."""
     images = value.pop("images", None) if isinstance(value, dict) else None
     value, note = _fitted(value)
+    text = value if note and isinstance(value, str) else _json_text(value)
     content: list[types.TextContent | types.ImageContent] = [
-        types.TextContent(type="text", text=_json_text(value))
+        types.TextContent(type="text", text=text)
     ]
     if note:
         content.insert(0, types.TextContent(type="text", text=note))
@@ -414,7 +448,9 @@ class Bridge:
         if response.status_code == 204 or not response.content:
             return _text("Done.")
         if "json" in response.headers.get("content-type", ""):
-            return _answer(_shortened_inputs(spec, response.json()))
+            # in a worker thread: a long answer being cut never holds up the other calls
+            value = _shortened_inputs(spec, response.json())
+            return await anyio.to_thread.run_sync(_answer, value)
         text, note = _fitted(response.text)
         return _text(text if note is None else f"{note}\n{text}")
 

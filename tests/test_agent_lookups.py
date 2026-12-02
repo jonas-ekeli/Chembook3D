@@ -1,13 +1,15 @@
 """D282: what Claude needs to work on its own in a long investigation: a record by its name,
 a record's edges, answers short enough to read whole, and a node's Saga attempts
-(T-MCP-59…63, T-PANEL-23; D291, D293)."""
+(T-MCP-59…64, T-PANEL-23; D291, D293, D296)."""
 
 import json
 import secrets
+import time
 
 import anyio
 import httpx
 
+from chembook3d import mcp_server
 from chembook3d.api import hpc_jobs
 from chembook3d.app import create_app
 from chembook3d.mcp_server import MAX_ANSWER, Bridge, _fitted, _shortened_inputs, short_input
@@ -147,6 +149,77 @@ def test_no_answer_is_too_long_to_read():
 
     text, note = _fitted("y" * (MAX_ANSWER + 10))
     assert len(text) < MAX_ANSWER + 100 and "10 more characters" in text and note
+
+
+def _energy_view() -> dict:
+    ids = [f"{n:032x}" for n in range(600)]
+    warnings = ["W-TEMP", "W-GEOM"]
+    return {
+        "level": "l",
+        "type": "G_qh",
+        "values": {i: {"value": -1234.5, "label": f"node {i}", "warnings": warnings} for i in ids},
+        "edges": {i: {"value": 3.2, "notes": ["a", "b", "c"]} for i in ids[:400]},
+        "relative": {i: {"value": 1.0} for i in ids},
+        "notes": [{"code": "W-TEMP", "text": "t" * 200}] * 5,
+    }
+
+
+def test_a_long_answer_is_always_cut_in_time():
+    """T-MCP-64 (D296): before, a list down to one item and its note was cut again forever."""
+    started = time.monotonic()
+    view, note = _fitted(_energy_view())
+    assert set(view) == {"level", "type", "values", "edges", "relative", "notes"}
+    assert len(json.dumps(view, separators=(",", ":"))) <= MAX_ANSWER + 2000
+    for key, had in (("values", 600), ("edges", 400), ("relative", 600)):
+        left = view[key]["left out"]
+        assert left.endswith("more left out so the answer fits")
+        assert f"of {had} entries of {key}" in note and len(view[key]) > 2
+        assert left.startswith(f"... {had - (len(view[key]) - 1)} more")
+
+    first_too_long = [{"cells": ["y" * 900] * 60}, {"b": 1}]
+    cut, note = _fitted(first_too_long)
+    assert len(cut) == 2 and len(cut[0]["cells"]) < 60 and "1 of 2 items" in note
+
+    texts = {f"k{n}": "z" * 999 for n in range(60)}
+    text, note = _fitted(texts)
+    assert text.startswith('{\n"k0"') and len(text) < MAX_ANSWER + 100
+    assert "the end of the answer" in note
+    assert time.monotonic() - started < 10
+
+
+def test_a_long_answer_holds_up_no_other_call(monkeypatch):
+    """T-MCP-64: the energy view is cut in a worker thread while get_selection answers."""
+    real = mcp_server._fitted
+
+    def slow(value):
+        if isinstance(value, dict) and "values" in value:
+            time.sleep(1.0)
+        return real(value)
+
+    monkeypatch.setattr(mcp_server, "_fitted", slow)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/energies/view":
+            return httpx.Response(200, json=_energy_view())
+        return httpx.Response(200, json={"node_ids": ["a" * 32]})
+
+    async def run():
+        http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url=ORIGIN)
+        bridge = Bridge(ORIGIN, http=http)
+        done: list[str] = []
+
+        async def call(name: str) -> None:
+            result = await bridge.call(name, {})
+            assert not result.is_error
+            done.append(name)
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(call, "get_energy_view")
+            await anyio.sleep(0.2)
+            group.start_soon(call, "get_selection")
+        assert done == ["get_selection", "get_energy_view"]
+
+    anyio.run(run)
 
 
 def test_a_job_input_keeps_its_start_and_route_lines():
