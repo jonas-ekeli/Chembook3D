@@ -308,3 +308,86 @@ def test_ts_guess_is_refused(open_client, monkeypatch):
         assert response.status_code == 422 and "Install MACE-OMOL-0 first" in response.text
     assert sys.executable  # the fixtures' Python stays the tools' one
     assert "stub-saddle" in local_jobs.TS_GUESS_TEST_METHODS
+
+
+MIDDLE = f"3\nts\nO 0.0 0.0 0.0\nH {1.9 * BOHR:.6f} 0.0 0.0\nH -0.24 0.927 0.0\n"
+
+
+def ts_between(client, xyz=MIDDLE, sides=2):
+    """A TS node drawn between the two ends: reactant → TS → product."""
+    start_id, end_id = two_ends(client, edge=False)
+    body = {"label": "TS", "xyz": xyz, "role": "transition_state", "pos_x": 200, "pos_y": 0}
+    ts_id = client.post("/api/nodes", json=body).json()["id"]
+    for source, target in ((start_id, ts_id), (ts_id, end_id))[:sides]:
+        made = client.post("/api/transitions", json={"source_id": source, "target_id": target})
+        assert made.status_code in (200, 201), made.text
+    return start_id, ts_id, end_id
+
+
+@pytest.mark.usefixtures("stub_tools", "stub_mace")
+def test_ts_guess_from_a_ts_node(open_client):
+    """T-LOC-59 (D283): a TS guess started from the TS node drawn between two minima runs
+    between them and becomes that node's geometry, with the notes on its calculation; no new
+    node is made and the ends keep their structures."""
+    if REAL:
+        pytest.skip("the double-well engine is the tests' own")
+    start_id, ts_id, end_id = ts_between(open_client)
+    nodes_before = len(open_client.get("/api/nodes").json())
+    job = open_client.post(
+        "/api/local/ts-guess", json={"ts_id": ts_id, "method": "stub-saddle"}
+    ).json()
+    spec = (
+        job["ts_guess"]
+        if "ts_guess" in job
+        else local_jobs.read_job(folder_of(open_client), job["id"])["ts_guess"]
+    )
+    assert (spec["start_id"], spec["end_id"]) == (start_id, end_id)
+    assert spec["ts_id"] == ts_id and spec["into_ts"] is True
+    done = wait_for(open_client, job["id"], finished, timeout=300)
+    assert done["status"] == "converged"
+
+    imported = open_client.post(f"/api/local/jobs/{job['id']}/import")
+    assert imported.status_code == 200, imported.text
+    assert imported.json()["imported"]["node_id"] == ts_id
+    assert len(open_client.get("/api/nodes").json()) == nodes_before
+    node = open_client.get(f"/api/nodes/{ts_id}").json()
+    assert node["role"] == "transition_state" and node["label"] == "TS"
+    rows = np.array(
+        [[float(v) for v in line.split()[1:4]] for line in node["xyz"].splitlines()[2:]]
+    )
+    assert np.linalg.norm(rows[0] - rows[1]) / BOHR == pytest.approx(1.90, abs=0.02)
+    calcs = open_client.get(f"/api/nodes/{ts_id}/calculations").json()
+    assert len(calcs) == 1 and "IDPP band" in calcs[0]["notes"]
+    assert open_client.get(f"/api/nodes/{start_id}/calculations").json() == []
+
+
+@pytest.mark.usefixtures("stub_tools", "stub_mace")
+def test_ts_guess_from_a_ts_node_is_refused(open_client):
+    """T-LOC-60 (D283): a minimum's id, a TS node with one side, ends that are not its
+    neighbours, a start without an end, and nothing named are refused; a TS node numbered
+    otherwise than the start gets a new node instead."""
+    if REAL:
+        pytest.skip("the double-well engine is the tests' own")
+    start_id, ts_id, end_id = ts_between(open_client, sides=1)
+    body = {"method": "stub-saddle"}
+    refused = open_client.post("/api/local/ts-guess", json={**body, "ts_id": start_id})
+    assert refused.status_code == 422 and "is not a transition state node" in refused.text
+    refused = open_client.post("/api/local/ts-guess", json={**body, "ts_id": ts_id})
+    assert refused.status_code == 422 and "one structure joined to it on each side" in refused.text
+    assert "“reactant”" in refused.text and "Name start_id and end_id" in refused.text
+    refused = open_client.post(
+        "/api/local/ts-guess",
+        json={**body, "ts_id": ts_id, "start_id": start_id, "end_id": end_id},
+    )
+    assert refused.status_code == 422 and "“product” is not joined to “TS”" in refused.text
+    refused = open_client.post("/api/local/ts-guess", json={**body, "start_id": start_id})
+    assert refused.status_code == 422 and "ts_id" in refused.text
+    refused = open_client.post("/api/local/ts-guess", json=body)
+    assert refused.status_code == 422
+
+    swapped = "3\nts\nH 1.0 0.0 0.0\nO 0.0 0.0 0.0\nH -0.24 0.927 0.0\n"
+    _, other_ts, _ = ts_between(open_client, xyz=swapped)
+    job = open_client.post("/api/local/ts-guess", json={**body, "ts_id": other_ts}).json()
+    spec = local_jobs.read_job(folder_of(open_client), job["id"])["ts_guess"]
+    assert spec["ts_id"] == other_ts and spec["into_ts"] is False
+    wait_for(open_client, job["id"], finished, timeout=300)

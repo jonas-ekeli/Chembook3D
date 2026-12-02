@@ -321,23 +321,7 @@ async def stop_check(body: StopCheckIn, request: Request) -> StopCheckOut:
     typed = live.panel_typed
     if live.saga_waits.pop(body.session_id, typed) != typed:
         return stop
-    from chembook3d.api.jobs import launcher
-
-    cloud_launcher = launcher(request)
-
-    def local() -> list[dict]:
-        return local_jobs.list_jobs(folder)
-
-    def cloud() -> list[dict]:
-        records = [j for j in cloud_jobs.list_jobs(folder) if j.get("started_by") == "claude"]
-        return [
-            cloud_jobs.job_status(folder, j["id"], cloud_launcher, fetch=True)
-            for j in records
-            if j.get("state") != "draft" and not j.get("fetched")
-        ]
-
-    def saga() -> list[dict]:
-        return saga_watch.jobs(folder)
+    local, cloud, saga = _job_lists(request, folder)
 
     def still_on() -> bool:
         current = getattr(request.app.state, "investigation", None)
@@ -387,6 +371,88 @@ async def stop_check(body: StopCheckIn, request: Request) -> StopCheckOut:
             return stop  # asked already, and Claude did nothing since: the turn ends
         live.stop_checks[body.session_id] = work
     return StopCheckOut(decision="block", reason=keep_going.GOAL_CHECK)
+
+
+def _job_lists(request: Request, folder: Path):
+    """The jobs Claude started, as the stop check and wait_for_jobs read them: local jobs,
+    cloud sessions (fetched from GitHub) and Saga jobs (from the app's watcher, D272g)."""
+    from chembook3d.api.jobs import launcher
+
+    cloud_launcher = launcher(request)
+
+    def local() -> list[dict]:
+        return local_jobs.list_jobs(folder)
+
+    def cloud() -> list[dict]:
+        records = [j for j in cloud_jobs.list_jobs(folder) if j.get("started_by") == "claude"]
+        return [
+            cloud_jobs.job_status(folder, j["id"], cloud_launcher, fetch=True)
+            for j in records
+            if j.get("state") != "draft" and not j.get("fetched")
+        ]
+
+    def saga() -> list[dict]:
+        return saga_watch.jobs(folder)
+
+    return local, cloud, saga
+
+
+WAIT_MINUTES = 30  # D285: the longest one wait_for_jobs waits
+
+
+@router.get("/wait")
+async def wait_for_jobs(request: Request, minutes: float = 30) -> dict:
+    """D285: Claude's own wait (MCP `wait_for_jobs`): until a local job, cloud session or Saga
+    job Claude started ends, the person types in the panel or `minutes` are over; at once when
+    none runs. It never starts or checks anything on a server: Saga jobs are read from what the
+    app's watcher wrote."""
+    refusal = _refusal(request.scope, request.headers)
+    if refusal is not None:
+        raise HTTPException(403, refusal)
+    if not 1 <= minutes <= WAIT_MINUTES:
+        raise HTTPException(422, f"Wait 1 to {WAIT_MINUTES} minutes")
+    investigation = _investigation(request)
+    folder = investigation.folder
+    live = request.app.state.live
+    typed = live.panel_typed
+    local, cloud, saga = _job_lists(request, folder)
+
+    def still_on() -> bool:
+        current = getattr(request.app.state, "investigation", None)
+        return current is not None and current.folder == folder and live.panel_typed == typed
+
+    running, done, waited = await keep_going.wait_for_jobs(
+        local,
+        cloud,
+        still_on,
+        gone=request.is_disconnected,
+        wait=minutes * 60,
+        every=keep_going.LOCAL_EVERY,
+        cloud_every=keep_going.CLOUD_EVERY,
+        saga_jobs=saga,
+    )
+    if done:
+        saga_watch.mark_reported([job.id for job, _ in done if job.kind == "saga"])
+    answer: dict = {
+        "waited_minutes": round(waited / 60, 1),
+        "ended": [
+            status if job.kind == "saga" else f"“{job.name}” ({status.replace('_', ' ')})"
+            for job, status in done
+        ],
+        "running": [job.text() for job in running],
+    }
+    if live.panel_typed != typed:
+        answer["next"] = "The person wrote in the panel: read what they wrote."
+    elif done:
+        answer["next"] = "Read the results of the jobs that ended and go on with the request."
+    elif running:
+        answer["next"] = (
+            "Still running. Do other work of the request that does not need them, wait again, "
+            "or end the turn with one line: the app wakes you when one ends."
+        )
+    else:
+        answer["next"] = "No job you started is running: there is nothing to wait for."
+    return answer
 
 
 def _size(value: str | None, default: int) -> int:

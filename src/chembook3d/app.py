@@ -37,6 +37,7 @@ from chembook3d.api.live import ChangeTracker, LiveState
 from chembook3d.api.live import router as live_router
 from chembook3d.api.local import router as local_router
 from chembook3d.api.local_files import router as local_files_router
+from chembook3d.api.lookup import router as lookup_router
 from chembook3d.api.measurements import router as measurement_router
 from chembook3d.api.node_merge import router as node_merge_router
 from chembook3d.api.notes import router as note_router
@@ -222,6 +223,7 @@ def create_app(launched: bool = False, notices: list[str] | None = None) -> Fast
     app.include_router(crystals_router)  # D234
     app.include_router(structures_router)  # D263
     app.include_router(proposals_router)  # D264
+    app.include_router(lookup_router)  # D282
     app.include_router(job_router)
     app.include_router(scan_path_router)  # D114
     app.include_router(irc_router)  # D131

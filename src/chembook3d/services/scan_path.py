@@ -394,6 +394,53 @@ def _joining(
     return match, joining, bound_rows, separated, (bound_rows, in_end_order)
 
 
+def ts_sides(
+    session: Session, ts_id: str, start_id: str | None = None, end_id: str | None = None
+) -> tuple[End, str, str]:
+    """D283: a transition state node and the structures on its two sides, joined to it by
+    edges: the ones named, else the only two that are not transition states, the one an edge
+    leads in from first."""
+    ts = resolve(session, ts_id)
+    if ts.node.role != Role.TRANSITION_STATE:
+        raise RecordError(f"“{ts.name}” is not a transition state node")
+    ids = ts.ids()
+    query = select(Transition).where(
+        or_(
+            Transition.source_node_id.in_(ids),
+            Transition.source_group_id.in_(ids),
+            Transition.target_node_id.in_(ids),
+            Transition.target_group_id.in_(ids),
+        )
+    )
+    sides: list[tuple[int, str, str]] = []  # (0 in, 1 out), other end's id, its name
+    for edge in session.scalars(query.order_by(Transition.seq)):
+        outgoing = edge.source_id in ids
+        other = edge.target_id if outgoing else edge.source_id
+        found = resolve(session, other)
+        if found.node.role == Role.TRANSITION_STATE or other in (s[1] for s in sides):
+            continue
+        sides.append((int(outgoing), other, found.name))
+    named = [i for i in (start_id, end_id) if i is not None]
+    if named:
+        if len(named) != 2:
+            raise RecordError("name both start_id and end_id, or neither")
+        known = {s[1] for s in sides} | {
+            m.id for s in sides for m in session.scalars(select(Node).where(Node.group_id == s[1]))
+        }
+        for item in named:
+            if item not in known:
+                raise RecordError(f"“{resolve(session, item).name}” is not joined to “{ts.name}”")
+        return ts, named[0], named[1]
+    if len(sides) != 2:
+        listed = ", ".join(f"“{s[2]}”" for s in sides) or "none"
+        raise RecordError(
+            f"“{ts.name}” needs one structure joined to it on each side; it has {listed}. "
+            "Name start_id and end_id"
+        )
+    sides.sort(key=lambda s: s[0])
+    return ts, sides[0][1], sides[1][1]
+
+
 def plan(
     session: Session,
     start_id: str,
@@ -402,10 +449,12 @@ def plan(
     start_member_id: str | None = None,
     end_member_id: str | None = None,
     clearance: float = scan_species.CLEARANCE,
+    through: End | None = None,
 ) -> Plan:
     """D114: the checks, the atom match and the suggested TS coordinates for a scan path; with
     a species joining or leaving on the edge (D120), the separated end, its species
-    `clearance` Å from the complex."""
+    `clearance` Å from the complex. D283: `through` a TS node, the two ends are each joined to
+    it by an edge rather than to each other, and must hold the same atoms."""
     if start_id == end_id:
         raise RecordError("choose two different structures")
     start = resolve(session, start_id, start_member_id)
@@ -415,10 +464,22 @@ def plan(
     for item in (start, end):
         if not item.node.geometry:
             raise RecordError(f"“{item.name}” has no coordinates")
-    edge = edge_between(session, start, end)
+    a, b = start.node.geometry, end.node.geometry
+    if through is not None:
+        edges = [edge_between(session, start, through), edge_between(session, through, end)]
+        for item, found in zip((start, end), edges, strict=True):
+            if found is None:
+                raise RecordError(f"no edge joins “{item.name}” to “{through.name}”")
+        if len(a) != len(b) or any(e.species for e in edges if e is not None):
+            raise RecordError(
+                f"the structures on the two sides of “{through.name}” must hold the same atoms "
+                "(no species joining or leaving on its edges)"
+            )
+        edge = edges[0]
+    else:
+        edge = edge_between(session, start, end)
     if edge is None:
         raise RecordError("a scan path runs along an edge; draw one between the two first")
-    a, b = start.node.geometry, end.node.geometry
     joining = None
     match_rows = None
     if len(a) != len(b) or edge.species:

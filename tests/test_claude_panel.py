@@ -167,6 +167,7 @@ def test_runs_claude_in_the_investigation_folder(local, fake_claude, config_dir,
         "--strict-mcp-config",
         "--settings",
         "chembook3d-settings.json",
+        "--no-chrome",
         "--tools",
         "WebSearch",
         "WebFetch",
@@ -326,6 +327,8 @@ def test_only_the_web_and_the_notebook_tools_are_offered(monkeypatch):
     assert set(claude_panel.PANEL_TOOLS) == {"WebSearch", "WebFetch", "ToolSearch"}
     shells = {"Bash", "PowerShell", "Monitor", "Read", "Glob", "Grep", "Task", "Agent"}
     assert shells <= set(claude_panel.DENIED_TOOLS)
+    # D285: no Claude in Chrome, by option and by name
+    assert "--no-chrome" in argv and "mcp__claude-in-chrome" in claude_panel.DENIED_TOOLS
     assert not set(claude_panel.PANEL_TOOLS) & set(claude_panel.DENIED_TOOLS)
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setenv("COMSPEC", "cmd.exe")

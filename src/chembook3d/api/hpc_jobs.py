@@ -2439,6 +2439,87 @@ async def get_saga_budget(server_id: str, request: Request):
     return {"budget": budget, "resources": resources, "text": _budget_text(budget, resources)}
 
 
+# ---------- D282: a node's Saga attempts, so none is lost or prepared twice ----------
+
+_ATTEMPT_FIELDS = ("request_id", "source_attempt", "parent_attempt", "retry_of", "input_name",
+                   "job_file", "freeze_distance")  # fmt: skip
+
+
+def _node_attempts(server_id: str, investigation_id: str | None, node_id: str | None) -> list[dict]:
+    """Every Saga node attempt this app prepared for the open investigation (or one of its
+    nodes), oldest first: prepared only (never submitted from here), submitted, ended or
+    imported, from the records, the watcher's entries and the import markers."""
+    from chembook3d import saga_watch
+
+    folder = servers.folder() / "prepared-jobs"
+    found = []
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        try:
+            record = json.loads(path.read_text("utf-8"))
+            attempt = f"{int(path.stem, 16):032x}"
+        except (OSError, ValueError):
+            continue
+        if (
+            not isinstance(record, dict)
+            or record.get("pilot") != _SAGA_NODE
+            or record.get("server_id") != server_id
+            or investigation_id is None
+            or record.get("investigation_id") != investigation_id
+            or (node_id is not None and record.get("node_id") != node_id)
+        ):
+            continue
+        try:
+            watched = json.loads(saga_watch._path(attempt).read_text("utf-8"))
+        except (OSError, ValueError):
+            watched = None
+        marker = _marker(attempt)
+        row = {
+            "attempt": attempt,
+            "kind": record.get("kind", "parent"),
+            "node_id": record.get("node_id"),
+            "node_label": record.get("node_label"),
+            "prepared": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(path.stat().st_mtime)),
+            **{k: record[k] for k in _ATTEMPT_FIELDS if record.get(k) is not None},
+        }
+        if not isinstance(watched, dict):
+            row["state"] = "imported" if marker else "prepared"
+        else:
+            row["job_id"] = watched.get("job_id")
+            row["submitted"] = watched.get("submitted")
+            row["state"] = (
+                "imported"
+                if marker or watched.get("imported")
+                else watched.get("ending") or watched.get("state") or "submitted"
+            )
+        verification = (marker or {}).get("verification") or (watched or {}).get("verification")
+        if verification:
+            row["verified"] = bool(verification.get("verified"))
+            row["verdict"] = verification.get("reason")
+        found.append(row)
+    return sorted(found, key=lambda r: r["prepared"])
+
+
+@router.get("/{server_id}/node-attempts")
+async def list_saga_node_attempts(server_id: str, request: Request, node_id: str | None = None):
+    """D282: the Saga node attempts prepared for this investigation (or one node), with their
+    state: `prepared` ones were never submitted from this app; submit one with
+    submit_prepared_job instead of preparing it again, which would use one more of the node
+    request's starts. Read only, from this computer's records; get_prepared_job asks Saga."""
+    _check(request, page_only=False)
+    _target(server_id)
+    info = _investigation(request).info()
+    rows = await asyncio.to_thread(_node_attempts, server_id, info.uuid if info else None, node_id)
+    prepared = [r["attempt"] for r in rows if r["state"] == "prepared"]
+    answer: dict = {"attempts": rows}
+    if prepared:
+        answer["next"] = (
+            f"{len(prepared)} prepared and never submitted from this app: submit them with "
+            "submit_prepared_job, or check one with get_prepared_job first, rather than "
+            "preparing them again."
+        )
+    return answer
+
+
 def unattended_submission(session, params: dict, saga_jobs: bool) -> bool:
     """D272b: whether Claude's Submit job of this attempt goes without the dialog: the person
     ticked Saga node jobs, the attempt is a Saga node one and a standing budget is set (the

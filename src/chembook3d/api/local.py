@@ -434,8 +434,17 @@ def _start(request: Request, node: Node, body: RefineIn) -> local_jobs.Start | N
 
 
 class TsGuessIn(BaseModel):
-    start_id: str = Field(description="The start: a node, or a group for its representative")
-    end_id: str = Field(description="The end, joined to the start by an edge")
+    ts_id: str | None = Field(
+        None,
+        description="D283: a transition state node: the guess runs between the structures on "
+        "its two sides (each joined to it by an edge) and is imported onto it",
+    )
+    start_id: str | None = Field(
+        None, description="The start: a node, or a group for its representative"
+    )
+    end_id: str | None = Field(
+        None, description="The end, joined to the start by an edge (or to ts_id's node)"
+    )
     start_member_id: str | None = Field(None, description="A group's member to use instead")
     end_member_id: str | None = None
     pairs: list[list[int]] | None = Field(
@@ -468,6 +477,7 @@ def start_ts_guess(body: TsGuessIn, request: Request, session: DbSession) -> dic
             body.end_member_id,
             _claude_limit(request, folder),
             body.correct,
+            body.ts_id,
         )
     except local_jobs.LocalJobError as exc:
         raise _refused(exc) from exc
