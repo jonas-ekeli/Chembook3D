@@ -176,6 +176,7 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 
 - `services/calculation_removal.py`: `plan` follows `geometry_source_id` (D255) from the calculation to everything sitting on it and finds the files nothing else comes from; `apply` deletes them, writes one `remove_calculations` entry on the node and returns the copies to remove after the commit.
 - Routes in `api/calculation_removal.py`: `GET /api/calculations/{id}/removal` (preview) and `DELETE /api/calculations/{id}`; the MCP confirm action `remove_calculation` (`api/live.py`).
+- D286: `calculation_removal._find_earlier` reads the removed calculations' imports with `import_undo.records_of`; when one replaced the node's coordinates and no calculation that stays is at them, `Removal.earlier` (`earlier_coordinates` in the preview) goes back in `apply` unless `keep_coordinates` (`RemovalIn`, the confirm action's body, the dialog's check box in `RemoveCalculation`).
 - `CalculationList.tsx` `RemoveCalculation` (Remove… in the record), `HistoryList.tsx` `describeRemoval`.
 - D260 Replace: `imports._replace` (the plan's `replace`, `ImportOptions.replace`), applied first in `imports.commit` with `calculation_removal.plan_many`; `CommitResult.removed_copies` go after the commit (`routes.remove_after_commit`, `local_jobs._remove_after_commit`). A local job's `replace` makes `_import_result` store `replace_offer` and wait (`awaiting_choice`); `POST /api/local/jobs/{id}/replace` and the confirm action `replace_with_local_result`; `ImportDialog`'s Same level choice, `RefineDialog`'s offer box, `LocalJobsDialog`'s `ReplaceConfirm`.
 
@@ -783,7 +784,10 @@ Routes for all of these are in `api/pathway.py`.
   `node_operation` runs the pinned generator on the agent's XYZ (`prepare_node`), checks it
   (`check_node_input`, a stdlib port of `job_pilot._verify_input`), freezes the distance
   (`freeze_distance`, a port of `job_pilot._freeze_optimization_distance`) and counts starts
-  per request (`node-request-<id>.json`, D271c). Tests: `tests/test_saga_node_helper.py`,
+  per request (`node-request-<id>.json`, D271c). D288: `_parent_fits_role` refuses a node with
+  no role and a transition state without `freeze_distance`. D289: without `request_id`,
+  `_request_with_room` continues the node's request with room (`request_note`; a new one if
+  Saga counts it full). Tests: `tests/test_saga_node_helper.py`,
   `tests/test_saga_node_transport.py` and the node scenarios in `tests/test_remote.py`.
 - The input builder of Saga node jobs (D279, FR-SSH-34), in `remote/saga_prepare.py`: the
   operator command `enroll-builder` (`enroll_builder`, printed by `builder_text`) pins a script
@@ -842,7 +846,10 @@ Routes for all of these are in `api/pathway.py`.
   `saga_watch.jobs`; `api/claude.py` `stop_check` answers "wait" while only Saga jobs run, and
   `keep_going.hook_main` asks again; `saga_watch.summary` is `saga` in `/api/claude/autonomy`,
   shown by `sagaWatchText` (`util.ts`) in `ClaudePanel.tsx`. A key typed in the panel's
-  terminal (`_typed`, counted in `live.panel_typed`) ends a wait (`live.saga_waits`). Tests:
+  terminal (`_typed`, counted in `live.panel_typed`) ends a wait (`live.saga_waits`). D287: the
+  UserPromptSubmit hook (`claude_panel.stop_hook`, `keep_going.prompt_main`, `chembook3d
+  claude-prompt`) posts `/api/claude/prompt-seen`, which stores `live.prompt_typed`; a stop check
+  ends the turn at once when the person typed since. Tests:
   `tests/test_saga_watch.py` and `test_saga_watcher_follows_the_agents_node_jobs` in
   `tests/test_remote.py`.
 - Verifying a Saga node TS or minimum and its single point (D272d–f, FR-SSH-28):

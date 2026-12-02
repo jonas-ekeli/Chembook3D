@@ -2525,9 +2525,11 @@ CONFIRM_DESCRIPTIONS = {
     "what depends on it, when later work builds on the import.",
     "remove_calculation": "Remove one calculation from its node (D259), with the calculations "
     "stored as sitting on it: removing an optimization also removes the frequency jobs and "
-    "single points run at its geometry. The node keeps its coordinates and its other "
-    "calculations; a copied file nothing else comes from goes too. Permanent, like "
-    "delete_node; to take back a whole imported file, use undo_import.",
+    "single points run at its geometry. The node keeps its other calculations; a copied file "
+    "nothing else comes from goes too. When the calculation's import replaced the node's "
+    "coordinates and no calculation left is at them, the node gets back the coordinates it had "
+    "before (D286; the preview's earlier_coordinates), unless keep_coordinates. Permanent, "
+    "like delete_node; to take back a whole imported file, use undo_import.",
     "merge_nodes": "Merge two nodes, or two free species, holding the same molecule (D262): "
     "node_id dissolves into into_id, its calculations (renumbered as into_id when the atoms are "
     "numbered otherwise), edges and records moving onto it. At a level both have, the lower "
@@ -2650,6 +2652,13 @@ def input_schema(spec: ToolSpec) -> dict[str, Any]:
             properties["anyway"] = {
                 "type": "boolean",
                 "description": "Merge despite the preview's warnings.",
+                "default": False,
+            }
+        if spec.name == "remove_calculation":
+            properties["keep_coordinates"] = {
+                "type": "boolean",
+                "description": "Keep the coordinates the calculation's import gave the node "
+                "instead of putting back those it had before (D286).",
                 "default": False,
             }
         properties["reason"] = {

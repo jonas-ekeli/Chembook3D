@@ -179,6 +179,8 @@ class LiveState:
     # Saga jobs ends when they write to Claude; and the count when each session was told "wait"
     panel_typed: int = 0
     saga_waits: dict[str, int] = field(default_factory=dict)
+    # D287: session: panel_typed when Claude was last given a message (its UserPromptSubmit)
+    prompt_typed: dict[str, int] = field(default_factory=dict)
 
     def profiles_changed(self) -> None:
         """Claude changed a saved energy profile: the tabs' polls answer, as for a confirmation."""
@@ -800,6 +802,14 @@ def _describe_removal(session: Session, params: dict[str, Any]) -> str:
         text += ", with " + _listing([one(c) for c in linked]) + " sitting on it"
     if found.files:
         text += "; the copy of " + _listing([f.original_name for f in found.files]) + " goes too"
+    if found.earlier is not None:  # D286
+        text += (
+            "; the node keeps the coordinates the import of "
+            if params.get("keep_coordinates")
+            else "; the node gets back the coordinates it had before the import of "
+        ) + f"{found.earlier_file or 'the file'}"
+        if params.get("keep_coordinates"):
+            text += " gave it"
     return text
 
 
@@ -1002,7 +1012,11 @@ ACTIONS: dict[str, Action] = {
     ),
     "undo_import": Action("POST", "/api/history/{entry_id}/undo", _describe_undo, own=_own_undo),
     "remove_calculation": Action(
-        "DELETE", "/api/calculations/{calculation_id}", _describe_removal, own=_own_removal
+        "DELETE",
+        "/api/calculations/{calculation_id}",
+        _describe_removal,
+        lambda p: {"keep_coordinates": bool(p.get("keep_coordinates"))},
+        own=_own_removal,
     ),
     # D262i: a merge asks, whoever made the nodes, except two of Claude's own in a playground
     # while it works on its own (D264c).

@@ -1,15 +1,16 @@
-"""Removing one calculation (D259, FR-CALC-10): T-IMP-76, T-IMP-77.
+"""Removing one calculation (D259, FR-CALC-10): T-IMP-76, T-IMP-77, T-IMP-86.
 
 A calculation goes with those stored as sitting on it (D255), confirmed by the user in the
-app; the node keeps its coordinates and its other calculations."""
+app; the node keeps its other calculations, and its coordinates unless they came from the
+removed calculation's import (D286, FR-CALC-11)."""
 
 from pathlib import Path
 
 from tests import gaussian_text as g
-from tests.test_import import calculations, upload
+from tests.test_import import calculations, commit, upload
 from tests.test_live import ORIGIN, ask
 from tests.test_node_geometries import DFT, LOW_END, dft_node, geometry_is, low_result, onto
-from tests.test_pre_optimization import DFT_END, option_labels
+from tests.test_pre_optimization import DFT_END, GUESS, option_labels
 
 SP_ROUTE = "#P B3LYP/def2SVP SP"
 
@@ -90,6 +91,8 @@ def test_one_step_of_a_file_goes_and_the_user_confirms_claude_s_ask(open_client)
     freq, opt = found[("frequency", DFT)], found[("optimization", DFT)]
     copy = folder_of(open_client) / opt["source_file"]["stored_path"]
 
+    preview = open_client.get(f"/api/calculations/{freq['id']}/removal").json()
+    assert preview["earlier_coordinates"] is None  # the optimization stays at them
     asked = ask(open_client, "remove_calculation", calculation_id=freq["id"])
     assert asked.status_code == 201, asked.text
     request = asked.json()
@@ -103,12 +106,13 @@ def test_one_step_of_a_file_goes_and_the_user_confirms_claude_s_ask(open_client)
 
     asked = ask(open_client, "remove_calculation", calculation_id=opt["id"]).json()
     assert asked["summary"] == (
-        f"Remove the optimization at {DFT} from “S”; the copy of S_dft.log goes too"
+        f"Remove the optimization at {DFT} from “S”; the copy of S_dft.log goes too; the node "
+        "gets back the coordinates it had before the import of S_dft.log"
     )
     url = f"/api/confirmations/{asked['id']}/answer"
     assert open_client.post(url, json={"confirm": True}, headers=ORIGIN).json()["status"] == "done"
     assert calculations(open_client, species) == []
-    assert geometry_is(open_client, species, DFT_END)  # the node keeps its coordinates
+    assert geometry_is(open_client, species, GUESS)  # D286: the coordinates it was built with
     assert not copy.exists()
     assert ask(open_client, "remove_calculation", calculation_id="missing").status_code == 404
 
@@ -118,3 +122,50 @@ def test_one_step_of_a_file_goes_and_the_user_confirms_claude_s_ask(open_client)
     assert [c["type"] for c in preview["linked"]] == ["frequency"]  # sits on its geometry
     assert open_client.delete(f"/api/calculations/{opt['id']}").status_code == 200
     assert calculations(open_client, other) == []
+
+
+def test_the_coordinates_an_import_gave_go_back_unless_kept(open_client):
+    """T-IMP-86 (D286): a node built at a guess, then optimized by an imported file. Removing
+    the optimization puts the guess back, in the history too; asked to keep them (by the app or
+    by Claude), the node keeps the optimized coordinates. A calculation still at them, or a node
+    the import made, keeps them anyway."""
+    built = dft_node(open_client)
+    opt = by_label(open_client, built)[("optimization", DFT)]
+    preview = open_client.get(f"/api/calculations/{opt['id']}/removal").json()
+    assert preview["earlier_coordinates"] == {"file": "S_dft.log", "atoms": len(GUESS)}
+    removed = open_client.delete(f"/api/calculations/{opt['id']}")
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["coordinates_put_back"] is True
+    assert geometry_is(open_client, built, GUESS)
+    history = open_client.get("/api/history", params={"record_id": built}).json()
+    put_back = [e for e in history if e["action"] == "update" and e["field"] == "geometry"][-1]
+    assert len(put_back["new_value"]) == len(GUESS)
+    (entry,) = [e for e in history if e["action"] == "remove_calculations"]
+    assert entry["old_value"]["coordinates_put_back"] is True
+
+    kept = dft_node(open_client)
+    opt = by_label(open_client, kept)[("optimization", DFT)]
+    removed = open_client.request(
+        "DELETE", f"/api/calculations/{opt['id']}", json={"keep_coordinates": True}
+    )
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["coordinates_put_back"] is False
+    assert geometry_is(open_client, kept, DFT_END)
+
+    by_claude = dft_node(open_client)
+    opt = by_label(open_client, by_claude)[("optimization", DFT)]
+    asked = ask(
+        open_client, "remove_calculation", calculation_id=opt["id"], keep_coordinates=True
+    ).json()
+    assert asked["summary"].endswith(
+        "the node keeps the coordinates the import of S_dft.log gave it"
+    )
+    url = f"/api/confirmations/{asked['id']}/answer"
+    assert open_client.post(url, json={"confirm": True}, headers=ORIGIN).json()["status"] == "done"
+    assert geometry_is(open_client, by_claude, DFT_END)
+
+    made = upload(open_client, "M_dft.log", g.opt_freq(GUESS, DFT_END))
+    made_node = commit(open_client, made, duplicate_action="new")["node_id"]
+    opt = by_label(open_client, made_node)[("optimization", DFT)]
+    preview = open_client.get(f"/api/calculations/{opt['id']}/removal").json()
+    assert preview["earlier_coordinates"] is None  # the import made the node
