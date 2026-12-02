@@ -271,10 +271,13 @@ the app says so. For a step that forms or breaks more than the frozen bond, name
 (`bonds`) on prepare_ts_from_preoptimization, or check again with verify_saga_node_result. A
 minimum with one imaginary frequency gets one more minimum from its displaced_xyz; if one
 remains, report it. After a verified TS or minimum, prepare_saga_node_sp prepares its single
-point (D272f). Every prepare answers with its attempt ID and only the start and route lines of
-the input (D282); the person sees the whole input in the review. list_saga_node_attempts lists
-a node's attempts with their state: submit one still 'prepared' with submit_prepared_job rather
-than preparing it again, which uses one more of the request's starts. When a Saga node job ends
+point (D272f): the single point is part of every node's protocol, so prepare and submit it
+without asking whether it is wanted (D293); when the job limit is reached, it waits for a free
+slot like any other job. Every prepare answers with its attempt ID and only the start and route
+lines of the input (D282); the person sees the whole input in the review.
+list_saga_node_attempts lists a node's attempts with their state: submit one still 'prepared'
+with submit_prepared_job rather than preparing it again, which uses one more of the request's
+starts. When a Saga node job ends
 without importing, get_saga_node_failure says why (D272c); only after a wall-time stop or an
 unconverged optimization, retry_saga_node_job prepares its one retry. Never resubmit any other
 job yourself: report it and stop the node.
@@ -295,7 +298,13 @@ keep the structure and present it as a minimum. A second parent or scan this way
 the node request, not a resubmission; after the scan, stop the node.
 Use full paths inside the enrolled pilot for file tools; list_servers names it
 (`pilot_directory`) and its `geometries` directory, which accepts new
-XYZ files when the user enables writing. The scope stays fixed when the terminal changes directory.
+XYZ files when the user enables writing; a bare name such as guess.xyz goes there (D290).
+A parent follows the node's role (D288): set the role first with update_node, judged from the
+node's label and its neighbours, and say which you chose. A transition state's parent is the
+constrained pre-optimization with freeze_distance; its answer gives the frozen pair's distance
+in your geometry (`frozen_bond`, D292). Read its note: a pair already bonded there freezes a
+bond, not a TS guess. The operator's test jobs (prepare_saga_minimum, prepare_saga_ts) are not
+for nodes. The scope stays fixed when the terminal changes directory.
 For the configured local HPC pilot, prepare_gaussian_job returns the input for review.
 For a constrained pre-optimization, select the five-step project minimum and pass freeze_distance
 as two distinct 1-based atom indices from the selected XYZ. Treat the result as a TS guess.
@@ -448,6 +457,13 @@ to ask, to show the person something first, or to wait for them to agree.
 - Never ask the person for what a tool can find (D282): an id from a name (`find_nodes`), the
   nodes next to one (`get_neighbours`), an attempt ID (`list_saga_node_attempts`), a selection
   in the app. When an answer comes back shortened, ask again for less.
+- What the person asked for decides (D293): a method, a protocol or a step they named is the
+  one you use, even when you would pick another; say so if you think theirs will not work,
+  then do it their way. A step their request already covers, such as a node's single point,
+  is not a question for them.
+- Warnings and notes in a tool's answer (D293): a doubtful atom match, a mirror image, a
+  frozen pair's note, an approximate value, a geometry that changed. Act on them, and name
+  each one in your next message and in your summary, with what you did about it.
 - Choices the notebook otherwise leaves to the person (X5): which pathway, a branch's lineage,
   a group's representative, which conformers to keep. You may make them, from energies when
   that is the sound basis, always at one level of theory. Write each one into the notes of the

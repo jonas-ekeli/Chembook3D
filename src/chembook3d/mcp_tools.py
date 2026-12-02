@@ -733,17 +733,22 @@ TOOLS: list[ToolSpec] = [
         "write",
         "POST",
         "/api/hpc-jobs/{server_id}/prepare-minimum",
-        "Prepare the single operator-enrolled minimum on Saga using nosub. The helper selects "
-        "the verified XYZ, job description and work directory. Returns the checked Gaussian "
-        "input and SHA-256. When submission is enrolled, the result also includes the attempt "
-        "ID and resources for submit_prepared_job. Repeating recovers the same preparation.",
+        "The operator's one enrolled test minimum on Saga (the D266 pilot), not a node of the "
+        "notebook: for a node use prepare_saga_node_parent (D290). Prepares it using nosub; the "
+        "helper selects the verified XYZ, job description and work directory. Returns the "
+        "checked Gaussian input and SHA-256. When submission is enrolled, the result also "
+        "includes the attempt ID and resources for submit_prepared_job. Repeating recovers the "
+        "same preparation.",
     ),
     T(
         "prepare_saga_ts",
         "write",
         "POST",
         "/api/hpc-jobs/{server_id}/prepare-ts",
-        "Prepare the single reviewed TS input and checkpoint enrolled by the operator on Saga. "
+        "The operator's one enrolled test TS on Saga (the D266 pilot), not a node of the "
+        "notebook: for a node's TS use prepare_saga_node_parent with freeze_distance, then "
+        "prepare_ts_from_preoptimization (D290). Prepare the single reviewed TS input and "
+        "checkpoint enrolled by the operator on Saga. "
         "Returns the Gaussian input (shortened, D282), parent Slurm receipt, selected mode and "
         "frozen atom pair, checkpoint and output digests, destination, fixed resources and "
         "attempt ID. Use submit_prepared_job for app confirmation. After a submission claim, "
@@ -1164,7 +1169,8 @@ TOOLS: list[ToolSpec] = [
         "write",
         "POST",
         "/api/server-files/{server_id}/write",
-        "On enrolled Saga, create a new XYZ directly under the pilot's geometries directory. "
+        "On enrolled Saga, create a new XYZ directly under the pilot's geometries directory; "
+        "a bare name such as guess.xyz goes there wherever the terminal is (D290). "
         "On ordinary servers, write a NEW text file in the server terminal's "
         "current directory or a folder below it (new folders are made), only after the user "
         "turned on 'Let Claude write new files here' in the app's server tab (list_servers "

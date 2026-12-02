@@ -23,7 +23,9 @@ class RecordNotFound(LookupError):
 def get(session: Session, model: type[T], record_id: str | None, what: str) -> T:
     record = session.get(model, record_id) if record_id else None
     if record is None:
-        raise RecordNotFound(f"{what} not found")
+        from chembook3d.services import history  # it reaches the models only
+
+        raise RecordNotFound(f"{what} not found." + history.gone(session, record_id))
     return record
 
 
