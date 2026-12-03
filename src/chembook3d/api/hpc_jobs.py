@@ -2157,6 +2157,49 @@ async def import_saga_node_result(
     )
 
 
+_MUST_BE_WRITTEN = ("optimization", "ts_optimization", "frequency")
+
+
+def _geometry_reason(found: dict) -> str:
+    return next(
+        (w["message"] for w in found.get("warnings", []) if w.get("code") == "W-GEOM"),
+        "its geometry is not the node's",
+    )
+
+
+def _whole_file(found: dict) -> tuple[list[str], list[dict]]:
+    """D304: a Saga node import never writes part of a file. Returns the optimization, TS
+    optimization or frequency steps that would not be written (they refuse the import) and the
+    other steps left out (index, type, reason)."""
+    refused, left_out = [], []
+    if found.get("kind", "steps") != "steps":
+        return refused, left_out
+    for step in found.get("steps", []):
+        if step["assignment"] != "preview":
+            continue
+        kind = str(step["type"])
+        if step.get("already"):
+            left_out.append(
+                {"index": step["index"], "type": kind, "reason": "it is on the node already"}
+            )
+        elif kind in _MUST_BE_WRITTEN:
+            refused.append(f"step {step['index']} ({kind})")
+        else:
+            left_out.append(
+                {"index": step["index"], "type": kind, "reason": _geometry_reason(found)}
+            )
+    return refused, left_out
+
+
+def _refusal(refused: list[str], found: dict) -> dict:
+    message = (
+        f"The import is refused: {', '.join(refused)} would not be written "
+        f"({_geometry_reason(found)}) and a Saga node import never writes part of a file "
+        "(D304). Nothing was written."
+    )
+    return {"blockers": [message], "message": message}
+
+
 async def import_node_result(investigation, server_id: str, attempt: str, body: SagaImportIn):
     """The import of `import_saga_node_result`, also made by the app's Saga watcher (D272g)
     when it sees an attempt completed."""
@@ -2219,11 +2262,21 @@ async def import_node_result(investigation, server_id: str, attempt: str, body: 
                     with investigation.sessions.begin() as db:
                         found = irc_ends.plan(db, investigation.folder, staged, used)
                     found.pop("token", None)  # this route stages again; commit_import is not used
+                    refused, found["steps_left_out"] = _whole_file(found)
+                    if refused:  # D304: the preview shows the refusal the commit would give
+                        found["blockers"] = [
+                            *found["blockers"],
+                            _refusal(refused, found)["message"],
+                        ]
                     return found
                 with _importing, investigation.sessions.begin() as db:
                     if _imported(db, attempt):
                         raise HTTPException(409, "This attempt's output is imported already.")
                     routed, _ = irc_ends.routed(db, investigation.folder, staged, used)
+                    found = imports.plan(db, staged, routed).as_dict()
+                    refused, left_out = _whole_file(found)
+                    if refused:  # D304
+                        raise HTTPException(422, _refusal(refused, found))
                     committed = imports.commit(db, investigation.folder, staged, routed)
                     checked = saga_verify.note(verdict) if verdict else ""
                     for calculation_id in committed.calculation_ids:
@@ -2249,6 +2302,8 @@ async def import_node_result(investigation, server_id: str, attempt: str, body: 
                     "calculation_ids": list(committed.calculation_ids),
                     "provenance": provenance,
                     "verification": _shown(verdict),
+                    "steps_left_out": left_out,
+                    "warnings": found["warnings"],
                 }
             except imports.ImportBlocked as exc:
                 raise HTTPException(422, {"blockers": exc.blockers, "message": str(exc)}) from exc

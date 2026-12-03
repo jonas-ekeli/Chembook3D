@@ -520,3 +520,24 @@ def test_file_browser_starts_in_the_last_import_folder(open_client, tmp_path):
     original.unlink()
     original.parent.rmdir()
     assert open_client.get("/api/settings").json()["last_import_folder"] == ""
+
+
+def test_same_file_again_onto_the_same_node_adds_nothing(open_client):
+    # T-ID-19, D304: a step of this file already on the node is not written again; another
+    # node still takes its own copy.
+    text = g.opt_freq(g.WATER, g.WATER)
+    first = commit(open_client, upload(open_client, "w.out", text))["node_id"]
+    before = len(calculations(open_client, first))
+
+    again = upload(open_client, "w2.out", text, first)
+    assert [s["assignment"] for s in again["steps"]] == ["preview", "preview"]
+    assert [w["code"] for w in again["warnings"] if w["code"] == "ALREADY"] == ["ALREADY"] * 2
+    assert "Step 1 is already on" in again["warnings"][0]["message"]
+    assert any("all on" in b for b in again["blockers"])
+    response = open_client.post(f"/api/imports/{again['token']}/commit", json={})
+    assert response.status_code == 422
+    assert len(calculations(open_client, first)) == before
+
+    other = commit(open_client, upload(open_client, "w3.out", text), duplicate_action="new")
+    assert other["node_id"] != first
+    assert len(calculations(open_client, other["node_id"])) == before
