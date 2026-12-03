@@ -339,7 +339,8 @@ def test_claude_is_told_how_to_find_things_and_every_way_to_a_ts(monkeypatch):
     flat = " ".join(guide.split())
     assert "never stop because one of them lacks something" in flat
     assert "`start_local_refine` with transition true and method mace-omol" in flat
-    assert "`start_local_ts_guess` with ts_id" in flat and "freeze_distance" in flat
+    assert "`start_local_ts_guess` with ts_id" in flat
+    assert "(`prepare_saga_node_parent` freeze, up to four bonds, angles or dihedrals)" in flat
     assert "(the person's atoms 62 and 63 are 61 and 62)" in flat
     monkeypatch.delenv("MAX_MCP_OUTPUT_TOKENS", raising=False)
     tokens = int(claude_panel.environment()["MAX_MCP_OUTPUT_TOKENS"])
@@ -398,7 +399,7 @@ def test_the_guides_follow_the_persons_request_and_pass_on_warnings():
     from chembook3d.mcp_tools import BY_NAME as TOOLS
 
     guide = " ".join(claude_panel.NOTEBOOK_GUIDE.split())
-    assert "set the role first with update_node" in guide and "`frozen_bond`, D292" in guide
+    assert "set the role first with update_node" in guide and "(`frozen`, D292, D302)" in guide
     assert "a bare name such as guess.xyz goes there (D290)" in guide
     assert "without asking whether it is wanted (D293)" in guide
     alone = " ".join(claude_panel.AUTONOMY_GUIDE.split())

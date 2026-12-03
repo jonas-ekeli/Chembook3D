@@ -76,6 +76,12 @@ def parent_geometry(text: str, stem: str) -> tuple[list[xyz.Atom], list[int], li
     atoms = xyz.parse_xyz("\n".join(molecule[1:]))
     if pair[0] == pair[1] or max(pair) > len(atoms):
         raise ValueError("The frozen distance must reference two distinct parent atoms.")
+    return atoms, pair, molecule[0].split(), _frequency_settings(steps, stem)
+
+
+def _frequency_settings(steps: list[str], stem: str) -> set[str]:
+    """The method and options of the five steps' checkpoint frequency route, without the
+    checkpoint keywords it must carry."""
     header = _sections(steps[4])[0].splitlines()
     if not any(line.strip().lower() == f"%chk={stem}".lower() for line in header):
         raise ValueError("The parent frequency must write the expected local checkpoint basename.")
@@ -89,38 +95,65 @@ def parent_geometry(text: str, stem: str) -> tuple[list[xyz.Atom], list[int], li
     methods = [w for w in settings if re.fullmatch(r"[A-Z][A-Z0-9-]*/CHKBASIS", w)]
     if len(methods) != 1 or any(not _project_option(w) for w in settings.difference(methods)):
         raise ValueError("Unsupported method or additional setting in the parent frequency route.")
-    return atoms, pair, molecule[0].split(), settings
+    return settings
 
 
 FIVE_STEPS = ["sp", "sp", "sp", "opt", "freq"]  # Jonas's project minimum, by D279d's kinds
 
 
+_FROZEN_LINE = re.compile(r"([BAD])((?:[ \t]+[1-9][0-9]*){2,4})[ \t]+F")
+_FROZEN_REFUSED = "The parent optimization must freeze one to four bonds, angles or dihedrals."
+
+
+def frozen_section(section: str, count: int) -> list[list[int]]:
+    """D302b: a node parent's frozen coordinates, one `B`, `A` or `D` line each ending in `F`,
+    in their order, each of distinct atoms of the geometry and named once."""
+    from chembook3d.remote import saga_prepare
+
+    found = []
+    for line in section.splitlines():
+        match = _FROZEN_LINE.fullmatch(line.strip())
+        atoms = [int(a) for a in match.group(2).split()] if match else []
+        if (
+            match is None
+            or saga_prepare.SCAN_LETTERS.get(len(atoms)) != match.group(1)
+            or len(set(atoms)) != len(atoms)
+            or max(atoms) > count
+        ):
+            raise ValueError(_FROZEN_REFUSED)
+        found.append(atoms)
+    if not 1 <= len(found) <= saga_prepare.FREEZE_LIMIT or len(
+        {tuple(sorted(a)) for a in found}
+    ) != len(found):
+        raise ValueError(_FROZEN_REFUSED)
+    return found
+
+
 def node_parent_geometry(
     text: str, stem: str
-) -> tuple[list[xyz.Atom], list[int], list[str], set[str] | None]:
-    """D279d: a Saga node parent laid out by the layout rule. Jonas's five steps are read as
-    `parent_geometry` reads them, with the settings of their frequency route; another layout
-    gives its atoms, freeze and state and no settings."""
+) -> tuple[list[xyz.Atom], list[list[int]], list[str], set[str] | None]:
+    """D279d: a Saga node parent laid out by the layout rule, with its frozen coordinates
+    (D302) in the order its input gives them. Jonas's five steps are read as `parent_geometry`
+    reads them, with the settings of their frequency route; another layout gives its atoms,
+    freeze and state and no settings."""
     from chembook3d.remote import saga_prepare
 
     kinds, at = saga_prepare.layout(text, "parent's input", frequency=True)
-    if kinds == FIVE_STEPS:
-        return parent_geometry(text, stem)
+    five = kinds == FIVE_STEPS
     steps = LINK.split(text.replace("\r\n", "\n"))
     optimization = _sections(steps[at])
-    if len(optimization) < 4 or not re.search(r"\bModRedundant\b", optimization[0], re.I):
-        raise ValueError("The parent optimization must have one frozen distance.")
-    freeze = re.fullmatch(r"B ([1-9][0-9]*) ([1-9][0-9]*) F", optimization[3])
-    if freeze is None:
-        raise ValueError("The parent optimization must have one frozen distance.")
-    pair = [int(i) for i in freeze.groups()]
+    if (len(optimization) != 4 if five else len(optimization) < 4) or not re.search(
+        r"\bModRedundant\b", optimization[0], re.I
+    ):
+        raise ValueError(_FROZEN_REFUSED)
     molecule = _sections(steps[0])[2].splitlines()
     atoms = xyz.parse_xyz("\n".join(molecule[1:]))
-    if pair[0] == pair[1] or max(pair) > len(atoms):
-        raise ValueError("The frozen distance must reference two distinct parent atoms.")
+    frozen = frozen_section(optimization[3], len(atoms))
+    if five:
+        return atoms, frozen, molecule[0].split(), _frequency_settings(steps, stem)
     if not any(line.strip().lower() == f"%chk={stem}".lower() for line in steps[-1].splitlines()):
         raise ValueError("The parent's last step must write the expected checkpoint basename.")
-    return atoms, pair, molecule[0].split(), None
+    return atoms, frozen, molecule[0].split(), None
 
 
 def _project_option(word: str) -> bool:

@@ -429,7 +429,7 @@ NODE_PREVIEW_FIELDS = {
     "geometry",
     "charge",
     "multiplicity",
-    "freeze_distance",
+    "freeze",  # D302: the frozen coordinates, or None (freeze_distance before it)
     "job_file",
     "job_sha256",
     "generator_sha256",
@@ -556,13 +556,13 @@ def check_node_preview(result: dict, root: str, policy: NodePolicy, request: dic
     contents = result["input"].encode("utf-8")
     expected = {k: request[k] for k in ("request", "attempt", "geometry", "charge", "multiplicity")}
     job = policy.jobs[saga_prepare.NODE_KINDS["parent"]]
-    pair = request.get("freeze_distance")
+    freeze = request.get("freeze")
     if (
         result.keys() != NODE_PREVIEW_FIELDS
         or result["kind"] != "parent"
         or result["state"] != "prepared"
         or any(type(result[k]) is not type(v) or result[k] != v for k, v in expected.items())
-        or result["freeze_distance"] != pair
+        or result["freeze"] != freeze
         or result["job_file"] != job["name"]
         or result["job_sha256"] != job["sha256"]
         or result["limits"] != saga_prepare.NODE_LIMITS
@@ -584,8 +584,15 @@ def check_node_preview(result: dict, root: str, policy: NodePolicy, request: dic
         for line in result["input"].splitlines()
         if re.fullmatch(r"\s*[A-Z]\s.*\b[FS]\s*", line)
     ]
-    if frozen != ([] if pair is None else [f"B {pair[0]} {pair[1]} F"]):
-        raise ValueError("The prepared input does not freeze exactly the requested distance.")
+    if freeze is not None:
+        saga_prepare.freeze_shape(freeze)  # D302a: 1 to 4 coordinates, each named once
+    # D302b: one B, A or D line per coordinate, in the order given, and nothing else
+    lines = [
+        saga_prepare.SCAN_LETTERS[len(atoms)] + " " + " ".join(map(str, atoms)) + " F"
+        for atoms in freeze or []
+    ]
+    if frozen != lines:
+        raise ValueError("The prepared input does not freeze exactly the requested coordinates.")
 
 
 def check_child_preview(result: dict, root: str, policy: NodePolicy, request: dict) -> None:
@@ -637,7 +644,7 @@ def check_sp_preview(result: dict, root: str, policy: NodePolicy, request: dict)
         or result["kind"] != "sp"
         or result["state"] != "prepared"
         or any(type(result[k]) is not type(v) or result[k] != v for k, v in request.items())
-        or result["freeze_distance"] is not None
+        or result["freeze"] is not None
         or result["job_file"] != job["name"]
         or result["job_sha256"] != job["sha256"]
         or result["limits"] != saga_prepare.NODE_LIMITS
@@ -685,7 +692,7 @@ def check_scan_preview(result: dict, root: str, policy: NodePolicy, request: dic
         or result["kind"] != "scan"
         or result["state"] != "prepared"
         or any(type(result[k]) is not type(v) or result[k] != v for k, v in expected.items())
-        or result["freeze_distance"] is not None
+        or result["freeze"] is not None
         or result["job_file"] != job["name"]
         or result["job_sha256"] != job["sha256"]
         or result["limits"] != saga_prepare.NODE_LIMITS
@@ -758,7 +765,7 @@ def check_top_preview(result: dict, root: str, policy: NodePolicy, request: dict
         or not _builder_named(result["builder"])
         or not isinstance(atoms, list)
         or len(atoms) not in saga_prepare.SCAN_LETTERS
-        or result["freeze_distance"] != (atoms if len(atoms) == 2 else None)
+        or result["freeze"] != ([atoms] if len(atoms) == 2 else None)
         or not isinstance(shape, dict)
         or shape.keys() != {"steps", "parts", "top", "shape", "points"}
         or not isinstance(top, dict)
@@ -907,7 +914,7 @@ def check_retry_preview(result: dict, root: str, policy: NodePolicy, request: di
             check_scan_preview(base, root, policy, {k: base[k] for k in echo})
         return
     echoed = {
-        "parent": ("request", "attempt", "geometry", "charge", "multiplicity", "freeze_distance"),
+        "parent": ("request", "attempt", "geometry", "charge", "multiplicity", "freeze"),
         "child": (
             "request",
             "attempt",

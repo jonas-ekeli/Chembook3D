@@ -153,7 +153,7 @@ def test_ts_child_starts_all_five_steps_from_the_top(pilot):  # noqa: F811
     child = helper.node_operation(top_request(scan, output), pilot.policy)
     assert child["kind"] == "child" and child["scan_attempt"] == scan["attempt"]
     assert child["geometry"] == "guess-top.xyz" and child["input_name"] == "guess-top.inp"
-    assert child["freeze_distance"] == [1, 2] and child["coordinate_atoms"] == [1, 2]
+    assert child["freeze"] == [[1, 2]] and child["coordinate_atoms"] == [1, 2]
     assert child["top"] == {"point": 3, "energy": -76.38} and child["scan_job_id"] == "4321"
     assert child["job_file"] == "ts-project.jd" and child["shape"]["shape"] == "top"
     steps = helper.linked_steps(child["input"])
@@ -210,7 +210,7 @@ def _top_preview(**change):
         "kind": "child",
         **TOP_REQUEST,
         "geometry": "guess-top.xyz",
-        "freeze_distance": [1, 2],
+        "freeze": [[1, 2]],
         "coordinate_atoms": [1, 2],
         "scan_job_id": "4321",
         "top": {"point": 3, "energy": -76.38},
@@ -260,7 +260,7 @@ def _named_drop(shape):
         {"shape": lambda s: {**s, "parts": [[1, 2], [3, 4, 5]]}},
         {"shape": _named_drop},
         {"shape": lambda s: {**s, "points": s["points"][:4]}},
-        {"freeze_distance": None},
+        {"freeze": None},
         {"coordinate_atoms": [2, 1, 3]},
         {"geometry": "guess.xyz", "input_name": "guess.inp"},
         {"job_file": "min-project.jd"},
@@ -287,7 +287,7 @@ def test_keeper_checks_the_ts_child_from_a_scan(change):
 SCISSOR = [(0.0, 0.0, 0.0), (-0.18, 0.23, 0.0), (0.18, 0.23, 0.0)]
 SHIFT = [(0.0, 0.0, 0.3), (0.0, 0.0, 0.3), (0.0, 0.0, 0.3)]
 CHILD_INPUT = "%chk=a\n# Opt\n\nt\n\n0 1\n\n--Link1--\n%chk=a\n# Freq\n\nt\n\n0 1\n\n"
-ANGLE_CHILD = {"kind": "child", "input": CHILD_INPUT, "freeze_distance": None,
+ANGLE_CHILD = {"kind": "child", "input": CHILD_INPUT, "freeze": None,
                "coordinate_atoms": [2, 1, 3], "scan_attempt": "7" * 32}  # fmt: skip
 
 

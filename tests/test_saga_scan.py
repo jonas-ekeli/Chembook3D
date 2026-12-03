@@ -110,7 +110,7 @@ def scan_request(attempt="2" * 32, request="3" * 32, **changes):
 def test_scan_is_generated_checked_and_counted_on_its_own(pilot):  # noqa: F811
     helper.enroll_jobs("min-project.jd", "ts-project.jd")
     prepared = helper.node_operation(scan_request(), pilot.policy)
-    assert prepared["kind"] == "scan" and prepared["freeze_distance"] is None
+    assert prepared["kind"] == "scan" and prepared["freeze"] is None
     assert prepared["constraints"] == ["B 1 3 S 10 0.025", "A 2 1 3 F"]
     assert prepared["coordinate"] == {"type": "bond", "start": 0.9579, "end": 1.2079}
     text = prepared["input"]
@@ -154,7 +154,7 @@ def test_scan_is_generated_checked_and_counted_on_its_own(pilot):  # noqa: F811
         ({"hold": [[1, 3]]}, "Name each coordinate once"),
         ({"hold": [[1, 9]]}, "distinct atom numbers"),
         ({"charge": 1, "multiplicity": 2}, "the node has charge 1 and multiplicity 2"),
-        ({"freeze_distance": [1, 3]}, "Unexpected fields"),
+        ({"freeze": [[1, 3]]}, "Unexpected fields"),
     ],
 )
 def test_scan_preparation_refuses_wrong_arguments(pilot, change, message):  # noqa: F811
@@ -183,7 +183,7 @@ def _preview(**change):
     result = {
         "kind": "scan",
         **REQUEST,
-        "freeze_distance": None,
+        "freeze": None,
         "coordinate": {"type": "bond", "start": 1.0, "end": 1.25},
         "constraints": lines,
         "job_file": "min-project.jd",
@@ -208,7 +208,7 @@ def _preview(**change):
     [
         {},
         {"kind": "parent"},
-        {"freeze_distance": [1, 2]},
+        {"freeze": [[1, 2]]},
         {"hold": []},
         {"scan": {**SCAN, "step": 0.05}},
         {"coordinate": {"type": "angle", "start": 1.0, "end": 1.25}},

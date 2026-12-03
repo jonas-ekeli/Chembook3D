@@ -70,6 +70,31 @@ def write_completed_preopt(
     _write_files(directory, stem, job_id, text)
 
 
+def write_node_preopt(directory: Path, stem: str, job_id: str, lines, columns) -> None:
+    """D302: a node parent's five steps at the water geometry whose optimization froze each of
+    `lines` (ModRedundant lines, as the helper writes them), with three frequency `columns`,
+    each (frequency, rows): one displacement row per atom, or None for a real mode."""
+    block = frequency_block([f for f, _ in columns], len(WATER))
+    for n, atom in enumerate(WATER):
+        vectors = []
+        for _, rows in columns:
+            vectors += list(rows[n]) if rows else [0, 0.25, 0.2]
+        block[n - len(WATER)] = f" {n + 1:5d} {atom[1]:3d}" + "".join(f" {v:6.2f}" for v in vectors)
+    common = "#p B3LYP/ChkBasis Geom=Check Guess=Read"
+    modredundant = [" The following ModRedundant input section has been read:"]
+    modredundant += [" " + line for line in lines] + [""]
+    _write_files(directory, stem, job_id, output(*_five_steps(common, block, modredundant)))
+
+
+def along(pair, size=0.5):
+    """Displacement rows that stretch the bond of `pair` of WATER and move nothing else."""
+    i, j = (n - 1 for n in pair)
+    delta = [b - a for a, b in zip(WATER[i][2:], WATER[j][2:], strict=True)]
+    return [
+        tuple((-1 if n == i else int(n == j)) * size * c for c in delta) for n in range(len(WATER))
+    ]
+
+
 def _five_steps(common, block, modredundant):
     return (
         step("#p HF/Gen SP", [WATER]),

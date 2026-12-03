@@ -191,9 +191,10 @@ one of them lacks something (an edge, a frequency job, a scan). Cheapest first:
 - Between the two minima on its sides: `start_local_ts_guess` with ts_id for a TS node drawn
   between them (D283), or start_id and end_id for two minima joined by an edge: an IDPP band
   and a saddle search from its top. Tens of minutes.
-- On Saga: a constrained parent with the forming or breaking bond frozen
-  (`prepare_saga_node_parent` freeze_distance), its mode check and the TS child; a relaxed
-  scan when no length is known (`prepare_saga_node_scan`).
+- On Saga: a constrained parent with the forming or breaking bond frozen, or every one of a
+  concerted step (`prepare_saga_node_parent` freeze, up to four bonds, angles or dihedrals),
+  its mode check and the TS child; a relaxed scan when no length is known
+  (`prepare_saga_node_scan`).
 When the person names the bonds (e.g. "62-63 or 1-63"), say which one the guess's mode moves.
 
 The page itself (D226): some things only the open page does, and you ask it. `show_in_app`
@@ -266,7 +267,9 @@ When asked to submit that TS, use submit_prepared_job with the returned attempt 
 can review the full input, checkpoint, parent evidence, destination and fixed resources.
 To find a transition state for a node on Saga (D271), write the guess as a new XYZ in the
 pilot's geometries directory, then use prepare_saga_node_parent with the node's ID, the XYZ
-name and freeze_distance for the forming or breaking bond. Pass seed: which frame or
+name and freeze for the forming or breaking bond, e.g. [[3, 7]]: up to four bonds, angles or
+dihedrals (D302), so a concerted step, such as a [2+2] with two bonds forming, freezes every
+bond that forms or breaks ([[3, 7], [5, 9]]). Pass seed: which frame or
 calculation the guess comes from and why; with none, build one from the adjacent intermediates
 with the guess tools and name them. For a TS node already drawn between two minima,
 start_local_ts_guess with its ts_id (D283) runs MACE between the nodes on its two sides and
@@ -284,7 +287,10 @@ When it says the scan climbs to its end, prepare_saga_scan_next continues it out
 falls after a drop, prepare_saga_scan_next reverses it from the first point after the drop.
 That is the request's second scan; if a reversal drops again, report its curve instead.
 When the parent has finished, inspect_preoptimization_modes and
-prepare_ts_from_preoptimization work on it as on the local pilot. Saga node jobs ask for the
+prepare_ts_from_preoptimization work on it as on the local pilot; each mode carries the
+evidence on every frozen bond, and is eligible when it meets the floor on at least one
+(`met_by` names which; with no frozen bond, when it changes a frozen angle or dihedral above
+the rounding). Check the motion against the step on each bond. Saga node jobs ask for the
 nodes, cores and hours the operator set on Saga (get_saga_budget shows them); you cannot change
 them.
 When a parent or TS child has finished, import_saga_node_result brings its output into the
@@ -324,10 +330,10 @@ Use full paths inside the enrolled pilot for file tools; list_servers names it
 XYZ files when the user enables writing; a bare name such as guess.xyz goes there (D290).
 A parent follows the node's role (D288): set the role first with update_node, judged from the
 node's label and its neighbours, and say which you chose. A transition state's parent is the
-constrained pre-optimization with freeze_distance; its answer gives the frozen pair's distance
-in your geometry (`frozen_bond`, D292). Read its note: a pair already bonded there freezes a
-bond, not a TS guess. The operator's test jobs (prepare_saga_minimum, prepare_saga_ts) are not
-for nodes. The scope stays fixed when the terminal changes directory.
+constrained pre-optimization with freeze; its answer gives each frozen coordinate's value in
+your geometry, in Å or degrees (`frozen`, D292, D302). Read each bond's note: a pair already
+bonded there freezes a bond, not a TS guess. The operator's test jobs (prepare_saga_minimum,
+prepare_saga_ts) are not for nodes. The scope stays fixed when the terminal changes directory.
 For the configured local HPC pilot, prepare_gaussian_job returns the input for review.
 For a constrained pre-optimization, select the five-step project minimum and pass freeze_distance
 as two distinct 1-based atom indices from the selected XYZ. Treat the result as a TS guess.

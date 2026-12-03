@@ -1,4 +1,6 @@
-"""Evidence for choosing a mode from a submitted local pilot pre-optimization."""
+"""Evidence for choosing a mode from a submitted pre-optimization: the local pilot's and the
+D266 test jobs' one frozen pair (`inspect_preoptimization`), or a Saga node parent's one to four
+frozen bonds, angles and dihedrals (`inspect_node_parent`, D302c)."""
 
 import hashlib
 import math
@@ -9,6 +11,7 @@ import numpy as np
 
 from chembook3d import xyz
 from chembook3d.parsers import gaussian, saga_job
+from chembook3d.remote import saga_prepare
 from chembook3d.remote.checkpoint_ts import (
     LINK,
     node_parent_geometry,
@@ -24,6 +27,8 @@ _MODE_LINE = re.compile(r"^ Frequencies\s+--\s+(.+)$")
 # within 60° of the bond, and the stretch is at least a quarter of the largest atom's motion.
 MIN_ALIGNMENT = 0.5
 MIN_BOND_SHARE = 0.25
+# A202: half the last printed place of a normal mode's displacement (two decimals)
+ROUNDING = 0.005
 
 
 def _frequency_frame(lines: list[str], elements: list[str]) -> list[list[float]]:
@@ -106,6 +111,41 @@ def _mode_count(coordinates: list[list[float]], point_group: str | None) -> int:
     return 3 * n - 6
 
 
+def coordinate_change(
+    positions: list[list[float]], mode: list[list[float]], atoms: list[int], rounding: float
+) -> dict:
+    """A202: how much an angle or dihedral changes along a mode, per unit of its displacements,
+    and how much their printed rounding (`rounding` per component) could account for, through
+    the coordinate's gradient."""
+
+    def value(moved: list[list[float]]) -> float:
+        return saga_prepare.coordinate_value(moved, atoms)
+
+    def turned(after: float, before: float) -> float:
+        return (after - before + 180.0) % 360.0 - 180.0  # a dihedral across ±180°
+
+    h = 1e-4
+    start = value(positions)
+    along = turned(
+        value([[p[k] + h * m[k] for k in range(3)] for p, m in zip(positions, mode, strict=True)]),
+        value([[p[k] - h * m[k] for k in range(3)] for p, m in zip(positions, mode, strict=True)]),
+    ) / (2 * h)
+    error = 0.0
+    for atom in atoms:
+        for k in range(3):
+            moved = [p[:] for p in positions]
+            moved[atom - 1][k] += h
+            error += abs(turned(value(moved), start) / h) * rounding
+    letter = saga_prepare.SCAN_LETTERS[len(atoms)]
+    return {
+        "type": saga_prepare.SCAN_NAMES[letter],
+        "atoms": list(atoms),
+        "change": along,
+        "rounding": error,
+        "resolved": abs(along) > error,
+    }
+
+
 def _frequency_evidence(
     lines: list[str],
     elements: list[str],
@@ -113,6 +153,24 @@ def _frequency_evidence(
     optimized: list[xyz.Atom],
     point_group: str | None = None,
 ) -> dict:
+    """The D269 evidence of one bond for each imaginary mode."""
+    found = _frequency_modes(lines, elements, [pair], optimized, point_group)
+    return {
+        "frequency_geometry": found["frequency_geometry"],
+        "modes": [mode["bonds"][0] for mode in found["modes"]],
+    }
+
+
+def _frequency_modes(
+    lines: list[str],
+    elements: list[str],
+    pairs: list[list[int]],
+    optimized: list[xyz.Atom],
+    point_group: str | None = None,
+    others: list[list[int]] = (),
+) -> dict:
+    """Each imaginary mode with the D269 evidence of every bond in `pairs` and the A202 change
+    of every angle or dihedral in `others`."""
     coordinates = _frequency_frame(lines, elements)
     frame = [[symbol, *v] for symbol, v in zip(elements, coordinates, strict=True)]
     if not all(math.isfinite(v) for a in optimized for v in (a.x, a.y, a.z)):
@@ -123,12 +181,14 @@ def _frequency_evidence(
         2e-6,  # Each Cartesian coordinate is printed to six decimal places in angstroms.
     ):
         raise ValueError("The frequency geometry differs from the converged frozen geometry.")
-    i, j = (atom - 1 for atom in pair)
-    bond = [b - a for a, b in zip(coordinates[i], coordinates[j], strict=True)]
-    length = math.hypot(*bond)
-    if not math.isfinite(length) or not length:
-        raise ValueError("Cannot determine a bond direction from the frequency geometry.")
-    unit = [v / length for v in bond]
+    units = []
+    for pair in pairs:
+        i, j = (atom - 1 for atom in pair)
+        bond = [b - a for a, b in zip(coordinates[i], coordinates[j], strict=True)]
+        length = math.hypot(*bond)
+        if not math.isfinite(length) or not length:
+            raise ValueError("Cannot determine a bond direction from the frequency geometry.")
+        units.append((i, j, [v / length for v in bond]))
     modes, count = [], 0
     atomic_numbers = [str(xyz.ELEMENTS.index(symbol) + 1) for symbol in elements]
     for n, line in enumerate(lines):
@@ -168,9 +228,18 @@ def _frequency_evidence(
             if frequency < 0:
                 col = slice(3 * offset, 3 * offset + 3)
                 largest = max(math.hypot(*map(float, row[col])) for row in rows)
-                modes.append(
+                vectors = [[float(v) for v in row[col]] for row in rows]
+                places = min(len(v.partition(".")[2]) for row in rows for v in row[col])
+                changes = [
+                    coordinate_change(coordinates, vectors, atoms, 0.5 * 10.0**-places)
+                    for atoms in others
+                ]
+                bonds = [
                     _projection(count, frequency, unit, rows[i][col], rows[j][col], largest)
-                )
+                    for i, j, unit in units
+                ]
+                modes.append({"mode_index": count, "frequency_cm1": frequency, "bonds": bonds,
+                              "coordinates": changes})  # fmt: skip
     if not count:
         raise ValueError("The final step did not print frequencies and displacements.")
     expected = _mode_count(coordinates, point_group)
@@ -184,19 +253,106 @@ def _frequency_evidence(
 def preoptimization_modes(
     text: str, submitted: str, stem: str, pair: list[int], rule: bool = False
 ) -> dict:
-    """The imaginary modes at the frozen geometry of a submitted parent: Jonas's five steps, or
-    with `rule` a Saga node parent laid out by the rule of D279d, whose Freq on the
-    optimization's route runs as a second, internal job step."""
+    """The imaginary modes at the frozen geometry of a submitted parent with one frozen pair:
+    Jonas's five steps, or with `rule` a Saga node parent laid out by the rule of D279d, whose
+    Freq on the optimization's route runs as a second, internal job step."""
     if rule:
-        from chembook3d.remote import saga_prepare
-
         atoms, frozen, charge_spin, _ = node_parent_geometry(submitted, stem)
         kinds, _ = saga_prepare.layout(submitted, "parent's input", frequency=True)
+        frozen = frozen[0] if len(frozen) == 1 else None
     else:
         atoms, frozen, charge_spin, _ = parent_geometry(submitted, stem)
         kinds = ["sp", "sp", "sp", "opt", "freq"]
     if pair != frozen:
         raise ValueError("Expected the frozen atom pair in the submitted parent.")
+    steps, endings, at = _parent_steps(text, submitted, kinds, charge_spin)
+    opt = steps[at]
+    bond_names = {
+        f"frozen {letter}({a},{b})".upper() for a, b in (pair, pair[::-1]) for letter in ("B", "R")
+    }
+    if len(opt.constraints) != 1 or opt.constraints[0].upper() not in bond_names:
+        raise ValueError("The optimized frozen bond does not match the selected parent distance.")
+    optimized = opt.geometries[opt.converged_geometries[-1]]
+    elements = [atom.element for atom in atoms]
+    return _frequency_evidence(
+        text[endings[at].end() :].splitlines(),
+        elements,
+        pair,
+        optimized,
+        steps[at + 1].thermo.get("point_group"),
+    )
+
+
+def _constraint_names(atoms: list[int]) -> set[str]:
+    """How Gaussian names a frozen coordinate, its atoms either way round."""
+    letters = {2: ("B", "R"), 3: ("A",), 4: ("D",)}[len(atoms)]
+    return {
+        f"FROZEN {letter}({','.join(map(str, order))})"
+        for letter in letters
+        for order in (atoms, atoms[::-1])
+    }
+
+
+def node_parent_modes(text: str, submitted: str, stem: str, freeze: list[list[int]]) -> dict:
+    """D302c: the imaginary modes at the frozen geometry of a Saga node parent laid out by the
+    rule of D279d, with the D269 evidence of every frozen bond and the A202 change of every
+    frozen angle and dihedral. A mode is eligible as a TS guess when it meets the D269 floor on
+    at least one frozen bond, or with no frozen bond when it changes a frozen angle or dihedral
+    by more than the printed rounding of its displacements; `met_by` names the coordinates
+    that make it so (A215)."""
+    atoms, frozen, charge_spin, _ = node_parent_geometry(submitted, stem)
+    if frozen != freeze:
+        raise ValueError("Expected the frozen coordinates in the submitted parent (D302).")
+    kinds, _ = saga_prepare.layout(submitted, "parent's input", frequency=True)
+    steps, endings, at = _parent_steps(text, submitted, kinds, charge_spin)
+    opt = steps[at]
+    names = [_constraint_names(coordinate) for coordinate in freeze]
+    matched = [
+        [n for n, found in enumerate(names) if constraint.upper() in found]
+        for constraint in opt.constraints
+    ]
+    if len(opt.constraints) != len(freeze) or sorted(sum(matched, [])) != list(range(len(freeze))):
+        raise ValueError("The optimized frozen coordinates do not match the parent's (D302).")
+    optimized = opt.geometries[opt.converged_geometries[-1]]
+    bonds = [coordinate for coordinate in freeze if len(coordinate) == 2]
+    others = [coordinate for coordinate in freeze if len(coordinate) > 2]
+    found = _frequency_modes(
+        text[endings[at].end() :].splitlines(),
+        [atom.element for atom in atoms],
+        bonds,
+        optimized,
+        steps[at + 1].thermo.get("point_group"),
+        others,
+    )
+    modes = []
+    for mode in found["modes"]:
+        evidence = [
+            {"atoms": list(pair), **{k: v for k, v in bond.items()
+                                     if k not in ("mode_index", "frequency_cm1")}}
+            for pair, bond in zip(bonds, mode["bonds"], strict=True)
+        ]  # fmt: skip
+        if bonds:
+            met_by = [bond["atoms"] for bond in evidence if bond["eligible"]]
+        else:
+            met_by = [change["atoms"] for change in mode["coordinates"] if change["resolved"]]
+        modes.append(
+            {
+                "mode_index": mode["mode_index"],
+                "frequency_cm1": mode["frequency_cm1"],
+                "bonds": evidence,
+                "coordinates": mode["coordinates"],
+                "eligible": bool(met_by),
+                "met_by": met_by,
+            }
+        )
+    return {"frequency_geometry": found["frequency_geometry"], "modes": modes}
+
+
+def _parent_steps(
+    text: str, submitted: str, kinds: list[str], charge_spin: list[str]
+) -> tuple[list, list, int]:
+    """The parent's printed steps checked against its input's layout and routes; the index of
+    its converged optimization."""
     inputs = LINK.split(submitted.replace("\r\n", "\n"))
     # each printed job step: what it does and its input step (None for an internal Freq)
     printed: list[tuple[str, int | None]] = []
@@ -245,20 +401,7 @@ def preoptimization_modes(
         or not opt.converged_geometries
     ):
         raise ValueError("The constrained parent optimization did not converge.")
-    bond_names = {
-        f"frozen {letter}({a},{b})".upper() for a, b in (pair, pair[::-1]) for letter in ("B", "R")
-    }
-    if len(opt.constraints) != 1 or opt.constraints[0].upper() not in bond_names:
-        raise ValueError("The optimized frozen bond does not match the selected parent distance.")
-    optimized = opt.geometries[opt.converged_geometries[-1]]
-    elements = [atom.element for atom in atoms]
-    return _frequency_evidence(
-        text[endings[at].end() :].splitlines(),
-        elements,
-        pair,
-        optimized,
-        steps[at + 1].thermo.get("point_group"),
-    )
+    return steps, endings, at
 
 
 def completed_copyback(log: str, log_path: Path, stem: str, job_id: str) -> tuple[float, bool]:
@@ -287,7 +430,35 @@ def inspect_preoptimization(
     submitted_input: bytes | None = None,
     rule: bool = False,
 ) -> dict:
-    """Read the parent's copied output and report every imaginary mode at the frozen geometry."""
+    """Read the parent's copied output and report every imaginary mode at the frozen geometry
+    of its one frozen pair."""
+
+    def evidence(output: str, submitted: str) -> dict:
+        return preoptimization_modes(output, submitted, stem, pair, rule)
+
+    return {
+        "freeze_distance": list(pair),
+        **_inspected(submission, stem, job_id, submitted_input, evidence),
+    }
+
+
+def inspect_node_parent(
+    submission: Path, stem: str, job_id: str, freeze: list[list[int]], *, submitted_input: bytes
+) -> dict:
+    """D302c: read a Saga node parent's copied output and report every imaginary mode at the
+    frozen geometry, with the evidence of each frozen coordinate."""
+
+    def evidence(output: str, submitted: str) -> dict:
+        return node_parent_modes(output, submitted, stem, freeze)
+
+    return {
+        "freeze": [list(atoms) for atoms in freeze],
+        **_inspected(submission, stem, job_id, submitted_input, evidence),
+    }
+
+
+def _inspected(submission, stem, job_id, submitted_input, read) -> dict:
+    """The copied output's modes by `read`, its digest and the copy-back evidence."""
     if (
         submission.name != "submission"
         or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", stem)
@@ -304,14 +475,11 @@ def inspect_preoptimization(
             raise ValueError("Cannot attribute the copied output's modification time to this job.")
         if submitted_input is None:
             submitted_input, _ = read_snapshot(submission / (stem + ".inp"), 256_000)
-        evidence = preoptimization_modes(
-            data.decode("utf-8"), submitted_input.decode("utf-8"), stem, pair, rule
-        )
+        evidence = read(data.decode("utf-8"), submitted_input.decode("utf-8"))
     except (IndexError, UnicodeError, OSError) as exc:
         raise ValueError("Parent result files are missing, incomplete or unreadable.") from exc
 
     return {
-        "freeze_distance": list(pair),
         "output_sha256": hashlib.sha256(data).hexdigest(),
         **evidence,
         "checkpoint_copy_announced": checkpoint_copy,

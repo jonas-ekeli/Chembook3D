@@ -6,6 +6,14 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Claude can now freeze up to four bonds, angles or dihedrals in a Saga pre-optimization, so a
+  concerted TS with two forming bonds is held properly (D302, your ask). Before, only one
+  distance could be frozen. A mode counts as a TS guess when it moves at least one frozen bond
+  as the TS needs, and the review shows every frozen coordinate with its value. Older attempts
+  still show their one frozen pair. Your own test jobs keep one pair. Pull and restart the app,
+  install the Saga helper again, then log out of Saga, close the app and start it again so the
+  keeper restarts. The details are A215, awaiting your confirmation.
+
 - Claude's help skills now also explain how values are computed and checked (why a G is n/a,
   what a warning means, what the app supports), what to do when something goes wrong, and every
   setting (D295, your ask). The user guide gains the sections "Settings" and "When something

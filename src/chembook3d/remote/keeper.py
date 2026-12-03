@@ -68,8 +68,9 @@ def _download_destination(folder: Path, name: str) -> Path:
 # (D266); 9: `watch` requests that leave the idle time as it was (D272g); 10: the standing budget
 # and Stop of unattended Saga node jobs (D272b); 11: relaxed scans of a Saga node request (D277);
 # 12: node jobs with the operator's job settings, checked against bounds (D278); 13: node
-# previews name the input builder (D279); 14: node previews checked by the layout rule (D279d)
-PROTOCOL = 14
+# previews name the input builder (D279); 14: node previews checked by the layout rule (D279d);
+# 15: node parents freeze one to four coordinates, `freeze` in place of `freeze_distance` (D302)
+PROTOCOL = 15
 KEEPER_FILE = "keeper.json"
 KNOWN_HOSTS = "known_hosts"
 LOG_FILE = "keeper.log"

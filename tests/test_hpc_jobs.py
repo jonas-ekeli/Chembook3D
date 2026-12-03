@@ -612,3 +612,67 @@ def test_formatted_checkpoint_allows_different_axes_but_preserves_handedness():
                 checkpoint_ts._fchk_geometry(data, reference, ["0", "1"])
         else:
             checkpoint_ts._fchk_geometry(data, reference, ["0", "1"])
+
+
+def test_a_ts_childs_mode_reads_before_and_after_d302():
+    """A215: a TS child prepared before D302 is shown with its one frozen pair; since, with
+    every frozen coordinate and those its mode is eligible on."""
+    old = {"freeze_distance": [1, 2], "bond_projection": 0.9, "alignment": 1.0, "bond_share": 1.0}
+    assert hpc_jobs._mode_text(old) == (
+        "atoms 1 and 2, bond projection 0.9, alignment 1, bond share 1"
+    )
+    assert hpc_jobs._mode_brief(old) == "along atoms 1 and 2"
+    bond = {"bond_projection": 0.9, "alignment": 1.0, "bond_share": 1.0, "eligible": True}
+    new = {
+        "freeze": [[3, 7], [5, 9], [1, 2, 3, 4]],
+        "bonds": [{"atoms": [3, 7], **bond}, {"atoms": [5, 9], **bond, "eligible": False}],
+        "coordinates": [
+            {
+                "atoms": [1, 2, 3, 4],
+                "type": "dihedral",
+                "change": 12.0,
+                "rounding": 0.5,
+                "resolved": True,
+            }
+        ],  # fmt: skip
+        "met_by": [[3, 7]],
+    }
+    text = hpc_jobs._mode_text(new)
+    assert text.startswith("frozen B(3,7), B(5,9), D(1,2,3,4); atoms 3 and 7, bond projection")
+    assert "atoms 5 and 9, bond projection 0.9, alignment 1, bond share 1, below the D269" in text
+    assert "the dihedral of atoms 1, 2, 3 and 4 changes 12.00° per unit" in text
+    assert text.endswith("; eligible on B(3,7)")
+    assert hpc_jobs._mode_brief(new) == (
+        "with frozen B(3,7), B(5,9), D(1,2,3,4), eligible on B(3,7) (D302)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("freeze", "valid"),
+    [
+        ([[1, 2]], True),
+        ([[3, 7], [5, 9], [1, 2, 3, 4], [2, 3, 4]], True),
+        ([[1, 2], [2, 1]], False),
+        ([[1, 2, 3], [3, 2, 1]], False),
+        ([[1, 2]] * 5, False),
+        ([[1]], False),
+        ([[1, 2, 3, 4, 5]], False),
+        ([[0, 2]], False),
+        ([[1, 1]], False),
+        ([[True, 2]], False),
+        ([[1.0, 2]], False),
+        ([], False),
+        ([1, 2], False),
+    ],
+)
+def test_node_parent_freeze_is_checked_strictly(freeze, valid):
+    """D302a: 1 to 4 coordinates of 2 to 4 distinct atom numbers, none named twice."""
+    body = {"node_id": "n", "geometry": "guess.xyz", "freeze": freeze,
+            "seed": {"source": "s", "reason": "r"}}  # fmt: skip
+    if valid:
+        assert hpc_jobs.PrepareNodeIn.model_validate(body).freeze == freeze
+    else:
+        with pytest.raises(ValueError):
+            hpc_jobs.PrepareNodeIn.model_validate(body)
+    with pytest.raises(ValueError):  # the one pair of before D302 is no longer a field
+        hpc_jobs.PrepareNodeIn.model_validate({**body, "freeze_distance": [1, 2]})

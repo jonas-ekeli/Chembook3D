@@ -180,7 +180,7 @@ def prepare(pilot, attempt="2" * 32, request="3" * 32, **changes):
         "geometry": "guess.xyz",
         "charge": 0,
         "multiplicity": 1,
-        "freeze_distance": [1, 3],
+        "freeze": [[1, 3]],
         **changes,
     }
     fields = {k: v for k, v in fields.items() if v is not None}
@@ -247,11 +247,11 @@ def test_parent_is_generated_checked_frozen_and_recovered(pilot):
     assert prepare(pilot) == prepared
     assert _calls(pilot.home / "generator-calls") == ["guess.xyz"]
     with pytest.raises(ValueError, match="different arguments"):
-        prepare(pilot, freeze_distance=[1, 2])
+        prepare(pilot, freeze=[[1, 2]])
     assert status(pilot, prepared)["state"] == "prepared"
-    unconstrained = prepare(pilot, attempt="4" * 32, freeze_distance=None)
+    unconstrained = prepare(pilot, attempt="4" * 32, freeze=None)
     assert "ModRedundant" not in unconstrained["input"]
-    assert unconstrained["freeze_distance"] is None
+    assert unconstrained["freeze"] is None
 
 
 @linux
@@ -261,8 +261,8 @@ def test_parent_is_generated_checked_frozen_and_recovered(pilot):
         ({"charge": 1, "multiplicity": 2}, "the node has charge 1 and multiplicity 2"),
         ({"geometry": "missing.xyz"}, "No such file|Missing"),
         ({"geometry": "../guess.xyz"}, "Invalid node request"),
-        ({"freeze_distance": [1, 4]}, "atom numbers"),
-        ({"freeze_distance": [2, 2]}, "Invalid node request"),
+        ({"freeze": [[1, 4]]}, "atom numbers"),
+        ({"freeze": [[2, 2]]}, "Invalid freeze"),
         ({"charge": True}, "Invalid node request"),
         ({"extra": 1}, "Unexpected fields"),
         ({"request": "../" + "a" * 29}, "Invalid node request"),
@@ -417,7 +417,7 @@ def test_ts_child_keeps_steps_four_and_five_and_stages_the_parent_checkpoint(pil
     assert prepared["kind"] == "child" and prepared["parent_job_id"] == "4321"
     assert prepared["input_name"] == "guess-ts.inp"
     assert prepared["checkpoint_name"] == "guess-ts.fchk.gz"
-    assert prepared["freeze_distance"] == [1, 3] and prepared["job_file"] == "ts-project.jd"
+    assert prepared["freeze"] == [[1, 3]] and prepared["job_file"] == "ts-project.jd"
     steps = helper.linked_steps(prepared["input"])
     assert len(steps) == 2
     assert "Opt=(RecalcFC=30,MaxCycles=150,TS,NoLinear,NoEigenTest,Tight)" in steps[0]
@@ -450,7 +450,7 @@ def test_ts_child_refuses_stale_foreign_or_unconstrained_parents(pilot):
         child(pilot, parent, output, checkpoint, request="9" * 32)
     with pytest.raises(ValueError, match="constrained parent of this node request"):
         child(pilot, parent, output, checkpoint, multiplicity=3)
-    loose = prepare(pilot, attempt="4" * 32, freeze_distance=None)
+    loose = prepare(pilot, attempt="4" * 32, freeze=None)
     submit(pilot, loose)
     with pytest.raises(ValueError, match="constrained parent"):
         child(pilot, loose, output, checkpoint)
@@ -624,7 +624,7 @@ def test_single_point_is_generated_on_the_verified_geometry_and_limited(pilot):
     prepared = sp(pilot, ts, output, checkpoint)
     assert prepared["kind"] == "sp" and prepared["source_job_id"] == "4321"
     assert prepared["input_name"] == "guess-ts-sp.inp"
-    assert prepared["job_file"] == "sp-project.jd" and prepared["freeze_distance"] is None
+    assert prepared["job_file"] == "sp-project.jd" and prepared["freeze"] is None
     text = prepared["input"]
     assert "Opt" not in text.replace("Stable=(Opt", "") and "Freq" not in text
     geometry = (Path(prepared["directory"]) / "guess-ts-sp.xyz").read_bytes()
@@ -710,9 +710,124 @@ def test_single_point_refuses_unverifiable_sources_and_changed_files(pilot):
 def test_single_point_of_an_unconstrained_minimum(pilot):
     (pilot.jobs / "sp-project.jd").write_text("0 1 project SP\n")
     helper.enroll_jobs("min-project.jd", "ts-project.jd", "sp-project.jd")
-    minimum = prepare(pilot, freeze_distance=None)
+    minimum = prepare(pilot, freeze=None)
     submit(pilot, minimum)
     fchk = gzip.compress(preopt_fixture.water_fchk("4321"))
     output, checkpoint = _finish(pilot, minimum, checkpoint=fchk)
     prepared = sp(pilot, minimum, output, checkpoint)
     assert prepared["input_name"] == "guess-sp.inp" and prepared["source_job_id"] == "4321"
+
+
+# ---------- D302, T-SSH-57: a parent freezes up to four bonds, angles or dihedrals ----------
+# Hydrogen peroxide, H-O-O-H, skewed: two O-H bonds and the dihedral are well defined; a
+# fifth atom on the O-O axis makes a linear angle and a dihedral with three atoms in a line,
+# a sixth just off it (an O-O-F angle of 179.7°) a dihedral with three atoms nearly so.
+PEROXIDE = (
+    "6\nperoxide guess\nO 0 0 0\nO 1.45 0 0\nH -0.3 0.92 0\nH 1.75 0.3 0.87\nCl 3.45 0 0\n"
+    "F 3.45 0.01 0\n"
+)
+
+
+@linux
+def test_parent_freezes_two_bonds_and_a_dihedral_in_the_order_given(pilot):
+    helper.enroll_jobs("min-project.jd", "ts-project.jd")
+    (pilot.root / "geometries/peroxide.xyz").write_text(PEROXIDE)
+    freeze = [[1, 3], [2, 4], [3, 1, 2, 4]]
+    prepared = prepare(pilot, geometry="peroxide.xyz", freeze=freeze)
+    assert prepared["freeze"] == freeze and "freeze_distance" not in prepared
+    text = prepared["input"]
+    assert "Opt=(Tight,ModRedundant)" in text
+    assert "\n\nB 1 3 F\nB 2 4 F\nD 3 1 2 4 F\n\n" in text
+    steps = helper.linked_steps(text)
+    assert [n for n, step in enumerate(steps) if " F\n" in step] == [3]  # the optimization
+    assert prepare(pilot, geometry="peroxide.xyz", freeze=freeze) == prepared  # a lost reply
+    with pytest.raises(ValueError, match="different arguments"):  # another order
+        prepare(pilot, geometry="peroxide.xyz", freeze=[[2, 4], [1, 3], [3, 1, 2, 4]])
+    angle = prepare(pilot, attempt="4" * 32, geometry="peroxide.xyz", freeze=[[3, 1, 2]])
+    assert "\n\nA 3 1 2 F\n\n" in angle["input"]
+
+
+@linux
+@pytest.mark.parametrize(
+    ("freeze", "message"),
+    [
+        ([[1, 3], [2, 4], [3, 1, 2, 4], [1, 2], [3, 1, 2]], "Invalid freeze: name 1 to 4"),
+        ([], "Invalid freeze"),
+        ([[1, 3], [3, 1]], "Name each frozen coordinate once"),
+        ([[3, 1, 2, 4], [4, 2, 1, 3]], "Name each frozen coordinate once"),
+        ([[1, 2, 5]], "angle must not be linear"),
+        ([[3, 1, 2, 5]], "collinear"),
+        ([[5, 2, 1, 3]], "collinear"),
+        ([[1, 2, 3, 4, 5]], "Invalid freeze"),
+        ([[1, 1]], "Invalid freeze"),
+        ([[1, 7]], "atom numbers"),
+        ([[3, 1, 2, 6]], "must not lie in a line"),
+        ([[True, 2]], "Invalid freeze"),
+        ([[1.0, 2]], "Invalid freeze"),
+        ([[0, 2]], "Invalid freeze"),
+        ([1, 2], "Invalid freeze"),
+        ([["1", "2"]], "Invalid freeze"),
+        ("B 1 2 F", "Invalid freeze"),
+        (None, "Invalid freeze"),
+    ],
+)
+def test_parent_freeze_outside_the_rules_is_refused(pilot, freeze, message):
+    helper.enroll_jobs("min-project.jd", "ts-project.jd")
+    (pilot.root / "geometries/peroxide.xyz").write_text(PEROXIDE)
+    fields = {
+        "operation": "prepare_node",
+        "request": "3" * 32,
+        "attempt": "2" * 32,
+        "geometry": "peroxide.xyz",
+        "charge": 0,
+        "multiplicity": 1,
+        "freeze": freeze,
+    }
+    with pytest.raises(ValueError, match=message):
+        helper.node_operation(fields, pilot.policy)
+    assert not (pilot.control / ("node-" + "2" * 32 + ".done")).exists()
+    assert not (pilot.root / ("node-" + "2" * 32)).exists()  # refused before the builder runs
+    assert _calls(pilot.home / "generator-calls") == []
+
+
+@linux
+def test_the_one_pair_of_before_d302_is_refused_on_the_wire(pilot):
+    helper.enroll_jobs("min-project.jd", "ts-project.jd")
+    with pytest.raises(ValueError, match="Unexpected fields"):
+        prepare(pilot, freeze=None, freeze_distance=[1, 3])
+
+
+def _as_before_d302(pilot, prepared):
+    """Rewrite a receipt as a helper before D302 stored it: its one pair as freeze_distance."""
+    path = pilot.control / ("node-" + prepared["attempt"] + ".done")
+    record = json.loads(path.read_bytes())
+    freeze = record.pop("freeze")
+    record["freeze_distance"] = freeze[0] if freeze else None
+    helper.atomic_write(path, json.dumps(record).encode())
+
+
+@linux
+def test_a_parent_prepared_before_d302_reads_as_its_one_frozen_bond(pilot):
+    """A215: a receipt with freeze_distance still submits, starts its TS child and refuses
+    its single point, as the frozen bond it names."""
+    (pilot.jobs / "sp-project.jd").write_text("0 1 project SP\n")
+    helper.enroll_jobs("min-project.jd", "ts-project.jd", "sp-project.jd")
+    parent = prepare(pilot)
+    _as_before_d302(pilot, parent)
+    assert helper.frozen_coordinates({"freeze_distance": [1, 3]}) == [[1, 3]]
+    assert helper.frozen_coordinates({"freeze_distance": None}) is None
+    assert helper.frozen_coordinates({"freeze": None, "freeze_distance": [1, 3]}) is None
+    assert helper.prepared_node(pilot.control, parent["attempt"])["freeze"] == [[1, 3]]
+    assert prepare(pilot) == parent  # the lost reply reads the old receipt the same way
+    assert submit(pilot, parent)["state"] == "submitted"
+    output, checkpoint = _finish(pilot, parent)
+    ts = child(pilot, parent, output, checkpoint)
+    assert ts["freeze"] == [[1, 3]] and "freeze_distance" not in ts
+    with pytest.raises(ValueError, match="TS child or an unconstrained minimum"):
+        sp(pilot, parent, output, checkpoint)
+    loose = prepare(pilot, attempt="4" * 32, freeze=None)
+    _as_before_d302(pilot, loose)
+    assert status(pilot, loose)["state"] == "prepared"
+    assert helper.prepared_node(pilot.control, loose["attempt"])["freeze"] is None
+    with pytest.raises(ValueError, match="constrained parent"):
+        child(pilot, loose, output, checkpoint, attempt="9" * 32)

@@ -179,22 +179,32 @@ class SeedIn(BaseModel):
         return mapping
 
 
+# D302a: a frozen bond, angle or dihedral by 2, 3 or 4 atom numbers of the XYZ
+_Coordinate = Annotated[list[Annotated[int, Field(ge=1)]], Field(min_length=2, max_length=4)]
+
+
 class PrepareNodeIn(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     node_id: str = Field(min_length=1, max_length=32)
     geometry: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}\.xyz$")
-    freeze_distance: list[Annotated[int, Field(ge=1)]] | None = Field(
-        default=None, min_length=2, max_length=2
+    freeze: list[_Coordinate] | None = Field(
+        default=None, min_length=1, max_length=saga_prepare.FREEZE_LIMIT
     )
     request_id: str | None = Field(default=None, pattern=_HEX32)
     seed: SeedIn
 
-    @field_validator("freeze_distance")
+    @field_validator("freeze")
     @classmethod
-    def _distinct_atoms(cls, pair: list[int] | None) -> list[int] | None:
-        if pair is not None and pair[0] == pair[1]:
-            raise ValueError("Specify two distinct atom indices.")
-        return pair
+    def _coordinates(cls, freeze: list[list[int]] | None) -> list[list[int]] | None:
+        """D302a, A215: distinct atoms in each coordinate, and none named twice in any order."""
+        if freeze is None:
+            return None
+        if any(len(set(atoms)) != len(atoms) for atoms in freeze):
+            raise ValueError("Name each frozen coordinate by distinct atom numbers.")
+        if len({tuple(sorted(atoms)) for atoms in freeze}) != len(freeze):
+            raise ValueError("Name each frozen coordinate once: the same atoms in any order are "
+                             "the same coordinate (D302).")  # fmt: skip
+        return freeze
 
 
 def _node_request_path(request_id: str) -> Path:
@@ -318,8 +328,9 @@ def _node_state(investigation, server_id: str, info) -> dict:
 
 @router.post("/{server_id}/prepare-node")
 async def prepare_saga_node(server_id: str, body: PrepareNodeIn, request: Request):
-    """D271: prepare a parent for node X from the agent's XYZ with the enrolled minimum job."""
-    extra = {} if body.freeze_distance is None else {"freeze_distance": body.freeze_distance}
+    """D271: prepare a parent for node X from the agent's XYZ with the enrolled minimum job;
+    with `freeze`, the constrained pre-optimization holding one to four coordinates (D302)."""
+    extra = {} if body.freeze is None else {"freeze": body.freeze}
     return await _prepare_node_job(
         server_id,
         request,
@@ -327,29 +338,30 @@ async def prepare_saga_node(server_id: str, body: PrepareNodeIn, request: Reques
         extra,
         saga_access.NODE_PREVIEW_FIELDS,
         {},
-        lambda node: _parent_fits_role(node, body.freeze_distance),
+        lambda node: _parent_fits_role(node, body.freeze),
     )
 
 
-def _parent_fits_role(node: Node, freeze: list[int] | None) -> None:
+def _parent_fits_role(node: Node, freeze: list[list[int]] | None) -> None:
     """D288: a parent's kind follows the node's role, so a transition state is never
     optimized to a minimum (its starting geometry replaced by the result, D286): a node with no
     role is refused until its role is set, and a transition state's parent is the constrained
-    pre-optimization."""
+    pre-optimization, with at least one frozen coordinate (D302e)."""
     if node.role == Role.UNSPECIFIED:
         raise HTTPException(
             409,
             f"“{node.label}” has no role. Set it first with update_node (minimum or "
             "transition_state): a minimum's parent is a plain optimization, a transition "
-            "state's a constrained pre-optimization with freeze_distance (D288). Its label and "
+            "state's a constrained pre-optimization with freeze (D288, D302). Its label and "
             "its neighbours (get_neighbours) usually tell; ask the person only when they do "
             "not, and say which you chose.",
         )
-    if node.role == Role.TRANSITION_STATE and freeze is None:
+    if node.role == Role.TRANSITION_STATE and not freeze:
         raise HTTPException(
             409,
             f"“{node.label}” is a transition state: its parent is a constrained "
-            "pre-optimization. Pass freeze_distance with the bond that forms or breaks (D288); "
+            "pre-optimization. Pass freeze with the bond that forms or breaks, or every one "
+            "for a concerted step, as atom pairs (up to four coordinates; D288, D302); "
             "measure_nodes on it and its neighbours shows which.",
         )
 
@@ -482,7 +494,7 @@ async def _prepare_node_job(
             or not isinstance(key_id, str)
             or not re.fullmatch(r"[a-f0-9]{64}", key_id)
             or any(result[k] != v for k, v in wire.items())
-            or result["freeze_distance"] != extra.get("freeze_distance")
+            or result["freeze"] != extra.get("freeze")
             or hashlib.sha256(contents.encode()).hexdigest() != result["revision"]
             or not saga_access.resources_within(result)  # D278: the operator's job settings
             or not re.fullmatch(
@@ -511,7 +523,7 @@ async def _prepare_node_job(
                 "revision",
                 "input",
                 "geometry",
-                "freeze_distance",
+                "freeze",  # D302
                 "job_file",
                 "job_sha256",
                 "generator_sha256",  # D279b: the input builder, shown in the review
@@ -529,20 +541,18 @@ async def _prepare_node_job(
             "Continued this node's request, which had room for this job (D289); pass "
             "request_id to name another."
         )
-    pair = extra.get("freeze_distance")
-    if pair:
-        frozen = _frozen_bond(contents, pair)
+    if freeze := extra.get("freeze"):
+        frozen = _frozen_values(contents, freeze)
         if frozen is not None:
-            answer["frozen_bond"] = frozen
+            answer["frozen"] = frozen
     return answer
 
 
-def _frozen_bond(contents: str, pair: list[int]) -> dict | None:
-    """D292: the frozen pair as the input's first step holds it, so the agent sees the distance
-    it freezes; a pair already bonded there, or far apart, is named, since a TS guess keeps the
-    forming or breaking bond stretched. None when the input cannot be read so."""
-    from chembook3d.services import atom_matching
-
+def _frozen_values(contents: str, freeze: list[list[int]]) -> list[dict] | None:
+    """D292, D302f: each frozen coordinate as the input's first step holds it, so the agent
+    sees what it freezes: a bond in Å, an angle or a dihedral in degrees. A bond already
+    formed there, or far apart, is named, since a TS guess keeps the forming or breaking bond
+    stretched. None when the input cannot be read so."""
     try:
         step = saga_prepare.linked_steps(contents)[0]
         sections = re.split(r"\n(?:[ \t]*\n)+", step.strip())
@@ -552,28 +562,48 @@ def _frozen_bond(contents: str, pair: list[int]) -> dict | None:
             if len(parts) < 4:
                 break
             element = re.match(r"[A-Za-z]+", parts[0])
-            atoms.append((element.group(0).capitalize(), *map(float, parts[-3:])))
-        (ea, *a), (eb, *b) = atoms[pair[0] - 1], atoms[pair[1] - 1]
+            atoms.append((element.group(0).capitalize(), [float(v) for v in parts[-3:]]))
+        found = []
+        for coordinate in freeze:
+            elements = [atoms[n - 1][0] for n in coordinate]
+            value = saga_prepare.coordinate_value([a[1] for a in atoms], coordinate)
+            letter = saga_prepare.SCAN_LETTERS[len(coordinate)]
+            item = {
+                "atoms": list(coordinate),
+                "elements": elements,
+                "type": saga_prepare.SCAN_NAMES[letter],
+                "value": round(value, 3 if letter == "B" else 1),
+                "unit": "Å" if letter == "B" else "°",
+            }
+            if letter == "B" and (note := _bond_note(coordinate, elements, value)):
+                item["note"] = note
+            found.append(item)
     except (AttributeError, IndexError, ValueError):
         return None
-    distance = sum((x - y) ** 2 for x, y in zip(a, b, strict=True)) ** 0.5
+    return found
+
+
+def _bond_note(pair: list[int], elements: list[str], distance: float) -> str | None:
+    """D292: a frozen pair already bonded in the geometry, or far apart, for a TS guess."""
+    from chembook3d.services import atom_matching
+
+    ea, eb = elements
     ra = atom_matching.RADII.get(ea, atom_matching.DEFAULT_RADIUS)
     rb = atom_matching.RADII.get(eb, atom_matching.DEFAULT_RADIUS)
     bond = atom_matching.BOND_SCALE * (ra + rb)
-    frozen = {"atoms": list(pair), "elements": [ea, eb], "distance": round(distance, 3)}
     if distance < bond:
-        frozen["note"] = (
+        return (
             f"Atoms {pair[0]} and {pair[1]} are bonded in this geometry ({distance:.2f} Å), "
             "and the pre-optimization keeps that distance. A TS guess usually has the forming "
             "or breaking bond stretched (about 1.8 to 2.5 Å): check the pair, or write a "
             "geometry with it stretched, before submitting; tell the person if unsure."
         )
-    elif distance > 3.5:
-        frozen["note"] = (
+    if distance > 3.5:
+        return (
             f"Atoms {pair[0]} and {pair[1]} are {distance:.2f} Å apart in this geometry, far "
             "for a forming or breaking bond: check the pair before submitting."
         )
-    return frozen
+    return None
 
 
 class PrepareIn(BaseModel):
@@ -652,6 +682,57 @@ class _InspectedModes(BaseModel):
     freeze_distance: _AtomPair
     output_sha256: _Sha256
     modes: list[_ModeEvidence]
+
+
+class _FrozenBondEvidence(BaseModel):
+    """D269 evidence of one frozen bond on one imaginary mode of a Saga node parent (D302c)."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    atoms: _AtomPair
+    bond_projection: float
+    relative_displacement: float = Field(ge=0)
+    alignment: float = Field(ge=0, le=1)
+    bond_share: float = Field(ge=0)
+    resolved: bool
+    eligible: bool  # this bond meets the D269 floor
+
+
+class _FrozenChange(BaseModel):
+    """A202: how one frozen angle or dihedral changes along an imaginary mode (D302c)."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    atoms: _Coordinate
+    type: Literal["angle", "dihedral"]
+    change: float
+    rounding: float = Field(ge=0)
+    resolved: bool
+
+
+class _NodeModeEvidence(BaseModel):
+    """D302c, A215: an imaginary mode of a Saga node parent with the evidence of every frozen
+    coordinate; `met_by` names those that make it eligible."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    mode_index: int = Field(ge=1)
+    frequency_cm1: float = Field(lt=0)
+    bonds: list[_FrozenBondEvidence] = Field(max_length=saga_prepare.FREEZE_LIMIT)
+    coordinates: list[_FrozenChange] = Field(max_length=saga_prepare.FREEZE_LIMIT)
+    eligible: bool
+    met_by: list[_Coordinate]
+
+
+class _SelectedNodeMode(_NodeModeEvidence):
+    freeze: list[_Coordinate]
+    output_sha256: _Sha256
+
+
+class _NodeModes(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    attempt: str
+    parent_job_id: _JobId
+    freeze: list[_Coordinate]
+    output_sha256: _Sha256
+    modes: list[_NodeModeEvidence]
 
 
 class _TSDetails(BaseModel):
@@ -797,7 +878,6 @@ def _node_summary(record: dict) -> str:
         )
     if record.get("kind") == "child":
         mode = record["mode_evidence"]
-        first, second = mode["freeze_distance"]
         return (
             f"Submit the unconstrained TS optimization and frequency {record['input_name']} "
             f"for node {record['node_label'] or record['node_id']} (charge {record['charge']}, "
@@ -805,9 +885,8 @@ def _node_summary(record: dict) -> str:
             f"({username}@{host}, port {port}), {_nodes(record)}, {record['cores']} "
             f"cores, {record['hours']} h. Parent attempt {record['parent_attempt']} (Slurm job "
             f"{record['parent_job_id']}). Mode {record['mode_index']} "
-            f"({mode['frequency_cm1']:g} cm⁻¹), atoms {first} and {second}, bond projection "
-            f"{mode['bond_projection']:g}, alignment {mode['alignment']:g}, bond share "
-            f"{mode['bond_share']:g}. Parent output SHA-256 {record['output_sha256']}. "
+            f"({mode['frequency_cm1']:g} cm⁻¹), {_mode_text(mode)}. Parent output SHA-256 "
+            f"{record['output_sha256']}. "
             + (
                 f"Checkpoint {record['checkpoint_name']} SHA-256 {record['checkpoint_sha256']}. "
                 f"Job description {record['job_file']} SHA-256 {record['job_sha256']}, from its "
@@ -856,10 +935,11 @@ def _node_summary(record: dict) -> str:
             f"{_seed_text(record['seed'])}. Directory {record['directory']}. Prepared input "
             f"SHA-256 {record['revision']}"
         )
-    if pair := record.get("freeze_distance"):
+    if freeze := saga_prepare.frozen_coordinates(record):
         what = (
-            f"Constrained parent from {record['geometry']}: freeze the distance between atoms "
-            f"{pair[0]} and {pair[1]} at its starting value"
+            f"Constrained parent from {record['geometry']}: freeze {_freeze_text(freeze)} at "
+            + ("its starting value" if len(freeze) == 1 else "their starting values")
+            + " (D302)"
         )
     else:
         what = f"Unconstrained project minimum from {record['geometry']}"
@@ -878,6 +958,48 @@ def _node_summary(record: dict) -> str:
 
 def _atoms_text(atoms: list[int]) -> str:
     return ", ".join(str(a) for a in atoms[:-1]) + f" and {atoms[-1]}"
+
+
+def _freeze_text(freeze: list[list[int]]) -> str:
+    """D302: frozen coordinates as their ModRedundant lines name them, `B(3,7), D(1,2,3,4)`."""
+    return ", ".join(
+        f"{saga_prepare.SCAN_LETTERS[len(atoms)]}({','.join(map(str, atoms))})" for atoms in freeze
+    )
+
+
+def _mode_text(mode: dict) -> str:
+    """The TS child's mode as its review shows it: the one frozen pair's evidence for a child
+    prepared before D302; since, every frozen coordinate's and those it is eligible on (A215)."""
+    if "freeze_distance" in mode:
+        first, second = mode["freeze_distance"]
+        return (
+            f"atoms {first} and {second}, bond projection {mode['bond_projection']:g}, "
+            f"alignment {mode['alignment']:g}, bond share {mode['bond_share']:g}"
+        )
+    parts = [f"frozen {_freeze_text(mode['freeze'])}"]
+    parts += [
+        f"atoms {_atoms_text(b['atoms'])}, bond projection {b['bond_projection']:g}, alignment "
+        f"{b['alignment']:g}, bond share {b['bond_share']:g}, "
+        + ("meets the D269 floor" if b["eligible"] else "below the D269 floor")
+        for b in mode["bonds"]
+    ]
+    parts += [
+        f"the {c['type']} of atoms {_atoms_text(c['atoms'])} changes {c['change']:.2f}° per unit "
+        f"of the mode, rounding {c['rounding']:.2f}°"
+        for c in mode["coordinates"]
+    ]
+    return "; ".join(parts) + f"; eligible on {_freeze_text(mode['met_by'])}"
+
+
+def _mode_brief(mode: dict) -> str:
+    """The TS child's mode in one phrase, for the imported calculations' notes."""
+    if "freeze_distance" in mode:
+        first, second = mode["freeze_distance"]
+        return f"along atoms {first} and {second}"
+    return (
+        f"with frozen {_freeze_text(mode['freeze'])}, eligible on "
+        f"{_freeze_text(mode['met_by'])} (D302)"
+    )
 
 
 def _scan_text(record: dict) -> str:
@@ -1088,9 +1210,9 @@ def _preoptimization(request: Request, server_id: str, parent_attempt: str) -> t
         require_identity=True,
     )
     saga = parent.get("pilot") == _SAGA_NODE and parent.get("kind", "parent") == "parent"
-    if not parent.get("freeze_distance") or not (
-        saga or (key is not None and parent.get("pilot") is None)
-    ):
+    # D302: a Saga node parent freezes one to four coordinates; the local pilot one pair
+    frozen = saga_prepare.frozen_coordinates(parent) if saga else parent.get("freeze_distance")
+    if not frozen or not (saga or (key is not None and parent.get("pilot") is None)):
         raise HTTPException(
             409, "Choose a constrained pre-optimization on the local pilot or a Saga node parent."
         )
@@ -1141,13 +1263,13 @@ async def _saga_parent_evidence(
             raise HTTPException(409, "The keeper returned an invalid copy of the parent files.")
         os.utime(local, (item["modified"], item["modified"]))
     try:
-        inspection = preopt_modes.inspect_preoptimization(
+        # D279d: a node parent laid out by the layout rule; D302c: every frozen coordinate
+        inspection = preopt_modes.inspect_node_parent(
             submission,
             stem,
             job_id,
-            parent["freeze_distance"],
+            saga_prepare.frozen_coordinates(parent),
             submitted_input=parent["input"].encode(),
-            rule=True,  # D279d: a node parent laid out by the layout rule
         )
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -1163,11 +1285,11 @@ async def inspect_preoptimization_modes(server_id: str, parent_attempt: str, req
             inspection, job_id = await _saga_parent_evidence(
                 server_id, parent_attempt, parent, Path(folder)
             )
-        return _InspectedModes.model_validate(
+        return _NodeModes.model_validate(
             {
                 "attempt": parent_attempt,
                 "parent_job_id": job_id,
-                **{k: inspection[k] for k in ("freeze_distance", "output_sha256", "modes")},
+                **{k: inspection[k] for k in ("freeze", "output_sha256", "modes")},
             }
         ).model_dump()
     result = await _call(
@@ -1301,7 +1423,10 @@ async def _action(request: Request, server_id: str, attempt: str, operation: str
         record[k] != v for k, v in _ts_details(result).items()
     ):
         raise HTTPException(409, "The returned TS attempt no longer matches its preparation.")
-    if "freeze_distance" in record:
+    if record.get("pilot") == _SAGA_NODE:
+        if "freeze" in record or "freeze_distance" in record:  # D302, A215
+            result["freeze"] = saga_prepare.frozen_coordinates(record)
+    elif "freeze_distance" in record:
         result["freeze_distance"] = record["freeze_distance"]
     if record.get("pilot") == _SAGA_NODE and result.get("state") == "submitted":
         from chembook3d import saga_watch
@@ -1346,11 +1471,12 @@ async def _prepare_saga_child(server_id: str, parent_attempt: str, parent: dict,
         if not mode or not mode["eligible"]:
             raise HTTPException(
                 409,
-                "Select an imaginary mode along the frozen bond: alignment at least 0.5 and "
-                "bond share at least 0.25 (D269).",
+                "Select an imaginary mode along a frozen bond: alignment at least 0.5 and bond "
+                "share at least 0.25 on at least one (D269, D302c); with no frozen bond, one that "
+                "changes a frozen angle or dihedral above the printed rounding.",
             )
         stem = parent["input_name"][:-4]
-        _atoms, _pair, charge_spin, settings = checkpoint_ts.node_parent_geometry(
+        _atoms, _frozen, charge_spin, settings = checkpoint_ts.node_parent_geometry(
             parent["input"], stem
         )
         try:
@@ -1360,7 +1486,7 @@ async def _prepare_saga_child(server_id: str, parent_attempt: str, parent: dict,
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
     evidence = {**mode, "output_sha256": inspection["output_sha256"]}
-    evidence["freeze_distance"] = inspection["freeze_distance"]
+    evidence["freeze"] = inspection["freeze"]
     attempt = secrets.token_hex(16)
     wire = {
         "request": parent["request_id"],
@@ -1395,6 +1521,7 @@ async def _prepare_saga_child(server_id: str, parent_attempt: str, parent: dict,
             or reply.get("target") != parent["target"]
             or key_id != parent["key_id"]
             or any(result[k] != v for k, v in wire.items())
+            or result["freeze"] != inspection["freeze"]  # D302: the parent's, kept
             or result["parent_job_id"] != job_id
             or result["input_name"] != child_stem + ".inp"
             # D279d: None when the whole TS input runs on the parent's last geometry
@@ -1436,7 +1563,8 @@ async def _prepare_saga_child(server_id: str, parent_attempt: str, parent: dict,
         "parent_attempt": parent_attempt,
         "parent_job_id": job_id,
         "mode_index": body.mode_index,
-        "mode_evidence": _SelectedMode.model_validate(evidence).model_dump(),
+        "freeze": inspection["freeze"],  # D302: the parent's frozen coordinates
+        "mode_evidence": _SelectedNodeMode.model_validate(evidence).model_dump(),
         "bonds": [bond.model_dump() for bond in body.bonds],  # D272d
         **{
             k: result[k]
@@ -1546,7 +1674,7 @@ async def prepare_saga_scan_top(
                 "scan_attempt",
                 "scan_job_id",
                 "coordinate_atoms",
-                "freeze_distance",
+                "freeze",  # a scanned bond, checked as a frozen one (A202, D302)
                 "drops",
                 "top",
                 "shape",
@@ -1805,7 +1933,7 @@ def _verdict_follow_up(attempt: str, record: dict, verdict: dict) -> str:
         return (
             "Write displaced_xyz (from verify_saga_node_result) as a new XYZ in the pilot's "
             "geometries directory and run one more minimum with prepare_saga_node_parent, "
-            "without freeze_distance, naming this attempt as the seed."
+            "without freeze, naming this attempt as the seed."
         )
     return "Report the reason to the person; do not resubmit it."
 
@@ -1985,19 +2113,18 @@ def _origin(attempt: str, job_id: str, record: dict) -> str:
         what = (
             f"TS child attempt {attempt} (Slurm job {job_id}) of parent attempt "
             f"{record['parent_attempt']} (Slurm job {record['parent_job_id']}), mode "
-            f"{record['mode_index']} ({mode['frequency_cm1']:g} cm⁻¹) along atoms "
-            f"{mode['freeze_distance'][0]} and {mode['freeze_distance'][1]}"
+            f"{record['mode_index']} ({mode['frequency_cm1']:g} cm⁻¹) {_mode_brief(mode)}"
         )
         seed = _seed_text(record["seed"], "Parent seed")
     else:
         what = f"Parent attempt {attempt} (Slurm job {job_id})"
-        if pair := record.get("freeze_distance"):
-            what += f", distance between atoms {pair[0]} and {pair[1]} frozen"
+        if freeze := saga_prepare.frozen_coordinates(record):
+            what += f", frozen {_freeze_text(freeze)}"
         seed = _seed_text(record["seed"])
     # D272d–e: a TS child or minimum gets the app's check as the next note; a guess gets none
     guess = (
         " A constrained parent is a TS guess: not checked as a TS or minimum."
-        if record.get("kind", "parent") == "parent" and record.get("freeze_distance")
+        if record.get("kind", "parent") == "parent" and saga_prepare.frozen_coordinates(record)
         else ""
     )
     return (
@@ -2320,7 +2447,7 @@ async def prepare_saga_node_sp(server_id: str, attempt: str, request: Request):
         "source_job_id": job_id,
         "source_kind": verdict["kind"],
         "verdict": verdict["reason"],
-        "freeze_distance": None,
+        "freeze": None,
         **{
             k: result[k]
             for k in (
@@ -2443,7 +2570,11 @@ async def retry_saga_node_job(server_id: str, attempt: str, request: Request):
             or result["job_sha256"] != source["job_sha256"]
             or (result["charge"], result["multiplicity"])
             != (source["charge"], source["multiplicity"])
-            or (kind == "parent" and result["freeze_distance"] != source["freeze_distance"])
+            # D302b: the same frozen coordinates (one pair for a record from before, A215)
+            or (
+                ("freeze" in source or "freeze_distance" in source)
+                and result["freeze"] != saga_prepare.frozen_coordinates(source)
+            )
             or (
                 kind == "scan"
                 and (
@@ -2469,7 +2600,12 @@ async def retry_saga_node_job(server_id: str, attempt: str, request: Request):
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         raise HTTPException(409, "The keeper returned an invalid Saga retry.") from exc
     record = {
-        **{k: v for k, v in source.items() if k not in ("revision", "input", "directory")},
+        **{
+            k: v
+            for k, v in source.items()
+            if k not in ("revision", "input", "directory", "freeze_distance")
+        },
+        "freeze": result["freeze"],  # D302, A215: a retry of an older record stores `freeze`
         "directory": result["directory"] + "/submission",
         "input": contents,
         "revision": result["revision"],
@@ -2593,7 +2729,7 @@ async def get_saga_budget(server_id: str, request: Request):
 # ---------- D282: a node's Saga attempts, so none is lost or prepared twice ----------
 
 _ATTEMPT_FIELDS = ("request_id", "source_attempt", "parent_attempt", "retry_of", "input_name",
-                   "job_file", "freeze_distance")  # fmt: skip
+                   "job_file", "freeze")  # fmt: skip
 
 
 def _node_attempts(server_id: str, investigation_id: str | None, node_id: str | None) -> list[dict]:
@@ -2624,13 +2760,15 @@ def _node_attempts(server_id: str, investigation_id: str | None, node_id: str | 
         except (OSError, ValueError):
             watched = None
         marker = _marker(attempt)
+        # D302, A215: an attempt from before lists its one pair as `freeze`
+        listed = {**record, "freeze": saga_prepare.frozen_coordinates(record)}
         row = {
             "attempt": attempt,
             "kind": record.get("kind", "parent"),
             "node_id": record.get("node_id"),
             "node_label": record.get("node_label"),
             "prepared": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(path.stat().st_mtime)),
-            **{k: record[k] for k in _ATTEMPT_FIELDS if record.get(k) is not None},
+            **{k: listed[k] for k in _ATTEMPT_FIELDS if listed.get(k) is not None},
         }
         if not isinstance(watched, dict):
             row["state"] = "imported" if marker else "prepared"

@@ -208,7 +208,7 @@ def _next_preview(**change):
         "kind": "scan",
         **{k: v for k, v in NEXT_REQUEST.items() if k != "steps"},
         "geometry": "guess-rev.xyz",
-        "freeze_distance": None,
+        "freeze": None,
         "scan": {"atoms": [1, 2], "steps": 3, "step": -0.025},
         "hold": [],
         "coordinate": {"type": "bond", "start": 1.0, "end": 0.925},

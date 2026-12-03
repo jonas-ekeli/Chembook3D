@@ -138,7 +138,7 @@ def test_an_unconverged_parent_is_retried_once_from_its_last_point(pilot):  # no
     again = retry(pilot, parent)
     assert again["retry_of"] == parent["attempt"] and again["retry_class"] == "unconverged"
     assert again["retry_from"] == "the optimization step's last point"
-    assert again["kind"] == "parent" and again["freeze_distance"] == [1, 3]
+    assert again["kind"] == "parent" and again["freeze"] == [[1, 3]]
     assert "\nB 1 3 F\n" in again["input"] and again["input_name"] == "guess.inp"
     moved = (Path(again["directory"]) / "guess.xyz").read_text().splitlines()
     assert moved[2].split() == ["O", "0.0000000000", "0.0000000000", "0.1673000000"]
@@ -180,7 +180,7 @@ def test_other_endings_are_not_retried(pilot, end, text, message):  # noqa: F811
 @linux
 def test_a_wall_time_stop_before_the_optimization_restarts_from_the_jobs_geometry(pilot):  # noqa: F811
     helper.enroll_jobs("min-project.jd", "ts-project.jd")
-    parent = prepare(pilot, freeze_distance=None)
+    parent = prepare(pilot, freeze=None)
     submit(pilot, parent)
     wall = "slurmstepd: *** JOB 4321 ON c1-2 CANCELLED AT noon DUE TO TIME LIMIT ***"
     _ended(pilot, parent, parent_output(steps=2), end=wall)
@@ -277,7 +277,7 @@ def test_an_unconverged_ts_child_is_retried_from_its_own_checkpoint(pilot):  # n
 def test_a_single_point_is_retried_only_after_a_wall_time_stop(pilot):  # noqa: F811
     (pilot.jobs / "sp-project.jd").write_text("0 1 project SP\n")
     helper.enroll_jobs("min-project.jd", "ts-project.jd", "sp-project.jd")
-    minimum = prepare(pilot, freeze_distance=None)
+    minimum = prepare(pilot, freeze=None)
     submit(pilot, minimum)
     fchk = gzip.compress(preopt_fixture.water_fchk("4321"))
     output, checkpoint = _finish(pilot, minimum, checkpoint=fchk)
@@ -295,3 +295,37 @@ def test_a_single_point_is_retried_only_after_a_wall_time_stop(pilot):  # noqa: 
     assert again["retry_class"] == "wall_time_no_output" or again["retry_class"] == "wall_time"
     assert json.loads(json.dumps(again))["retry_from"] == "the same verified geometry"
     assert status(pilot, again)["state"] == "prepared"
+
+
+@linux
+def test_a_retry_writes_the_same_frozen_lines(pilot):  # noqa: F811
+    """D302b, T-SSH-57: a parent freezing several coordinates is retried with the same lines,
+    in the same order, on its last point."""
+    helper.enroll_jobs("min-project.jd", "ts-project.jd")
+    freeze = [[1, 3], [1, 2], [2, 1, 3]]
+    parent = prepare(pilot, freeze=freeze)
+    lines = "\n\nB 1 3 F\nB 1 2 F\nA 2 1 3 F\n\n"
+    assert lines in parent["input"]
+    submit(pilot, parent)
+    _ended(pilot, parent, parent_output())
+    again = retry(pilot, parent)
+    assert again["freeze"] == freeze and again["retry_from"] == "the optimization step's last point"
+    assert lines in again["input"] and again["input"].count(" F\n") == 3
+
+
+@linux
+def test_a_parent_prepared_before_d302_is_retried_with_its_one_pair(pilot):  # noqa: F811
+    """A215: the receipt's freeze_distance reads as one frozen bond; the retry stores freeze."""
+    helper.enroll_jobs("min-project.jd", "ts-project.jd")
+    parent = prepare(pilot)
+    path = pilot.control / ("node-" + parent["attempt"] + ".done")
+    record = json.loads(path.read_bytes())
+    record["freeze_distance"] = record.pop("freeze")[0]
+    helper.atomic_write(path, json.dumps(record).encode())
+    submit(pilot, parent)
+    _ended(pilot, parent, parent_output())
+    again = retry(pilot, parent)
+    assert again["freeze"] == [[1, 3]] and "freeze_distance" not in again
+    assert "\n\nB 1 3 F\n\n" in again["input"]
+    stored = json.loads((pilot.control / ("node-" + "d" * 32 + ".done")).read_bytes())
+    assert stored["freeze"] == [[1, 3]] and "freeze_distance" not in stored

@@ -2735,7 +2735,7 @@ def test_saga_node_parent_is_prepared_reviewed_and_limited(at_work, saga, monkey
         "server_id",
         "node_id",
         "geometry",
-        "freeze_distance",
+        "freeze",
         "request_id",
         "seed",
     }
@@ -2776,7 +2776,7 @@ def test_saga_node_parent_is_prepared_reviewed_and_limited(at_work, saga, monkey
             args = {
                 "node_id": ts1,
                 "geometry": "guess.xyz",
-                "freeze_distance": [1, 3],
+                "freeze": [[1, 3]],
                 "seed": seed,
             }
             assert "enroll the project job descriptions" in await refused(tool.name, **args)
@@ -2800,9 +2800,9 @@ def test_saga_node_parent_is_prepared_reviewed_and_limited(at_work, saga, monkey
             assert first["node_id"] == ts1 and first["charge"] == 0
             assert "\nB 1 3 F\n" in first["input"]
             # T-SSH-56, D292: the frozen pair's distance, named as a bond in this water guess
-            assert first["frozen_bond"]["atoms"] == [1, 3]
-            assert first["frozen_bond"]["distance"] == pytest.approx(0.957, abs=0.01)
-            assert "are bonded in this geometry" in first["frozen_bond"]["note"]
+            assert [f["atoms"] for f in first["frozen"]] == [[1, 3]]
+            assert first["frozen"][0]["value"] == pytest.approx(0.957, abs=0.01)
+            assert "are bonded in this geometry" in first["frozen"][0]["note"]
             assert marker["key"] not in json.dumps(first) and "key_id" not in first
             request_id = first["request"]
             stage_path = first["directory"] + "/submission"
@@ -2810,7 +2810,7 @@ def test_saga_node_parent_is_prepared_reviewed_and_limited(at_work, saga, monkey
             expected = [
                 "for node TS1 (charge 0, multiplicity 1)",
                 "1 node, 40 cores, 24 h",
-                "freeze the distance between atoms 1 and 3",
+                "freeze B(1,3) at its starting value (D302)",
                 f"Job description min-project.jd SHA-256 {marker['jobs']['minimum']['sha256']}",
                 f"Node request {request_id}: at most 2 parents and 2 TS children",
                 f"Directory {stage_path}",
@@ -2838,20 +2838,20 @@ def test_saga_node_parent_is_prepared_reviewed_and_limited(at_work, saga, monkey
                 "guess.inp -n 1 -c 40 -t 24"
             ]
 
-            again = {**args, "request_id": request_id, "freeze_distance": [1, 2]}
+            again = {**args, "request_id": request_id, "freeze": [[1, 2]]}
             other = await node(label="other", charge=0, multiplicity=1, role="minimum")
             assert "another node" in await refused(tool.name, **{**again, "node_id": other})
             # D288: the parent follows the node's role
             no_role = {**args, "node_id": ylide, "seed": {**seed, "neighbour_ids": [ts1]}}
             assert "“ylide” has no role" in await refused(tool.name, **no_role)
-            plain = {k: v for k, v in again.items() if k != "freeze_distance"}
+            plain = {k: v for k, v in again.items() if k != "freeze"}
             assert "is a transition state" in await refused(tool.name, **plain)
             second = await result(tool.name, **again)
             assert second["request"] == request_id
             third = await result(tool.name, **again)
-            status, _ = await _review_saga_node(http, bridge, second, True, ["atoms 1 and 2"])
+            status, _ = await _review_saga_node(http, bridge, second, True, ["B(1,2)"])
             assert status == "done"
-            status, reply = await _review_saga_node(http, bridge, third, True, ["atoms 1 and 2"])
+            status, reply = await _review_saga_node(http, bridge, third, True, ["B(1,2)"])
             assert (
                 status == "failed"
                 and "already started 2 constrained parents" in reply.content[0].text
@@ -2906,14 +2906,14 @@ def test_saga_node_ts_child_from_the_inspected_parent_mode(at_work, saga, monkey
                 "prepare_saga_node_parent",
                 node_id=ts1,
                 geometry="guess.xyz",
-                freeze_distance=[1, 2],
+                freeze=[[1, 2]],
                 seed={"source": "built with build_ts_guess", "reason": "no frame fits"},
             )
             ids = {"parent_attempt": parent["attempt"]}
             assert "submitted Saga parent" in await refused("inspect_preoptimization_modes", **ids)
             importing = "import_saga_node_result"
             assert "submitted Saga attempt" in await refused(importing, attempt=parent["attempt"])
-            status, _ = await _review_saga_node(http, bridge, parent, True, ["atoms 1 and 2"])
+            status, _ = await _review_saga_node(http, bridge, parent, True, ["B(1,2)"])
             assert status == "done"
             stage = saga.root / parent["directory"].lstrip("/") / "submission"
             assert "Could not copy" in await refused("inspect_preoptimization_modes", **ids)
@@ -2930,7 +2930,7 @@ def test_saga_node_ts_child_from_the_inspected_parent_mode(at_work, saga, monkey
             assert {c["id"] for c in calculations} == set(imported["calculation_ids"])
             for value in [
                 f"Parent attempt {parent['attempt']} (Slurm job 72412)",
-                "atoms 1 and 2 frozen",
+                "frozen B(1,2)",
                 f"Node request {parent['request']}",
                 "Seed: built with build_ts_guess. Why: no frame fits",
                 "A constrained parent is a TS guess: not checked as a TS or minimum.",
@@ -2938,7 +2938,7 @@ def test_saga_node_ts_child_from_the_inspected_parent_mode(at_work, saga, monkey
                 assert all(value in c["notes"] for c in calculations)
             assert imported["verification"] is None  # D272d: a guess has no verdict
             assert "imported already" in await refused(importing, attempt=parent["attempt"])
-            assert modes["parent_job_id"] == "72412" and modes["freeze_distance"] == [1, 2]
+            assert modes["parent_job_id"] == "72412" and modes["freeze"] == [[1, 2]]
             [mode] = modes["modes"]
             assert mode["eligible"] and mode["frequency_cm1"] == -425.0
             body = {**ids, "mode_index": 1, "output_sha256": modes["output_sha256"]}
@@ -2955,7 +2955,8 @@ def test_saga_node_ts_child_from_the_inspected_parent_mode(at_work, saga, monkey
             expected = [
                 "unconstrained TS optimization and frequency guess-ts.inp for node TS1",
                 f"Parent attempt {parent['attempt']} (Slurm job 72412)",
-                "Mode 1 (-425 cm⁻¹), atoms 1 and 2",
+                "Mode 1 (-425 cm⁻¹), frozen B(1,2); atoms 1 and 2, bond projection",
+                "meets the D269 floor; eligible on B(1,2)",
                 f"Checkpoint guess-ts.fchk.gz SHA-256 {child['checkpoint_sha256']}",
                 f"Parent output SHA-256 {modes['output_sha256']}",
                 "Job description ts-project.jd",
@@ -2987,7 +2988,7 @@ def test_saga_node_ts_child_from_the_inspected_parent_mode(at_work, saga, monkey
             for value in [
                 f"TS child attempt {child['attempt']} (Slurm job 72413)",
                 f"parent attempt {parent['attempt']} (Slurm job 72412)",
-                "mode 1 (-425 cm⁻¹) along atoms 1 and 2",
+                "mode 1 (-425 cm⁻¹) with frozen B(1,2), eligible on B(1,2) (D302)",
                 "Parent seed: built with build_ts_guess",
                 "Job description ts-project.jd",
             ]:
@@ -3002,6 +3003,175 @@ def test_saga_node_ts_child_from_the_inspected_parent_mode(at_work, saga, monkey
                     in (response.json()["notes"])
                 )
             assert "imported already" in await refused(importing, attempt=child["attempt"])
+
+    anyio.run(exercise)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
+def test_saga_node_parent_freezes_several_coordinates(at_work, saga, monkeypatch):
+    """D302, T-SSH-57: a parent freezing two bonds; every mode lists both and is eligible on
+    either; the TS child keeps them and its verdict reports both."""
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=at_work.app), base_url=APP
+        ) as http:
+            bridge = Bridge(APP, http=http)
+            server = {"server_id": "saga"}
+
+            async def result(name, **params):
+                answer = await bridge.call(name, {**server, **params})
+                assert not answer.is_error, answer.content
+                return json.loads(answer.content[0].text)
+
+            async def refused(name, **params):
+                answer = await bridge.call(name, {**server, **params})
+                assert answer.is_error
+                return answer.content[0].text
+
+            work = _enroll_saga(saga, install_helper=True)
+            enable_saga_node(saga, SAGA_WORK, monkeypatch)
+            response = await http.post(
+                "/api/nodes",
+                json={"label": "TS1", "charge": 0, "multiplicity": 1, "role": "transition_state"},
+                headers=ORIGIN,
+            )
+            ts1 = response.json()["id"]
+            (work / "geometries/guess.xyz").write_text(
+                "3\nwater guess\nO 0 0 0\nH 0.76 0.59 0\nH -0.76 0.59 0\n"
+            )
+            args = {
+                "node_id": ts1,
+                "geometry": "guess.xyz",
+                "seed": {"source": "built with build_ts_guess", "reason": "a [2+2]"},
+            }
+            for freeze, message in [
+                ([[1, 2], [2, 1]], "Name each frozen coordinate once"),
+                ([[1, 2], [1, 3], [2, 1, 3], [1, 3, 2], [3, 2]], "at most 4"),
+                ([[1, 1]], "distinct atom numbers"),
+                ([[1, 2, 3, 1, 2]], "at most 4"),
+                ([[True, 2]], "valid integer"),
+                ([], "at least 1"),
+            ]:
+                assert message in await refused(
+                    "prepare_saga_node_parent", **args, freeze=freeze
+                ), freeze
+            parent = await result("prepare_saga_node_parent", **args, freeze=[[1, 2], [1, 3]])
+            assert parent["freeze"] == [[1, 2], [1, 3]]
+            assert "\n\nB 1 2 F\nB 1 3 F\n\n" in parent["input"]
+            # D302f: each frozen coordinate's value in the input's first step
+            assert [(f["atoms"], f["type"], f["unit"]) for f in parent["frozen"]] == [
+                ([1, 2], "bond", "Å"),
+                ([1, 3], "bond", "Å"),
+            ]
+            assert parent["frozen"][0]["value"] == pytest.approx(0.962, abs=0.001)
+            expected = ["freeze B(1,2), B(1,3) at their starting values (D302)"]
+            status, _ = await _review_saga_node(http, bridge, parent, True, expected)
+            assert status == "done"
+            listed = await result("list_saga_node_attempts", node_id=ts1)
+            assert [a["freeze"] for a in listed["attempts"]] == [[[1, 2], [1, 3]]]
+            stage = saga.root / parent["directory"].lstrip("/") / "submission"
+            columns = [
+                (-425.0, preopt_fixture.along([1, 2])),
+                (-300.0, preopt_fixture.along([1, 3])),
+                (3600.0, None),
+            ]
+            lines = ["B 1 2 F", "B 1 3 F"]
+            preopt_fixture.write_node_preopt(stage, "guess", "72412", lines, columns)
+
+            ids = {"parent_attempt": parent["attempt"]}
+            modes = await result("inspect_preoptimization_modes", **ids)
+            assert modes["freeze"] == [[1, 2], [1, 3]]
+            assert [m["met_by"] for m in modes["modes"]] == [[[1, 2]], [[1, 3]]]
+            for mode in modes["modes"]:
+                assert mode["eligible"] and [b["atoms"] for b in mode["bonds"]] == [[1, 2], [1, 3]]
+            body = {**ids, "mode_index": 2, "output_sha256": modes["output_sha256"]}
+            child = await result("prepare_ts_from_preoptimization", **body, cores=40, hours=24)
+            assert child["freeze"] == [[1, 2], [1, 3]]
+            assert child["mode_evidence"]["met_by"] == [[1, 3]]
+            expected = [
+                "Mode 2 (-300 cm⁻¹), frozen B(1,2), B(1,3); atoms 1 and 2, bond projection",
+                "below the D269 floor; atoms 1 and 3, bond projection",
+                "meets the D269 floor; eligible on B(1,3)",
+            ]
+            status, reply = await _review_saga_node(http, bridge, child, True, expected)
+            assert status == "done", reply.content
+            receipt = await result("get_prepared_job", attempt=child["attempt"])
+            assert receipt["freeze"] == [[1, 2], [1, 3]]
+            staged = saga.root / receipt["follow_up"]["path"].lstrip("/")
+            text = preopt_fixture.ts_child_text([1, 3], rows=preopt_fixture.along([1, 3]))
+            preopt_fixture.write_finished(staged, "guess-ts", "72413", text)
+            imported = await result("import_saga_node_result", attempt=child["attempt"])
+            verdict = imported["verification"]
+            assert verdict["verified"], verdict["reason"]
+            assert [b["atoms"] for b in verdict["bonds"]] == [[1, 2], [1, 3]]
+            assert verdict["met_by"] == [[1, 3]] and "frozen, below it" in verdict["reason"]
+
+    anyio.run(exercise)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
+def test_saga_node_parent_prepared_before_d302_keeps_its_one_pair(at_work, saga, monkeypatch):
+    """A215: an attempt whose app record and Saga receipt store freeze_distance is reviewed,
+    inspected and starts its TS child as the one frozen bond it names."""
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=at_work.app), base_url=APP
+        ) as http:
+            bridge = Bridge(APP, http=http)
+            server = {"server_id": "saga"}
+
+            async def result(name, **params):
+                answer = await bridge.call(name, {**server, **params})
+                assert not answer.is_error, answer.content
+                return json.loads(answer.content[0].text)
+
+            work = _enroll_saga(saga, install_helper=True)
+            enable_saga_node(saga, SAGA_WORK, monkeypatch)
+            response = await http.post(
+                "/api/nodes",
+                json={"label": "TS1", "charge": 0, "multiplicity": 1, "role": "transition_state"},
+                headers=ORIGIN,
+            )
+            ts1 = response.json()["id"]
+            (work / "geometries/guess.xyz").write_text(
+                "3\nwater guess\nO 0 0 0\nH 0.76 0.59 0\nH -0.76 0.59 0\n"
+            )
+            parent = await result(
+                "prepare_saga_node_parent",
+                node_id=ts1,
+                geometry="guess.xyz",
+                freeze=[[1, 2]],
+                seed={"source": "built with build_ts_guess", "reason": "no frame fits"},
+            )
+            attempt = parent["attempt"]
+            for path in (
+                servers.folder() / "prepared-jobs" / f"{attempt}.json",
+                saga.saga_control / f"node-{attempt}.done",
+            ):
+                record = json.loads(path.read_text("utf-8"))
+                record["freeze_distance"] = record.pop("freeze")[0]
+                path.write_text(json.dumps(record), "utf-8")
+            expected = ["freeze B(1,2) at its starting value (D302)"]
+            status, _ = await _review_saga_node(http, bridge, parent, True, expected)
+            assert status == "done"
+            assert (await result("get_prepared_job", attempt=attempt))["freeze"] == [[1, 2]]
+            listed = await result("list_saga_node_attempts", node_id=ts1)
+            assert [a["freeze"] for a in listed["attempts"]] == [[[1, 2]]]
+            stage = saga.root / parent["directory"].lstrip("/") / "submission"
+            write_completed_preopt(stage, "guess", "72412", [1, 2])
+            modes = await result("inspect_preoptimization_modes", parent_attempt=attempt)
+            assert modes["freeze"] == [[1, 2]] and modes["modes"][0]["met_by"] == [[1, 2]]
+            body = {"parent_attempt": attempt, "mode_index": 1}
+            child = await result(
+                "prepare_ts_from_preoptimization",
+                **body,
+                output_sha256=modes["output_sha256"],
+                cores=40,
+                hours=24,
+            )
+            assert child["freeze"] == [[1, 2]]
 
     anyio.run(exercise)
 
@@ -3041,12 +3211,12 @@ def test_saga_watcher_follows_the_agents_node_jobs(at_work, saga, monkeypatch, t
                 "prepare_saga_node_parent",
                 node_id=ts1,
                 geometry="guess.xyz",
-                freeze_distance=[1, 2],
+                freeze=[[1, 2]],
                 seed=seed,
             )
             folder = str(at_work.app.state.investigation.folder)
             assert saga_watch.entries(folder) == []  # prepared, not submitted
-            status, _ = await _review_saga_node(http, bridge, first, True, ["atoms 1 and 2"])
+            status, _ = await _review_saga_node(http, bridge, first, True, ["B(1,2)"])
             assert status == "done"
             [entry] = saga_watch.entries(folder)
             assert entry["attempt"] == first["attempt"] and entry["job_id"] == "72412"
@@ -3276,7 +3446,7 @@ def test_saga_relaxed_scan_is_prepared_reviewed_and_imported(at_work, saga, monk
             assert answer.is_error and "energy does not fall" in answer.content[0].text
             child = await result(top.name, scan_attempt=scan["attempt"])
             assert child["top"] == {"point": 3, "energy": -76.38}
-            assert child["kind"] == "child" and child["freeze_distance"] == [1, 2]
+            assert child["kind"] == "child" and child["freeze"] == [[1, 2]]
             expected = [
                 "Submit the TS optimization and frequency guess-top.inp from the top of a "
                 "relaxed scan, for node TS1",
@@ -3527,10 +3697,10 @@ def test_saga_node_ts_is_verified_then_its_single_point_prepared(at_work, saga, 
                 "prepare_saga_node_parent",
                 node_id=ts1,
                 geometry="guess.xyz",
-                freeze_distance=[1, 2],
+                freeze=[[1, 2]],
                 seed={"source": "built with build_ts_guess", "reason": "no frame fits"},
             )
-            status, _ = await _review_saga_node(http, bridge, parent, True, ["atoms 1 and 2"])
+            status, _ = await _review_saga_node(http, bridge, parent, True, ["B(1,2)"])
             assert status == "done"
             stage = saga.root / parent["directory"].lstrip("/") / "submission"
             write_completed_preopt(stage, "guess", "72412", [1, 2])
@@ -3679,11 +3849,11 @@ def test_saga_node_job_that_did_not_converge_is_retried_once(at_work, saga, monk
                 "prepare_saga_node_parent",
                 node_id=ts1,
                 geometry="guess.xyz",
-                freeze_distance=[1, 2],
+                freeze=[[1, 2]],
                 seed={"source": "built with build_ts_guess", "reason": "no frame fits"},
             )
             assert "uncertain" in await refused("retry_saga_node_job", attempt=parent["attempt"])
-            status, _ = await _review_saga_node(http, bridge, parent, True, ["atoms 1 and 2"])
+            status, _ = await _review_saga_node(http, bridge, parent, True, ["B(1,2)"])
             assert status == "done"
             stage = saga.root / parent["directory"].lstrip("/") / "submission"
             (stage / "guess.log").write_text(
@@ -3712,7 +3882,7 @@ def test_saga_node_job_that_did_not_converge_is_retried_once(at_work, saga, monk
                 "with an unconverged optimization (Optimization stopped.",
                 "from the optimization step's last point, with the same job description",
                 "Not counted toward the request's limits, and not retried again.",
-                "freeze the distance between atoms 1 and 2",
+                "freeze B(1,2) at its starting value",
             ]
             status, reply = await _review_saga_node(http, bridge, again, True, expected)
             assert status == "done", reply.content
