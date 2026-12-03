@@ -1006,7 +1006,7 @@ Routes for all of these are in `api/pathway.py`.
 
 ### Claude writes new files (D126, A72)
 
-- The page-only route `PUT /api/remote/servers/{id}/claude-writes` sets the keeper's `writes` (per login, `Session.writes`). `status` reports `writes` and `written`, shown as `claude_writes`/`claude_written` and the "Let Claude write new files here" row in `ServerPanel.tsx`.
+- The page-only route `PUT /api/remote/servers/{id}/claude-writes` sets the keeper's `writes` (per login, `Session.writes`). `status` reports `writes` and `written`, shown as `claude_writes`/`claude_written` and the "Let Claude create new files on this server" row in `ServerPanel.tsx` (one label for every server, where in its `WRITES_HINT` tooltip, D298).
 - `POST /api/server-files/{id}/write` (MCP tool `write_server_file`, `ToolSpec.allowed_in_app`, so in `mcp_tools.PANEL_ALLOWED`) calls the keeper's `write` op (`Keeper._write`: exclusive create, new folders, `WRITE_PART` names, `_free` copy names, a `written` message to the terminal) and, with `based_on`, returns the difference. Keeper `PROTOCOL` 5, checked by `WRITER_PROTOCOL`.
 - Tests: `tests/fake_ssh_server.py` (`FakeSaga`: password then code; a tiny shell, or the real bash on Linux); the UI tests run it on port 8767.
 

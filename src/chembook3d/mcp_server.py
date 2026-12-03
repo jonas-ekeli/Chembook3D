@@ -165,10 +165,11 @@ Rules:
   and stages them with the server as their origin: one file for commit_import, several of one
   directory for commit_folder_import. You cannot log in, delete or run anything on the server.
 - Writing on a server (D126): write_server_file creates NEW files (inputs, job scripts) in the
-  terminal's directory or below, only after the user turned on "Let Claude write new files
-  here" in the app's server tab. Never edit in place: write a copy (name_v2.ext, based_on the
-  original), show the difference, and leave deleting to the user: give them an rm command
-  naming each file to copy themselves; never run it.
+  terminal's directory or below (on enrolled Saga only new XYZ files in its geometries
+  folder), only after the user turned on "Let Claude create new files on this server" in the
+  app's server tab. Never edit in place: write a copy (name_v2.ext, based_on the original),
+  show the difference, and leave deleting to the user: give them an rm command naming each
+  file to copy themselves; never run it.
 - Deleting anything, dissolving a group or a sub-investigation and removing coordinates are
   asked in the app's window; the tool waits for the user's answer. Give a short reason. If they
   refuse, do not ask again.
