@@ -315,6 +315,7 @@ Build the Ru-CAAC example ([02 §6](02-domain-model.md)) as a fixture investigat
 | T-EN-60 | Three nodes read once; then read again, after a rename, move and note, after one node's role change, and after a settings change | No node's calculations are read again, none, then only that node's, then every node's (D257) |
 | T-EN-61 | Change every energy with plain SQL, once rolled back and once committed | The rolled-back change shows nowhere; the committed one shows at once (D257) |
 | T-EN-62 | A session begins, then another commits a change, then the first reads a node's energies | The first keeps nothing; the next read has the new values (D257) |
+| T-EN-63 | A held pre-optimization whose free successor started elsewhere; a free pre-optimization and the optimization it continued both ended abnormally; a card at the held one's level and at the free one's (D299) | The node shows neither W-CONSTRAINED nor W-GEOM and no open item, the held row keeps both, and the value at its level has both in its check, the free level's neither; the node's W-TERM is the free optimization's only; the card adds W-CONSTRAINED "at the energy level shown" only at the held level and never a code the node already shows (`tests/test_pre_optimization.py`, `frontend/tests/card-warnings.test.mjs`) |
 
 ### Free species (D69)
 

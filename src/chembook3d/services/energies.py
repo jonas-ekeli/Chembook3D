@@ -633,7 +633,8 @@ class NodeEnergies:
         changing it or any status (D19): the frequency job at the geometry level against the
         node's role, that job not at a stationary point, the optimization at the geometry
         level unfinished, and the energy calculation (and for H, G and G_qh the frequency job)
-        ended abnormally or with a contaminated ⟨S²⟩ (D162). `code` and `message` are the
+        ended abnormally or with a contaminated ⟨S²⟩ (D162), and the structure held or not the
+        node's (D299, `_geometry_issues`). `code` and `message` are the
         first issue and all messages joined; `issues` lists each."""
         issues: list[dict[str, str]] = []
         frequency = self.frequency_at(key)
@@ -657,6 +658,7 @@ class NodeEnergies:
                 }
             )
         source = self.energy(key)
+        issues += self._geometry_issues(source, optimization)
         ended = [("energy", source)]
         if energy_type != "E" and frequency is not None and frequency is not source:
             ended.append(("frequency", frequency))
@@ -690,6 +692,46 @@ class NodeEnergies:
             if issue is not None:
                 issues.append(issue)
         return check_of(issues)
+
+    def _geometry_issues(
+        self, source: Calculation | None, optimization: Calculation | None
+    ) -> list[dict[str, str]]:
+        """D299: an optimization's W-CONSTRAINED and W-GEOM warn on the node only when its
+        geometry is the node's; otherwise they are said here, on the values at its level: the
+        structure the value is at was held (D157), or is none of the node's optimized
+        geometries (a pre-optimization a free optimization continued is not, D168)."""
+        issues: list[dict[str, str]] = []
+        held = next(
+            (
+                c
+                for c in (source, optimization)
+                if c is not None and c.type in levels.OPTIMIZATION_TYPES and c.constraints
+            ),
+            None,
+        )
+        if held is not None:
+            issues.append(
+                {
+                    "code": "W-CONSTRAINED",
+                    "message": "the structure at this level is from a scan or constrained job "
+                    f"({', '.join(held.constraints)}), no free stationary point",
+                }
+            )
+        if source is not None and source.geometry:
+            tolerance = self._tolerance
+            if tolerance is None:
+                tolerance = thermo_settings.tolerance(object_session(self.node))
+            if levels.off_node_geometries(source, self.node, tolerance) and (
+                levels.continued_by(source, tolerance) is None
+            ):
+                issues.append(
+                    {
+                        "code": "W-GEOM",
+                        "message": "the energy calculation's geometry matches none of the "
+                        "node's optimized geometries",
+                    }
+                )
+        return issues
 
     def thermo_of(self, key: LevelKey) -> thermo_model.Thermo | None:
         """D163: the model and scale factor of the frequency job this node's H, G and G_qh at
