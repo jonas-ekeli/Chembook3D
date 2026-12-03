@@ -25,12 +25,14 @@ LOW_END = g.moved(g.WATER, 0.03)  # where the xTB optimization from the DFT geom
 ELSEWHERE = g.moved(g.WATER, 0.2)  # a structure built in the app
 
 
-def low_result(start=DFT_END, end=LOW_END, level="GFN2-xTB", charge=0, multiplicity=1) -> str:
+def low_result(
+    start=DFT_END, end=LOW_END, level="GFN2-xTB", charge=0, multiplicity=1, program="xTB"
+) -> str:
     """A local optimization's result.json (the worker's format) from `start` to `end`."""
     return json.dumps(
         {
             "format": "chembook3d-local-result",
-            "program": "xTB",
+            "program": program,
             "method": "gfn2",
             "level": level,
             "charge": charge,
@@ -147,6 +149,56 @@ def test_the_preview_can_continue_instead_and_a_same_rank_one_continues(open_cli
     assert plan["beside"]["default"] is False and plan["continues_from"] is not None
     onto(open_client, plan, beside=True)
     assert geometry_is(open_client, other, DFT_END)
+
+
+XTB_END = g.moved(g.WATER, 0.12)  # the node's own g-xTB geometry
+MACE_END = g.moved(g.WATER, 0.18)  # where the MACE optimization from it ended
+
+
+def test_an_optimization_from_a_geometry_beside_the_node_continues_it(open_client):
+    """T-SSH-59 (D305 a): a pathway node with a g-xTB geometry and a MACE optimization beside
+    it; a DFT optimization from the MACE end continues the MACE optimization (PRE-OPT), the
+    node's geometry becomes the DFT result and both earlier optimizations stay; undoing the
+    import gives the node its g-xTB geometry back. A lower-ranked one from there is still
+    added beside by default (D246b)."""
+    from tests.test_import_undo import import_entry, undo
+
+    x = open_client.post("/api/nodes", json={"label": "X", "xyz": xyz(GUESS), "kind": "node"})
+    x = x.json()["id"]
+    onto(open_client, upload(open_client, "X_gxtb.json", low_result(GUESS, XTB_END, "g-xTB"), x))
+    mace = low_result(XTB_END, MACE_END, "MACE-OMOL-0", program="MACE")
+    plan = upload(open_client, "X_mace.json", mace, x)
+    assert plan["beside"]["chosen"]  # D246b: MACE ranks below g-xTB
+    onto(open_client, plan)
+    assert geometry_is(open_client, x, XTB_END)
+
+    lower = upload(open_client, "X_ff.json", low_result(MACE_END, ELSEWHERE, "GFN-FF"), x)
+    assert lower["beside"]["default"] is True and lower["beside"]["alternative"] == "continue"
+
+    plan = upload(open_client, "X_dft.log", g.opt_freq(MACE_END, DFT_END), x)
+    assert plan["continues_from"]["beside"] and plan["beside"]["default"] is False
+    assert plan["continues_from"]["level_label"] == "MACE MACE-OMOL-0"
+    assert not plan["derived_offered"]
+    assert [s["assignment"] for s in plan["steps"]] == ["node", "node"]
+    [message] = [w["message"] for w in plan["warnings"] if w["code"] == "PRE-OPT"]
+    assert "a geometry 'X' holds beside its own (D305)" in message
+    result = onto(open_client, plan)
+    assert result["node_id"] == x and result["derived_node_id"] is None
+    assert geometry_is(open_client, x, DFT_END)
+    pre = {
+        c["composite_label"]: c["pre_optimization"]
+        for c in calculations(open_client, x)
+        if c["type"] == "optimization"
+    }
+    assert pre == {"xTB g-xTB": True, "MACE MACE-OMOL-0": True, DFT: False}
+    assert [w["code"] for w in node(open_client, x)["warnings"]] == []
+
+    undo(open_client, import_entry(open_client, "X_dft.log"))
+    assert geometry_is(open_client, x, XTB_END)
+    assert [c["composite_label"] for c in calculations(open_client, x)] == [
+        "xTB g-xTB",
+        "MACE MACE-OMOL-0",
+    ]
 
 
 def test_a_free_species_takes_a_new_level_from_elsewhere(open_client):

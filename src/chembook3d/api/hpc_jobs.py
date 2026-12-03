@@ -1979,6 +1979,26 @@ def _scan_start_rows(db, folder: Path, record: dict) -> dict | None:
     return None
 
 
+def _parent_end_rows(db, record: dict) -> dict | None:
+    """D305: for a TS child of a constrained parent, the parent's constrained optimization held
+    on the node beside its geometry and its end, which the TS optimization starts from (the
+    parent's checkpoint), so it continues it there; None for any other job, or when the parent
+    was not imported."""
+    if record.get("kind") != "child" or not record.get("parent_attempt"):
+        return None
+    for calculation_id in (_marker(record["parent_attempt"]) or {}).get("calculation_ids", []):
+        calculation = db.get(Calculation, calculation_id)
+        if (
+            calculation is not None
+            and calculation.node_id == record["node_id"]
+            and calculation.type in imports.OPTIMIZATION_TYPES
+            and calculation.constraints
+            and calculation.geometry
+        ):
+            return {"calculation_id": calculation.id, "frames": [calculation.geometry]}
+    return None
+
+
 def _imported(db, attempt: str) -> list[str]:
     """The calculations an earlier import of this attempt made that are still there."""
     try:
@@ -2247,11 +2267,17 @@ async def import_node_result(investigation, server_id: str, attempt: str, body: 
                 used, basis_note = options, ""
                 with investigation.sessions.begin() as db:
                     basis = _parent_basis(db, record)
-                    continued = _scan_start_rows(db, investigation.folder, record)
+                    continued = _scan_start_rows(
+                        db, investigation.folder, record
+                    ) or _parent_end_rows(db, record)  # D305
                 if continued is not None:
                     used = replace(used, continues_scan=continued)
                 if record.get("kind") == "scan":  # D277, A203: kept on the node
                     used = replace(used, scan_beside=True)
+                if record.get("kind", "parent") == "parent" and saga_prepare.frozen_coordinates(
+                    record
+                ):  # D305: a constrained parent is kept on the node too
+                    used = replace(used, constrained_beside=True)
                 if basis:
                     used = replace(used, missing_basis=basis)
                     basis_note = (
