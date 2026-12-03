@@ -2795,8 +2795,8 @@ def output_progress(text: str) -> str:
     and for an optimization or scan its converged points, steps and energies so far."""
     try:
         parsed = gaussian.parse(text)
-    except (ValueError, IndexError, KeyError) as exc:
-        return f"Not readable as a Gaussian output yet ({exc}). {tail_progress(text.encode())}."
+    except (ValueError, IndexError, KeyError):
+        return f"Not readable as a Gaussian output yet. {tail_progress(text.encode())}."
     lines = []
     for step in parsed.steps:
         route = step.route.text if step.route else "(no route read)"
