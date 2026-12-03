@@ -148,3 +148,80 @@ def test_one_imaginary_frequency_gives_the_displaced_geometry():
 def test_guesses_and_single_points_get_no_verdict():
     assert check({**MINIMUM, "freeze_distance": [1, 3]}, preopt_fixture.minimum_text()) is None
     assert check({"kind": "sp", "input": CHILD_INPUT}, preopt_fixture.minimum_text()) is None
+
+
+# ---------- D302d, T-SSH-57: a TS child of a parent with several frozen coordinates ----------
+TWO = {"kind": "child", "input": CHILD_INPUT, "freeze": [[1, 2], [1, 3]]}
+SHIFT = [(0.0, 0.0, 0.3), (0.0, 0.0, 0.3), (0.0, 0.0, 0.3)]
+SCISSOR = [(0.0, 0.0, 0.0), (-0.18, 0.23, 0.0), (0.18, 0.23, 0.0)]
+
+
+@pytest.mark.parametrize(("pair", "met"), [([1, 2], [[1, 2]]), ([1, 3], [[1, 3]])])
+def test_a_two_bond_child_is_verified_on_either_frozen_bond_and_reports_both(pair, met):
+    verdict = check(TWO, preopt_fixture.ts_child_text(pair, rows=preopt_fixture.along(pair)))
+    assert verdict["verified"], verdict["reason"]
+    assert [(b["atoms"], b["frozen"]) for b in verdict["bonds"]] == [([1, 2], True), ([1, 3], True)]
+    assert verdict["met_by"] == met
+    assert [b["eligible"] for b in verdict["bonds"]] == [pair == [1, 2], pair == [1, 3]]
+    assert "frozen, meets the D269 floor" in verdict["reason"]
+    assert "frozen, below it" in verdict["reason"]
+
+
+def test_a_two_bond_child_moving_neither_bond_is_refused():
+    verdict = check(TWO, preopt_fixture.ts_child_text([1, 2], rows=SHIFT))
+    assert not verdict["verified"] and len(verdict["bonds"]) == 2 and verdict["met_by"] == []
+    assert "moves no frozen bond enough (atoms 1 and 2 alignment" in verdict["reason"]
+    assert "on at least one, D302d" in verdict["reason"]
+
+
+def test_a_concerted_child_checks_its_frozen_bonds_with_their_changes():
+    """D302d with D273: one frozen bond meets the floor; another named with a change is
+    checked by its direction, and the two change together."""
+    named = [{"atoms": [1, 2], "change": "breaks"}, {"atoms": [1, 3], "change": "forms"}]
+    swap = check(TWO, preopt_fixture.ts_child_text([1, 2], rows=SWAP), named)
+    assert swap["verified"], swap["reason"]
+    assert [b["change"] for b in swap["bonds"]] == ["breaks", "forms"]
+    text = preopt_fixture.ts_child_text([1, 2], rows=sideways(0.15))
+    verdict = check(TWO, text, named)
+    assert verdict["verified"], verdict["reason"]
+    assert [b["rule"] for b in verdict["bonds"]] == ["D269", "direction"]
+    wrong = check(TWO, text, [named[0], {**named[1], "change": "breaks"}])
+    assert not wrong["verified"] and "do not change together" in wrong["reason"]
+    still = check(TWO, preopt_fixture.ts_child_text([1, 2], rows=sideways(0.03)), named)
+    assert not still["verified"] and "too little to tell" in still["reason"]
+
+
+def test_child_records_before_and_after_d302_name_their_frozen_bonds():
+    """A215: a child from before D302 kept its parent's pair in its mode evidence."""
+    text = preopt_fixture.ts_child_text([1, 2])
+    old = {"kind": "child", "input": CHILD_INPUT, "mode_evidence": {"freeze_distance": [1, 2]}}
+    new = {"kind": "child", "input": CHILD_INPUT, "freeze": [[1, 2]],
+           "mode_evidence": {"freeze": [[1, 2]]}}  # fmt: skip
+    for record in (old, new, CHILD):
+        verdict = check(record, text)
+        assert verdict["verified"] and [b["atoms"] for b in verdict["bonds"]] == [[1, 2]]
+        assert verdict["met_by"] == [[1, 2]]
+    assert saga_verify.frozen({"freeze": None, "mode_evidence": {"freeze": [[1, 2]]}}) == []
+
+
+def test_with_no_frozen_bond_the_child_must_change_a_frozen_angle():
+    """D302d: the A202 rule of a scanned angle, on each frozen angle or dihedral."""
+    record = {"kind": "child", "input": CHILD_INPUT, "freeze": [[2, 1, 3]]}
+    verdict = check(record, preopt_fixture.ts_child_text([1, 2], rows=SCISSOR))
+    assert verdict["verified"], verdict["reason"]
+    assert verdict["bonds"] == [] and verdict["coordinates"][0]["resolved"]
+    assert "the frozen angle of atoms 2, 1 and 3 changes" in verdict["reason"]
+    shifted = check(record, preopt_fixture.ts_child_text([1, 2], rows=SHIFT))
+    assert not shifted["verified"]
+    assert "changes no frozen angle or dihedral above the printed rounding" in shifted["reason"]
+    # With a frozen bond, the bond decides; the angle is only reported
+    both = {**record, "freeze": [[1, 2], [2, 1, 3]]}
+    verdict = check(both, preopt_fixture.ts_child_text([1, 2]))
+    assert verdict["verified"] and len(verdict["coordinates"]) == 1
+
+
+def test_a_parent_with_no_freeze_is_a_minimum_and_one_with_any_a_guess():
+    plain = {"kind": "parent", "input": generated(), "freeze": None}
+    assert check(plain, preopt_fixture.minimum_text())["kind"] == "minimum"
+    angle = {**plain, "freeze": [[2, 1, 3]]}
+    assert check(angle, preopt_fixture.minimum_text()) is None

@@ -746,7 +746,7 @@ TOOLS: list[ToolSpec] = [
         "POST",
         "/api/hpc-jobs/{server_id}/prepare-ts",
         "The operator's one enrolled test TS on Saga (the D266 pilot), not a node of the "
-        "notebook: for a node's TS use prepare_saga_node_parent with freeze_distance, then "
+        "notebook: for a node's TS use prepare_saga_node_parent with freeze, then "
         "prepare_ts_from_preoptimization (D290). Prepare the single reviewed TS input and "
         "checkpoint enrolled by the operator on Saga. "
         "Returns the Gaussian input (shortened, D282), parent Slurm receipt, selected mode and "
@@ -764,18 +764,24 @@ TOOLS: list[ToolSpec] = [
         "pilot's geometries directory, with nosub, in a fresh attempt directory. The helper "
         "checks the input's layout (single points, one optimization, a frequency), the "
         "coordinates against the XYZ and the node's charge "
-        "and multiplicity in every step, and with freeze_distance freezes that one distance in "
-        "the optimization step (a constrained pre-optimization, the TS guess). Returns the "
-        "input (shortened to its start and route lines, D282), its SHA-256, the attempt and the "
-        "node request for submit_prepared_job. "
+        "and multiplicity in every step, and with freeze holds up to four bonds, angles or "
+        "dihedrals at their starting values in the optimization step (a constrained "
+        "pre-optimization, the TS guess; D302). Returns the input (shortened to its start and "
+        "route lines, D282), its SHA-256, the attempt and the node request for "
+        "submit_prepared_job; with freeze, `frozen` gives each coordinate's value in your "
+        "geometry (Å or degrees) and a note on a bond already formed or far apart (D292). "
         "One node request starts at most 2 parents and 2 TS children; pass its request_id for "
         "a second parent of the same node.",
         help={
             "node_id": "The node the calculation is for; its charge and multiplicity are used.",
             "geometry": "File name of the XYZ in the pilot's geometries directory, e.g. "
             "'ts-guess.xyz' (write it first with write_server_file).",
-            "freeze_distance": "Two distinct 1-based atom numbers of the XYZ whose distance is "
-            "frozen; leave out for an unconstrained minimum.",
+            "freeze": "The coordinates to freeze, 1 to 4, each a list of distinct 1-based atom "
+            "numbers of the XYZ: 2 for a bond, 3 for an angle, 4 for a dihedral, e.g. "
+            "[[3, 7]] or [[3, 7], [5, 9]]. Freeze the bond that forms or breaks; for a "
+            "concerted TS (a [2+2], a pericyclic step) freeze every bond that forms or breaks. "
+            "Name each coordinate once; no linear angle, no dihedral with three atoms in a "
+            "line. Leave out for an unconstrained minimum (D302).",
             "request_id": "The request_id of an earlier parent for this node; leave out to open "
             "a new node request.",
             "seed": "Where the XYZ came from (D271f), shown in the review and kept with the "
@@ -889,8 +895,14 @@ TOOLS: list[ToolSpec] = [
         "and checkpoint are copied through the pilot's scoped reads). Returns the parent Slurm "
         "receipt, frozen atom pair and mode "
         "projections along that bond, with the SHA-256 of the inspected output. A mode is "
-        "eligible when its alignment is at least 0.5 and its bond_share at least 0.25. Use the "
-        "intended elementary step to interpret the motion.",
+        "eligible when its alignment is at least 0.5 and its bond_share at least 0.25. For a "
+        "Saga node parent (D302c) it returns `freeze` and, for each mode, `bonds` (the "
+        "evidence on every frozen bond, eligible when that bond meets the floor), "
+        "`coordinates` (how each frozen angle or dihedral changes, resolved when above the "
+        "printed rounding) and `met_by`: a mode is eligible when it meets the floor on at "
+        "least one frozen bond, or, with no frozen bond, changes a frozen angle or dihedral "
+        "above the rounding. The floor is necessary, not sufficient: use the intended "
+        "elementary step to interpret the motion.",
         help={
             "parent_attempt": "Attempt ID from the constrained prepare_gaussian_job or "
             "prepare_saga_node_parent."
@@ -918,7 +930,8 @@ TOOLS: list[ToolSpec] = [
             "inspect_preoptimization_modes result.",
             "bonds": "Saga node only (D272d): the other bonds the step forms or breaks, as "
             "[{atoms: [i, j], change: 'forms' or 'breaks'}]. When the child ends, its imaginary "
-            "mode must pass the D269 floor on the frozen bond, and the forming ones must move "
+            "mode must pass the D269 floor on a frozen bond (D302d), and the forming ones must "
+            "move "
             "opposite to the breaking ones. With at least two changes named, a further bond "
             "with a change needs only to move that way (bond share 0.1, D273), as a migrating "
             "atom crosses the bond it leaves; one named without a change must pass the floor. "
@@ -980,8 +993,10 @@ TOOLS: list[ToolSpec] = [
         "Check a finished Saga node TS child or unconstrained minimum again (D272d-e), from "
         "its output as it is on Saga now; the app checks each one already when it imports it. "
         "A TS is verified when every step ended normally, the optimization converged with "
-        "nothing constrained, and exactly one imaginary mode passes the D269 floor on the "
-        "frozen bond, with the bonds named here or at the TS child forming opposite to those "
+        "nothing constrained, and exactly one imaginary mode passes the D269 floor on at least "
+        "one frozen bond (each frozen bond is reported; with none frozen, it changes a frozen "
+        "angle or dihedral above the rounding; D302d), with the bonds named here or at the TS "
+        "child forming opposite to those "
         "breaking; a further bond with a change needs only to move that way when two changes "
         "are named (D273), and one named without a change must pass the floor. A minimum "
         "is verified with no imaginary frequency; with "
@@ -990,7 +1005,7 @@ TOOLS: list[ToolSpec] = [
         help={
             "attempt": "Attempt ID of the TS child or unconstrained parent.",
             "bonds": "Further bonds the step forms or breaks: [{atoms: [i, j], change: "
-            "'forms' or 'breaks'}]. They only add checks; the frozen bond is always checked.",
+            "'forms' or 'breaks'}]. They only add checks; the frozen bonds are always checked.",
         },
     ),
     T(
@@ -2527,7 +2542,7 @@ CONFIRM_DESCRIPTIONS = {
     "A constrained pre-optimization shows the frozen distance. A TS follow-on shows its "
     "parent and Slurm receipt, selected mode and checkpoint digest. A Saga TS submission also "
     "shows the enrolled checkpoint filename and archived review digest. A Saga node parent "
-    "shows the node, its charge and multiplicity, the frozen distance, the enrolled job "
+    "shows the node, its charge and multiplicity, the frozen coordinates, the enrolled job "
     "description and the node request's limits; its TS child also shows the parent's Slurm "
     "job, the selected mode and the checkpoint digest.",
     "delete_node": "Delete a node (or free species) with its calculations, notes and every "

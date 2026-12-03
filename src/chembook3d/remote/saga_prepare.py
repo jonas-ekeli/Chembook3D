@@ -1073,8 +1073,8 @@ def ts_operation(request, policy):
 # ---------- D271: one node request, prepared from the agent's XYZ (05 §9) ----------
 # The operator enrolls the project's job descriptions once by name and SHA-256. The agent
 # supplies only a flat XYZ in the geometries directory, the node's charge and multiplicity,
-# and optionally one distance to freeze. The pinned generator writes the input, and every
-# check below runs here, independently of the workstation.
+# and optionally one to four bonds, angles or dihedrals to freeze (D302). The pinned generator
+# writes the input, and every check below runs here, independently of the workstation.
 
 NODE_KINDS = {"parent": "minimum", "child": "ts", "sp": "sp", "scan": "minimum"}
 NODE_LIMITS = {"parent": 2, "child": 2}  # Starts per node request (D271c)
@@ -1247,7 +1247,7 @@ def check_built(kind, text, atoms, stem, charge, multiplicity):
     the enrollment test (D279e)."""
     if kind == "parent":
         check_node_input(text, atoms, stem, charge, multiplicity)
-        freeze_distance(text, [1, 2])  # the freeze and a scan edit the optimization step
+        freeze_coordinates(text, ["B 1 2 F"])  # the freeze and a scan edit the optimization step
     elif kind == "child":
         check_node_input(text, atoms, stem, charge, multiplicity, ts=True)  # from a scan's top
         child_input(text, stem, charge, multiplicity)  # from a parent's checkpoint
@@ -1829,8 +1829,71 @@ def check_node_input(text, atoms, stem, charge, multiplicity, ts=False):
 
 
 def freeze_distance(text, pair):
-    """Port of job_pilot._freeze_optimization_distance: freeze one distance in step 4."""
+    """Port of job_pilot._freeze_optimization_distance: freeze one distance in step 4. The
+    operator's D266 test jobs keep this one pair (D302g); a node parent uses
+    `freeze_coordinates`."""
     return constrain_optimization(text, ["B " + str(pair[0]) + " " + str(pair[1]) + " F"])
+
+
+# ---------- D302: a node parent freezes one to four bonds, angles or dihedrals ----------
+FREEZE_LIMIT = 4  # coordinates at most (A215: a relaxed scan's one scanned and two held, plus one)
+
+
+def frozen_coordinates(record):
+    """D302a, A215: the coordinates a node record froze, as lists of atom numbers in the order
+    given, or None. A record from before D302 carries one `freeze_distance` pair, read as that
+    one frozen bond."""
+    if "freeze" in record:
+        return record["freeze"]
+    pair = record.get("freeze_distance")
+    return [pair] if pair else None
+
+
+def freeze_shape(freeze):
+    """D302a: 1 to 4 coordinates, each 2, 3 or 4 distinct atom numbers from 1, none named twice
+    (the same atoms in any order are the same coordinate, A215); the geometry is checked by
+    `freeze_plan`."""
+    if (
+        not isinstance(freeze, list)
+        or not 1 <= len(freeze) <= FREEZE_LIMIT
+        or any(
+            not isinstance(atoms, list)
+            or len(atoms) not in (2, 3, 4)
+            or any(type(atom) is not int or atom < 1 for atom in atoms)
+            or len(set(atoms)) != len(atoms)
+            for atoms in freeze
+        )
+    ):
+        raise ValueError(
+            "Invalid freeze: name 1 to " + str(FREEZE_LIMIT) + " bonds, angles or dihedrals, "
+            "each by 2, 3 or 4 distinct atom numbers from 1 (D302)."
+        )
+    if len({tuple(sorted(atoms)) for atoms in freeze}) != len(freeze):
+        raise ValueError("Name each frozen coordinate once (D302, A215).")
+
+
+def freeze_plan(freeze, positions):
+    """D302a-b: the ModRedundant lines that freeze each coordinate at its starting value, in
+    the order given, after checking them on the geometry: atoms within it, no linear angle
+    and no dihedral whose atoms lie in a line (Gaussian could not hold either)."""
+    freeze_shape(freeze)
+    lines = []
+    for atoms in freeze:
+        letter = coordinate_atoms(atoms, len(positions))
+        value = coordinate_value(positions, atoms)  # raises for coinciding or collinear atoms
+        if letter == "A" and not 0.5 < value < 179.5:
+            raise ValueError("A frozen angle must not be linear (D302).")
+        if letter == "D" and not all(
+            0.5 < coordinate_value(positions, atoms[n : n + 3]) < 179.5 for n in (0, 1)
+        ):  # nor nearly so: the dihedral is then undefined
+            raise ValueError("A frozen dihedral's atoms must not lie in a line (D302).")
+        lines.append(letter + " " + " ".join(str(a) for a in atoms) + " F")
+    return lines
+
+
+def freeze_coordinates(text, lines):
+    """D302b: ModRedundant on the optimization step and one frozen line per coordinate."""
+    return constrain_optimization(text, lines, what="the freeze")
 
 
 def step_spans(text):
@@ -1940,16 +2003,20 @@ def prepared_node(control, attempt):
         raise ValueError("Unknown node attempt. Prepare it first.") from None
     if not isinstance(record, dict) or record.get("attempt") != attempt:
         raise ValueError("Invalid node preparation receipt.")
+    if "freeze_distance" in record:  # D302, A215: a receipt from before, with its one pair
+        if "freeze" in record:
+            raise ValueError("Invalid node preparation receipt.")
+        record["freeze"] = frozen_coordinates(record)
+        del record["freeze_distance"]
     return record
 
 
 def node_fields(request):
     fields = {"operation", "request", "attempt", "geometry", "charge", "multiplicity"}
-    if "freeze_distance" in request:
-        fields.add("freeze_distance")
+    if "freeze" in request:  # D302: in place of the one freeze_distance pair
+        fields.add("freeze")
     if set(request) != fields:
         raise ValueError("Unexpected fields for prepare_node.")
-    pair = request.get("freeze_distance")
     if (
         not isinstance(request["request"], str)
         or not HEX32.fullmatch(request["request"])
@@ -1961,18 +2028,12 @@ def node_fields(request):
         or not -20 <= request["charge"] <= 20
         or type(request["multiplicity"]) is not int
         or not 1 <= request["multiplicity"] <= 20
-        or (
-            "freeze_distance" in request
-            and (
-                not isinstance(pair, list)
-                or len(pair) != 2
-                or any(type(atom) is not int or atom < 1 for atom in pair)
-                or pair[0] == pair[1]
-            )
-        )
     ):
-        raise ValueError("Invalid node request, attempt, geometry, charge, multiplicity or pair.")
-    return pair
+        raise ValueError("Invalid node request, attempt, geometry, charge or multiplicity.")
+    freeze = request.get("freeze")
+    if "freeze" in request:
+        freeze_shape(freeze)
+    return freeze
 
 
 def generate(folder, claim_path, command, name, atoms, env):
@@ -2067,7 +2128,7 @@ def enrolled_job(enabled, kind):
 
 
 def prepare_node(request, policy, enabled, control):
-    pair = node_fields(request)
+    freeze = node_fields(request)
     root = Path(policy["work_root"])
     check_root(root)
     attempt, name = request["attempt"], request["geometry"]
@@ -2080,7 +2141,7 @@ def prepare_node(request, policy, enabled, control):
         "geometry": name,
         "charge": request["charge"],
         "multiplicity": request["multiplicity"],
-        "freeze_distance": pair,
+        "freeze": freeze,
         "job_file": job["name"],
         "job_sha256": job["sha256"],
         "generator_sha256": enabled["generator_sha256"],
@@ -2102,15 +2163,14 @@ def prepare_node(request, policy, enabled, control):
         raise ValueError("The geometries directory must be inside the pilot.")
     xyz = read_file(inbox / name, FILE_LIMIT)
     atoms = parse_xyz(xyz)
-    if pair is not None and max(pair) > len(atoms):
-        raise ValueError("Choose two distinct atom numbers from the XYZ geometry, from 1.")
+    lines = None if freeze is None else freeze_plan(freeze, [a[1] for a in atoms])
     values = kind_resources(read_resources(control), "parent")
     env = builder_env("parent", record["charge"], record["multiplicity"], values)
     text, xyz = generate(folder, paths["claim"], command, name, atoms, env)
     try:
         check_node_input(text, atoms, stem, record["charge"], record["multiplicity"])
-        if pair is not None:
-            text = freeze_distance(text, pair)
+        if lines is not None:
+            text = freeze_coordinates(text, lines)
     except ValueError as exc:
         raise ValueError(str(exc) + " Inspect " + str(folder)) from None
     data = text.encode("utf-8")
@@ -2217,7 +2277,7 @@ def prepare_node_child(request, policy, enabled, control):
     if (
         parent.get("kind") != "parent"
         or parent["request"] != request["request"]
-        or not parent["freeze_distance"]
+        or not parent["freeze"]  # D302e: a TS guess freezes at least one coordinate
         or (parent["charge"], parent["multiplicity"])
         != (request["charge"], request["multiplicity"])
     ):
@@ -2233,7 +2293,7 @@ def prepare_node_child(request, policy, enabled, control):
         "geometry": stem + ".xyz",
         "charge": parent["charge"],
         "multiplicity": parent["multiplicity"],
-        "freeze_distance": parent["freeze_distance"],
+        "freeze": parent["freeze"],
         "mode_index": request["mode_index"],
         "output_sha256": request["output_sha256"],
         "checkpoint_name": stem + ".fchk.gz",
@@ -2481,7 +2541,7 @@ def prepare_node_sp(request, policy, enabled, control):
     if (
         source["request"] != request["request"]
         or source.get("kind") not in ("parent", "child")
-        or (source["kind"] == "parent" and source["freeze_distance"])
+        or (source["kind"] == "parent" and source["freeze"])
         or (source["charge"], source["multiplicity"])
         != (request["charge"], request["multiplicity"])
     ):
@@ -2497,7 +2557,7 @@ def prepare_node_sp(request, policy, enabled, control):
         "geometry": stem + ".xyz",
         "charge": source["charge"],
         "multiplicity": source["multiplicity"],
-        "freeze_distance": None,
+        "freeze": None,
         "output_sha256": request["output_sha256"],
         "checkpoint_sha256": request["checkpoint_sha256"],
         "job_file": job["name"],
@@ -2840,6 +2900,9 @@ def prepare_node_retry(request, policy, enabled, control):
             xyz = ("\n".join(rows) + "\n").encode("ascii")
             record["retry_from"] = "the optimization step's last point"
         atoms = parse_xyz(xyz)
+        frozen = source["freeze"] if kind == "parent" else None
+        # D302b: the same lines as the job, checked again on the geometry it restarts from
+        lines = freeze_plan(frozen, [a[1] for a in atoms]) if frozen else None
         command = enrolled_tools(root, enabled, kind)
         env = builder_env(kind, source["charge"], source["multiplicity"], values)
         text, xyz = generate(folder, paths["claim"], command, source["geometry"], atoms, env)
@@ -2847,8 +2910,8 @@ def prepare_node_retry(request, policy, enabled, control):
         try:
             check_node_input(text, atoms, source["input_name"][:-4], source["charge"],
                              source["multiplicity"], ts=kind == "child")  # fmt: skip
-            if kind == "parent" and source["freeze_distance"]:
-                text = freeze_distance(text, source["freeze_distance"])
+            if lines:
+                text = freeze_coordinates(text, lines)
         except ValueError as exc:
             raise ValueError(str(exc) + " Inspect " + str(folder)) from None
         if "xyz_sha256" in record:  # a TS child of a parent's checkpoint has none (D279d)
@@ -3070,7 +3133,7 @@ def prepare_node_scan(request, policy, enabled, control):
         "geometry": name,
         "charge": request["charge"],
         "multiplicity": request["multiplicity"],
-        "freeze_distance": None,
+        "freeze": None,
         "scan": request["scan"],
         "hold": request["hold"],
         "job_file": job["name"],
@@ -3387,8 +3450,8 @@ def prepare_node_scan_top(request, policy, enabled, control):
         "geometry": stem + ".xyz",
         "charge": scan["charge"],
         "multiplicity": scan["multiplicity"],
-        # a scanned bond takes the frozen bond's place in the verdict (A202)
-        "freeze_distance": atoms if len(atoms) == 2 else None,
+        # a scanned bond takes the frozen bond's place in the verdict (A202, D302)
+        "freeze": [atoms] if len(atoms) == 2 else None,
         "coordinate_atoms": atoms,
         "drops": request["drops"],
         "output_sha256": request["output_sha256"],
@@ -3535,7 +3598,7 @@ def prepare_node_scan_next(request, policy, enabled, control):
         "geometry": stem + ".xyz",
         "charge": scan["charge"],
         "multiplicity": scan["multiplicity"],
-        "freeze_distance": None,
+        "freeze": None,
         "scan": {
             "atoms": scan["scan"]["atoms"],
             "steps": request["steps"],

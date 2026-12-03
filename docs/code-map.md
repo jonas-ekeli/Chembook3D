@@ -781,22 +781,27 @@ Routes for all of these are in `api/pathway.py`.
   Tests: `tests/test_saga_ts_helper.py`, `tests/test_saga_ts_transport.py` and the
   replaced-bundle scenario in `tests/test_remote.py`.
 
-- One node on Saga (D271, FR-SSH-24): `prepare_saga_node_parent` in `mcp_tools.py` calls
+- One node on Saga (D271, FR-SSH-24): `prepare_saga_node_parent` (`freeze`, D302) in `mcp_tools.py` calls
   `prepare_saga_node` in `api/hpc_jobs.py`, which reads node X's charge and multiplicity,
   opens or continues a node request (`saga-node-requests/<id>.json` in the app's config
   folder) and stores the preview as pilot `saga_node`. The keeper's `_saga_node` reads the
   operator's `.submit-node.json` with `saga_access.node_policy`, checks the preview again
-  (`check_node_preview`: echoed request, every step's charge and multiplicity, the one frozen
-  distance) and signs `submit_node`. In `remote/saga_prepare.py`, the operator command
+  (`check_node_preview`: echoed request, every step's charge and multiplicity, the frozen
+  coordinates, D302) and signs `submit_node`. In `remote/saga_prepare.py`, the operator command
   `enroll-jobs` (`enroll_jobs`) pins the project minimum and TS job descriptions, and
   `node_operation` runs the pinned generator on the agent's XYZ (`prepare_node`), checks it
-  (`check_node_input`, a stdlib port of `job_pilot._verify_input`), freezes the distance
-  (`freeze_distance`, a port of `job_pilot._freeze_optimization_distance`) and counts starts
+  (`check_node_input`, a stdlib port of `job_pilot._verify_input`), freezes the coordinates
+  (D302: `freeze` is 1 to 4 bonds, angles or dihedrals; `frozen_coordinates` reads a record,
+  `freeze_shape` checks the list against `FREEZE_LIMIT`, `freeze_plan` writes one `B`, `A` or
+  `D ... F` line per coordinate and `freeze_coordinates` adds them with `ModRedundant`; the
+  helper's `freeze_distance` stays the D266 pilot's one pair) and counts starts
   per request (`node-request-<id>.json`, D271c). D288: `_parent_fits_role` refuses a node with
-  no role and a transition state without `freeze_distance`. D289: without `request_id`,
+  no role and a transition state without a frozen coordinate (D302e). D289: without `request_id`,
   `_request_with_room` continues the node's request with room (`request_note`; a new one if
-  Saga counts it full). D292: `_frozen_bond` reads the frozen pair's distance from the input's
-  first step (`frozen_bond`, noted when bonded by `atom_matching`'s rule or over 3.5 Å). D290:
+  Saga counts it full). D292, D302f: `_frozen_values` reads each frozen coordinate from the input's
+  first step (the `frozen` answer: atoms, elements, type, value, unit, and on a bond a note
+  when bonded by `atom_matching`'s rule or far apart, over 3.5 Å). A record with
+  `freeze_distance` still reads as one frozen bond. D290:
   the keeper's `_bare_xyz` writes a bare XYZ name in `geometries`; `_prepare_saga`'s refusals
   name `prepare_saga_node_parent`. Tests: `tests/test_saga_node_helper.py`,
   `tests/test_saga_node_transport.py` and the node scenarios in `tests/test_remote.py`.
@@ -831,7 +836,11 @@ Routes for all of these are in `api/pathway.py`.
 - The TS child of a Saga node parent (D271b, FR-SSH-25) reuses `inspect_preoptimization_modes`
   and `prepare_ts_from_preoptimization`: for a `saga_node` parent, `_saga_parent_evidence` in
   `api/hpc_jobs.py` copies the parent's log, output and `.fchk.gz` with the keeper's scoped
-  `download`, keeps the remote modification times and runs `preopt_modes.inspect_preoptimization`;
+  `download`, keeps the remote modification times and runs `preopt_modes.inspect_node_parent`
+  (D302c: `node_parent_modes` gives each imaginary mode the D269 evidence of every frozen
+  bond; a mode is eligible on at least one; with no frozen bond `coordinate_change` decides
+  for a frozen angle or dihedral, A202; a record with `freeze_distance` is one frozen bond);
+  `checkpoint_ts.frozen_section` reads the frozen lines back from the input;
   `_prepare_saga_child` checks the mode and checkpoint (`checkpoint_ts.checkpoint_bytes`), sends
   `prepare_node_child` and checks the result with `checkpoint_ts.verify_ts_input`. In the helper,
   `prepare_node_child` and `child_input` keep steps 4 and 5 of the TS job description's input,
@@ -866,7 +875,8 @@ Routes for all of these are in `api/pathway.py`.
 - Verifying a Saga node TS or minimum and its single point (D272d–f, FR-SSH-28):
   `remote/saga_verify.py` `verify` judges an output's bytes (steps from `parsers/gaussian.py`,
   the mode from `preopt_modes._frequency_evidence`, the displaced geometry from `_displaced`;
-  each bond's `rule` is `D269` or, for a further bond with a direction, `direction` with
+  D302d: `frozen` lists the held coordinates and the verdict reports every frozen bond, at
+  least one meeting the D269 floor; each bond's `rule` is `D269` or, for a further bond with a direction, `direction` with
   `DIRECTION_SHARE`, D273).
   `import_node_result` in `api/hpc_jobs.py` runs it as it imports (a TS child's ChkBasis steps
   take the parent's basis set, `_parent_basis`, A199) and writes the verdict

@@ -174,7 +174,7 @@ def test_a_one_step_builder_runs_parent_scan_ts_child_and_single_point(pilot):  
     assert "Opt=(Tight,ModRedundant)\n" in scan["input"] and "Freq" not in scan["input"]
     _keeper(pilot, saga_access.check_node_preview, parent, {
         k: parent[k] for k in ("request", "attempt", "geometry", "charge", "multiplicity",
-                               "freeze_distance")
+                               "freeze")
     })  # fmt: skip
     _keeper(pilot, saga_access.check_scan_preview, scan, {
         k: scan[k] for k in ("request", "attempt", "geometry", "charge", "multiplicity", "scan",
@@ -229,7 +229,7 @@ def test_a_two_step_builder_keeps_its_optimization_for_the_child(pilot):  # noqa
     _keeper(pilot, saga_access.check_child_preview, ts, _child_request(parent, ts))
     _keeper(pilot, saga_access.check_node_preview, parent, {
         k: parent[k] for k in ("request", "attempt", "geometry", "charge", "multiplicity",
-                               "freeze_distance")
+                               "freeze")
     })  # fmt: skip
     receipt = submit(pilot, ts)
     assert sorted(p.name for p in Path(receipt["directory"]).iterdir()) == [

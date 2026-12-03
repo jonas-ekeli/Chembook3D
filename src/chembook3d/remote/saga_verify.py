@@ -7,16 +7,24 @@ checked again rather than trusted.
 - A TS child (D272d) is verified when every step terminated normally, its optimization
   converged with nothing constrained, its frequency step at the converged geometry has exactly
   one imaginary frequency, and that mode passes the D269 floor (`preopt_modes.MIN_ALIGNMENT`,
-  `MIN_BOND_SHARE`) on the bond the parent froze. Named bonds only add to what is checked: the
-  frozen bond is always among them. When bonds are named as forming or breaking, those that
-  form must shorten along the mode while those that break lengthen, or all the other way round
-  (the mode's sign is arbitrary).
+  `MIN_BOND_SHARE`) on a bond the parent froze. D302d: a parent freezes up to four bonds,
+  angles or dihedrals; the mode must meet the floor on at least one frozen bond, and the
+  verdict reports every frozen bond, with whether it met the floor (A215). With no frozen bond,
+  the A202 rule of a scanned angle or dihedral applies: the mode changes at least one frozen
+  angle or dihedral by more than the printed rounding. A record from before D302 freezes its
+  one `freeze_distance` pair. Named bonds only add to what is checked: the frozen bonds are
+  always among them. When bonds are named as forming or breaking, those that form must
+  shorten along the mode while those that break lengthen, or all the other way round (the
+  mode's sign is arbitrary).
 - D273 (Q116a): a further named bond with a change, when at least two named bonds carry one,
   needs only that direction, with its stretch above the printed rounding and a bond share of at
   least `DIRECTION_SHARE`; in a 1,2-shift the migrating atom moves mostly across the bond that
   breaks, so the D269 alignment would refuse the right TS. A further bond named without a
-  change, or with the only change, has no direction to check and keeps the D269 floor.
-- An unconstrained parent is a minimum (D272e): verified with no imaginary frequency. With one,
+  change, or with the only change, has no direction to check and keeps the D269 floor. A frozen
+  bond with a change that does not meet the floor, beside one that does, is checked by its
+  direction the same way (D302d).
+- An unconstrained parent (no frozen coordinate) is a minimum (D272e): verified with no
+  imaginary frequency. With one,
   the verdict carries the geometry displaced along it, 0.1 Å for the atom moving most (as
   D261 starts), for one more minimum.
 - A constrained parent is a TS guess and a single point moves nothing: no verdict.
@@ -44,21 +52,29 @@ CHANGES = ("forms", "breaks")
 DIRECTION_SHARE = 0.1  # D273: a further bond checked by its direction must move this much
 
 
+def frozen(record: dict) -> list[list[int]]:
+    """D302: the coordinates a record's job or its parent froze, in their order: its own
+    `freeze`, else those its mode evidence names (a TS child from before D302 kept its parent's
+    pair there), each read as one frozen bond when stored as `freeze_distance` (A215)."""
+    found = saga_prepare.frozen_coordinates(record)
+    if found is None and "freeze" not in record:
+        found = saga_prepare.frozen_coordinates(record.get("mode_evidence") or {})
+    return [list(atoms) for atoms in found or []]
+
+
 def _bonds(record: dict, named: list[dict] | None) -> list[dict]:
-    """The frozen bond first, then the agent's, each once; a named change of the frozen bond
+    """The frozen bonds first, then the agent's, each once; a named change of a frozen bond
     is kept."""
-    frozen = record.get("freeze_distance") or (record.get("mode_evidence") or {}).get(
-        "freeze_distance"
-    )
-    out: dict[tuple[int, int], dict] = {}
-    if frozen:
-        out[tuple(sorted(frozen))] = {"atoms": list(frozen), "change": None}
+    out: dict[tuple[int, ...], dict] = {}
+    for atoms in frozen(record):
+        if len(atoms) == 2:
+            out[tuple(sorted(atoms))] = {"atoms": atoms, "change": None, "frozen": True}
     for bond in named or []:
         key = tuple(sorted(bond["atoms"]))
         change = bond.get("change")
         if key in out and change is None:
             continue
-        out[key] = {"atoms": list(bond["atoms"]), "change": change}
+        out[key] = {"atoms": list(bond["atoms"]), "change": change, "frozen": key in out}
     return list(out.values())
 
 
@@ -86,7 +102,7 @@ def verify(record: dict, data: bytes, bonds: list[dict] | None = None) -> dict[s
     kind = record.get("kind", "parent")
     if kind == "child":
         what = "TS"
-    elif kind == "parent" and not record.get("freeze_distance"):
+    elif kind == "parent" and not frozen(record):  # D272e, D302e
         what = "minimum"
     else:
         return None
@@ -158,6 +174,25 @@ def verify(record: dict, data: bytes, bonds: list[dict] | None = None) -> dict[s
         return fail(f"{len(imaginary)} imaginary frequencies ({listed})")
     if len(imaginary) != 1:
         return fail(f"{len(imaginary)} imaginary frequencies ({listed or 'none'}); a TS has one")
+    held = [atoms for atoms in frozen(record) if len(atoms) > 2]
+    if held:  # D302d: every frozen angle and dihedral, reported
+        positions = evidence[0]["frequency_geometry"]
+        verdict["coordinates"] = [_coordinate_change(freq, positions, atoms) for atoms in held]
+        if None in verdict["coordinates"]:
+            return fail("the imaginary mode's displacements are missing")
+        if not any(b["frozen"] for b in checked) and not any(
+            c["resolved"] for c in verdict["coordinates"]
+        ):  # with no frozen bond, the A202 rule on at least one of them
+            return fail(
+                f"the imaginary mode ({listed}) changes no frozen angle or dihedral above the "
+                "printed rounding ("
+                + "; ".join(
+                    f"the {c['type']} of atoms {_atoms(c['atoms'])} {c['change']:.2f}° per unit "
+                    f"of the mode, rounding {c['rounding']:.2f}°"
+                    for c in verdict["coordinates"]
+                )
+                + "; A202, D302d)"
+            )
     scanned = record.get("coordinate_atoms") or []
     if len(scanned) > 2:  # A202: a TS child from an angle or dihedral scan
         found = _coordinate_change(freq, evidence[0]["frequency_geometry"], scanned)
@@ -182,12 +217,44 @@ def verify(record: dict, data: bytes, bonds: list[dict] | None = None) -> dict[s
             }
         )
     directed = sum(1 for b in verdict["bonds"] if b["change"] in CHANGES) >= 2
-    for n, bond in enumerate(verdict["bonds"]):
+    held_bonds = [b for b in verdict["bonds"] if b["frozen"]]
+    met = [b for b in held_bonds if b["eligible"]]
+    several = len(held_bonds) > 1
+    if held_bonds:
+        verdict["met_by"] = [b["atoms"] for b in met]  # A215: the frozen bonds that met it
+    if held_bonds and not met:  # D302d: at least one frozen bond meets the D269 floor
+        if not several:
+            [bond] = held_bonds
+            return fail(
+                f"the imaginary mode ({listed}) does not move atoms {_atoms(bond['atoms'])} "
+                f"enough (alignment {_fmt(bond['alignment'])}, bond share "
+                f"{_fmt(bond['bond_share'])}; D269 needs {preopt_modes.MIN_ALIGNMENT:g} and "
+                f"{preopt_modes.MIN_BOND_SHARE:g})"
+            )
+        return fail(
+            f"the imaginary mode ({listed}) moves no frozen bond enough ("
+            + "; ".join(
+                f"atoms {_atoms(b['atoms'])} alignment {_fmt(b['alignment'])}, bond share "
+                f"{_fmt(b['bond_share'])}"
+                for b in held_bonds
+            )
+            + f"; D269 needs {preopt_modes.MIN_ALIGNMENT:g} and "
+            f"{preopt_modes.MIN_BOND_SHARE:g} on at least one, D302d)"
+        )
+    for bond in verdict["bonds"]:
         first, second = bond["atoms"]
-        # D273: the frozen bond (first) always meets the D269 floor; a further one with a
-        # direction to check needs only to move
-        bond["rule"] = "direction" if n and directed and bond["change"] in CHANGES else "D269"
-        if bond["rule"] == "D269" and not bond["eligible"]:
+        # D273: a frozen bond meets the D269 floor; a further one with a direction to check
+        # needs only to move. D302d: one frozen bond meeting the floor is enough, so another
+        # with a direction is checked by it, and one without is only reported.
+        if bond["frozen"]:
+            bond["rule"] = (
+                "direction"
+                if directed and bond["change"] in CHANGES and not bond["eligible"]
+                else "D269"
+            )
+        else:
+            bond["rule"] = "direction" if directed and bond["change"] in CHANGES else "D269"
+        if bond["rule"] == "D269" and not bond["eligible"] and not bond["frozen"]:
             return fail(
                 f"the imaginary mode ({listed}) does not move atoms {first} and {second} enough "
                 f"(alignment {_fmt(bond['alignment'])}, bond share {_fmt(bond['bond_share'])}; "
@@ -219,6 +286,17 @@ def verify(record: dict, data: bytes, bonds: list[dict] | None = None) -> dict[s
         )
     verdict["verified"] = True
     parts = []
+    if verdict.get("coordinates") and not held_bonds:
+        parts.append(
+            "; ".join(
+                f"the frozen {c['type']} of atoms {_atoms(c['atoms'])} changes "
+                f"{c['change']:.2f}° per unit of the mode, "
+                + ("above" if c["resolved"] else "not above")
+                + f" the rounding of {c['rounding']:.2f}°"
+                for c in verdict["coordinates"]
+            )
+            + " (A202, D302d)"
+        )
     if verdict.get("coordinate"):
         found = verdict["coordinate"]
         parts.append(
@@ -236,6 +314,11 @@ def verify(record: dict, data: bytes, bonds: list[dict] | None = None) -> dict[s
             + (f" ({b['change']})" if b["change"] else "")
             + f" alignment {_fmt(b['alignment'])}, bond share {_fmt(b['bond_share'])}"
             + (" (direction, D273)" if b["rule"] == "direction" else "")
+            + (
+                (", frozen, meets the D269 floor" if b["eligible"] else ", frozen, below it")
+                if several and b["frozen"]
+                else ""
+            )
             for b in verdict["bonds"]
         )
     )
@@ -246,7 +329,7 @@ def _atoms(atoms: list[int]) -> str:
     return ", ".join(str(a) for a in atoms[:-1]) + f" and {atoms[-1]}"
 
 
-ROUNDING = 0.005  # half the last printed place of a normal mode's displacement (2 decimals)
+ROUNDING = preopt_modes.ROUNDING  # half the last printed place of a displacement (2 decimals)
 
 
 def _coordinate_change(step, frame: list[list], atoms: list[int]) -> dict | None:
@@ -256,35 +339,8 @@ def _coordinate_change(step, frame: list[list], atoms: list[int]) -> dict | None
     index = next(n for n, f in enumerate(step.frequencies) if f < 0)
     if index >= len(step.normal_modes) or len(step.normal_modes[index]) != len(frame):
         return None
-    mode = step.normal_modes[index]
     positions = [list(row[1:]) for row in frame]
-
-    def value(moved: list[list[float]]) -> float:
-        return saga_prepare.coordinate_value(moved, atoms)
-
-    def turned(after: float, before: float) -> float:
-        return (after - before + 180.0) % 360.0 - 180.0  # a dihedral across ±180°
-
-    h = 1e-4
-    start = value(positions)
-    along = turned(
-        value([[p[k] + h * m[k] for k in range(3)] for p, m in zip(positions, mode, strict=True)]),
-        value([[p[k] - h * m[k] for k in range(3)] for p, m in zip(positions, mode, strict=True)]),
-    ) / (2 * h)
-    rounding = 0.0
-    for atom in atoms:
-        for k in range(3):
-            moved = [p[:] for p in positions]
-            moved[atom - 1][k] += h
-            rounding += abs(turned(value(moved), start) / h) * ROUNDING
-    letter = saga_prepare.SCAN_LETTERS[len(atoms)]
-    return {
-        "type": saga_prepare.SCAN_NAMES[letter],
-        "atoms": list(atoms),
-        "change": along,
-        "rounding": rounding,
-        "resolved": abs(along) > rounding,
-    }
+    return preopt_modes.coordinate_change(positions, step.normal_modes[index], atoms, ROUNDING)
 
 
 def _displaced(step, frame: list[list]) -> str | None:

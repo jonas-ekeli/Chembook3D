@@ -6,11 +6,16 @@ import os
 import pytest
 
 from chembook3d import xyz
+from chembook3d.remote import saga_prepare
 from chembook3d.remote.job_pilot import _freeze_optimization_distance
-from chembook3d.remote.preopt_modes import _frequency_evidence, inspect_preoptimization
+from chembook3d.remote.preopt_modes import (
+    _frequency_evidence,
+    inspect_node_parent,
+    inspect_preoptimization,
+)
 from tests.gaussian_text import frequency_block, orientation
 from tests.hpc_pilot_runner import linked_minimum_input
-from tests.preopt_fixture import WATER, write_completed_preopt
+from tests.preopt_fixture import WATER, along, write_completed_preopt, write_node_preopt
 
 
 @pytest.fixture
@@ -210,3 +215,93 @@ def test_bond_stretch_must_be_a_real_part_of_the_mode(parent, z, eligible):
     (mode,) = inspect(parent)["modes"]
     assert mode["alignment"] > 0.999
     assert (mode["bond_share"] >= 0.25) is eligible and mode["eligible"] is eligible
+
+
+# ---------- D302c, T-SSH-57: a Saga node parent with several frozen coordinates ----------
+# Water lies in the xy plane with the oxygen at the origin: a scissor closes the H-O-H angle,
+# a shift moves every atom the same way.
+SCISSOR = [(0.0, 0.0, 0.0), (-0.18, 0.23, 0.0), (0.18, 0.23, 0.0)]
+SHIFT = [(0.0, 0.0, 0.3), (0.0, 0.0, 0.3), (0.0, 0.0, 0.3)]
+
+
+def _lines(freeze):
+    return [saga_prepare.SCAN_LETTERS[len(a)] + " " + " ".join(map(str, a)) + " F" for a in freeze]
+
+
+def node_parent(tmp_path, freeze, columns, written=None):
+    """A Saga node parent's copied-back files and the input the helper wrote for it."""
+    folder = tmp_path / "submission"
+    folder.mkdir(exist_ok=True)
+    minimum = linked_minimum_input("water", ["O 0 0 0", "H 0.76 0.59 0", "H -0.76 0.59 0"])
+    submitted = saga_prepare.freeze_coordinates(minimum, _lines(freeze))
+    write_node_preopt(folder, "water", "123", _lines(written or freeze), columns)
+    return folder, submitted.encode()
+
+
+def test_a_two_bond_parent_lists_both_bonds_and_is_eligible_on_either(tmp_path):
+    freeze = [[1, 2], [1, 3]]
+    columns = [(-425.0, along([1, 2])), (-300.0, along([1, 3])), (3600.0, None)]
+    folder, submitted = node_parent(tmp_path, freeze, columns)
+    evidence = inspect_node_parent(folder, "water", "123", freeze, submitted_input=submitted)
+    assert evidence["freeze"] == freeze and evidence["checkpoint_copy_announced"]
+    first, second = evidence["modes"]
+    for mode in (first, second):
+        assert [b["atoms"] for b in mode["bonds"]] == [[1, 2], [1, 3]]
+        assert mode["coordinates"] == [] and mode["eligible"]
+    assert [b["eligible"] for b in first["bonds"]] == [True, False]
+    assert first["met_by"] == [[1, 2]] and first["bonds"][0]["alignment"] > 0.999
+    assert [b["eligible"] for b in second["bonds"]] == [False, True]
+    assert second["met_by"] == [[1, 3]] and second["frequency_cm1"] == -300.0
+    # The single-pair reading of the D266 test jobs refuses a parent with two
+    with pytest.raises(ValueError, match="frozen atom pair"):
+        inspect_preoptimization(folder, "water", "123", [1, 2], submitted_input=submitted,
+                                rule=True)  # fmt: skip
+
+
+def test_a_mode_moving_no_frozen_bond_is_not_eligible(tmp_path):
+    freeze = [[1, 2], [1, 3], [2, 1, 3]]
+    columns = [(-425.0, SHIFT), (1600.0, None), (3600.0, None)]
+    folder, submitted = node_parent(tmp_path, freeze, columns)
+    [mode] = inspect_node_parent(folder, "water", "123", freeze, submitted_input=submitted)["modes"]
+    assert not mode["eligible"] and mode["met_by"] == []
+    assert not any(b["eligible"] for b in mode["bonds"])
+    [angle] = mode["coordinates"]  # reported, though the bonds decide (D302c)
+    assert angle["type"] == "angle" and angle["atoms"] == [2, 1, 3] and not angle["resolved"]
+
+
+def test_with_no_frozen_bond_a_mode_must_change_a_frozen_angle(tmp_path):
+    freeze = [[2, 1, 3]]
+    for rows, eligible in ((SCISSOR, True), (SHIFT, False)):
+        columns = [(-425.0, rows), (1600.0, None), (3600.0, None)]
+        folder, submitted = node_parent(tmp_path, freeze, columns)
+        [mode] = inspect_node_parent(folder, "water", "123", freeze, submitted_input=submitted)[
+            "modes"
+        ]
+        assert mode["bonds"] == [] and mode["eligible"] is eligible
+        [angle] = mode["coordinates"]
+        assert angle["resolved"] is eligible and angle["rounding"] > 0
+        assert mode["met_by"] == ([[2, 1, 3]] if eligible else [])
+
+
+def test_the_frozen_lines_must_be_the_records_in_its_order(tmp_path):
+    freeze = [[1, 2], [1, 3]]
+    columns = [(-425.0, along([1, 2])), (1600.0, None), (3600.0, None)]
+    folder, submitted = node_parent(tmp_path, freeze, columns)
+    for asked in ([[1, 3], [1, 2]], [[1, 2]], [[1, 2], [1, 3], [2, 1, 3]]):
+        with pytest.raises(ValueError, match="Expected the frozen coordinates"):
+            inspect_node_parent(folder, "water", "123", asked, submitted_input=submitted)
+    # The output froze something else than the submitted input
+    folder, submitted = node_parent(tmp_path, freeze, columns, written=[[1, 2]])
+    with pytest.raises(ValueError, match="optimized frozen coordinates do not match"):
+        inspect_node_parent(folder, "water", "123", freeze, submitted_input=submitted)
+    folder, submitted = node_parent(tmp_path, freeze, columns, written=[[2, 1], [3, 1]])
+    assert inspect_node_parent(folder, "water", "123", freeze, submitted_input=submitted)["modes"]
+
+
+def test_the_single_pair_reading_is_unchanged_for_the_d266_jobs(parent):
+    """D302g: the local pilot and the operator's test jobs keep `freeze_distance`."""
+    evidence = inspect(parent)
+    assert evidence["freeze_distance"] == [1, 2] and "freeze" not in evidence
+    assert set(evidence["modes"][0]) == {"mode_index", "frequency_cm1", "relative_displacement",
+                                         "bond_projection", "alignment", "bond_share",
+                                         "resolved", "eligible"}  # fmt: skip

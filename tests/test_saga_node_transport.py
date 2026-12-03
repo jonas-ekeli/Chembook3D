@@ -27,13 +27,17 @@ REQUEST = {
     "geometry": "guess.xyz",
     "charge": 0,
     "multiplicity": 1,
-    "freeze_distance": [1, 3],
+    "freeze": [[1, 3]],
 }
+
+
+def _lines(freeze):
+    return [saga_prepare.SCAN_LETTERS[len(a)] + " " + " ".join(map(str, a)) + " F" for a in freeze]
 
 
 def _preview(request=REQUEST, state="0 1"):
     text = linked_minimum_input("guess", ["O 0 0 0", "H 0 0 1", "H 0 1 0"]).replace("0 1", state)
-    text = saga_prepare.freeze_distance(text, request["freeze_distance"])
+    text = saga_prepare.freeze_coordinates(text, _lines(request["freeze"]))
     return {
         "kind": "parent",
         **request,
@@ -69,7 +73,9 @@ def _rehash(result):
         {},
         {"charge": 1},
         {"attempt": "9" * 32},
-        {"freeze_distance": [1, 2]},
+        {"freeze": [[1, 2]]},
+        {"freeze": [[1, 3], [1, 2]]},
+        {"freeze_distance": [1, 3]},
         {"job_file": "other.jd"},
         {"job_sha256": "0" * 64},
         {"directory": ROOT + "/node-" + "9" * 32},
@@ -101,10 +107,44 @@ def test_preview_must_echo_the_request_and_carry_the_node_state(change):
     }
 
 
+# D302: two bonds and an angle, in the order given
+SEVERAL = {**REQUEST, "freeze": [[1, 3], [1, 2], [2, 1, 3]]}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},
+        {"freeze": [[1, 3], [1, 2]]},
+        {"freeze": [[1, 2], [1, 3], [2, 1, 3]]},
+        {"rehash": lambda r: r["input"].replace("B 1 3 F\nB 1 2 F", "B 1 2 F\nB 1 3 F")},
+        {"rehash": lambda r: r["input"].replace("A 2 1 3 F\n", "")},
+        {"rehash": lambda r: r["input"].replace("A 2 1 3 F", "A 2 1 3 F\nD 1 2 3 1 F")},
+        {"rehash": lambda r: r["input"].replace("A 2 1 3 F", "B 2 3 F")},
+    ],
+)
+def test_preview_freezes_exactly_the_requested_coordinates_in_order(change):
+    result = _preview(SEVERAL)
+    assert "B 1 3 F\nB 1 2 F\nA 2 1 3 F\n" in result["input"]
+    if "rehash" in change:
+        result = _rehash({**result, "input": change["rehash"](result)})
+    else:
+        result = {**result, **change}
+    reply = asyncio.run(saga_access.prepare_node(responding(result), ROOT, POLICY, SEVERAL))
+    assert reply["ok"] is (not change), reply
+
+
+def test_keeper_refuses_a_coordinate_named_twice_even_when_echoed():
+    request = {**REQUEST, "freeze": [[1, 3], [3, 1]]}
+    reply = asyncio.run(saga_access.prepare_node(responding(_preview(request)), ROOT, POLICY,
+                                                 request))  # fmt: skip
+    assert not reply["ok"] and "once" in reply["error"]
+
+
 def test_unconstrained_preview_has_no_frozen_distance():
-    request = {k: v for k, v in REQUEST.items() if k != "freeze_distance"}
+    request = {k: v for k, v in REQUEST.items() if k != "freeze"}
     text = linked_minimum_input("guess", ["O 0 0 0", "H 0 0 1", "H 0 1 0"])
-    result = _rehash({**_preview(), "freeze_distance": None, "input": text})
+    result = _rehash({**_preview(), "freeze": None, "input": text})
     reply = asyncio.run(saga_access.prepare_node(responding(result), ROOT, POLICY, request))
     assert reply["ok"], reply
     frozen = _rehash({**result, "input": text.replace("Opt=Tight", "Opt=ModRedundant") + "B 1 2 F"})
@@ -326,7 +366,7 @@ def _child_preview(state="0 1"):
         "kind": "child",
         **CHILD_REQUEST,
         "geometry": "guess-ts.xyz",
-        "freeze_distance": [1, 3],
+        "freeze": [[1, 3]],
         "parent_job_id": "241",
         "checkpoint_name": "guess-ts.fchk.gz",
         "job_file": "ts-project.jd",
