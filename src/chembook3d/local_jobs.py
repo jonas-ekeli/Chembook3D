@@ -2124,6 +2124,8 @@ def create_scan_path(
         raise LocalJobError(
             f"A scan path on this computer runs with {', '.join(sorted(SCAN_PATH_METHODS))}"
         )
+    # The method's own constant from here on, not the request's text: it names the job's folder.
+    method = {m: m for m in SCAN_PATH_METHODS | SCAN_PATH_TEST_METHODS}[method]
     if method not in methods():
         if method in local_tools.MACE_METHODS:
             raise LocalJobError(
