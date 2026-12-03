@@ -2238,7 +2238,6 @@ def create_scan_path(
         plan.charge,
         plan.multiplicity,
         constraints,
-        name=f"Path {start.label} to {end.label} {METHODS.get(method, method)}",
         scan=scan,
         limit=limit,
         scan_path=ends,
