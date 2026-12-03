@@ -805,6 +805,28 @@ Routes for all of these are in `api/pathway.py`.
   the keeper's `_bare_xyz` writes a bare XYZ name in `geometries`; `_prepare_saga`'s refusals
   name `prepare_saga_node_parent`. Tests: `tests/test_saga_node_helper.py`,
   `tests/test_saga_node_transport.py` and the node scenarios in `tests/test_remote.py`.
+- Exceptions to the Saga node-job order (D303, FR-SSH-42, part 1): in `remote/saga_prepare.py`
+  the operator command `enroll-scratch` (`enroll_scratch`) stores the wrapper's scratch root in
+  `.scratch-root.json` (`read_scratch` loads it, `checked_scratch` validates a path,
+  `scratch_root` returns it for the helper). `work_space` reads the run folder from the wrapper
+  log's `Work space:` line, `own_attempt` checks that the log belongs to the attempt's job and
+  `run_output` returns the `.out` under the root (regular file, no links). `node_progress` reads
+  at most 1 MiB of it and needs no signature. `snapshot_node_output` (signed) copies it to a new
+  `salvage/<stem>-<n>.out` with a JSON record (64 MiB, 5 per attempt); `read_snapshot` loads a
+  snapshot and `converged_part` cuts it at the last converged point; `prepare_node_scan_top`
+  then works from the snapshot, and `exception_shape` checks the `exception` record that goes
+  into the receipt. `saga_access.node_progress` and `check_snapshot` check the operations
+  (keeper PROTOCOL 16). In `api/hpc_jobs.py` the confirmation action `saga_exception` (`own` is
+  None, so nothing approves it automatically) is served by `saga_exception` at `POST
+  /api/hpc-jobs/{server_id}/attempts/{attempt}/exception`; `describe_exception` and
+  `_exception_text` write what the dialog and the review show, `_snapshot` takes the snapshot
+  and `_prepare_top` prepares the scan top from it. `prepare_saga_scan_top` in `mcp_tools.py`
+  takes `while_running` and `reason`. `read_saga_node_progress` (route `GET
+  .../attempts/{attempt}/progress`, MCP tool of the same name) runs `tail_progress` and
+  `output_progress` on the output; `saga_watch._progress` adds a line from the last MiB to the
+  watcher's note. Tests: `tests/test_saga_exceptions.py` and the running-scan scenario in
+  `tests/test_remote.py`.
+
 - The input builder of Saga node jobs (D279, FR-SSH-34), in `remote/saga_prepare.py`: the
   operator command `enroll-builder` (`enroll_builder`, printed by `builder_text`) pins a script
   in `.submit-node.json` (`builder`, `generator_sha256`) after `trusted_executable`, the

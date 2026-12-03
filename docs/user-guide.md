@@ -566,6 +566,25 @@ the attempt's folder. Only you can enroll a builder, in your own Saga shell; Cla
 each job's review shows the builder's name and SHA-256. If you edit the script, enroll it again.
 What the script itself runs is your responsibility.
 
+### Letting Claude read a running job
+
+Claude may ask, with a reason, for a TS child from the top of a relaxed scan that is still
+running. A dialog, "Allow an exception to the Saga job order?", shows the rule it would set aside
+and what the job will do; nothing happens until you confirm it. **Work on its own** never
+approves it. The scan keeps running: the helper copies its output into a snapshot file in the
+attempt's folder, and the top comes from that.
+
+To let the helper read a running job's output, you enroll the folder where the Saga wrapper runs
+jobs, once, in your own Saga shell (Claude cannot):
+
+```sh
+python3 ~/.local/lib/chembook3d/saga_prepare.py enroll-scratch PATH
+```
+
+`PATH` must be an existing folder that you own. `enroll-scratch` alone shows what is enrolled.
+The helper's SHA-256 changed with this feature, so install the helper again
+([how](#install-or-update-the-saga-helper)), then log out of Saga and restart the app.
+
 ### Job settings and budget for Claude's Saga jobs
 
 Every node job asks Saga for 1 node, 40 cores and 24 hours unless you change it. Only you can

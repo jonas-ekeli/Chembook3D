@@ -94,3 +94,22 @@ or existing folders below it. The tab lists what Claude wrote. Claude never repl
 a copy such as `TS1_v2.gjf` and shows you the difference, and if you want files deleted it gives
 you an `rm` command to copy and run yourself. Names starting with a dot are refused, and a file
 is at most 1 MB.
+
+### Letting Claude read a running job
+
+Claude may ask, with a reason, for a TS child from the top of a relaxed scan that is still
+running. A dialog, "Allow an exception to the Saga job order?", shows the rule it would set aside
+and what the job will do; nothing happens until you confirm it. **Work on its own** never
+approves it. The scan keeps running: the helper copies its output into a snapshot file in the
+attempt's folder, and the top comes from that.
+
+To let the helper read a running job's output, you enroll the folder where the Saga wrapper runs
+jobs, once, in your own Saga shell (Claude cannot):
+
+```sh
+python3 ~/.local/lib/chembook3d/saga_prepare.py enroll-scratch PATH
+```
+
+`PATH` must be an existing folder that you own. `enroll-scratch` alone shows what is enrolled.
+The helper's SHA-256 changed with this feature, so install the helper again
+([how](https://github.com/jonas-ekeli/Chembook3D/blob/main/docs/user-guide.md#install-or-update-the-saga-helper)), then log out of Saga and restart the app.
