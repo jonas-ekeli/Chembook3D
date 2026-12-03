@@ -11,7 +11,9 @@ export function NodeRow({ node, colour, children }: { node: Node; colour?: strin
       <span className={`status-dot status-${node.status}`} title={STATUS_LABEL[node.status]} aria-hidden="true" />
       <span className="node-label">
         {node.derived_from_id && <span title="Derived node">↳ </span>}
-        <span className="node-name">{node.label || <em>Untitled node</em>}</span>
+        <span className="node-name" title={node.label || undefined}>
+          {node.label || <em>Untitled node</em>}
+        </span>
         {node.warnings.length > 0 && (
           <span
             className="warn-icon"

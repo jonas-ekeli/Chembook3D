@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react'
 import { api, STATUS_LABEL, type Canvas, type Node, type Step, type SubInvestigation } from '../api'
 import { Icon } from '../icons'
 import { Modal } from './Modal'
 import { NodeRow } from './NodeRow'
 import { contentsText, placeText, subName, subsOf } from '../subCanvas'
 import { errorText } from '../util'
+import { clampOutlineWidth, loadOutlineWidth, outlineMax, OUTLINE_DEFAULT, OUTLINE_MIN, saveOutlineWidth } from '../outlineWidth'
 
 // D178: which outline sections are collapsed, remembered by the browser.
 const COLLAPSED = 'chembook3d.outline.collapsed'
@@ -28,7 +29,7 @@ function SectionHead({ title, count, fold, children }: { title: string; count: R
       <h3>
         <button className="section-toggle" aria-expanded={!fold.collapsed} onClick={fold.onToggle}>
           <Icon name="chevron" />
-          {title}
+          <span className="section-title">{title}</span>
           <span className="count-pill">{count}</span>
         </button>
       </h3>
@@ -177,7 +178,7 @@ function Steps({ steps, fold, onChanged }: { steps: Step[]; fold: Fold; onChange
                       key={step.name}
                       data-control="name"
                       aria-label={`Name of step ${index + 1}`}
-                      title={step.name}
+                      title={step.name || undefined}
                       defaultValue={step.name}
                       onBlur={(event) => event.target.value !== step.name && run(api.updateStep(step.id, { name: event.target.value }))}
                       onKeyDown={(event) => event.key === 'Enter' && (event.target as HTMLInputElement).blur()}
@@ -333,7 +334,9 @@ function Branches({
               onClick={() => onSelect(branch.id)}
             >
               <span className="swatch" style={{ background: branch.colour }} />
-              <span className="branch-name">{branch.name || <em>Unnamed branch</em>}</span>
+              <span className="branch-name" title={branch.name || undefined}>
+                {branch.name || <em>Unnamed branch</em>}
+              </span>
               <span className={`status status-${branch.status}`}>{STATUS_LABEL[branch.status]}</span>
               <span className="count-pill" title="Nodes on this branch">
                 {branch.node_count}
@@ -390,7 +393,9 @@ function FreeSpecies({
               onClick={() => onSelect(species.id)}
             >
               <span className="node-label">
-                <span className="node-name">{species.label || <em>Untitled species</em>}</span>
+                <span className="node-name" title={species.label || undefined}>
+                  {species.label || <em>Untitled species</em>}
+                </span>
                 {species.warnings.length > 0 && (
                   <span
                     className="warn-icon"
@@ -537,7 +542,9 @@ function SubInvestigations({
               onClick={() => onOpen(sub.id)}
             >
               <Icon name="layers" />
-              <span className="branch-name">{subName(sub)}</span>
+              <span className="branch-name" title={subName(sub)}>
+                {subName(sub)}
+              </span>
               <span className="count-pill" title="Nodes inside, at any depth">
                 {sub.node_count}
               </span>
@@ -600,46 +607,106 @@ export function Outline({
       }),
   })
   const colours = new Map(canvas.branches.map((b) => [b.id, b.colour]))
+  const [width, setWidth] = useState(() => loadOutlineWidth(window.innerWidth))
+  const [dragging, setDragging] = useState(false)
+  const resizing = useRef<{ x: number; width: number } | null>(null)
+  const widest = outlineMax(window.innerWidth)
+  const resize = (next: number) => setWidth(clampOutlineWidth(next, window.innerWidth))
+  useEffect(() => {
+    saveOutlineWidth(width)
+  }, [width])
+  // Half the window changes with it.
+  useEffect(() => {
+    const onResize = () => setWidth((w) => clampOutlineWidth(w, window.innerWidth))
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+  const shown = Math.min(width, widest)
+  const end = () => {
+    resizing.current = null
+    setDragging(false)
+  }
   return (
-    <aside className="outline" aria-label="Outline">
-      <div className="buttons outline-actions">
-        <button className="primary" onClick={onAdd}>
-          <Icon name="plus" />
-          Add node
-        </button>
-        {/* D178: the short label, the full name as accessible name (as the canvas tools, D174) */}
-        <button
-          aria-label="Import file…"
-          onClick={onImport}
-          title="Import a Gaussian, ORCA or xTB output as a new node, or a CREST ensemble as a group; or drop files on the canvas"
-        >
-          <Icon name="upload" />
-          Import…
-        </button>
-      </div>
-      <Steps steps={canvas.steps} fold={fold('steps')} onChanged={() => onChanged()} />
-      <Branches canvas={canvas} selectedId={selectedBranchId} fold={fold('branches')} onSelect={onSelectBranch} onChanged={onChanged} />
-      <FreeSpecies
-        canvas={canvas}
-        selectedId={selectedNodeId}
-        fold={fold('species')}
-        onSelect={onSelectNode}
-        onAdd={onAddSpecies}
-        onImport={onImportSpecies}
+    <div className={`outline-shell${dragging ? ' resizing' : ''}`} style={{ '--outline-w': `${shown}px` } as CSSProperties}>
+      <aside className="outline" aria-label="Outline">
+        <div className="buttons outline-actions">
+          <button className="primary" onClick={onAdd}>
+            <Icon name="plus" />
+            Add node
+          </button>
+          {/* D178: the short label, the full name as accessible name (as the canvas tools, D174) */}
+          <button
+            aria-label="Import file…"
+            onClick={onImport}
+            title="Import a Gaussian, ORCA or xTB output as a new node, or a CREST ensemble as a group; or drop files on the canvas"
+          >
+            <Icon name="upload" />
+            Import…
+          </button>
+        </div>
+        <Steps steps={canvas.steps} fold={fold('steps')} onChanged={() => onChanged()} />
+        <Branches canvas={canvas} selectedId={selectedBranchId} fold={fold('branches')} onSelect={onSelectBranch} onChanged={onChanged} />
+        <FreeSpecies
+          canvas={canvas}
+          selectedId={selectedNodeId}
+          fold={fold('species')}
+          onSelect={onSelectNode}
+          onAdd={onAddSpecies}
+          onImport={onImportSpecies}
+        />
+        {onOpenCanvas && subsOf(canvas).length > 0 && (
+          <SubInvestigations canvas={canvas} openCanvas={openCanvas} fold={fold('subs')} onOpen={onOpenCanvas} />
+        )}
+        <NodeSearch
+          canvas={canvas}
+          nodes={canvas.nodes}
+          colours={colours}
+          selectedId={selectedNodeId}
+          selectedIds={selectedNodeIds}
+          fold={fold('nodes')}
+          onSelect={onSelectNode}
+          onToggle={onToggleNode}
+        />
+      </aside>
+      {/* D300: drag the outline's right edge to change its width (as the energy drawer's height, D106). */}
+      <div
+        className="outline-resize"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Sidebar width"
+        aria-valuenow={shown}
+        aria-valuemin={OUTLINE_MIN}
+        aria-valuemax={widest}
+        title="Drag to make the sidebar wider or narrower; double-click for the usual width"
+        tabIndex={0}
+        onPointerDown={(event) => {
+          resizing.current = { x: event.clientX, width: shown }
+          event.currentTarget.setPointerCapture(event.pointerId)
+          setDragging(true)
+        }}
+        onPointerMove={(event) => {
+          const start = resizing.current
+          if (start) resize(start.width + event.clientX - start.x)
+        }}
+        onPointerUp={end}
+        onPointerCancel={end}
+        onDoubleClick={() => resize(OUTLINE_DEFAULT)}
+        onKeyDown={(event) => {
+          const next =
+            event.key === 'ArrowLeft'
+              ? shown - 20
+              : event.key === 'ArrowRight'
+                ? shown + 20
+                : event.key === 'Home'
+                  ? OUTLINE_MIN
+                  : event.key === 'End'
+                    ? widest
+                    : null
+          if (next === null) return
+          event.preventDefault()
+          resize(next)
+        }}
       />
-      {onOpenCanvas && subsOf(canvas).length > 0 && (
-        <SubInvestigations canvas={canvas} openCanvas={openCanvas} fold={fold('subs')} onOpen={onOpenCanvas} />
-      )}
-      <NodeSearch
-        canvas={canvas}
-        nodes={canvas.nodes}
-        colours={colours}
-        selectedId={selectedNodeId}
-        selectedIds={selectedNodeIds}
-        fold={fold('nodes')}
-        onSelect={onSelectNode}
-        onToggle={onToggleNode}
-      />
-    </aside>
+    </div>
   )
 }
