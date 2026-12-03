@@ -30,6 +30,13 @@ test('buttons keep one line, the canvas tools are short, focus shows a ring', as
   await expect(fit).toHaveAttribute('title', 'Fit to selection')
   await expect(page.getByRole('button', { name: 'Export image ▾' })).toHaveText('Export')
 
+  // React Flow's zoom in, zoom out and fit view keep their icons (D297 fix: React Flow 13's
+  // layered styles lost to the button system's padding, which squeezed the icons to nothing).
+  for (const name of ['Zoom In', 'Zoom Out', 'Fit View']) {
+    const icon = await page.locator('.react-flow__controls').getByRole('button', { name }).locator('svg').boundingBox()
+    expect(icon!.width).toBeGreaterThan(8) // the minus is a bar 2 px high
+  }
+
   // Destructive: red text on the border every button has (D179: Delete node is in the ⋯ menu,
   // and its confirmation has the destructive button beside Cancel).
   await head.getByRole('button', { name: 'More node actions' }).click()

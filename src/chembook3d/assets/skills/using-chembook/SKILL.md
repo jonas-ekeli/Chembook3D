@@ -155,7 +155,8 @@ optimization and frequency job at each end. The chart joins both directions thro
 **Scan editor.** The **Scan editor** in the top bar joins several scan outputs into one path,
 which can be reversed, trimmed and split, and saves it; files can come from this computer or from an SSH server (see
 [Join scans](https://github.com/jonas-ekeli/Chembook3D/blob/main/docs/user-guide.md#join-scans)). **Scan path…** on two nodes joined by a transition asks a cloud session
-for an xTB path between them (see [Calculations in the cloud](https://github.com/jonas-ekeli/Chembook3D/blob/main/docs/user-guide.md#calculations-in-the-cloud)).
+for an xTB path between them (see [Calculations in the cloud](https://github.com/jonas-ekeli/Chembook3D/blob/main/docs/user-guide.md#calculations-in-the-cloud)), or runs
+one MACE-OMOL-0 scan on this computer (see [Calculations on this computer](https://github.com/jonas-ekeli/Chembook3D/blob/main/docs/user-guide.md#calculations-on-this-computer)).
 
 **Inspect** reads an output file without importing it: the job steps, the optimization with its
 energy and convergence criteria, and the normal modes. It is offered in the import dialog's file

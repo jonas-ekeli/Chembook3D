@@ -6,8 +6,9 @@ from typing import Any, Literal
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
-from chembook3d import cloud_jobs, xyz
+from chembook3d import cloud_jobs, local_jobs, xyz
 from chembook3d.api.jobs import _local_page_only, launcher, started_by
+from chembook3d.api.local import _claude_limit, _refused
 from chembook3d.api.pathway import AtomMatchOut, atom_match_out
 from chembook3d.api.routes import DbSession, _investigation
 from chembook3d.services import atom_matching, scan_path, scan_species
@@ -244,3 +245,60 @@ def send(body: JobIn, request: Request, session: DbSession) -> dict[str, Any]:
             start_error = str(exc)
     job = cloud_jobs.job_status(folder, record["id"], launcher(request), fetch=False)
     return {"job": job, "start_error": start_error}
+
+
+class LocalPathIn(BaseModel):
+    """D297: the Scan path dialog's choice to run on this computer with MACE-OMOL-0."""
+
+    start_id: str = Field(description="A node, or a group standing for its representative.")
+    end_id: str = Field(description="The other end, joined to the start by an edge.")
+    pairs: list[list[int]] = Field(
+        default_factory=list, description="Atom pairs fixed by hand, [start, end], 1-based."
+    )
+    start_member_id: str | None = Field(None, description="A group end's member to use.")
+    end_member_id: str | None = None
+    held: list[HeldIn] = Field(
+        default_factory=list,
+        description="Coordinates of a TS end (D114), driven from the start's value to the end's",
+    )
+    drive: list[DriveIn] = Field(
+        default_factory=list,
+        description="D119: the coordinates to drive together, from and to as given; empty: the "
+        "held ones and the bonds that form or break. At most four in all",
+    )
+    constrain: list[ConstrainIn] = Field(
+        default_factory=list, description="D196: coordinates kept fixed at every point."
+    )
+    points: int = Field(
+        local_jobs.SCAN_PATH_POINTS,
+        description=f"2 to {local_jobs.MAX_SCAN_POINTS}: one constrained optimization each",
+    )
+    method: str = Field("mace-omol", description="mace-omol (MACE-OMOL-0, D237)")
+
+
+@router.post("/local")
+def start_local(body: LocalPathIn, request: Request, session: DbSession) -> dict[str, Any]:
+    """D297: a scan path between two nodes joined by an edge, on this computer: one relaxed scan
+    with MACE-OMOL-0 that drives the coordinates that change together from the start's values
+    to the end's; imported as a path node on the edge when it finishes (Local jobs)."""
+    _local_page_only(request)
+    folder = _investigation(request).folder
+    try:
+        return local_jobs.create_scan_path(
+            session,
+            folder,
+            body.start_id,
+            body.end_id,
+            body.pairs,
+            body.start_member_id,
+            body.end_member_id,
+            [h.model_dump() for h in body.held],
+            [{"atoms": d.atoms, "from": d.from_value, "to": d.to_value} for d in body.drive],
+            "together",
+            [{"atoms": c.atoms, "value": c.value} for c in body.constrain],
+            body.points,
+            body.method,
+            _claude_limit(request, folder),
+        )
+    except local_jobs.LocalJobError as exc:
+        raise _refused(exc) from exc

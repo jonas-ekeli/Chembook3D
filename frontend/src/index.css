@@ -2477,9 +2477,17 @@ pre.route {
   background: var(--glass-strong);
 }
 /* React Flow's zoom buttons keep their size; its dots, minimap and buttons take the colour
-   tokens (UI12 step 1, D174). */
+   tokens (UI12 step 1, D174). React Flow 13 puts its own styles in a CSS layer, which every
+   unlayered rule beats, so the button system's padding above squeezed the icons to nothing:
+   its padding, border and colours are set again here. */
 .react-flow__controls-button {
   min-height: 0;
+  padding: 4px;
+  border: none;
+  border-bottom: 1px solid var(--flow-control-border);
+  border-radius: 0;
+  background: var(--flow-control-bg);
+  color: var(--text);
 }
 .react-flow__controls-button:hover:not(:disabled) {
   background: var(--flow-control-hover);
