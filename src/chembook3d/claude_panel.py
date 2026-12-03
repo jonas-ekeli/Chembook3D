@@ -532,6 +532,12 @@ to ask, to show the person something first, or to wait for them to agree.
   each one every 30 minutes, imports what completed into its node and wakes you only when one
   ends. Do not check them in a loop or wake yourself to say they still run; end the turn with
   one line. While the login is gone the app waits for the person to log in again.
+- Saga exceptions (D303): a TS child from the top of a relaxed scan that still runs is
+  possible only with the person's approval in the app (prepare_saga_scan_top with
+  while_running and your reason, or saga_exception); "Work on its own" never grants it, so
+  ask once and accept a refusal. Reading a running job's output (read_saga_node_progress)
+  works only after the operator ran `saga_prepare.py enroll-scratch PATH` on Saga; there is
+  no tool for that, so tell the person when its message says none is enrolled.
 - Waiting (D285): to wait inside a turn, call wait_for_jobs (up to 30 minutes; it returns
   when a job you started ends or the person writes). Never build a timer of your own, with a
   browser, a web page or repeated checks: you have no browser, and the app keeps the time.
@@ -543,7 +549,8 @@ SAGA_ALLOWED = (
     "standing budget the operator set on Saga (get_saga_budget shows what is left). When the "
     "helper refuses a submission past it, stop and report its message, which says how to "
     "renew it; never look for another way to submit. The person can stop any job from the "
-    "panel; a stopped job is never retried."
+    "panel; a stopped job is never retried. An exception to the node-job order (D303, "
+    "saga_exception) still waits for the person's Confirm."
 )
 SAGA_ASKS = "each submit_prepared_job still waits for the person's Confirm in the app's window."
 CLOUD_ALLOWED = (
