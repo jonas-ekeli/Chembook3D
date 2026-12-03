@@ -459,10 +459,14 @@ above that directory, cannot log in, and never deletes or runs anything on Saga.
 it to import outputs from there, it copies them down and shows the import's plan, as **Import
 from here** does, with Saga and the file's path there as its origin.
 
-Tick **Let Claude write new files here** in the Saga tab and Claude may create new files
-(inputs, job scripts, xyz files, notes) in the terminal's directory and in new or existing
-folders below it, until you log out or press **Stop**; it is off again at every login. The tab
-lists what Claude wrote. Claude never replaces, edits or deletes a file: for a change it writes
+Tick **Let Claude create new files on this server** in the server's tab and Claude may create
+new files until you log out or press **Stop**; it is off again at every login. What it may
+create depends on the server. On Saga with an enrolled work folder (see below), only new XYZ
+geometries directly in that folder's `geometries` folder, wherever the terminal is; every Saga
+node job Claude prepares starts from such a file, so tick it for those too (letting Claude
+submit them without asking is a separate tick box under **Work on its own**). On any other
+server, new files (inputs, job scripts, xyz files, notes) in the terminal's directory and in new
+or existing folders below it. The tab lists what Claude wrote. Claude never replaces, edits or deletes a file: for a change it writes
 a copy such as `TS1_v2.gjf` and shows you the difference, and if you want files deleted it gives
 you an `rm` command to copy and run yourself. Names starting with a dot are refused, and a file
 is at most 1 MB.
@@ -740,7 +744,7 @@ While it is on, a bar in the panel says so, and Claude:
   lists it in its summary instead. A search is never asked about. A page can be wrong or
   written to mislead, so check the references it brings back;
 - changes nothing in how it works with a server: new files only where you turned on **Let
-  Claude write new files here**, and never an edit, a delete or a command there.
+  Claude create new files on this server**, and never an edit, a delete or a command there.
 
 Claude can be wrong, so check what it built before you rely on it. Every change is marked
 "claude" in the history, and turning the switch on saves a copy of the investigation's database
