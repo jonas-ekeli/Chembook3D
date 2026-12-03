@@ -1215,6 +1215,7 @@ export function SelectionInspector({
   onSelectivity,
   onEquilibrium,
   onTsGuess,
+  onLocalScanPath,
   onSinglePoint,
   onSettings,
   onRenumbered,
@@ -1229,6 +1230,8 @@ export function SelectionInspector({
   onRenumbered?: (node: Node, derived: boolean) => void
   /** D238: a TS guess started on this computer */
   onTsGuess?: (job: LocalJob) => void
+  /** D297: a scan path started on this computer */
+  onLocalScanPath?: (job: LocalJob) => void
   /** D240: single points of these nodes on this computer */
   onSinglePoint?: (nodeIds: string[]) => void
   /** Settings › Local calculations */
@@ -1375,7 +1378,21 @@ export function SelectionInspector({
         />
       )}
       {overlay && nodes.length >= 2 && <OverlayDialog nodes={nodes} onClose={() => setOverlay(false)} />}
-      {scanning && scanEnds && <ScanPathDialog startId={scanEnds[0]} endId={scanEnds[1]} onClose={() => setScanning(false)} />}
+      {scanning && scanEnds && (
+        <ScanPathDialog
+          startId={scanEnds[0]}
+          endId={scanEnds[1]}
+          onClose={() => setScanning(false)}
+          onStarted={(job) => onLocalScanPath?.(job)}
+          onSettings={
+            onSettings &&
+            (() => {
+              setScanning(false)
+              onSettings()
+            })
+          }
+        />
+      )}
       {guessing && scanEnds && (
         <TsGuessDialog
           startId={scanEnds[0]}

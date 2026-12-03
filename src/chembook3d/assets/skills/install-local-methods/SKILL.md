@@ -60,6 +60,17 @@ single points** (off by default) adds about half an hour for a 70-atom complex: 
 held at six lengths from the saddle toward the separated end, and the frame with the highest
 PBE-D3M(BJ)/def2-SVP energy comes back as a second TS node below the first.
 
+**Scan path with MACE on this computer.** In the **Scan path…** dialog, choose **MACE-OMOL-0 on
+this computer** under **Run with** (after **Install MACE-OMOL-0**). Instead of a cloud session
+designing the path, one relaxed scan runs here: it drives the bonds that form or break, and any
+coordinate held at a TS end, together from the start's values to the end's, or only your own
+coordinates under **Drive these** when you give some (at most four). **Constrain these** are held
+fixed at every point. Give the number of **Points** (15 by default); each is one MACE
+optimization, started from the one before, so the dialog's estimate is per point times the
+points. Both ends need the same atoms, so an edge where a species joins or leaves still goes to
+the cloud. The path comes back on the edge, like a cloud path, with notes on what was driven; its
+top locates the TS, but its energies are not for comparison with DFT.
+
 **Single points.** **Single point on this computer…** on a node (right-click menu or inspector), or
 **Single points on this computer…** for several selected nodes and groups (**Single points of the
 members…** for one group), computes the energy of each structure as it is with Psi4, one job per

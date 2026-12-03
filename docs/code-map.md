@@ -706,6 +706,12 @@ Routes for all of these are in `api/pathway.py`.
 - `pathtools.py` (standard library only; atoms from 1 everywhere, dihedrals in xTB's and IUPAC's sign as `chem.ts`; commands diff, rmsd, measure, frames, trace, pathfinder, join, check, mode, displace) is written into the repository as `.claude/chembook3d/pathtools.py` with the cloud files (and a `.gitignore` for `__pycache__/`) and tested against the app.
 - Routes `POST /api/scan-paths/plan` (MCP read tool `plan_scan_path`) and `POST /api/scan-paths` in `api/scan_paths.py`. `components/ScanPathDialog.tsx`, opened by the selection inspector's "Scan path…".
 
+### On this computer with MACE (D297, A212)
+
+- `local_jobs.create_scan_path` (route `POST /api/scan-paths/local` in `api/scan_paths.py`, MCP `start_local_scan_path`) checks the plan with `scan_path.plan`, `check_held`, `check_drive` and `check_constrain`, and starts a D218 local scan (`create_job(..., scan=, scan_path=)`) of the user's drive rows, else the held rows and the formed and broken bonds (at most `MAX_SCAN_COORDINATES`); constrain rows become the job's constraints. `job["scan_path"]` keeps the ends, the edge and what was driven.
+- `local_jobs._import_result` imports it as a path node with `scan_path.place_between` (the edge link and the halfway place the cloud import uses) and `scan_path_notes`.
+- The dialog's "Run with" (`ScanPathDialog.tsx`, `where`, kept in localStorage) switches the text, hides the solvent, adds Points and the estimate from `api.localTools`, and starts it with `api.startLocalScanPath`; `App`'s `onLocalScanPath` refreshes Local jobs.
+
 ### The brief and the coordinates (D116, D118, D119, D196)
 
 - Brief and TS mode (D116, A62): `INSTRUCTIONS` carries xTB's `$scan` crib, the carried restraints, hold-then-drive, the strategy order (downhill from a TS first, `TS_FIRST`), the budget and the `gate`. `Plan.modes` sends a TS end's mode as `inputs/<end>_mode.json` (turned with the end, `_turned`). Held rows carry `other_value`. `Plan.warnings` warns when no bond changes. `_notes` writes a missed gate, the conformer note and the TS check.

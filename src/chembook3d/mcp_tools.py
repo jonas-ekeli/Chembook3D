@@ -2154,6 +2154,24 @@ TOOLS: list[ToolSpec] = [
         "geometry for the TS node's Saga parent, freezing the bond the step forms or breaks.",
     ),
     T(
+        "start_local_scan_path",
+        "write",
+        "POST",
+        "/api/scan-paths/local",
+        "A scan path between two structures joined by an edge, on this computer (D297), with "
+        "MACE-OMOL-0 (D237; only when the user installed it): one relaxed scan from the start's "
+        "structure, in its atom order (D113's match, as plan_scan_path shows it; pairs fixes "
+        "atoms by hand, from 1), that drives together, from the start's values to the end's, "
+        "the user's coordinates in drive (D119) when given, else the coordinates held at a TS "
+        "end (held, D114) and the bonds that form or break; at most four. constrain (D196) "
+        "keeps coordinates fixed at every point; points (default 15) is the number of "
+        "constrained optimizations. Both ends need the same atoms (no species joining on the "
+        "edge; send_scan_path's cloud session handles that). Imported by itself as a path node "
+        "on the edge, its top the highest converged point; MACE energies only locate the top. "
+        "About one MACE optimization per point (get_local_tools?atoms=N gives one's time): "
+        "only start one the user asked for.",
+    ),
+    T(
         "start_local_fix_mode",
         "write",
         "POST",

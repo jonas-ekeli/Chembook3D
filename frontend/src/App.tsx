@@ -2781,6 +2781,12 @@ function App() {
               : `“${nodeName(node)}” now has the matched atom order.`,
           )
         }}
+        onLocalScanPath={(job) => {
+          localJobs.refresh()
+          setNotice(
+            `A scan path from “${job.scan_path?.start_label ?? job.node_label}” to “${job.scan_path?.end_label ?? ''}” is running with ${job.level} on this computer; Local jobs shows how it goes, and it is put on the edge when it finishes.`,
+          )
+        }}
         onTsGuess={(job) => {
           localJobs.refresh()
           setNotice(
