@@ -44,7 +44,7 @@ from sqlalchemy.orm import Session
 
 from chembook3d import local_tools, xyz
 from chembook3d.local_worker import CRITERIA, FOLLOW_ENDS, METHOD_LABELS, SCAN_POINTS, grid_cells
-from chembook3d.models import Calculation, Node, Role
+from chembook3d.models import Calculation, Node, Role, Status
 from chembook3d.parsers import local_result
 from chembook3d.services import history, imports, levels, oniom
 from chembook3d.services import nodes as node_service
@@ -360,6 +360,7 @@ def create_job(
     replace: bool = False,
     fix_mode: dict[str, Any] | None = None,
     follow_mode: dict[str, Any] | None = None,
+    scan_path: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Start a job. `limit` (seconds, D223) refuses one whose estimate is longer: the longest
     job Claude may start while it works on its own. D258: `start` runs it from another
@@ -367,7 +368,8 @@ def create_job(
     build), with the node's atoms in its order and its charge and multiplicity; the job stays
     the node's, and its result is imported by the usual rules (D246). D263c: `follow_mode`
     makes a job that follows a TS's imaginary mode both ways from `start` (its frequency
-    calculation's structure, in that calculation's order), never imported."""
+    calculation's structure, in that calculation's order), never imported. D297: `scan_path`
+    (with `scan`) makes the scan a path between two nodes, put on their edge when imported."""
     if method not in methods():
         raise LocalJobError(f"Unknown method {method!r}; offered: {', '.join(methods())}")
     atoms = node_service.atoms_of(node)
@@ -478,6 +480,8 @@ def create_job(
             job["frequencies"] = True  # D217: same-level frequencies at the result
         if scan:
             job["scan"] = scan  # D218: a relaxed scan, imported as a node of its own
+            if scan_path:
+                job["scan_path"] = scan_path  # D297: a path between two nodes, on their edge
         if fix_mode and not scan and not transition:
             job["fix_mode"] = fix_mode  # D261: tries along an imaginary mode
         if follow_mode and not scan and not transition:
@@ -1365,6 +1369,23 @@ def _import_result(
             original_name=name,
             at_calculation_id=job.get("at_calculation_id"),
         )
+    elif job.get("scan_path") and job.get("scan"):
+        # D297: a path between two nodes, imported as the cloud's are (D115, D121): a node of
+        # its own on the edge it was run on, halfway between the ends.
+        from chembook3d.services import scan_path
+
+        ends = job["scan_path"]
+        name = f"{slug(status['node_label'], 60)}-{status['method']}-scan-path.json"
+        options = imports.ImportOptions(
+            origin_path=str(path),
+            original_name=name,
+            label=f"Path {ends['start_label']} to {ends['end_label']}"[:200],
+            role=Role.UNSPECIFIED,
+            status=Status.PLANNED,
+            duplicate_action="new",
+            notes=scan_path_notes(job),
+        )
+        scan_path.place_between(session, options, ends)
     elif job.get("scan"):
         # D218: a scan is a node of its own beside the one it started from, in its step and
         # branch, as an imported Gaussian scan is (D200); the start node keeps its structure.
@@ -2057,3 +2078,207 @@ def create_single_points(
         _spawn(path)
         started.append(job_status(folder, job_id))
     return started
+
+
+# ---------- D297: a scan path between two nodes on this computer ----------
+
+SCAN_PATH_METHODS = {"mace-omol"}
+SCAN_PATH_TEST_METHODS = {"stub", "mace-stub"}  # CHEMBOOK3D_LOCAL_STUB=1 only
+SCAN_PATH_POINTS = 15  # the dialog's default number of points
+
+
+def scan_path_estimate(method: str, atoms: int, cores: int, points: int) -> dict[str, Any]:
+    """D297: a local scan path's seconds: one optimization per point, at most."""
+    found = estimate(method, atoms, cores)
+    return {"seconds": round(found["seconds"] * points), "points": points}
+
+
+def create_scan_path(
+    session: Session,
+    folder: Path,
+    start_id: str,
+    end_id: str,
+    pairs: list[list[int]] | None = None,
+    start_member_id: str | None = None,
+    end_member_id: str | None = None,
+    held: list[dict[str, Any]] | None = None,
+    drive: list[dict[str, Any]] | None = None,
+    drive_order: str = "together",
+    constrain: list[dict[str, Any]] | None = None,
+    points: int = SCAN_PATH_POINTS,
+    method: str = "mace-omol",
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """D297: a scan path between two nodes joined by an edge, run on this computer with
+    MACE-OMOL-0 as one relaxed scan (D218) from the start's structure, in its atom order (the
+    match of D113). Driven together from the start's values to the end's: the user's own
+    coordinates (D119) when given, else the coordinates held at a TS end (D114) and the bonds
+    that form or break; at most four. The coordinates to keep fixed (D196) are held at their
+    values at every point. Imported as a path node on the edge, as a cloud path is."""
+    from chembook3d.services import atom_matching, scan_path
+
+    offered = SCAN_PATH_METHODS | (
+        SCAN_PATH_TEST_METHODS if os.environ.get("CHEMBOOK3D_LOCAL_STUB") == "1" else set()
+    )
+    if method not in offered:
+        raise LocalJobError(
+            f"A scan path on this computer runs with {', '.join(sorted(SCAN_PATH_METHODS))}"
+        )
+    if method not in methods():
+        if method in local_tools.MACE_METHODS:
+            raise LocalJobError(
+                "MACE-OMOL-0 is not installed on this computer: install it in Settings, Local "
+                "calculations, or send the path to a Claude Code cloud session (GFN2-xTB)"
+            )
+        raise LocalJobError(_install_first(method))
+    try:
+        plan = scan_path.plan(session, start_id, end_id, pairs, start_member_id, end_member_id)
+        checked_held = scan_path.check_held(plan, held or [])
+        driven = scan_path.check_drive(plan, drive or [], drive_order, checked_held)
+        fixed = scan_path.check_constrain(plan, constrain or [], checked_held, driven)
+    except RecordError as exc:
+        message = str(exc)
+        raise LocalJobError(message[:1].upper() + message[1:]) from exc
+    if plan.species is not None:
+        raise LocalJobError(
+            "A scan path on this computer needs the same atoms at both ends; this edge has a "
+            "species joining or leaving. Send it to a Claude Code cloud session instead."
+        )
+    if driven and driven["order"] != "together" and len(driven["coordinates"]) > 1:
+        raise LocalJobError(
+            "On this computer the coordinates are driven together, in one concerted scan"
+        )
+    if not 2 <= points <= MAX_SCAN_POINTS:
+        raise LocalJobError(f"A scan path has 2 to {MAX_SCAN_POINTS} points")
+
+    rows: list[dict[str, Any]] = []
+
+    def add(kind: str, atoms: list[int], start: float, end: float) -> None:
+        if any(r["atoms"] in (atoms, atoms[::-1]) for r in rows):
+            return
+        rows.append({"kind": kind, "atoms": atoms, "start": start, "end": end})
+
+    if driven:
+        for d in driven["coordinates"]:
+            add(d["kind"], d["atoms"], d["from"], d["to"])
+    else:
+        for h in checked_held:  # from the start's value to the end's (D114's hold-then-drive)
+            start_value, end_value = (
+                (h["value"], h["other_value"])
+                if h["end"] == "start"
+                else (h["other_value"], h["value"])
+            )
+            if h["kind"] == "dihedral":  # the short way round, as the dialog's "to"
+                end_value = start_value + (end_value - start_value + 180.0) % 360.0 - 180.0
+            add(h["kind"], h["atoms"], start_value, end_value)
+        summary = atom_matching.summary(plan.match)
+        for pair in summary["formed"] + summary["broken"]:
+            atoms = [int(a) for a in pair]
+            add(
+                "distance",
+                atoms,
+                scan_path.value(plan.start_rows, atoms),
+                scan_path.value(plan.renumbered, atoms),
+            )
+    rows = [
+        {**r, "start": round(float(r["start"]), 4), "end": round(float(r["end"]), 4)}
+        for r in rows
+        if abs(float(r["start"]) - float(r["end"])) > 1e-3
+    ]
+    if not rows:
+        raise LocalJobError(
+            "Nothing changes between the ends to drive: no bond forms or breaks and no "
+            "coordinate is held at a TS. Add the coordinates to drive."
+        )
+    if len(rows) > MAX_SCAN_COORDINATES:
+        names = ", ".join(f"{r['kind']} {'–'.join(map(str, r['atoms']))}" for r in rows)
+        raise LocalJobError(
+            f"On this computer a scan path drives at most {MAX_SCAN_COORDINATES} coordinates "
+            f"together; this one would drive {len(rows)} ({names}). Pick up to "
+            f"{MAX_SCAN_COORDINATES} under Drive these."
+        )
+    constraints: dict[str, Any] | None = None
+    if fixed:
+        constraints = {"frozen": [], "distances": [], "angles": [], "dihedrals": []}
+        for c in fixed:
+            constraints[c["kind"] + "s"].append(
+                {"atoms": [a - 1 for a in c["atoms"]], "value": c["value"]}
+            )
+    scan = {
+        "coordinates": [
+            {
+                "kind": r["kind"],
+                "atoms": [a - 1 for a in r["atoms"]],
+                "start": r["start"],
+                "end": r["end"],
+            }
+            for r in rows
+        ],
+        "points": points,
+    }
+    start, end = plan.start.node, plan.end.node
+    atoms = node_service.atoms_of(start)
+    if [a.element for a in atoms] != [r[0] for r in plan.start_rows]:
+        raise LocalJobError(f'"{start.label}" has no coordinates in the order the path needs')
+    ends = {
+        "start_id": start.id,
+        "end_id": end.id,
+        "start_label": start.label,
+        "end_label": end.label,
+        "edge_id": plan.edge.id,
+        "driven": rows,  # atoms from 1, as the dialog shows them
+        "constrain": fixed,
+        "own": bool(driven),
+        "match_rmsd": round(float(plan.match.rmsd), 3),
+    }
+    return create_job(
+        folder,
+        start,
+        method,
+        plan.charge,
+        plan.multiplicity,
+        constraints,
+        name=f"Path {start.label} to {end.label} {METHODS.get(method, method)}",
+        scan=scan,
+        limit=limit,
+        scan_path=ends,
+    )
+
+
+def scan_path_notes(job: dict[str, Any]) -> str:
+    """D297: what a local scan path ran, for its node's notes."""
+    ends = job.get("scan_path") or {}
+    level = job.get("level") or job.get("method")
+    scan = job.get("scan") or {}
+    lines = [
+        f"Scan path from “{ends.get('start_label')}” to “{ends.get('end_label')}”, local job "
+        f"{job['id']} (D297): one relaxed scan with {level}, {scan.get('points')} points."
+    ]
+    driven = "; ".join(
+        f"{r['kind']} {'–'.join(map(str, r['atoms']))} {_value_text(r['kind'], r['start'])} → "
+        f"{_value_text(r['kind'], r['end'])}"
+        for r in ends.get("driven") or []
+    )
+    whose = "your coordinates" if ends.get("own") else "the bonds that change and TS holds"
+    lines.append(f"Driven together ({whose}): {driven}.")
+    fixed = ends.get("constrain") or []
+    if fixed:
+        lines.append(
+            "Kept fixed: "
+            + "; ".join(
+                f"{c['kind']} {'–'.join(map(str, c['atoms']))} at "
+                f"{_value_text(c['kind'], c['value'])}"
+                for c in fixed
+            )
+            + "."
+        )
+    if job.get("method") in local_tools.MACE_METHODS:
+        lines.append(
+            "MACE-OMOL-0 energies are for finding the top of the path; take the energies "
+            "themselves from DFT (D245)."
+        )
+    return "\n\n".join(lines)
+
+
+def _value_text(kind: str, value: Any) -> str:
+    return f"{float(value):.2f} Å" if kind == "distance" else f"{float(value):.1f}°"

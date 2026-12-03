@@ -1149,6 +1149,8 @@ export type LocalJob = {
   single_point?: { level: string; label: string } | null
   /** D238: a TS guess between two structures joined by an edge */
   ts_guess?: TsGuessSpec | null
+  /** D297: a scan path between two structures joined by an edge, put on the edge when imported */
+  scan_path?: { start_id: string; end_id: string; start_label: string; end_label: string; edge_id: string } | null
   node_id: string
   node_label: string
   method: string
@@ -3402,6 +3404,15 @@ export const api = {
     /** D239: also correct the saddle with PBE single points */
     correct?: boolean
   }) => request<LocalJob>('POST', '/local/ts-guess', body),
+  /** D297: a scan path between two structures joined by an edge, one MACE-OMOL-0 scan on this computer */
+  startLocalScanPath: (
+    body: ScanPathRequest & {
+      held: { end: 'start' | 'end'; atoms: number[] }[]
+      drive?: { atoms: number[]; from: number; to: number }[]
+      constrain?: { atoms: number[]; value: number }[]
+      points: number
+    },
+  ) => request<LocalJob>('POST', '/scan-paths/local', body),
   /** D261: push a minimum off an imaginary mode of one of its local frequency jobs */
   startFixMode: (body: { node_id: string; calculation_id: string }) => request<LocalJob>('POST', '/local/fix-mode', body),
   /** D240: a single point of each node's structure on this computer, one job per node */

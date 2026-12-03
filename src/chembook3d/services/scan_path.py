@@ -1520,6 +1520,26 @@ def _place(session: Session, node: Node) -> tuple[float, float]:
     return node.pos_x, node.pos_y
 
 
+def place_between(session: Session, options: imports.ImportOptions, ends: dict[str, Any]) -> None:
+    """A path's node: on the edge it was run on (D121, A68: a chip, its box off the canvas),
+    in the start's step, branch and canvas, halfway between the ends. `ends` is a job's
+    `scan_path` (start_id, end_id, edge_id); D297's local paths are placed as the cloud's."""
+    start = session.get(Node, ends["start_id"])
+    end = session.get(Node, ends["end_id"])
+    edge_id = ends.get("edge_id")
+    if isinstance(edge_id, str) and session.get(Transition, edge_id) is not None:
+        options.path_edge_id, options.on_edge_only = edge_id, True
+    if start is not None:
+        group = session.get(GroupNode, start.group_id) if start.group_id else None
+        options.step_id = start.step_id or (group.step_id if group else None)
+        options.branch_id = start.branch_id or (group.outgoing_branch_id if group else None)
+        options.canvas_id = start.canvas_id  # D193
+        a = _place(session, start)
+        b = _place(session, end) if end is not None else (a[0] + 400.0, a[1])
+        options.pos_x = a[0] + NODE_GAP * (b[0] - a[0])
+        options.pos_y = a[1] + NODE_GAP * (b[1] - a[1])
+
+
 def _ts_check_text(check: Any) -> str:
     """The session's TS check (`pathtools.py mode --json`, D116), or its own words."""
     if not isinstance(check, dict):
@@ -1716,19 +1736,7 @@ def _import_result(session: Session, folder: Path, job_id: str, again: bool) -> 
             (base / FEEDBACK_FILE).is_file(),
         ),
     )
-    edge_id = ends.get("edge_id")
-    if isinstance(edge_id, str) and session.get(Transition, edge_id) is not None:
-        # D121: shown as a chip on the edge it was run on, its box off the canvas (A68).
-        options.path_edge_id, options.on_edge_only = edge_id, True
-    if start is not None:
-        group = session.get(GroupNode, start.group_id) if start.group_id else None
-        options.step_id = start.step_id or (group.step_id if group else None)
-        options.branch_id = start.branch_id or (group.outgoing_branch_id if group else None)
-        options.canvas_id = start.canvas_id  # D193
-        a = _place(session, start)
-        b = _place(session, end) if end is not None else (a[0] + 400.0, a[1])
-        options.pos_x = a[0] + NODE_GAP * (b[0] - a[0])
-        options.pos_y = a[1] + NODE_GAP * (b[1] - a[1])
+    place_between(session, options, ends)
     staging = imports.Staging()
     try:
         staged = staging.add(path_file.read_bytes(), "path.xyz", str(path_file))

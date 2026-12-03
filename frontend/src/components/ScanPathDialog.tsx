@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import { api, type CloudJob, type ScanPathPlan, type ScanPathTsEnd } from '../api'
+import { api, type CloudJob, type LocalJob, type LocalTools, type ScanPathPlan, type ScanPathTsEnd } from '../api'
 import { describeMatch } from '../atomMatch'
 import { measure, parseXyz } from '../chem'
+import { duration } from '../localJobs'
 import { AtomMatchReview } from './AtomMatchDialog'
 import { SpeciesSection } from './ScanPathSpecies'
 import { Modal } from './Modal'
@@ -26,6 +27,26 @@ const differs = (kind: string, a: number, b: number) =>
   kind === 'distance' ? Math.abs(a - b) > 0.1 : Math.abs(kind === 'dihedral' ? wrap(a - b) : a - b) > 5
 
 const PAIRS_KEY = 'chembook3d.scanPathPairs'
+const WHERE_KEY = 'chembook3d.scanPathWhere'
+/** D297: on this computer a scan path drives at most this many coordinates together. */
+const MAX_LOCAL = 4
+
+/** D297: where the last scan path ran is offered again; kept in this browser only. */
+function savedWhere(): 'cloud' | 'local' {
+  try {
+    return localStorage.getItem(WHERE_KEY) === 'local' ? 'local' : 'cloud'
+  } catch {
+    return 'cloud'
+  }
+}
+
+function saveWhere(where: 'cloud' | 'local') {
+  try {
+    localStorage.setItem(WHERE_KEY, where)
+  } catch {
+    // storage may be unavailable; the choice then lasts as long as the dialog
+  }
+}
 
 /** D114: hand-fixed atom pairs are offered again the next time the same two nodes are
  * scanned; kept in this browser only. */
@@ -60,10 +81,25 @@ function tsHeading(ts: ScanPathTsEnd): string {
 }
 
 /** D114, A60: a scan path between two nodes joined by an edge, run by a Claude Code cloud
- * session (D93). The dialog shows the atom match (D113, reviewed when doubtful), the
- * coordinates held at a TS end, the user's own coordinates to drive (D119), the ones to keep
- * fixed (D196) and the solvent, and sends the job. */
-export function ScanPathDialog({ startId, endId, onClose }: { startId: string; endId: string; onClose: () => void }) {
+ * session (D93), or (D297) as one MACE-OMOL-0 scan on this computer. The dialog shows the atom
+ * match (D113, reviewed when doubtful), the coordinates held at a TS end, the user's own
+ * coordinates to drive (D119), the ones to keep fixed (D196) and the solvent (cloud) or the
+ * points and the estimate (this computer), and sends or starts the job. */
+export function ScanPathDialog({
+  startId,
+  endId,
+  onClose,
+  onStarted,
+  onSettings,
+}: {
+  startId: string
+  endId: string
+  onClose: () => void
+  /** D297: a scan path started on this computer */
+  onStarted?: (job: LocalJob) => void
+  /** Settings › Local calculations, where MACE-OMOL-0 is installed */
+  onSettings?: () => void
+}) {
   const [ends, setEnds] = useState({ start: startId, end: endId })
   const [members, setMembers] = useState<{ start: string | null; end: string | null }>({ start: null, end: null })
   const [pairs, setPairs] = useState<[number, number][] | null>(null)
@@ -86,6 +122,9 @@ export function ScanPathDialog({ startId, endId, onClose }: { startId: string; e
     start_error: string | null
   } | null>(null)
   const [sendError, setSendError] = useState<string | null>(null)
+  const [where, setWhere] = useState<'cloud' | 'local'>(savedWhere)
+  const [points, setPoints] = useState('15')
+  const [tools, setTools] = useState<LocalTools | null>(null)
 
   const [clearance, setClearance] = useState(4)
   const key = JSON.stringify([ends, members, pairs, clearance])
@@ -156,6 +195,18 @@ export function ScanPathDialog({ startId, endId, onClose }: { startId: string; e
 
   const startAtoms = useMemo(() => (plan ? parseXyz(plan.match.start_xyz) : []), [plan])
   const endAtoms = useMemo(() => (plan ? parseXyz(plan.match.renumbered_xyz) : []), [plan])
+  const count = startAtoms.length
+  useEffect(() => {
+    if (!count) return
+    let cancelled = false
+    api.localTools(count).then(
+      (result) => !cancelled && setTools(result),
+      () => undefined,
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [count])
   const review = reviewing ?? (plan ? !plan.match.confident : false)
   const chosenSolvent = solvent === undefined ? (plan?.solvent ?? null) : solvent
   const missing = plan?.ts_ends.filter((ts) => ts.guess && !held.some((h) => h.end === ts.end && h.ticked)) ?? []
@@ -277,6 +328,74 @@ export function ScanPathDialog({ startId, endId, onClose }: { startId: string; e
 
   const constrainBad = constrain.find((c) => !Number.isFinite(number(c.value)))
 
+  // D297: on this computer, one concerted scan of the user's coordinates, else of the ones held
+  // at a TS and the bonds that form or break, from the start's values to the end's.
+  const local = where === 'local'
+  const mace = tools?.methods.find((m) => m.value === 'mace-omol')
+  const installed = tools ? mace !== undefined : true
+  const pointCount = Number.parseInt(points, 10)
+  const pointsBad = !(pointCount >= 2 && pointCount <= 100) || String(pointCount) !== points.trim()
+  const localDriven: { kind: string; atoms: number[]; from: number; to: number }[] = []
+  if (plan && drive.length) {
+    for (const d of drive) localDriven.push({ kind: d.kind, atoms: d.atoms, from: number(d.from), to: number(d.to) })
+  } else if (plan) {
+    const add = (kind: string, atoms: number[], from: number, to: number) => {
+      if (Math.abs(from - to) > 1e-3 && !localDriven.some((o) => sameAtoms(o.atoms, atoms))) localDriven.push({ kind, atoms, from, to })
+    }
+    for (const h of heldDriven) add(h.kind, h.atoms, h.start_value, shortTo(h.kind, h.start_value, h.end_value))
+    for (const pair of [...plan.match.formed, ...plan.match.broken]) {
+      const a = measure(pair.map((n) => startAtoms[n - 1]))
+      const b = measure(pair.map((n) => endAtoms[n - 1]))
+      if (a && b) add('distance', [...pair], a.value, b.value)
+    }
+  }
+  const localRefusal = !plan
+    ? null
+    : plan.species
+      ? 'On this computer both ends need the same atoms; this edge has a species joining or leaving, so send it to a cloud session.'
+      : drive.length > 1 && driveOrder === 'staged'
+        ? 'On this computer the coordinates are driven together: pick “together” under Drive these.'
+        : localDriven.length === 0
+          ? 'Nothing changes between the ends to drive: add the coordinates to drive.'
+          : localDriven.length > MAX_LOCAL
+            ? `On this computer at most ${MAX_LOCAL} coordinates are driven together; this would drive ${localDriven.length}. Pick up to ${MAX_LOCAL} under Drive these.`
+            : null
+  const localSeconds = mace?.estimate && !pointsBad ? mace.estimate.seconds * pointCount : null
+
+  const choose = (next: 'cloud' | 'local') => {
+    setWhere(next)
+    saveWhere(next)
+  }
+
+  const startLocal = () => {
+    if (!plan) return
+    setSending(true)
+    setSendError(null)
+    api
+      .startLocalScanPath({
+        start_id: ends.start,
+        end_id: ends.end,
+        pairs: pairs ?? [],
+        start_member_id: members.start,
+        end_member_id: members.end,
+        held: held.filter((h) => h.ticked).map((h) => ({ end: h.end, atoms: h.atoms })),
+        drive: drive.map((d) => ({ atoms: d.atoms, from: number(d.from), to: number(d.to) })),
+        constrain: constrain.map((c) => ({ atoms: c.atoms, value: number(c.value) })),
+        points: pointCount,
+      })
+      .then(
+        (job) => {
+          setSending(false)
+          onStarted?.(job)
+          onClose()
+        },
+        (err: unknown) => {
+          setSending(false)
+          setSendError(errorText(err))
+        },
+      )
+  }
+
   const send = () => {
     if (!plan) return
     setSending(true)
@@ -380,19 +499,33 @@ export function ScanPathDialog({ startId, endId, onClose }: { startId: string; e
           <button onClick={onClose}>Cancel</button>
           <button
             className="primary"
-            disabled={!plan || busy || sending || missing.length > 0 || driveBad !== undefined || constrainBad !== undefined}
-            onClick={send}
+            disabled={
+              !plan ||
+              busy ||
+              sending ||
+              missing.length > 0 ||
+              driveBad !== undefined ||
+              constrainBad !== undefined ||
+              (local && (!installed || localRefusal !== null || pointsBad))
+            }
+            onClick={local ? startLocal : send}
             title={
-              missing.length
+              local && !installed
+                ? 'Install MACE-OMOL-0 first'
+                : local && localRefusal
+                  ? localRefusal
+                  : missing.length
                 ? `Tick the coordinates that make “${missing[0].label}” a TS`
                 : driveBad
                   ? `Give numbers for ${driveBad.kind} ${driveBad.atoms.join('–')}`
                   : constrainBad
                     ? `Give a number for ${constrainBad.kind} ${constrainBad.atoms.join('–')}`
-                    : 'Write the job and start a Claude Code cloud session on it (D93)'
+                    : local
+                      ? 'Start the scan on this computer (D297)'
+                      : 'Write the job and start a Claude Code cloud session on it (D93)'
             }
           >
-            {sending ? 'Sending…' : 'Send'}
+            {local ? (sending ? 'Starting…' : 'Start') : sending ? 'Sending…' : 'Send'}
           </button>
         </>
       }
@@ -400,10 +533,44 @@ export function ScanPathDialog({ startId, endId, onClose }: { startId: string; e
       {answer?.error && <p role="alert">{answer.error}</p>}
       {plan && (
         <div aria-label="Scan path plan" aria-busy={busy}>
-          <p>
-            From “{plan.start.label}” to “{plan.end.label}”: GFN2-xTB relaxed scans designed by a Claude Code cloud session, charge {plan.charge},
-            multiplicity {plan.multiplicity}. The path comes back as a new node between the two.
-          </p>
+          <div className="scan-path-add" role="radiogroup" aria-label="Run with">
+            <label>
+              <input type="radio" name="scan-path-where" checked={!local} onChange={() => choose('cloud')} /> GFN2-xTB, designed by a
+              Claude Code cloud session
+            </label>
+            <label>
+              <input type="radio" name="scan-path-where" checked={local} onChange={() => choose('local')} /> MACE-OMOL-0 on this computer
+            </label>
+          </div>
+          {local ? (
+            <p>
+              From “{plan.start.label}” to “{plan.end.label}”, charge {plan.charge}, multiplicity {plan.multiplicity}: one relaxed scan
+              with MACE-OMOL-0 that drives the coordinates below together from the start's values to the end's, each point optimized from
+              the one before. It comes back as a path on the edge; its energies are for finding the top, not for comparing with DFT.
+            </p>
+          ) : (
+            <p>
+              From “{plan.start.label}” to “{plan.end.label}”: GFN2-xTB relaxed scans designed by a Claude Code cloud session, charge{' '}
+              {plan.charge}, multiplicity {plan.multiplicity}. The path comes back as a new node between the two.
+            </p>
+          )}
+          {local && !installed && (
+            <div className="notice warn" role="status">
+              MACE-OMOL-0 is an optional download.{' '}
+              {onSettings ? (
+                <button className="small" onClick={onSettings}>
+                  Install it in Settings
+                </button>
+              ) : (
+                'Install it in Settings › Local calculations.'
+              )}
+            </div>
+          )}
+          {local && localRefusal && (
+            <div className="notice warn" role="status" aria-label="Local scan path refused">
+              {localRefusal}
+            </div>
+          )}
           {(['start', 'end'] as const).map(
             (which) =>
               plan[which].members.length > 1 && (
@@ -509,8 +676,9 @@ export function ScanPathDialog({ startId, endId, onClose }: { startId: string; e
             <p>
               <strong>Drive these (optional)</strong>{' '}
               <span className="muted small">
-                Empty, the agent designs the path itself. Given, it runs your design first, as given, and its own only if yours misses the quality
-                check.
+                {local
+                  ? `Empty, the bonds that form or break and the coordinates held at a TS are driven. Given, yours are driven instead, as given. At most ${MAX_LOCAL}, together.`
+                  : 'Empty, the agent designs the path itself. Given, it runs your design first, as given, and its own only if yours misses the quality check.'}
               </span>
             </p>
             {(drive.length > 0 || heldDriven.length > 0) && (
@@ -608,6 +776,17 @@ export function ScanPathDialog({ startId, endId, onClose }: { startId: string; e
               </button>
               {driveError && <span role="alert">{driveError}</span>}
             </div>
+            {local && drive.length === 0 && localDriven.length > 0 && (
+              <p className="small" aria-label="Driven on this computer">
+                Driven together:{' '}
+                {localDriven
+                  .map(
+                    (d) =>
+                      `${d.kind} ${d.atoms.map((a) => `${startAtoms[a - 1]?.element ?? ''}${a}`).join('–')} ${format(d.kind, d.from)} → ${format(d.kind, d.to)}`,
+                  )
+                  .join('; ')}
+              </p>
+            )}
             {drive.length + heldDriven.length > 1 && drive.length > 0 && (
               <div className="scan-path-add" role="radiogroup" aria-label="Drive them">
                 <label>
@@ -625,8 +804,10 @@ export function ScanPathDialog({ startId, endId, onClose }: { startId: string; e
             <p>
               <strong>Constrain these (optional)</strong>{' '}
               <span className="muted small">
-                Kept fixed at one value along the whole path, in every scan the agent runs, yours and its own. A bond that forms or breaks, or a
-                coordinate that is driven, cannot be kept fixed.
+                {local
+                  ? 'Kept fixed at one value at every point of the scan.'
+                  : 'Kept fixed at one value along the whole path, in every scan the agent runs, yours and its own.'}{' '}
+                A bond that forms or breaks, or a coordinate that is driven, cannot be kept fixed.
               </span>
             </p>
             {constrain.length > 0 && (
@@ -691,17 +872,35 @@ export function ScanPathDialog({ startId, endId, onClose }: { startId: string; e
               {constrainError && <span role="alert">{constrainError}</span>}
             </div>
           </section>
-          <label className="field">
-            <span>Solvent (xTB ALPB)</span>
-            <select aria-label="Solvent" value={chosenSolvent ?? ''} onChange={(event) => setSolvent(event.target.value || null)}>
-              <option value="">Gas phase</option>
-              {plan.solvents.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </label>
+          {local ? (
+            <>
+              <label className="field">
+                <span>Points</span>
+                <input aria-label="Points" value={points} onChange={(event) => setPoints(event.target.value)} />
+              </label>
+              <p className="muted small" aria-label="Scan path estimate">
+                {pointsBad
+                  ? 'Give 2 to 100 points.'
+                  : `One constrained optimization per point, in the gas phase${
+                      localSeconds !== null && tools
+                        ? `: at most about ${duration(localSeconds)} for ${count} atoms on ${tools.cores} core${tools.cores === 1 ? '' : 's'}`
+                        : ''
+                    }. Local jobs shows how it goes.`}
+              </p>
+            </>
+          ) : (
+            <label className="field">
+              <span>Solvent (xTB ALPB)</span>
+              <select aria-label="Solvent" value={chosenSolvent ?? ''} onChange={(event) => setSolvent(event.target.value || null)}>
+                <option value="">Gas phase</option>
+                {plan.solvents.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {sendError && <p role="alert">{sendError}</p>}
         </div>
       )}

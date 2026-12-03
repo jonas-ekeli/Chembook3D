@@ -442,6 +442,46 @@ test('a TS guess between two minima is planned from the selection panel', async 
   await expect(page.getByRole('dialog', { name: 'Settings' }).getByLabel('MACE status')).toHaveText('Not installed')
 })
 
+// T-UI-121, D297: the Scan path dialog runs on this computer with MACE-OMOL-0 too: it says which
+// coordinates are driven (here the bond that breaks), takes the points with an estimate, and asks
+// for MACE-OMOL-0 when it is not installed (the run itself is the backend's test, T-LOC-61).
+test('a scan path with MACE on this computer is planned in the Scan path dialog', async ({ page }) => {
+  test.slow()
+  await newInvestigation(page, 'Local scan path')
+  const ids: string[] = []
+  for (const [label, xyz, x] of [
+    ['bound', WATER, 0],
+    ['apart', STRETCHED, 400],
+  ] as const) {
+    const response = await page.request.post('/api/nodes', { data: { label, xyz, pos_x: x, pos_y: 100, charge: 0, multiplicity: 1 } })
+    expect(response.ok()).toBeTruthy()
+    ids.push(((await response.json()) as { id: string }).id)
+  }
+  expect((await page.request.post('/api/transitions', { data: { source_id: ids[0], target_id: ids[1] } })).ok()).toBeTruthy()
+  await page.reload()
+  await canvasNode(page, 'bound').click()
+  await canvasNode(page, 'apart').click({ modifiers: ['Control'] })
+  await page.getByLabel('Selection inspector').getByRole('button', { name: 'Scan path…' }).click()
+
+  const dialog = page.getByRole('dialog', { name: 'Scan path' })
+  const where = dialog.getByRole('radiogroup', { name: 'Run with' })
+  await expect(where.getByRole('radio', { name: /GFN2-xTB, designed by a Claude Code cloud session/ })).toBeChecked()
+  await expect(dialog.getByRole('button', { name: 'Send' })).toBeVisible()
+  await where.getByRole('radio', { name: 'MACE-OMOL-0 on this computer' }).check()
+  await expect(dialog.getByLabel('Scan path plan')).toContainText('one relaxed scan with MACE-OMOL-0')
+  await expect(dialog.getByLabel('Driven on this computer')).toContainText('distance O1–H2 0.958 Å → 2.379 Å')
+  await expect(dialog.getByLabel('Solvent')).toHaveCount(0)
+  await expect(dialog.getByLabel('Points')).toHaveValue('15')
+  await dialog.getByLabel('Points').fill('1')
+  await expect(dialog.getByLabel('Scan path estimate')).toHaveText('Give 2 to 100 points.')
+  await dialog.getByLabel('Points').fill('12')
+  await expect(dialog.getByLabel('Scan path estimate')).toContainText('One constrained optimization per point')
+  // MACE-OMOL-0 is not installed here: Start waits for it, and Settings is one click away.
+  await expect(dialog.getByRole('button', { name: 'Start' })).toBeDisabled()
+  await dialog.getByRole('button', { name: 'Install it in Settings' }).click()
+  await expect(page.getByRole('dialog', { name: 'Settings' }).getByLabel('MACE status')).toHaveText('Not installed')
+})
+
 // T-UI-109, D242: a TS guess's calculation keeps the check of its saddle, a Hessian of the reacting
 // region only: its record says so and that no ZPE or G comes from it, and the 3D view animates its
 // mode. The result is written here as the worker writes it (the run is T-LOC-35's).
