@@ -581,7 +581,10 @@ jobs, once, in your own Saga shell (Claude cannot):
 python3 ~/.local/lib/chembook3d/saga_prepare.py enroll-scratch PATH
 ```
 
-`PATH` must be an existing folder that you own. `enroll-scratch` alone shows what is enrolled.
+`PATH` is the folder that holds the run directories. To find it, open the wrapper log of a
+running job and look for its `Work space:` line: `PATH` is that path without its last part,
+`<job ID>-<job name>`. It must be an existing folder that you own. `enroll-scratch` alone shows
+what is enrolled.
 The helper's SHA-256 changed with this feature, so install the helper again
 ([how](#install-or-update-the-saga-helper)), then log out of Saga and restart the app.
 
