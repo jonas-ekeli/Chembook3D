@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Locator } from '@playwright/test'
 import { openDemo, newInvestigation } from './helpers.ts'
 
 // T-UI-55, D178 (UI8): a quieter outline. Section heads with a count fold their section; step
@@ -135,4 +135,63 @@ test('outline: step rows read as text; actions on hover and focus; move by keys 
   await confirm.getByRole('button', { name: 'Delete step' }).click()
   await expect(steps.getByLabel('Name of step 1')).toHaveValue('π-complex')
   await expect(steps.getByLabel('Name of step 4')).toHaveCount(0)
+})
+
+// T-UI-122, D300: long names never widen the sidebar or push the head's buttons out of it; the
+// name is cut with an ellipsis and carries its full text as a tooltip; the sidebar's width is
+// dragged (or moved with the arrow keys) and remembered by the browser.
+test('outline: long names stay inside the sidebar; its width is resizable and remembered', async ({ page }) => {
+  await newInvestigation(page, 'Long names')
+  const long = (prefix: string) => `${prefix}_X2Prime_guess_from_scan_TSGO_part2_X2Prime_guess_from_scan_TSGO_part2`.slice(0, 90)
+  const branchName = long('branch')
+  const stepName = long('step')
+  const nodeName = long('node')
+  const branch = await (await page.request.post('/api/branches', { data: { name: branchName } })).json()
+  await page.request.post('/api/steps', { data: { name: stepName } })
+  await page.request.post('/api/nodes', { data: { label: nodeName, branch_id: branch.id, pos_x: 0, pos_y: 0 } })
+  await page.reload()
+
+  const outline = page.getByRole('complementary', { name: 'Outline' })
+  const inside = async (locator: Locator) => {
+    const box = (await locator.boundingBox())!
+    const aside = (await outline.boundingBox())!
+    expect(box.x).toBeGreaterThanOrEqual(aside.x - 0.5)
+    expect(box.x + box.width).toBeLessThanOrEqual(aside.x + aside.width + 0.5)
+  }
+  const noOverflow = async () => {
+    const sizes = await outline.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }))
+    expect(sizes.scroll).toBeLessThanOrEqual(sizes.client + 1)
+  }
+  await expect(outline.getByRole('list', { name: 'Branch list' }).getByRole('button')).toBeVisible()
+  await noOverflow()
+  await inside(outline.getByRole('button', { name: '+ Branch' }))
+  await inside(outline.getByRole('list', { name: 'Branch list' }).locator('.count-pill'))
+  await expect(outline.locator('.branch-name', { hasText: branchName })).toHaveAttribute('title', branchName)
+  await expect(outline.getByLabel('Name of step 1')).toHaveAttribute('title', stepName)
+  const nodeRow = outline.getByRole('list', { name: 'Nodes' }).getByRole('button').first()
+  await expect(nodeRow.locator('.node-name')).toHaveAttribute('title', nodeName)
+  await inside(nodeRow)
+  expect(await nodeRow.locator('.node-name').evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true) // cut, not wrapped
+
+  // Wider by the arrow keys, kept after a reload; dragging the edge changes it too; the double
+  // click goes back to the usual width.
+  const width = async () => Math.round((await page.getByRole('complementary', { name: 'Outline' }).boundingBox())!.width)
+  const handle = page.getByRole('separator', { name: 'Sidebar width' })
+  expect(await width()).toBe(270)
+  await handle.focus()
+  for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowRight')
+  await expect.poll(width).toBe(370)
+  await noOverflow()
+  await page.reload()
+  await expect.poll(width).toBe(370)
+
+  const box = (await handle.boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + 200)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2 - 60, box.y + 200, { steps: 6 })
+  await page.mouse.up()
+  await expect.poll(width).toBe(310)
+
+  await handle.dblclick()
+  await expect.poll(width).toBe(270)
 })

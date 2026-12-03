@@ -1021,13 +1021,46 @@ button.recent-row {
 /* Outline (P6): steps, branches, node search. D178: quiet section heads with a count and icon
    buttons; rows read as text, with their actions only under the pointer or the keyboard. */
 .outline {
-  width: 270px;
+  width: var(--outline-w, 270px);
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   background: var(--panel);
   border-right: 1px solid var(--border);
-  overflow: auto;
+  /* D300: a long name never widens the sidebar; rows cut it with an ellipsis. */
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+/* D300: the app's outline sits in a shell that holds the width and the drag handle on its right
+   edge (the read-only copy and the Analyses list use .outline alone). */
+.outline-shell {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  width: var(--outline-w, 270px);
+}
+.outline-shell > .outline {
+  width: 100%;
+}
+.outline-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -3px;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 5;
+  touch-action: none;
+}
+.outline-resize:hover,
+.outline-resize:focus-visible,
+.outline-shell.resizing .outline-resize {
+  background: var(--accent-tint);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  outline: none;
+}
+.outline-shell.resizing {
+  user-select: none;
 }
 .outline-actions {
   padding: 10px 12px;
@@ -1038,6 +1071,7 @@ button.recent-row {
   padding: 10px 12px;
   border-bottom: 1px solid var(--border);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
 .outline-section [hidden] {
@@ -1088,11 +1122,27 @@ button.recent-row {
   display: flex;
   align-items: center;
   gap: 2px;
+  flex-shrink: 0;
 }
 .section-actions button {
   color: var(--muted);
   padding: 2px 6px;
   gap: 4px;
+  flex-shrink: 0;
+}
+/* D300: the title may shrink (ellipsis); the actions never do. */
+.outline-head h3 {
+  min-width: 0;
+}
+.outline-head .section-toggle {
+  max-width: 100%;
+  min-width: 0;
+}
+.outline-head .section-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .section-actions button.icon {
   padding: 0;
@@ -1125,6 +1175,7 @@ button.recent-row {
   margin: 0;
   padding: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1px;
 }
 .node-results {
@@ -1206,6 +1257,7 @@ button.icon {
   display: none;
   align-items: center;
   gap: 1px;
+  flex-shrink: 0;
 }
 .row-actions button.icon {
   min-width: 22px;
@@ -1298,8 +1350,13 @@ button.branch-item.selected {
 .branch-item .status-planned {
   color: var(--muted);
 }
+.branch-item .status {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 .branch-name {
   flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1343,8 +1400,18 @@ button.node-item.selected {
   font-weight: 500;
 }
 .node-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.node-label .warn-icon {
+  flex-shrink: 0;
+  margin-left: 0;
+}
+.node-item .count-pill,
+.node-item .chip {
+  flex-shrink: 0;
 }
 .node-formula {
   font-size: 11.5px;
@@ -5621,6 +5688,7 @@ table.scan-path-held input.drive-value {
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 45%;
+  flex-shrink: 0;
 }
 
 /* D197: a member's population % in its group, and what the group's shares are of. */

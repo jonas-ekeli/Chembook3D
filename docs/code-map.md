@@ -305,6 +305,7 @@ Routes for all of these are in `api/pathway.py`.
 ### Outline and side panel
 
 - `Outline.tsx`: the steps, branches and search beside the canvas (D178: heads that fold, kept in localStorage; a step's actions on hover or focus, Alt+↑/↓ and drag by the grip; one-line node rows from `NodeRow.tsx`, shared with the read-only copy).
+- Outline width and long names (D300): `.outline-section` is one `minmax(0, 1fr)` column and `.outline` hides sideways overflow, so a long name is cut with an ellipsis (full name in `title`) and never widens the sidebar or hides a head's buttons. The drag handle (`.outline-resize`, a `role="separator"` beside the aside in `.outline-shell`) is in `Outline.tsx`; the 200–600 px / half-window clamp and the saved width (`chembook3d.outlineWidth`) are in `src/outlineWidth.ts` (`tests/outline-width.test.mjs`, `e2e/outline.spec.ts`). The read-only copy and the Analyses list get the CSS but no handle.
 - `NodeInspector.tsx` and `PathwayInspectors.tsx`: the side panel. The node panel's sticky header (D179): stat strip with the card's ΔX from `cardEnergy.ts` (which `Canvas.tsx` uses too) and the imaginary count of the value's `check_calculation_id` (D250, `energies.Value`), the ⋯ `MoreMenu.tsx`, the jump bar over one scroll.
 - In the node panel: `components/CalculationList.tsx` lists the node's calculations and results (`ResultValues`), `components/HistoryList.tsx` the history (also the History view), `components/Vibrations.tsx` picks a vibrational mode, imaginary first.
 
