@@ -293,13 +293,15 @@ evidence on every frozen bond, and is eligible when it meets the floor on at lea
 the rounding). Check the motion against the step on each bond. Saga node jobs ask for the
 nodes, cores and hours the operator set on Saga (get_saga_budget shows them); you cannot change
 them.
-When a parent or TS child has finished, import_saga_node_result brings its output into the
-node with its provenance; preview it first. The app checks a TS child or an unconstrained
-minimum as it imports it (D272d-e) and says whether it is verified; call it verified only when
-the app says so. For a step that forms or breaks more than the frozen bond, name those bonds
-(`bonds`) on prepare_ts_from_preoptimization, or check again with verify_saga_node_result. A
-minimum with one imaginary frequency gets one more minimum from its displaced_xyz; if one
-remains, report it. After a verified TS or minimum, prepare_saga_node_sp prepares its single
+When a parent or TS child has finished, import_saga_node_result brings its output into the node
+with its provenance; preview it first. It refuses a file whose optimization or frequency steps
+would not all be written, and writes nothing then (D304). The app checks a TS child or an
+unconstrained minimum as it imports it (D272d-e) and says whether it is verified; call it
+verified only when the app says so. For a step that forms or breaks more than the frozen bond,
+name those bonds (`bonds`) on prepare_ts_from_preoptimization, or check again with
+verify_saga_node_result. A minimum with one imaginary frequency gets one more minimum from its
+displaced_xyz; if one remains, report it. After a verified TS or minimum, prepare_saga_node_sp
+prepares its single
 point (D272f): the single point is part of every node's protocol, so prepare and submit it
 without asking whether it is wanted (D293); when the job limit is reached, it waits for a free
 slot like any other job. Every prepare answers with its attempt ID and only the start and route

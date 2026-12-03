@@ -353,6 +353,8 @@ class StepPlan:
     assignment: str  # node | derived | preview
     missing: list[str]
     basis_given: str | None = None  # D104: given at import, the file names none
+    # D304: assigned "preview" because this file's step is on the node already
+    already: bool = False
 
 
 @dataclass
@@ -620,6 +622,21 @@ def _already_imported(session: Session, checksum: str) -> list[dict[str, Any]]:
             }
         )
     return found
+
+
+def _held_steps(session: Session, target: Node, checksum: str) -> set[int]:
+    """D304: the step numbers of the file with this checksum already on `target` or on a node
+    derived from it."""
+    node_ids = [
+        target.id,
+        *session.scalars(select(Node.id).where(Node.derived_from_id == target.id)),
+    ]
+    query = (
+        select(Calculation.step_index)
+        .join(SourceFile, Calculation.source_file_id == SourceFile.id)
+        .where(SourceFile.checksum == checksum, Calculation.node_id.in_(node_ids))
+    )
+    return {i for i in session.scalars(query) if i is not None}
 
 
 ROLE_NAMES = {Role.MINIMUM: "a minimum", Role.TRANSITION_STATE: "a transition state"}
@@ -1266,9 +1283,31 @@ def _plan_steps(
             )
         )
 
+    # D304: a step of this very file (checksum and step number) that is on the target node, or
+    # on a node derived from it, is not written again; the rest of the file is.
+    held = _held_steps(session, target, staged.checksum) if target is not None else set()
+    for step_plan in step_plans:
+        if step_plan.assignment != "preview" and step_plan.index in held:
+            step_plan.assignment, step_plan.already = "preview", True
+            warnings.append(
+                {
+                    "code": "ALREADY",
+                    "message": (
+                        f"Step {step_plan.index} is already on '{target.label}' from this "
+                        "file; it is not imported again (D304)."
+                    ),
+                }
+            )
+
     written = [s for s, p in zip(steps, step_plans, strict=True) if p.assignment != "preview"]
     if not written and not blockers:
-        blockers.append("Nothing would be imported: no step matches the node's geometry")
+        if any(p.already for p in step_plans):
+            blockers.append(
+                f"The steps of this file are all on '{target.label}' already (D304); "
+                "nothing new would be imported"
+            )
+        else:
+            blockers.append("Nothing would be imported: no step matches the node's geometry")
 
     names = _names(session, written, resolved, store_names, blockers)
     for step in written:

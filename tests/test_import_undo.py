@@ -327,7 +327,7 @@ def test_one_file_of_a_batch_and_later_work_on_it(open_client, tmp_path):
     made = next(n["id"] for n in nodes(open_client) if n["id"] != planned)
     commit(
         open_client,
-        upload(open_client, "late.out", g.single_point(g.moved(g.WATER, 0.6)), made),
+        upload(open_client, "late.out", g.single_point(g.moved(g.WATER, 0.6), energy=-76.46), made),
         target_node_id=made,
     )
     blockers = preview(open_client, entry)["blockers"]
