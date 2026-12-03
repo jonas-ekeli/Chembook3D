@@ -4266,3 +4266,84 @@ def test_saga_node_jobs_go_unattended_within_the_budget_and_the_person_stops_the
             assert response.json()["saga_jobs"] is False
 
     anyio.run(exercise)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
+def test_saga_node_import_never_writes_part_of_a_file(at_work, saga, monkeypatch):
+    """D304, T-SSH-58: steps 1-3 of the job match the node's seed geometry but its optimization
+    and frequencies end elsewhere: the preview and the import are refused, and nothing, not
+    even the marker, is written."""
+    from chembook3d.api import hpc_jobs
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=at_work.app), base_url=APP
+        ) as http:
+            bridge = Bridge(APP, http=http)
+
+            async def result(name, **params):
+                answer = await bridge.call(name, {"server_id": "saga", **params})
+                assert not answer.is_error, answer.content
+                return json.loads(answer.content[0].text)
+
+            work = _enroll_saga(saga, install_helper=True)
+            enable_saga_node(saga, SAGA_WORK, monkeypatch, sp=True)
+            response = await http.post(
+                "/api/nodes",
+                json={"label": "TS1", "charge": 0, "multiplicity": 1, "role": "transition_state"},
+                headers=ORIGIN,
+            )
+            ts1 = response.json()["id"]
+            (work / "geometries/guess.xyz").write_text(
+                "3\nwater guess\nO 0 0 0\nH 0.76 0.59 0\nH -0.76 0.59 0\n"
+            )
+            parent = await result(
+                "prepare_saga_node_parent",
+                node_id=ts1,
+                geometry="guess.xyz",
+                freeze=[[1, 2]],
+                seed={"source": "built with build_ts_guess", "reason": "no frame fits"},
+            )
+            status, _ = await _review_saga_node(http, bridge, parent, True, ["B(1,2)"])
+            assert status == "done"
+            stage = saga.root / parent["directory"].lstrip("/") / "submission"
+            write_completed_preopt(stage, "guess", "72412", [1, 2])
+            modes = await result("inspect_preoptimization_modes", parent_attempt=parent["attempt"])
+            child = await result(
+                "prepare_ts_from_preoptimization",
+                parent_attempt=parent["attempt"],
+                mode_index=1,
+                output_sha256=modes["output_sha256"],
+                cores=40,
+                hours=24,
+                bonds=[{"atoms": [1, 2], "change": "breaks"}],
+            )
+            status, _ = await _review_saga_node(http, bridge, child, True, ["atoms 1 and 2 breaks"])
+            assert status == "done"
+            staged = saga.root / child["directory"].lstrip("/") / "submission"
+            preopt_fixture.write_finished(
+                staged, "guess-ts", "72413", preopt_fixture.moving_ts_text([1, 2])
+            )
+            parent_import = await result("import_saga_node_result", attempt=parent["attempt"])
+            with at_work.app.state.investigation.sessions.begin() as db:
+                for calculation_id in parent_import["calculation_ids"]:
+                    level = db.get(LevelOfTheory, db.get(Calculation, calculation_id).level_id)
+                    level.basis = "6-31G(D)"
+            before = len(await _calculations(http, ts1))
+
+            preview = await result(
+                "import_saga_node_result", attempt=child["attempt"], preview=True
+            )
+            assert any("never writes part of a file (D304)" in b for b in preview["blockers"])
+            assert any("differs from the node" in b for b in preview["blockers"])
+            answer = await bridge.call(
+                "import_saga_node_result", {"server_id": "saga", "attempt": child["attempt"]}
+            )
+            assert answer.is_error
+            text = answer.content[0].text
+            assert "step 4 (ts_optimization)" in text and "step 5 (frequency)" in text, text
+            assert "Nothing was written" in text
+            assert len(await _calculations(http, ts1)) == before
+            assert hpc_jobs._marker(child["attempt"]) is None
+
+    anyio.run(exercise)

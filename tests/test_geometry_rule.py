@@ -82,7 +82,7 @@ def test_undo_is_blocked_by_what_takes_its_geometry_level_from_it(open_client):
     # T-IMP-71, D253: a single point whose geometry level is the frequency job of a node
     # without optimization (D204), and a frequency job at another level whose geometry level
     # is an optimization, block undoing the import they depend on.
-    node_id = import_file(open_client, "first.log", g.single_point(END))["node_id"]
+    node_id = import_file(open_client, "first.log", g.single_point(END, energy=-76.3))["node_id"]
     import_file(open_client, "freq.log", frequency_only(), node_id)
     import_file(open_client, "sp.log", SP, node_id)
     blockers = preview(open_client, import_entry(open_client, "freq.log"))["blockers"]

@@ -5,9 +5,9 @@ import os
 from pathlib import Path
 
 if __package__:
-    from .gaussian_text import frequency_block, output, step
+    from .gaussian_text import frequency_block, moved, output, step
 else:  # The fake submitter is also invoked as a script in the submission directory.
-    from gaussian_text import frequency_block, output, step
+    from gaussian_text import frequency_block, moved, output, step
 
 WATER = [("O", 8, 0.0, 0.0, 0.0), ("H", 1, 0.76, 0.59, 0.0), ("H", 1, -0.76, 0.59, 0.0)]
 
@@ -203,3 +203,19 @@ def write_finished(directory: Path, stem: str, job_id: str, text: str) -> None:
     )
     for name in (stem + ".out", checkpoint, log.name):
         os.utime(directory / name, (1795510800, 1795510800))
+
+
+def moving_ts_text(pair, *, shift=0.3, frequencies=(-425.0, 1600.0, 3600.0)) -> str:
+    """D304: a five-step TS job whose steps 1-3 sit at the water geometry and whose
+    optimization and frequencies end `shift` Å away from it."""
+    common = "#p B3LYP/ChkBasis Geom=Check Guess=Read"
+    end = moved(WATER, shift)
+    return output(
+        step("#p HF/Gen SP", [WATER]),
+        step(common + " SP", [WATER]),
+        step(common + " Stable=(Opt,RRHF)", [WATER]),
+        step(
+            common + " Opt=(RecalcFC=30,MaxCycles=150,TS,NoEigenTest,Tight)", [end], converged=True
+        ),
+        step(common + " Freq", [end], after=_modes_block(frequencies, pair)),
+    )

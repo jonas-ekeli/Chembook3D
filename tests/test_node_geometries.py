@@ -277,7 +277,15 @@ def test_local_refine_and_single_point_on_a_free_species(open_client):
 def test_node_geometries_lists_each_geometry_once(open_client):
     species = dft_node(open_client)
     onto(open_client, upload(open_client, "S_xtb.json", low_result(), species))
-    onto(open_client, upload(open_client, "S_xtb_again.json", low_result(), species))
+    onto(
+        open_client,
+        upload(
+            open_client,
+            "S_xtb_again.json",
+            low_result().replace('"energy": -5.01', '"energy": -5.02'),
+            species,
+        ),
+    )
     geometries = open_client.get(f"/api/nodes/{species}/geometries").json()
     assert len(geometries) == 2
     assert rows(DFT_END) and geometries[0]["node_geometry"]

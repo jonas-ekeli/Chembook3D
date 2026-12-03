@@ -88,6 +88,7 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
   - `cml.py` reads ioChem-BD's CML of a Gaussian output as `gaussian.py` reads the log (D186): one step per `cc:job`, route through `gaussian.parse_route`, basis via `gaussian._element_basis`; only the first and final structures, no correlated totals. Fixtures in `tests/fixtures/iochem/`, CC BY 4.0.
 - `services/imports.py` detects which one a file is, stages it, plans which steps attach to which node (preview) and commits. A CREST ensemble imports as a group (`_plan_ensemble`, `_commit_ensemble`).
 - Copies of imported files go to `files/<source-file-id>/<name>`; the stored path uses `/`.
+- A step whose (file checksum, step number) is already on the target node or a node derived from it is not written again: `_held_steps`, `StepPlan.already`, warning `ALREADY` (D304); the step shows as "preview".
 - `services/levels.py`: levels of theory and the named custom basis sets and dispersions.
 - `services/basis_sets.py` reads a saved basis set back into shells and ECP terms and writes it as a Gaussian `.gbs` file (D94; routes `/api/custom-bases`, dialog `components/BasisSets.tsx`).
 - `services/warnings.py` computes W-* warnings; `units.py` holds the energy conversion factors.
@@ -852,8 +853,10 @@ Routes for all of these are in `api/pathway.py`.
   output (`_saga_finished_output`, checked with `preopt_modes.completed_copyback`), stages the
   output with `imports.Staging` and commits it onto the request's node as an ordinary import,
   writing `_provenance` into the new calculations' notes; `saga-node-imports/<attempt>.json` in
-  the config folder stops a second import while its calculations exist. D305: a constrained
-  parent is imported with `ImportOptions.constrained_beside`, so `_plan_steps` keeps its
+  the config folder stops a second import while its calculations exist. `_whole_file` refuses
+  an import whose optimization, TS optimization or frequency step would not be written (a
+  "preview" step) and lists the other steps left out as `steps_left_out`, with the plan's
+  `warnings` (D304, FR-SSH-40). D305: a constrained parent is imported with `ImportOptions.constrained_beside`, so `_plan_steps` keeps its
   constrained optimization and frequency job on the node beside its geometry (`held_step`,
   `Plan.held_beside`; `imports._at_held` and `commit` store the frequency job as at it);
   `_parent_end_rows` passes that calculation as `ImportOptions.continues_scan` for its TS
