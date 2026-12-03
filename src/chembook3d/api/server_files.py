@@ -12,7 +12,7 @@ server, and nothing is added to the investigation; logging in stays the app's pa
 or a summary copies the file once into a temporary folder, kept while the file's size and time
 stay the same and dropped at log out and when the app stops.
 
-Writing (D126, FR-SSH-13): once the user turns on "Let Claude create new files on this server"
+Writing (D126, FR-SSH-13): once the user turns on "Let Claude add new files on this server"
 (D298) in the server's tab (the page's own route in `api/remote.py`; off at every login),
 `write_server_file` creates new text files in the terminal's current directory and below, with
 new folders on the way. A file that is there already is never replaced: the keeper creates with

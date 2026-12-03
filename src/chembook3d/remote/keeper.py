@@ -1346,7 +1346,7 @@ class Keeper:
             return {
                 "ok": False,
                 "off": True,
-                "error": f'Writing is off on {name}. The user turns on "Let Claude create new '
+                "error": f'Writing is off on {name}. The user turns on "Let Claude add new '
                 f"files on this server\" in the app's {name} tab; Claude cannot turn it on.",
             }
         if len(session.written) >= MAX_WRITTEN:

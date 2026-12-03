@@ -53,20 +53,20 @@ test('log in to Saga with password and code, and come back to the same shell', a
   await page.keyboard.press('Enter')
   await expect(panel.getByTestId('server-cwd')).toContainText('/cluster/work/ru-caac')
 
-  // D126, D298, T-UI-29: Claude writes only after the go-ahead in this tab; what it writes is listed.
+  // D126, D298, D301, T-UI-29: Claude writes only after the go-ahead in this tab; what it writes is listed.
   const write = (path: string) =>
     page.request.post('/api/server-files/saga/write', { data: { path, text: '#P Opt\n' } })
   expect((await write('claude-off.gjf')).status()).toBe(409)
   const writes = panel.getByTestId('server-writes')
-  await writes.getByLabel('Let Claude create new files on this server').click()
-  await expect(writes).toContainText('Claude may create new files on this server.')
+  await writes.getByLabel('Let Claude add new files on this server').click()
+  await expect(writes).toContainText('Claude may add new files on this server. No edits, deletes or commands.')
   expect((await write('inputs/TS1_opt.gjf')).status()).toBe(200)
   await expect(writes.getByText('Written by Claude (1)')).toBeVisible()
   await writes.getByText('Written by Claude (1)').click()
   await expect(writes).toContainText('/cluster/work/ru-caac/inputs/TS1_opt.gjf')
   expect(readFileSync(join(WORK, 'inputs', 'TS1_opt.gjf'), 'utf-8')).toBe('#P Opt\n')
   await writes.getByRole('button', { name: 'Stop' }).click()
-  await expect(writes.getByLabel('Let Claude create new files on this server')).not.toBeChecked()
+  await expect(writes.getByLabel('Let Claude add new files on this server')).not.toBeChecked()
   expect((await write('after-stop.gjf')).status()).toBe(409)
   rmSync(join(WORK, 'inputs'), { recursive: true }) // the next test lists the directory
 

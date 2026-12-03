@@ -459,9 +459,10 @@ above that directory, cannot log in, and never deletes or runs anything on Saga.
 it to import outputs from there, it copies them down and shows the import's plan, as **Import
 from here** does, with Saga and the file's path there as its origin.
 
-Tick **Let Claude create new files on this server** in the server's tab and Claude may create
-new files until you log out or press **Stop**; it is off again at every login. What it may
-create depends on the server. On Saga with an enrolled work folder (see below), only new XYZ
+Tick **Let Claude add new files on this server (no edits, deletes or commands)** in the
+server's tab and Claude may add new files until you log out or press **Stop**; it is off again
+at every login. Claude writes the text and the app saves it as a new file over your SSH login;
+Claude never gets a shell there. What it may add depends on the server. On Saga with an enrolled work folder (see below), only new XYZ
 geometries directly in that folder's `geometries` folder, wherever the terminal is; every Saga
 node job Claude prepares starts from such a file, so tick it for those too (letting Claude
 submit them without asking is a separate tick box under **Work on its own**). On any other
@@ -744,7 +745,7 @@ While it is on, a bar in the panel says so, and Claude:
   lists it in its summary instead. A search is never asked about. A page can be wrong or
   written to mislead, so check the references it brings back;
 - changes nothing in how it works with a server: new files only where you turned on **Let
-  Claude create new files on this server**, and never an edit, a delete or a command there.
+  Claude add new files on this server**, and never an edit, a delete or a command there.
 
 Claude can be wrong, so check what it built before you rely on it. Every change is marked
 "claude" in the history, and turning the switch on saves a copy of the investigation's database
