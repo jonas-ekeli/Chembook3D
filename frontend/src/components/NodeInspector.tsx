@@ -38,7 +38,7 @@ import { XyzEditor } from './XyzEditor'
 import { PathEdgeSection } from './ScanPathsOnEdge'
 import { MoreMenu, type MenuItem } from './MoreMenu'
 import { Icon } from '../icons'
-import { cardEnergy, minus, type CanvasEnergy } from '../cardEnergy'
+import { cardEnergy, levelWarnings, minus, type CanvasEnergy } from '../cardEnergy'
 import { errorText, hartree } from '../util'
 import { useRequest, type Request } from '../commands'
 
@@ -350,6 +350,8 @@ export function NodeInspector({
     ? node.warnings.find((w) => IMAGINARY_WARNINGS.has(w.code) && w.calculation_id === frequencyJob.id)
     : node.warnings.find((w) => w.code === 'W-TS-NOFREQ')
   const relative = cardEnergy(energy, node.id)
+  // D299: and those of the value shown at the energy level, as the card shows them.
+  const shownWarnings = [...node.warnings, ...levelWarnings(node.warnings, relative)]
   const referenceNode = nodes.find((n) => n.id === energy.referenceId)
   const referenceGroup = canvas.groups.find((g) => g.id === energy.referenceId)
   const referenceName = referenceNode ? name(referenceNode) : referenceGroup ? referenceGroup.label || 'Group' : null
@@ -591,9 +593,9 @@ export function NodeInspector({
         </p>
       )}
 
-      {node.warnings.length > 0 && (
+      {shownWarnings.length > 0 && (
         <ul className="warnings" aria-label="Warnings">
-          {node.warnings.map((w, i) => (
+          {shownWarnings.map((w, i) => (
             <li key={i}>
               <span className="badge warn">{w.code}</span> {w.message}
             </li>

@@ -72,7 +72,7 @@ import { noteTitle } from '../notes'
 import { Icon } from '../icons'
 import { EmptyState } from './EmptyState'
 import { Menu } from './MoreMenu'
-import { cardEnergy, minus, type CanvasEnergy, type CardEnergy } from '../cardEnergy'
+import { cardEnergy, cardWarnings, minus, type CanvasEnergy, type CardEnergy } from '../cardEnergy'
 import { memberShare, populationSummary } from '../populations'
 import { curveOf, LabelPlacer, leaderEnd, pointAt, type Curve, type Rect } from '../labelLayout'
 import { useRequest, type Request } from '../commands'
@@ -253,7 +253,9 @@ export type CanvasContextMenu = (target: CanvasTarget, point: { x: number; y: nu
 
 const StructureNode = memo(function StructureNode({ data, selected }: NodeProps<FlowNode<StructureData>>) {
   const { node, colour, stepName, mode, faded, representative, energy } = data
-  const warnings = node.warnings.map((w) => `${w.code}: ${w.message}`).join('\n')
+  // D299: with the warnings of the value shown at its level.
+  const warned = cardWarnings(node.warnings, energy)
+  const warnings = warned.join('\n')
   // D175: a planned node's card is dashed, so it reads apart from a computed one at a glance.
   const planned = node.status === 'planned'
   return (
@@ -270,7 +272,7 @@ const StructureNode = memo(function StructureNode({ data, selected }: NodeProps<
             ★
           </span>
         )}
-        {node.warnings.length > 0 && (
+        {warned.length > 0 && (
           <span className="warn-icon" role="img" aria-label="Has warnings" title={warnings}>
             ⚠
           </span>

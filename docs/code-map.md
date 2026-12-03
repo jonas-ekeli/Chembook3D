@@ -382,6 +382,7 @@ Routes for all of these are in `api/pathway.py`.
 - D162 W-SPIN: the parsers keep ⟨S²⟩ in `printed` under `parsers.common.S2`, `S2_AFTER`, `S2_IDEAL`. `services/spin.py` judges it against S(S+1), also for the calculation's own warning and the import preview. `CalculationOut.spin` shows it. Repair `spin_values`.
 - D245 W-ML-THERMO: `NodeEnergies.value` adds `machine_learned_thermo_issue` last to the check of an H, G or G_qh value (not n/a) whose `thermo_source` is at a level whose program is in `MACHINE_LEARNED_THERMO` (MACE). Not in the node's own warnings. Tests: `tests/test_ml_thermo.py`.
 - `warnings.node_warnings` checks the latest frequency job at each composite level (`NodeEnergies.frequency_jobs`), naming the level.
+- D299: `warnings.node_warnings` leaves out the own warnings of every optimization in `warnings.superseded` (all but `levels.node_geometry_optimization`, once the node's geometry came from a free one). `NodeEnergies._geometry_issues` adds W-CONSTRAINED and W-GEOM (`levels.off_node_geometries`, shared with the calculation's own W-GEOM) to a value's check. `cardEnergy.ts` keeps the value's `issues`; `cardWarnings`/`levelWarnings` add its W-CONSTRAINED, W-GEOM, W-TERM and W-SPIN to the card's ⚠ and the panel's header. Tests: `tests/test_pre_optimization.py` (T-EN-63), `frontend/tests/card-warnings.test.mjs`.
 - `Canvas.tsx`'s group head shows its members' warnings (`memberWarnings`).
 
 ### Counterpoise and ONIOM (D161)
