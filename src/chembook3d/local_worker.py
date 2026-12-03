@@ -1377,6 +1377,11 @@ def run(folder: Path, lock: Path | None) -> int:
             import geometric.molecule
             import geometric.optimize
 
+            # geomeTRIC draws from numpy's global random state when its trust-radius search
+            # oscillates (step.trust_step) or an SVD fails; unseeded, the same job took a
+            # different path on each run, so a hard constrained point (a scan's) sometimes
+            # stalled until maxiter. Seeded, a job's result is reproducible.
+            np.random.seed(0)
             traj = folder / "trajectory.xyz"
             traj.write_text("", encoding="utf-8")
             judged = folder / CRITERIA
