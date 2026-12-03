@@ -398,6 +398,21 @@ def node_line(node: Node, tolerance: float) -> set[str] | None:
     return line
 
 
+def off_node_geometries(calculation: Calculation, node: Node, tolerance: float) -> bool:
+    """W-GEOM: the calculation is at none of the node's optimized geometries.
+    D246: a node holds the geometries its optimizations at other levels ended on too, so a
+    calculation at a geometry added beside the node's (a MACE optimization, its frequencies and
+    single points) is on the node. D253: by the shared rule, so a node whose optimization ran
+    elsewhere holds its frequency jobs' geometries (D204). A pre-optimization a free
+    optimization continued (D168) is the caller's to leave out."""
+    if not calculation.geometry or not node.geometry:
+        return False
+    if geometry.matches(calculation.geometry, node.geometry, tolerance):
+        return False
+    held = Sources(node, lambda c: c).geometries()
+    return not any(geometry.matches(calculation.geometry, rows, tolerance) for rows in held)
+
+
 def node_geometry_optimization(
     node: Node | None, tolerance: float | None = None
 ) -> Calculation | None:

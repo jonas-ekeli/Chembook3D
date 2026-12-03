@@ -246,6 +246,57 @@ def test_an_optimization_from_elsewhere_is_no_pre_optimization(open_client):
     assert "W-CONSTRAINED" in codes(node(open_client, node_id)["warnings"])
 
 
+# ---------- T-EN-63: a replaced optimization warns at its own level only (D299) ----------
+
+
+def test_a_replaced_held_optimization_warns_at_its_level_only(open_client):
+    node_id = held_pre_optimized_node(open_client)
+    plan = upload(open_client, "A_dft.log", g.opt_freq(PRE_END, DFT_END), node_id)
+    commit(open_client, plan, target_node_id=node_id)
+    # The free optimization started a little away from where the held one ended (as a TS
+    # search from a guess made from it does), so the held one is no pre-optimization (D168).
+    with open_client.app.state.investigation.sessions.begin() as session:
+        [dft] = [
+            c
+            for c in session.get(Node, node_id).calculations
+            if not c.constraints and c.type == "optimization"
+        ]
+        dft.start_geometry = [[e, x, y, z] for e, _, x, y, z in OTHER]
+    held = calculations(open_client, node_id)[0]
+    assert not held["pre_optimization"]
+    assert {"W-CONSTRAINED", "W-GEOM"} <= codes(held["warnings"])  # its own row keeps them
+    found = codes(node(open_client, node_id)["warnings"])
+    assert "W-CONSTRAINED" not in found and "W-GEOM" not in found
+    overview = open_client.get("/api/overview").json()
+    assert not [i for i in overview["open_items"] if i["status"] == "warning"]
+
+    # Said with the value at its level, and not with the free optimization's.
+    at = {o["label"]: o["key"] for o in open_client.get("/api/energies/options").json()["levels"]}
+    pre_key = next(key for label, key in at.items() if label.startswith(PRE))
+    shown = open_client.get(f"/api/energies/view?level={pre_key}&type=E").json()
+    check = shown["values"][node_id]["check"]
+    assert {"W-CONSTRAINED", "W-GEOM"} <= {i["code"] for i in check["issues"]}
+    shown = open_client.get(f"/api/energies/view?level={at[DFT]}&type=E").json()
+    check = shown["values"][node_id]["check"] or {"issues": []}
+    assert not {"W-CONSTRAINED", "W-GEOM"} & {i["code"] for i in check["issues"]}
+
+
+def test_only_the_optimization_the_node_geometry_came_from_warns_on_the_node(open_client):
+    planned = open_client.post("/api/nodes", json={"label": "A", "xyz": xyz(GUESS)}).json()
+    node_id = planned["id"]
+    pre = g.output(g.step(PRE_ROUTE, [GUESS, PRE_END], -75.0, converged=True, terminate=False))
+    commit(open_client, upload(open_client, "A_pre.log", pre, node_id), target_node_id=node_id)
+    assert "W-TERM" in codes(node(open_client, node_id)["warnings"])  # nothing follows yet
+    dft = g.output(
+        g.step("#P B3LYP/6-31G(d) Opt", [PRE_END, DFT_END], converged=True, terminate=False)
+    )
+    commit(open_client, upload(open_client, "A_dft.log", dft, node_id), target_node_id=node_id)
+    pre_row, dft_row = calculations(open_client, node_id)
+    assert "W-TERM" in codes(pre_row["warnings"])
+    found = node(open_client, node_id)["warnings"]
+    assert [w["calculation_id"] for w in found if w["code"] == "W-TERM"] == [dft_row["id"]]
+
+
 def test_opening_an_old_notebook_finds_its_pre_optimizations(open_client):
     node_id = held_pre_optimized_node(open_client)
     plan = upload(open_client, "A_dft.log", g.opt_freq(PRE_END, DFT_END), node_id)
@@ -256,7 +307,9 @@ def test_opening_an_old_notebook_finds_its_pre_optimizations(open_client):
             calculation.start_geometry = None  # as imported before D168
         info = session.get(InvestigationInfo, 1)
         info.repairs = [n for n in info.repairs if n != "start_geometries"]
-    assert "W-CONSTRAINED" in codes(node(open_client, node_id)["warnings"])
+    # D299: only its own row warns, and of the node's geometry too until the repair.
+    assert "W-GEOM" in codes(calculations(open_client, node_id)[0]["warnings"])
+    assert "W-CONSTRAINED" not in codes(node(open_client, node_id)["warnings"])
     open_client.post("/api/investigations/close")
 
     opened = inv.open_investigation(investigation.folder)

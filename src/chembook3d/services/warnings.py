@@ -70,23 +70,30 @@ def calculation_warnings(
     if contaminated is not None:
         # D162: ⟨S²⟩ far from S(S+1) of the calculation's multiplicity.
         found.append(Finding("W-SPIN", spin.message(contaminated), calculation.id))
-    if calculation.geometry and node.geometry and not continued:
-        # D246: a node holds the geometries its optimizations at other levels ended on too, so
-        # a calculation at a geometry added beside the node's (a MACE optimization, its
-        # frequencies and single points) is on the node.
-        # D253: by the shared rule, so a node whose optimization ran elsewhere holds its
-        # frequency jobs' geometries (D204).
-        held = [node.geometry] + levels.Sources(node, lambda c: c).geometries()
-        if not any(geometry.matches(calculation.geometry, rows, tolerance) for rows in held):
-            found.append(
-                Finding(
-                    "W-GEOM",
-                    "geometry matches none of the node's optimized geometries",
-                    calculation.id,
-                )
+    if not continued and levels.off_node_geometries(calculation, node, tolerance):
+        found.append(
+            Finding(
+                "W-GEOM", "geometry matches none of the node's optimized geometries", calculation.id
             )
+        )
     found += _link_warnings(calculation, tolerance)
     return found
+
+
+def superseded(node: Node, tolerance: float) -> set[str]:
+    """D299: the node's optimizations its geometry did not come from: pre-optimizations (D168),
+    held ones a free optimization replaced, and those added beside it at another level (D246).
+    Their own warnings stay on their rows and on the values at their levels (`energies.check`),
+    never on the node. Empty while the node's geometry came from no free optimization (only held
+    ones, or records made before D100): then every optimization still warns on the node."""
+    if levels.node_line(node, tolerance) is None:
+        return set()
+    own = levels.node_geometry_optimization(node, tolerance)
+    return {
+        c.id
+        for c in node.calculations
+        if c.type in levels.OPTIMIZATION_TYPES and (own is None or c.id != own.id)
+    }
 
 
 def _link_warnings(calculation: Calculation, tolerance: float) -> list[Finding]:
@@ -200,6 +207,9 @@ def node_warnings(node: Node, settings: app_settings.Settings | None = None) -> 
     tolerance = None
     if calculations:
         tolerance = (settings or thermo_settings.settings(object_session(node))).geometry_tolerance
+    # D299: only the optimization the node's geometry came from warns on the node.
+    replaced = superseded(node, tolerance) if calculations else set()
     for calculation in calculations:
-        found += calculation_warnings(calculation, node, tolerance, on_node=True)
+        if calculation.id not in replaced:
+            found += calculation_warnings(calculation, node, tolerance, on_node=True)
     return found

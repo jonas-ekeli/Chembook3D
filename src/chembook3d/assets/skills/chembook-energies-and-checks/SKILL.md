@@ -163,6 +163,10 @@ the profile (⚠), the energy table's Check column, its CSV export and every ana
 | W-SCALE · W-G-MODEL | Frequency scale factors, or the programs' free-energy models (RRHO, qRRHO, mRRHO), differ between nodes at one level. |
 | W-GEOM · W-DUP · W-BALANCE · W-COMPARE | A calculation's geometry does not match its node, two nodes may be duplicates, atoms or charge do not balance across a transition, or a profile point has other atoms or another charge than the reference and gets no relative energy. |
 
+A node's card warns about the optimization its geometry came from, not about an earlier or
+replaced one (a constrained low-level pre-optimization, say): that one's warnings stay on its own
+row, and reach the card only while energies at its level are shown.
+
 **Nothing is entered by hand.** Energies come only from files, and are never used to choose
 nodes or pathways for you. Rejected, failed and superseded nodes, and duplicate transition states,
 are left out of selectivities.
