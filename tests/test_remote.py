@@ -2364,7 +2364,7 @@ def test_writing_is_off_until_the_apps_page_turns_it_on_and_at_every_login(at_wo
     work = saga.root / WORK.lstrip("/")
     response = _write(at_work, "new.gjf")
     assert response.status_code == 409
-    assert "Let Claude create new files on this server" in response.json()["detail"]
+    assert "Let Claude add new files on this server" in response.json()["detail"]
     # Claude's requests carry no Origin: it cannot give itself the go-ahead.
     assert _allow(at_work, headers={}).status_code == 403
     assert _allow(at_work, headers={"origin": "https://evil.example"}).status_code == 403
@@ -2510,7 +2510,7 @@ def test_claudes_write_tool_needs_only_the_apps_go_ahead_and_nothing_deletes(at_
                 "write_server_file", {"server_id": "saga", "path": "a.gjf", "text": "x\n"}
             )
             assert off.is_error
-            assert "Let Claude create new files on this server" in off.content[0].text
+            assert "Let Claude add new files on this server" in off.content[0].text
             assert _allow(at_work).status_code == 200
             done = await bridge.call(
                 "write_server_file", {"server_id": "saga", "path": "a.gjf", "text": "x\n"}

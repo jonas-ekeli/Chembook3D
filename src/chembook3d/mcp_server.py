@@ -166,7 +166,7 @@ Rules:
   directory for commit_folder_import. You cannot log in, delete or run anything on the server.
 - Writing on a server (D126): write_server_file creates NEW files (inputs, job scripts) in the
   terminal's directory or below (on enrolled Saga only new XYZ files in its geometries
-  folder), only after the user turned on "Let Claude create new files on this server" in the
+  folder), only after the user turned on "Let Claude add new files on this server" in the
   app's server tab. Never edit in place: write a copy (name_v2.ext, based_on the original),
   show the difference, and leave deleting to the user: give them an rm command naming each
   file to copy themselves; never run it.

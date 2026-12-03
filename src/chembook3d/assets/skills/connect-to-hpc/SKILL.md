@@ -82,9 +82,10 @@ above that directory, cannot log in, and never deletes or runs anything on Saga.
 it to import outputs from there, it copies them down and shows the import's plan, as **Import
 from here** does, with Saga and the file's path there as its origin.
 
-Tick **Let Claude create new files on this server** in the server's tab and Claude may create
-new files until you log out or press **Stop**; it is off again at every login. What it may
-create depends on the server. On Saga with an enrolled work folder (see below), only new XYZ
+Tick **Let Claude add new files on this server (no edits, deletes or commands)** in the
+server's tab and Claude may add new files until you log out or press **Stop**; it is off again
+at every login. Claude writes the text and the app saves it as a new file over your SSH login;
+Claude never gets a shell there. What it may add depends on the server. On Saga with an enrolled work folder (see below), only new XYZ
 geometries directly in that folder's `geometries` folder, wherever the terminal is; every Saga
 node job Claude prepares starts from such a file, so tick it for those too (letting Claude
 submit them without asking is a separate tick box under **Work on its own**). On any other

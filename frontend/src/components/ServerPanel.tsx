@@ -8,7 +8,7 @@ import { errorText } from '../util'
 // code) and an unknown host key to trust. Logged in, it is a terminal on the shell the keeper
 // holds, so closing the app and starting it again shows the same shell. With X11 ticked (D123a)
 // the shell forwards X11 windows (Molden) to an X server on this computer such as Xming.
-// "Let Claude create new files on this server" (D126, worded generally in D298) is the user's
+// "Let Claude add new files on this server" (D126, worded generally in D298 and D301) is the user's
 // go-ahead for Claude's `write_server_file`, off at every login; the files Claude wrote are
 // listed below it. Where it may write is the keeper's rule, so the tooltip says it for both cases.
 
@@ -18,8 +18,9 @@ type Shell = Xterm & {
   ended: boolean
 }
 
-/** D298: what the write go-ahead allows, the same words for every server. */
+/** D298, D301: what the write go-ahead allows, the same words for every server. */
 const WRITES_HINT =
+  'Claude writes the text and the app saves it as a new file over your SSH login. ' +
   'On Saga with a work folder: only new .xyz geometries in its geometries folder, which every Saga ' +
   'node job Claude prepares needs (submitting is a separate choice). On other servers: new files in ' +
   "the terminal's current folder and below. Claude never replaces, edits, deletes or runs anything " +
@@ -420,13 +421,13 @@ export function ServerPanel({
         <div className="server-writes" data-testid="server-writes">
           {server.claude_writes ? (
             <div className="server-writes-on" role="status">
-              <span title={WRITES_HINT}>Claude may create new files on this server.</span>{' '}
+              <span title={WRITES_HINT}>Claude may add new files on this server. No edits, deletes or commands.</span>{' '}
               <button onClick={() => void claudeWrites(false)}>Stop</button>
             </div>
           ) : (
             <label className="check" title={WRITES_HINT}>
-              <input type="checkbox" checked={false} onChange={() => void claudeWrites(true)} /> Let Claude create
-              new files on this server
+              <input type="checkbox" checked={false} onChange={() => void claudeWrites(true)} /> Let Claude add new
+              files on this server (no edits, deletes or commands)
             </label>
           )}
           {server.claude_written.length > 0 && (

@@ -1173,7 +1173,7 @@ TOOLS: list[ToolSpec] = [
         "a bare name such as guess.xyz goes there wherever the terminal is (D290). "
         "On ordinary servers, write a NEW text file in the server terminal's "
         "current directory or a folder below it (new folders are made). Either way only after "
-        "the user turned on 'Let Claude create new files on this server' in the app's server "
+        "the user turned on 'Let Claude add new files on this server' in the app's server "
         "tab (list_servers shows `writes`). An existing file is never replaced, edited or "
         "deleted: to change one, "
         "write a copy named like name_v2.ext with based_on naming the original, show the user "
