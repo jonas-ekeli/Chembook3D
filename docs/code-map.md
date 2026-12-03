@@ -98,7 +98,7 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 
 - D253: `levels.Sources` is the one rule for which geometry a single point or frequency job is at (`at`, `node_source`, `source`; `add` for a file's own optimizations, `leave_out` for an undo, `geometries` for W-GEOM). `imports.plan`, `imports.commit`, `energies.calculation_key`, `levels.optimization_at`/`node_geometry_optimization`, `warnings.calculation_warnings` and `import_undo._single_points_on` all use it.
 - `levels.optimization_at`: the optimization on a node that ended on a geometry. `levels.node_geometry_optimization`: the one the node's geometry came from.
-- An optimization starting where the node's optimization at another level ended continues it (`imports.continued_optimization`, PRE-OPT): the node takes its result, no derived node.
+- An optimization starting where the node's optimization at another level ended continues it (`imports.continued_optimization`, PRE-OPT): the node takes its result, no derived node. D305: also from a geometry the node holds beside its own (`continues_from["beside"]`, looked up with `levels.pre_optimization_at` at that start); `_beside` then ranks the file's level against `levels.node_geometry_optimization`.
 - A single point's geometry level is the optimization ending on its geometry. D204: `levels.geometry_sources`; on a node without optimizations, its frequency jobs, W-FREQ-NONSTAT marking one whose check failed.
 
 ### Geometries at several levels (D246)
@@ -852,7 +852,14 @@ Routes for all of these are in `api/pathway.py`.
   output (`_saga_finished_output`, checked with `preopt_modes.completed_copyback`), stages the
   output with `imports.Staging` and commits it onto the request's node as an ordinary import,
   writing `_provenance` into the new calculations' notes; `saga-node-imports/<attempt>.json` in
-  the config folder stops a second import while its calculations exist.
+  the config folder stops a second import while its calculations exist. D305: a constrained
+  parent is imported with `ImportOptions.constrained_beside`, so `_plan_steps` keeps its
+  constrained optimization and frequency job on the node beside its geometry (`held_step`,
+  `Plan.held_beside`; `imports._at_held` and `commit` store the frequency job as at it);
+  `_parent_end_rows` passes that calculation as `ImportOptions.continues_scan` for its TS
+  child, which `imports.continued_scan` continues as for a scan. Tests: T-SSH-59 in
+  `tests/test_remote.py` and `tests/test_node_geometries.py` (`preopt_fixture`'s `start`/`end`
+  move the geometry).
 
 - Following the agent's Saga jobs (D272g, FR-SSH-27): `saga_watch.py`. `hpc_jobs._action` calls
   `saga_watch.follow` for each node attempt the helper reports submitted, which writes

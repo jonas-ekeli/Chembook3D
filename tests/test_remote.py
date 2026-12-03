@@ -3811,6 +3811,245 @@ def test_saga_node_ts_is_verified_then_its_single_point_prepared(at_work, saga, 
     anyio.run(exercise)
 
 
+def _local_optimization(start, end, program, level, transition=False) -> str:
+    """D305: a local optimization's result.json (the worker's format) from `start` to `end`."""
+    return json.dumps(
+        {
+            "format": "chembook3d-local-result",
+            "program": program,
+            "method": level.lower(),
+            "level": level,
+            "charge": 0,
+            "multiplicity": 1,
+            "state": "converged",
+            "transition": transition,
+            "elements": [a[0] for a in start],
+            "frames": [[a[2:] for a in start], [a[2:] for a in end]],
+            "energies": [-5.0, -5.01],
+            "energy": -5.01,
+        }
+    )
+
+
+async def _import_onto(http, node_id, name, text) -> dict:
+    params = {"filename": name, "node_id": node_id}
+    response = await http.post("/api/imports", params=params, content=text.encode())
+    assert response.is_success, response.text
+    plan = response.json()
+    url = f"/api/imports/{plan['token']}/commit"
+    response = await http.post(url, json={"target_node_id": node_id}, headers=ORIGIN)
+    assert response.is_success, response.text
+    return plan
+
+
+async def _oxygen_z(http, node_id) -> float:
+    """The z of the node's oxygen: `gaussian_text.moved` shifts it, so it names the geometry."""
+    xyz = (await http.get(f"/api/nodes/{node_id}")).json()["xyz"]
+    return round(float(xyz.splitlines()[2].split()[3]), 4)
+
+
+def _sp_text(atoms) -> str:
+    common = "#p B3LYP/ChkBasis Geom=Check Guess=Read"
+    return gaussian_text.output(
+        gaussian_text.step("#p HF/Gen SP", [atoms]),
+        gaussian_text.step(common + " Stable=(Opt,RRHF)", [atoms]),
+    )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
+def test_saga_minimum_from_a_geometry_beside_the_node_becomes_its_geometry(
+    at_work, saga, monkeypatch
+):
+    """T-SSH-59 (D305 a, d): node X's geometry is a g-xTB optimization's end and a MACE
+    optimization from it is kept beside it (D246); the Saga minimum seeded from the MACE end
+    moves the geometry, so its optimization continues the MACE one (PRE-OPT), all five steps
+    land on X and X's geometry becomes the DFT result; its single point then imports onto X."""
+    water = preopt_fixture.WATER
+    guess, xtb_end, mace_end = (gaussian_text.moved(water, dz) for dz in (0.3, 0.2, 0.1))
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=at_work.app), base_url=APP
+        ) as http:
+            bridge = Bridge(APP, http=http)
+
+            async def result(name, **params):
+                answer = await bridge.call(name, {"server_id": "saga", **params})
+                assert not answer.is_error, answer.content
+                return json.loads(answer.content[0].text)
+
+            work = _enroll_saga(saga, install_helper=True)
+            enable_saga_node(saga, SAGA_WORK, monkeypatch, sp=True)
+            xyz = "3\nguess\n" + "".join(f"{a[0]} {a[2]} {a[3]} {a[4]}\n" for a in guess)
+            response = await http.post(
+                "/api/nodes",
+                json={"label": "X", "charge": 0, "multiplicity": 1, "role": "minimum", "xyz": xyz},
+                headers=ORIGIN,
+            )
+            x = response.json()["id"]
+            await _import_onto(
+                http, x, "X_gxtb.json", _local_optimization(guess, xtb_end, "xTB", "g-xTB")
+            )
+            mace = _local_optimization(xtb_end, mace_end, "MACE", "MACE-OMOL-0")
+            assert (await _import_onto(http, x, "X_mace.json", mace))["beside"]["chosen"]
+            assert await _oxygen_z(http, x) == 0.2
+            (work / "geometries/mace.xyz").write_text(
+                "3\nMACE end\n" + "".join(f"{a[0]} {a[2]} {a[3]} {a[4]}\n" for a in mace_end)
+            )
+            seed = {"source": "the MACE optimization beside X", "reason": "lowest guess"}
+            parent = await result(
+                "prepare_saga_node_parent", node_id=x, geometry="mace.xyz", seed=seed
+            )
+            status, _ = await _review_saga_node(http, bridge, parent, True, [])
+            assert status == "done"
+            stage = saga.root / parent["directory"].lstrip("/") / "submission"
+            preopt_fixture.write_finished(
+                stage, "mace", "72412", preopt_fixture.minimum_text(start=mace_end)
+            )
+            importing = "import_saga_node_result"
+            plan = await result(importing, attempt=parent["attempt"], preview=True)
+            assert [s["assignment"] for s in plan["steps"]] == ["node"] * 5
+            assert plan["continues_from"]["level_label"] == "MACE MACE-OMOL-0"
+            [pre_opt] = [w["message"] for w in plan["warnings"] if w["code"] == "PRE-OPT"]
+            assert "beside its own (D305)" in pre_opt
+            imported = await result(importing, attempt=parent["attempt"])
+            assert imported["node_id"] == x and imported["derived_node_id"] is None
+            assert len(imported["calculation_ids"]) == 5
+            assert imported["verification"]["verified"], imported["verification"]
+            assert await _oxygen_z(http, x) == 0.0  # the DFT result
+            pre = {
+                c["composite_label"]: c["pre_optimization"]
+                for c in await _calculations(http, x)
+                if c["type"] == "optimization"
+            }
+            assert pre["xTB g-xTB"] and pre["MACE MACE-OMOL-0"]
+            assert [v for k, v in pre.items() if k.startswith("Gaussian B3LYP")] == [False]
+
+            sp = await result("prepare_saga_node_sp", attempt=parent["attempt"])
+            status, _ = await _review_saga_node(http, bridge, sp, True, [])
+            assert status == "done"
+            receipt = await result("get_prepared_job", attempt=sp["attempt"])
+            sp_stage = saga.root / receipt["follow_up"]["path"].lstrip("/")
+            preopt_fixture.write_finished(sp_stage, "mace-sp", receipt["job_id"], _sp_text(water))
+            done = await result(importing, attempt=sp["attempt"])
+            assert done["node_id"] == x and len(done["calculation_ids"]) == 2
+
+    anyio.run(exercise)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
+def test_saga_constrained_parent_is_held_beside_and_its_ts_child_continues_it(
+    at_work, saga, monkeypatch
+):
+    """T-SSH-59 (D305 b–d): TS node Y's geometry is a MACE TS-guess optimization's end; the
+    Saga constrained parent moves the geometry, so its constrained optimization and frequency
+    job are kept on Y beside its geometry (BESIDE) and Y keeps it; the TS child from the
+    parent's end continues the held optimization and becomes Y's geometry; the single point on
+    the verified TS imports onto Y."""
+    water = preopt_fixture.WATER
+    guess, mace_end, held_end = (gaussian_text.moved(water, dz) for dz in (0.3, 0.16, 0.08))
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=at_work.app), base_url=APP
+        ) as http:
+            bridge = Bridge(APP, http=http)
+
+            async def result(name, **params):
+                answer = await bridge.call(name, {"server_id": "saga", **params})
+                assert not answer.is_error, answer.content
+                return json.loads(answer.content[0].text)
+
+            work = _enroll_saga(saga, install_helper=True)
+            enable_saga_node(saga, SAGA_WORK, monkeypatch, sp=True)
+            xyz = "3\nguess\n" + "".join(f"{a[0]} {a[2]} {a[3]} {a[4]}\n" for a in guess)
+            response = await http.post(
+                "/api/nodes",
+                json={
+                    "label": "Y",
+                    "charge": 0,
+                    "multiplicity": 1,
+                    "role": "transition_state",
+                    "xyz": xyz,
+                },
+                headers=ORIGIN,
+            )
+            y = response.json()["id"]
+            mace = _local_optimization(guess, mace_end, "MACE", "MACE-OMOL-0", transition=True)
+            await _import_onto(http, y, "Y_mace_ts.json", mace)
+            assert await _oxygen_z(http, y) == 0.16
+            (work / "geometries/guess.xyz").write_text(
+                "3\nMACE TS guess\n" + "".join(f"{a[0]} {a[2]} {a[3]} {a[4]}\n" for a in mace_end)
+            )
+            parent = await result(
+                "prepare_saga_node_parent",
+                node_id=y,
+                geometry="guess.xyz",
+                freeze=[[1, 2]],
+                seed={"source": "the MACE TS guess of Y", "reason": "its geometry"},
+            )
+            status, _ = await _review_saga_node(http, bridge, parent, True, ["B(1,2)"])
+            assert status == "done"
+            stage = saga.root / parent["directory"].lstrip("/") / "submission"
+            write_completed_preopt(stage, "guess", "72412", [1, 2], start=mace_end, end=held_end)
+
+            importing = "import_saga_node_result"
+            plan = await result(importing, attempt=parent["attempt"], preview=True)
+            assert [s["assignment"] for s in plan["steps"]] == ["node"] * 5
+            assert plan["continues_from"] is None and not plan["derived_offered"]
+            [beside] = [w["message"] for w in plan["warnings"] if w["code"] == "BESIDE"]
+            assert beside == (
+                "The constrained optimization of step 4 is a TS guess, kept on 'Y' beside its "
+                "geometry, which the node keeps (D305)."
+            )
+            assert "FREQ-LEVEL" not in [w["code"] for w in plan["warnings"]]
+            imported = await result(importing, attempt=parent["attempt"])
+            assert imported["node_id"] == y and len(imported["calculation_ids"]) == 5
+            assert await _oxygen_z(http, y) == 0.16  # Y keeps its geometry
+            by_id = {c["id"]: c for c in await _calculations(http, y)}
+            held, frequency = (by_id[i] for i in imported["calculation_ids"][3:])
+            assert held["type"] == "optimization" and held["constraints"]
+            assert frequency["geometry_source_id"] == held["id"]  # D305 b, D255
+
+            modes = await result("inspect_preoptimization_modes", parent_attempt=parent["attempt"])
+            child = await result(
+                "prepare_ts_from_preoptimization",
+                parent_attempt=parent["attempt"],
+                mode_index=1,
+                output_sha256=modes["output_sha256"],
+                cores=40,
+                hours=24,
+            )
+            status, _ = await _review_saga_node(http, bridge, child, True, [])
+            assert status == "done"
+            staged = saga.root / child["directory"].lstrip("/") / "submission"
+            text = preopt_fixture.ts_child_text([1, 2], start=held_end)
+            preopt_fixture.write_finished(staged, "guess-ts", "72413", text)
+            plan = await result(importing, attempt=child["attempt"], preview=True)
+            assert plan["continues_from"]["calculation_id"] == held["id"]
+            assert plan["continues_from"]["level_label"].endswith(" with constraints")
+            done = await result(importing, attempt=child["attempt"])
+            assert done["node_id"] == y and done["derived_node_id"] is None
+            assert len(done["calculation_ids"]) == 2
+            assert done["verification"]["verified"], done["verification"]
+            assert await _oxygen_z(http, y) == 0.0  # the TS is Y's geometry
+            by_id = {c["id"]: c for c in await _calculations(http, y)}
+            assert by_id[held["id"]]["pre_optimization"]
+
+            sp = await result("prepare_saga_node_sp", attempt=child["attempt"])
+            status, _ = await _review_saga_node(http, bridge, sp, True, [])
+            assert status == "done"
+            receipt = await result("get_prepared_job", attempt=sp["attempt"])
+            sp_stage = saga.root / receipt["follow_up"]["path"].lstrip("/")
+            preopt_fixture.write_finished(
+                sp_stage, "guess-ts-sp", receipt["job_id"], _sp_text(water)
+            )
+            done = await result(importing, attempt=sp["attempt"])
+            assert done["node_id"] == y and len(done["calculation_ids"]) == 2
+
+    anyio.run(exercise)
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
 def test_saga_node_job_that_did_not_converge_is_retried_once(at_work, saga, monkeypatch):
     """D272c, T-SSH-47: the watcher asks the helper what ended a job; an unconverged parent

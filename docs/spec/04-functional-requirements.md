@@ -499,6 +499,7 @@ _Chembook3D specification pack · v1.1 · 2026-09-29. Each requirement has a sta
 | FR-SSH-37 | A Saga node parent follows the node's role: refused with no role, constrained for a transition state; a preparation without a request continues the node's request with room | D288, D289 | after 5 |
 | FR-SSH-38 | On an enrolled Saga pilot a bare XYZ name is written in the geometries folder; the operator's test jobs point to the node tools; a node parent with a frozen pair answers the pair's distance, with a note when bonded or far apart | D290, D292 | after 5 |
 | FR-SSH-39 | A Saga node parent freezes one to four bonds, angles or dihedrals; its mode check and its TS child's verdict use every frozen bond | D302, A215 | after 5 |
+| FR-SSH-41 | A free optimization that starts from a geometry a node holds beside its own continues the optimization that ended there, and the node's geometry becomes its result; a Saga constrained parent is kept on its node beside the node's geometry, and its TS child continues it and becomes the node's geometry | D305 | after 5 |
 
 **AC:** log in to Saga with password and code, type `cd` into a calculation folder: the tab shows that folder; shut the app down and start it again: the same shell is there without a new login; Log out ends it.
 
