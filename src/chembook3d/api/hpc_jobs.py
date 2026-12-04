@@ -10,7 +10,7 @@ import secrets
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Literal
@@ -1682,10 +1682,14 @@ async def _prepare_top(
     snapshot: dict | None = None,
     exception: dict | None = None,
     salvaged: dict | None = None,
+    expect_top: int | None = None,
+    stop: Callable[[], Awaitable[dict | None]] | None = None,
 ) -> dict:
     """Have the helper prepare the TS child from a scan's top, from its copied-back output or,
     D303d, from a snapshot of it running with the person's approval, or, D303e, from the
-    salvage snapshot of a scan stopped to salvage, and store its review."""
+    salvage snapshot of a scan stopped to salvage, and store its review. D306: on a standing
+    rule, the helper's top must be the clear top the app checked (`expect_top`), and only then
+    is the scan stopped to salvage (`stop`), before the review is stored."""
     attempt = secrets.token_hex(16)
     drops = [d.model_dump() for d in body.drops]
     wire = {
@@ -1702,7 +1706,7 @@ async def _prepare_top(
         wire["snapshot"] = snapshot["name"]
         fields = fields | {"snapshot"}
     if exception is not None:
-        wire["exception"] = exception
+        wire["exception"] = wire_exception(exception)
         fields = fields | {"exception"}
     try:
         reply = await client.call(
@@ -1733,6 +1737,15 @@ async def _prepare_top(
             raise ValueError
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         raise HTTPException(409, "The keeper returned an invalid TS child from a scan.") from exc
+    if expect_top is not None and result["top"]["point"] != expect_top:
+        raise HTTPException(
+            409,
+            f"The helper's top is point {result['top']['point']}, not the clear top at point "
+            f"{expect_top} the standing rule checked (D306); nothing was stopped or recorded. "
+            "Ask the person.",
+        )
+    if stop is not None:
+        salvaged = await stop()
     record = {
         **{k: scan[k] for k in _NODE_KEPT},
         "pilot": _SAGA_NODE,
@@ -1780,6 +1793,8 @@ async def _prepare_top(
 # kept running or stopped to salvage as the person picks in the dialog (D303d-e, Q133 c), a
 # stop to salvage of any running node job (D303e), and a TS child from a structure Claude chose
 # (D303b), which names the node, not a job, and goes to its own route.
+# D306: a running scan's top past a clear top may instead go on the person's standing rule
+# (standing_rules.py), which the app checks itself from the scan's output (`_top_on_rule`).
 
 EXCEPTION_RULES = {
     "scan_top_running": (
@@ -1796,6 +1811,7 @@ EXCEPTION_RULES = {
         "(D277b); this one starts from a structure Claude chose (D303b)"
     ),
 }
+REASON_LIMIT = 1000  # characters of an exception's reason the helper takes (A216)
 # D303d (Q133 c): for a running scan the person picks one of both ways, each time
 SCAN_TOP_CHOICES = (
     {
@@ -1976,10 +1992,7 @@ def _exception_text(record: dict) -> str:
     exception = record.get("exception")
     if exception:
         rule = EXCEPTION_RULES.get(exception["rule"], exception["rule"])
-        text += (
-            f"Exception approved by the person (D303) at {exception['at']}, confirmation "
-            f"{exception['confirmation']}: {rule}. Claude's reason: {exception['reason']}. "
-        )
+        text += f"{_approved_by(exception)}: {rule}. Claude's reason: {exception['reason']}. "
     if (found := record.get("structure")) and exception:  # D303b: the structure and its bonds
         text += (
             f"The TS child starts from {found['xyz']} (SHA-256 {found['sha256']}), which "
@@ -1997,12 +2010,49 @@ def _exception_text(record: dict) -> str:
                 f"{taken['at']}, {taken['size']} bytes, SHA-256 {taken['sha256']}. "
             )
         else:
+            after = (  # D306: on a standing rule the scan is stopped after the top is prepared
+                "the scan was then stopped to salvage" if salvaged else "the scan kept running"
+            )
             text += (
                 f"Read from snapshot {taken['name']} of the running scan (Slurm job "
                 f"{taken['job_id']}, state {taken['slurm_state']}), taken {taken['at']}, "
-                f"{taken['size']} bytes, SHA-256 {taken['sha256']}; the scan kept running. "
+                f"{taken['size']} bytes, SHA-256 {taken['sha256']}; {after}. "
             )
     return text
+
+
+def _approved_by(exception: dict) -> str:
+    """D303f: who approved an exception; D306f: a standing rule names itself instead."""
+    standing = exception.get("standing_rule")
+    if standing:
+        return (
+            f"Exception approved on standing rule {standing['id']} (D306), set by "
+            f"{standing['created_by']} at {standing['created_at']}, use {standing['use']} of "
+            f"{standing['uses_allowed']}, at {exception['at']}"
+        )
+    return (
+        f"Exception approved by the person (D303) at {exception['at']}, confirmation "
+        f"{exception['confirmation']}"
+    )
+
+
+def wire_exception(exception: dict) -> dict:
+    """The exception as the Saga helper takes it (A216: rule, reason, confirmation, at). D306:
+    on a standing rule the confirmation is the rule's ID, and the reason the helper records in
+    its receipt names the rule, who set it and when, and the use, before Claude's reason."""
+    standing = exception.get("standing_rule")
+    wire = {k: exception[k] for k in ("rule", "reason", "confirmation", "at")}
+    if standing:
+        lead = (
+            f"Standing rule {standing['id']} (D306), set by {standing['created_by']} at "
+            f"{standing['created_at']}, use {standing['use']} of {standing['uses_allowed']}. "
+            "Claude's reason: "
+        )
+        reason = lead + exception["reason"].strip()
+        if len(reason) > REASON_LIMIT:
+            reason = reason[: REASON_LIMIT - 1] + "…"
+        wire["reason"] = reason
+    return wire
 
 
 def salvage_text(salvaged: dict) -> str:
@@ -2010,10 +2060,16 @@ def salvage_text(salvaged: dict) -> str:
     exception = salvaged["exception"]
     rule = EXCEPTION_RULES.get(exception["rule"], exception["rule"])
     names = ", ".join(s["name"] for s in salvaged["snapshots"])
+    if exception.get("standing_rule"):  # D306f
+        how = "on " + _approved_by(exception).removeprefix("Exception approved on ")
+    else:
+        how = (
+            f"at the person's approval (D303e) at {exception['at']}, confirmation "
+            f"{exception['confirmation']}"
+        )
     return (
         f"Attempt {salvaged['attempt']} (Slurm job {salvaged['job_id']}) was stopped to "
-        f"salvage at the person's approval (D303e) at {exception['at']}, confirmation "
-        f"{exception['confirmation']}: {rule}. Claude's reason: {exception['reason']}. "
+        f"salvage {how}: {rule}. Claude's reason: {exception['reason']}. "
         f"Salvage snapshots: {names}."
     )
 
@@ -2092,7 +2148,7 @@ async def _salvage(server_id: str, attempt: str, record: dict, exception: dict) 
     from chembook3d import saga_watch
 
     wire = {"operation": "salvage_node", "attempt": attempt, "revision": record["revision"],
-            "exception": exception}  # fmt: skip
+            "exception": wire_exception(exception)}  # fmt: skip
     try:
         response = await client.call(
             "saga_node_job",
@@ -2168,6 +2224,13 @@ async def saga_exception(server_id: str, attempt: str, body: ExceptionIn, reques
     approved, wanted = _exception_params(approval.params)
     if body.model_dump() != wanted:
         raise HTTPException(409, "The request no longer matches the person's approval.")
+    standing = getattr(approval, "standing_rule", None)
+    if standing is not None and (
+        approved.exception != "scan_top_running"
+        or approved.drops
+        or approval.choice != standing["choice"]
+    ):  # D306a-b: only a running scan's top, the way the rule says
+        raise HTTPException(403, "A standing rule approves only a running scan's top (D306).")
     offered = {c["value"] for c in (approval.choices or [])}
     if approved.exception == "scan_top_running" and (
         offered != {c["value"] for c in SCAN_TOP_CHOICES}
@@ -2186,6 +2249,10 @@ async def saga_exception(server_id: str, attempt: str, body: ExceptionIn, reques
     )
     if approval.summary != _exception_summary(record, attempt, approved):
         raise HTTPException(409, "The job no longer matches the person's approval.")
+    if standing is not None:
+        return await _top_on_rule(
+            server_id, attempt, record, approved, reason, standing, approval.id, investigation
+        )
     exception = {
         "rule": approved.exception,
         "reason": reason,
@@ -2224,6 +2291,136 @@ async def saga_exception(server_id: str, attempt: str, body: ExceptionIn, reques
     out = {**result, "exception": exception, "snapshot": taken}
     if salvaged is not None:
         out["salvaged"] = salvaged
+    return out
+
+
+NOT_CLEAR = (
+    "Rule {rule}: the scan has not clearly passed its top (needs two falling points after the "
+    "highest); ask the person or wait."
+)
+
+
+async def _read_running(
+    server_id: str, attempt: str, record: dict, size: int | None = None
+) -> tuple[dict, bytes]:
+    """A running node job's output from its start, through the helper's reads (D303c): up to
+    `size` bytes, or all of it up to PROGRESS_TOTAL."""
+    first = await node_progress(server_id, attempt, record, 0, PROGRESS_CHUNK)
+    data = first["data"]
+    limit = min(first["size"] if size is None else size, PROGRESS_TOTAL)
+    while len(data) < limit:
+        found = await node_progress(
+            server_id, attempt, record, len(data), min(PROGRESS_CHUNK, limit - len(data))
+        )
+        if found["job_id"] != first["job_id"] or not found["data"]:
+            break
+        data += found["data"]
+    return first, data[:limit]
+
+
+async def _top_on_rule(
+    server_id: str,
+    attempt: str,
+    record: dict,
+    approved: ExceptionIn,
+    reason: str,
+    standing: dict,
+    confirmation: str,
+    investigation,
+) -> dict:
+    """D306: a running scan's top on the person's standing rule, in place of the dialog. The
+    app checks the clear top itself, never from Claude's word (A223): (1) it reads the running
+    output, which writes nothing on Saga, and stops here when there is no clear top; (2) the
+    helper snapshots the output and the scan keeps running; (3) the app reads the same bytes
+    again, requires the snapshot's SHA-256 of them and checks the clear top on exactly them;
+    (4) the helper prepares the TS child from that snapshot, bound to the digest, and its top
+    must be the point checked; (5) only then, for a rule that stops the scan, the signed stop
+    to salvage. A use is counted only when (4) prepared a child; before that, nothing is
+    stopped or prepared and `api/live.py` gives the use back."""
+    from chembook3d import standing_rules
+
+    info = investigation.info()
+    uuid, folder = (info.uuid if info else None), str(investigation.folder)
+    rule_id = standing["id"]
+    try:
+        standing_rules.held(uuid, folder, rule_id, confirmation)
+    except standing_rules.RuleError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    not_clear = HTTPException(409, NOT_CLEAR.format(rule=rule_id))
+    first, data = await _read_running(server_id, attempt, record)
+    if first["size"] > PROGRESS_TOTAL:
+        raise not_clear
+    if standing_rules.clear_top(standing_rules.scan_points(data)) is None:
+        raise not_clear
+    exception = {
+        "rule": "scan_top_running",
+        "reason": reason,
+        "confirmation": rule_id,  # D306f: the rule in place of a confirmation
+        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "standing_rule": standing,
+    }
+    entry: dict = {**exception, "attempt": attempt, "choice": standing["choice"]}
+    stopped: dict = {}
+
+    async def stop() -> dict | None:
+        try:
+            salvaged = await _salvage(server_id, attempt, record, exception)
+        except HTTPException as exc:  # the child is prepared; the scan goes on
+            entry["stop_error"] = str(exc.detail)
+            return None
+        entry["salvaged"] = stopped["salvaged"] = salvaged
+        return salvaged
+
+    result = None
+    try:
+        taken = await _snapshot(server_id, attempt, record, "scan_top")
+        entry["snapshot"] = taken
+        if taken["job_id"] != first["job_id"]:
+            raise HTTPException(409, "The snapshot is of another Slurm job; ask the person.")
+        if len(data) < taken["size"]:
+            _, data = await _read_running(server_id, attempt, record, taken["size"])
+        data = data[: taken["size"]]
+        if len(data) != taken["size"] or hashlib.sha256(data).hexdigest() != taken["sha256"]:
+            raise HTTPException(
+                409,
+                f"Rule {rule_id}: the snapshot is not what the app read of the running output, "
+                "so nothing was stopped or prepared; ask the person.",
+            )
+        top = standing_rules.clear_top(standing_rules.scan_points(data))
+        if top is None:
+            raise not_clear
+        entry["top"] = top
+        result = await _prepare_top(
+            server_id, attempt, record, approved, taken["job_id"], taken["sha256"], taken,
+            exception, expect_top=top, stop=stop if standing["choice"] == "stop" else None,
+        )  # fmt: skip
+        entry["prepared"] = result["attempt"]
+    except HTTPException as exc:
+        entry["error"] = str(exc.detail)
+        raise
+    finally:
+        if result is not None or stopped:
+            if stopped:
+                done = "the scan was stopped to salvage"
+            elif standing["choice"] == "stop":
+                done = "the scan could not be stopped and keeps running"
+            else:
+                done = "the scan keeps running"
+            if result is not None:
+                done = f"TS child {result['attempt']} prepared from point {entry['top']}; " + done
+            standing_rules.record_use(
+                uuid, folder, rule_id, confirmation, node_id=record["node_id"],
+                node_label=record.get("node_label"), done=done,
+                prepared=result["attempt"] if result else None,
+                snapshot=entry["snapshot"]["name"],
+            )  # fmt: skip
+        if "snapshot" in entry:  # D303f: something was done on Saga
+            _exception_history(investigation, record["node_id"], entry)
+    out = {**result, "exception": exception, "snapshot": entry["snapshot"]}
+    if stopped:
+        out["salvaged"] = stopped["salvaged"]
+    elif "stop_error" in entry:
+        out["stop_error"] = entry["stop_error"]
     return out
 
 

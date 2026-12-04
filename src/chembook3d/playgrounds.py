@@ -455,9 +455,13 @@ def _copy_across(folder: Path, work: Path) -> None:
 
 def _unlink(db_path: Path, name: str, playground_name: str, original_name: str) -> None:
     """The investigation's own record no longer a playground's: its name saved, the playground
-    fields cleared (so a merged one opens writable, Q73), and one history entry."""
+    fields cleared (so a merged one opens writable, Q73), and one history entry. D306d: the
+    playground's standing rules for Saga are not carried over."""
+    from chembook3d import standing_rules
+
     with closing(sqlite3.connect(db_path)) as db:
         own = db.execute("SELECT uuid FROM investigation_info WHERE id = 1").fetchone()
+        standing_rules.forget(own[0] if own else None)
         db.execute(
             "UPDATE investigation_info SET name = ?, playground_of = NULL, "
             "playground_original = NULL, playground_name = NULL, playground_created_at = NULL, "

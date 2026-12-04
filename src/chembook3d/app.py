@@ -54,6 +54,7 @@ from chembook3d.api.selectivity import router as selectivity_router
 from chembook3d.api.server_files import copies as server_copies
 from chembook3d.api.server_files import router as server_files_router
 from chembook3d.api.snapshot import router as snapshot_router
+from chembook3d.api.standing_rules import router as standing_rules_router
 from chembook3d.api.sterics import router as steric_router
 from chembook3d.api.structures import router as structures_router
 from chembook3d.api.sub_investigations import router as sub_investigation_router
@@ -219,6 +220,7 @@ def create_app(launched: bool = False, notices: list[str] | None = None) -> Fast
     app.include_router(builder_router)  # D139
     app.include_router(server_files_router)  # D124
     app.include_router(hpc_job_router)  # D266: loopback preparation/submission pilot
+    app.include_router(standing_rules_router)  # D306
     app.include_router(local_files_router)  # D225
     app.include_router(crystals_router)  # D234
     app.include_router(structures_router)  # D263

@@ -4682,6 +4682,15 @@ table.selectivity-table {
 .claude-unattended li span {
   flex: 1;
 }
+/* D306f: a standing rule approved a Saga scan top without the dialog */
+.claude-rule-notice {
+  margin: 0;
+  padding: 0.3rem 0.75rem;
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border-bottom: 1px solid var(--warn-border);
+  font-size: 13px;
+}
 .claude-head .check {
   font-size: 13px;
   white-space: nowrap;

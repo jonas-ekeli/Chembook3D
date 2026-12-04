@@ -485,6 +485,9 @@ class Bridge:
                 return _text(f"The app lost the request: {_detail(response)}", error=True)
             found = response.json()
         summary = asked["summary"]
+        standing = found.get("standing_rule")
+        if standing and found["status"] == "failed":  # D306: no dialog, and nothing done
+            return _text(found["error"], True)
         if found["status"] == "done":
             result = found.get("result")
             text = f"The user confirmed; done: {summary}."
@@ -497,6 +500,12 @@ class Bridge:
                 )
             elif found.get("unasked"):  # D223
                 text = f"Done without asking, as you made it yourself: {summary}."
+            elif standing:  # D306: the person's standing rule approved it, not the dialog
+                text = (
+                    f"Approved on the person's standing rule {standing['id']} (use "
+                    f"{standing['use']} of {standing['uses_allowed']}, '{standing['choice']}'), "
+                    f"without the dialog; done: {summary}."
+                )
             if result:
                 text += "\n" + json.dumps(result, ensure_ascii=False, indent=1)
             return _text(text)

@@ -539,6 +539,8 @@ to ask, to show the person something first, or to wait for them to agree.
   while_running and your reason, or saga_exception); "Work on its own" never grants it, so
   ask once and accept a refusal. The dialog offers the person both ways, keeping the scan
   running or stopping it to salvage; you may suggest one (choice), but the person picks.
+  A standing rule the person set (D306, list_saga_standing_rules) may approve a scan's top
+  past a clear top without the dialog; you cannot set one, but may suggest one to them.
   Reading a running job's output (read_saga_node_progress) works only after the operator
   ran `saga_prepare.py enroll-scratch PATH` on Saga; there is no tool for that, so tell the
   person when its message says none is enrolled.
