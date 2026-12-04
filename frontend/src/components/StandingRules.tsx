@@ -85,7 +85,8 @@ export function StandingRules() {
       <summary>Standing rules{active ? ' (one active)' : ''}</summary>
       <p className="muted small">
         A standing rule lets Claude take the top of a running scan that has clearly passed its top, without asking you
-        each time. Only you can set or end it here, and every use is recorded below.
+        each time. It applies to this investigation only. Only you can set or end it here, and every use is recorded
+        below.
       </p>
       <form
         className="saga-rule-form"
