@@ -259,7 +259,8 @@ def ended_text(entry: dict) -> str:
     if failure:
         return (
             f"{job} {what}{evidence}; class {failure['class'].replace('_', ' ')} "
-            f"({failure['evidence']}), not retried (D272c), never resubmit. Report it and stop this node"
+            f"({failure['evidence']}), not retried (D272c), never resubmit. "
+            "Report it and stop this node"
         )
     return f"{job} {what}{evidence}. Read it with check_server_job; never resubmit"
 
