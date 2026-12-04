@@ -116,3 +116,12 @@ running job and look for its `Work space:` line: `PATH` is that path without its
 what is enrolled.
 The helper's SHA-256 changed with this feature, so install the helper again
 ([how](https://github.com/jonas-ekeli/Chembook3D/blob/main/docs/user-guide.md#install-or-update-the-saga-helper)), then log out of Saga and restart the app.
+
+### Stopping a Saga job to use what it has done
+
+Claude may ask to stop one of its running Saga jobs so it can use what the job has done
+("stopped to salvage"). A dialog says why, and nothing happens until you confirm it. For a
+running scan the dialog offers two ways: keep the scan running, take a snapshot of its output
+and pay for both jobs, or stop the scan and use the salvaged output. Claude may suggest one, but
+nothing is preselected, and **Confirm** stays disabled until you pick. A salvaged job is not
+retried, but the node continues. Your own **Stop** from the panel still stops the node.
