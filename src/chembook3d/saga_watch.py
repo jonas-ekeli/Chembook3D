@@ -251,6 +251,13 @@ def ended_text(entry: dict) -> str:
         "abnormal": "ended without a normally terminated output",
     }.get(str(ending), "ended, cause unknown")
     evidence = f" (wrapper log: {entry['evidence']})" if entry.get("evidence") else ""
+    if failure and failure.get("top"):  # A220: its output came back by the time-limit copy
+        return (
+            f"{job} {what}; the helper copied its output from the run directory "
+            f"({failure['copy']['name']}). It timed out past its top (point "
+            f"{failure['top']['point']}): take the scan top from the time-limit copy "
+            "(prepare_saga_scan_top, snapshot 'latest'); do not retry it"
+        )
     if failure and failure.get("retry"):
         return (
             f"{job} {what}{evidence}; class {failure['class'].replace('_', ' ')} "

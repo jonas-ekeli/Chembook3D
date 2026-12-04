@@ -852,7 +852,8 @@ TOOLS: list[ToolSpec] = [
         "the snapshot by the same rules; the dialog also offers to stop the scan and salvage "
         "it (D303e), and the person picks. Read the running curve first with "
         "read_saga_node_progress. For a scan stopped to salvage, snapshot 'latest' reads its "
-        "salvage snapshot without asking again.",
+        "salvage snapshot without asking again; for one that timed out past its top, its "
+        "time-limit copy (A220).",
         help={
             "scan_attempt": "Attempt ID from prepare_saga_node_scan.",
             "drops": "Steps you see as a sudden drop the helper did not find, each {point: the "
@@ -867,7 +868,8 @@ TOOLS: list[ToolSpec] = [
             "choice": "With while_running, only a suggestion: 'keep_running' or 'stop' (stop "
             "and salvage the scan); the person picks in the dialog.",
             "snapshot": "For a scan stopped to salvage (D303e): 'latest' or the name of one of "
-            "its salvage snapshots, read in place of the copied-back output.",
+            "its salvage snapshots; for a scan stopped at its wall time (A220): 'latest', its "
+            "time-limit copy. Read in place of the copied-back output.",
         },
     ),
     T(
@@ -980,13 +982,18 @@ TOOLS: list[ToolSpec] = [
         "/api/hpc-jobs/{server_id}/attempts/{attempt}/failure",
         "Say what ended a Saga node job (D272c), from its wrapper log and copied-back output "
         "on Saga: completed, wall_time (stopped at its time limit), wall_time_no_output (the "
-        "same, with no output copied home), cancelled (stopped by the person: stop the node), "
+        "same, with no output copied home and none in its run directory; without the "
+        "scratch root enrolled the helper cannot copy it, A220), cancelled (stopped by the "
+        "person: stop the node), "
         "salvaged (stopped to salvage at the person's approval, D303e: never retried, but the "
         "node goes on from its salvage snapshot), unconverged (the optimization step "
         "stopped at its step limit), scf_failure, crash, unknown, running, or uncertain (no "
         "Slurm receipt). `retry` says whether its one retry is allowed: only after a wall-time "
         "stop or an unconverged optimization (a single point after a wall-time stop), never "
-        "for a retry. `follow_up` says what may follow. Status reads only.",
+        "for a retry. `copy`: the time-limit copy the helper took of a timed-out job's output "
+        "from its run directory (A220); `top`: a scan's top in it, from which the scan top "
+        "follows instead of a retry. `follow_up` says what may follow. Status reads only, "
+        "but for that one copy.",
         help={"attempt": "Attempt ID of the Saga node parent, TS child or single point."},
     ),
     T(

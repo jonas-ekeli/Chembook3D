@@ -329,3 +329,33 @@ def test_a_parent_prepared_before_d302_is_retried_with_its_one_pair(pilot):  # n
     assert "\n\nB 1 3 F\n\n" in again["input"]
     stored = json.loads((pilot.control / ("node-" + "d" * 32 + ".done")).read_bytes())
     assert stored["freeze"] == [[1, 3]] and "freeze_distance" not in stored
+
+
+@linux
+def test_a_timed_out_parent_retries_from_the_last_point_of_its_time_limit_copy(pilot, tmp_path):  # noqa: F811
+    """A220 (T-SSH-63): the wrapper copied nothing back, so the helper copies the run
+    directory's output once; the job is a wall-time stop with output, nothing is imported, and
+    its retry starts from the optimization's last point in the copy."""
+    from tests.test_saga_exceptions import running_log
+
+    helper.enroll_jobs("min-project.jd", "ts-project.jd")
+    parent = prepare(pilot)
+    submit(pilot, parent)
+    scratch = tmp_path.resolve() / "scratch"
+    (scratch / "4321-guess").mkdir(parents=True)
+    (scratch / "4321-guess" / "guess.out").write_text(parent_output(opt_after=(), steps=4))
+    wall = "slurmstepd: *** JOB 4321 ON c1-2 CANCELLED AT noon DUE TO TIME LIMIT ***\n"
+    submission = Path(parent["directory"]) / "submission"
+    (submission / "guess.log").write_text(running_log(scratch=scratch) + wall)
+    helper.enroll_scratch(str(scratch))
+    found = failure(pilot, parent)
+    assert found["class"] == "wall_time" and found["retry"] is True and "top" not in found
+    assert found["copy"]["name"] == "guess-1.out" and found["copy"]["purpose"] == "time_limit"
+    assert not (submission / "guess.out").exists()  # the helper writes only its own new file
+    again = retry(pilot, parent)
+    assert again["retry_class"] == "wall_time"
+    assert again["retry_from"] == (
+        "the optimization step's last point, read from its time-limit copy guess-1.out"
+    )
+    moved = (Path(again["directory"]) / "guess.xyz").read_text().splitlines()
+    assert moved[2].split() == ["O", "0.0000000000", "0.0000000000", "0.1673000000"]

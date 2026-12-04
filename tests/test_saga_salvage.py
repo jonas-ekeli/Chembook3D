@@ -18,6 +18,7 @@ from tests.test_saga_exceptions import (
     SNAPSHOT,
     helper_policy,
     running,  # noqa: F401
+    running_log,
     signed,
     snapshot,
 )
@@ -209,6 +210,144 @@ def test_scan_continuation_from_the_salvage_snapshot(running, scancel):  # noqa:
         helper.node_operation({**request, "exception": STOP}, helper_policy())
 
 
+# ---------- A220 (T-SSH-63): a wall-time stop's output, copied from the run directory ----------
+
+TIME_LIMIT = "slurmstepd: *** JOB 4321 ON c1-2 CANCELLED AT noon DUE TO TIME LIMIT ***\n"
+
+
+def timed_out(running, text=None, log=None):  # noqa: F811
+    """The job ran out of wall time and the wrapper copied no output back; its run directory
+    is still there."""
+    if text is not None:
+        (running.run / "guess.out").write_text(text)
+    submission = Path(running.scan["directory"]) / "submission"
+    (submission / "guess.log").write_text(
+        (log or running_log(scratch=running.scratch)) + TIME_LIMIT
+    )
+    assert not (submission / "guess.out").exists()
+
+
+def retry(scan, attempt="d" * 32):
+    request = {"operation": "prepare_node_retry", "request": scan["request"],
+               "attempt": attempt, "retry_of": scan["attempt"]}  # fmt: skip
+    return helper.node_operation(request, helper_policy())
+
+
+@linux
+def test_a_scan_timed_out_past_its_top_goes_on_from_its_time_limit_copy(running, monkeypatch):  # noqa: F811
+    helper.enroll_scratch(str(running.scratch))
+    monkeypatch.setattr(helper, "slurm", lambda command: "TIMEOUT\n")
+    timed_out(running)
+    found = failure(running.scan)
+    copy = found["copy"]
+    assert found["class"] == "wall_time" and found["retry"] is False
+    assert found["top"] == {"point": 3, "energy": -76.38}
+    assert copy["name"] == "guess-1.out" and copy["purpose"] == "time_limit"
+    assert copy["slurm_state"] == "TIMEOUT" and copy["job_id"] == JOB_ID
+    assert "DUE TO TIME LIMIT" in found["evidence"] and "salvage/guess-1.out" in found["evidence"]
+    assert "take the scan top from the time-limit copy" in found["evidence"]
+    salvage = Path(running.scan["directory"]) / "salvage"
+    assert (salvage / "guess-1.out").read_bytes() == running.text.encode()
+    # taken once: a second look returns the same copy, even after the run directory changed
+    (running.run / "guess.out").write_text(running.text + " More.\n")
+    assert failure(running.scan) == found
+    assert sorted(p.name for p in salvage.iterdir()) == ["guess-1.json", "guess-1.out"]
+    # the scan top, not a retry
+    with pytest.raises(ValueError, match="past its top.*time-limit copy"):
+        retry(running.scan)
+    request = top_request(running.scan, copy["sha256"], snapshot="latest")
+    child = helper.node_operation(request, helper_policy())
+    assert child["top"] == {"point": 3, "energy": -76.38} and child["snapshot"] == copy
+    assert "exception" not in child
+    with pytest.raises(ValueError, match="Name the scan's time-limit copy"):
+        helper.node_operation(
+            top_request(running.scan, copy["sha256"], attempt="9" * 32, snapshot="guess-2.out"),
+            helper_policy(),
+        )
+    # the keeper's check of the failure report
+    report = {"attempt": running.scan["attempt"], "revision": running.scan["revision"],
+              **found}  # fmt: skip
+    assert saga_access._time_limit_ok(report)
+    assert not saga_access._time_limit_ok({**report, "class": "wall_time_no_output"})
+    assert not saga_access._time_limit_ok({**report, "retry": True})
+    assert not saga_access._time_limit_ok({**report, "copy": {**copy, "purpose": "salvage"}})
+    assert not saga_access._time_limit_ok({k: v for k, v in report.items() if k != "copy"})
+
+
+@linux
+def test_a_scan_timed_out_without_a_top_retries_from_its_copy(running):  # noqa: F811
+    helper.enroll_scratch(str(running.scratch))
+    rising = [-76.40, -76.39, -76.38, -76.37, -76.36]
+    timed_out(running, gaussian_text.relaxed_scan([1, 2], 0.025, rising, converged=3,
+                                                  terminate=False))  # fmt: skip
+    found = failure(running.scan)
+    assert found["class"] == "wall_time" and found["retry"] is True and "top" not in found
+    assert found["copy"]["purpose"] == "time_limit"
+    again = retry(running.scan)
+    assert again["retry_class"] == "wall_time" and again["scan"]["steps"] == 2
+    assert again["retry_from"] == (
+        "the scan's last converged point 3, with the 2 steps it has left, read from its "
+        "time-limit copy guess-1.out"
+    )
+    # no top in it: no scan top from it
+    with pytest.raises(ValueError, match="No TS child"):
+        helper.node_operation(
+            top_request(running.scan, found["copy"]["sha256"], snapshot="latest"),
+            helper_policy(),
+        )
+
+
+@linux
+def test_without_the_scratch_root_a_wall_time_stop_keeps_no_output(running):  # noqa: F811
+    timed_out(running)
+    found = failure(running.scan)
+    assert found["class"] == "wall_time_no_output" and found["retry"] is False
+    assert "copy" not in found and "enroll-scratch PATH" in found["evidence"]
+    assert not (Path(running.scan["directory"]) / "salvage").exists()
+    with pytest.raises(ValueError, match="Only a scan stopped to salvage, or one stopped"):
+        helper.node_operation(top_request(running.scan, "0" * 64, snapshot="latest"),
+                              helper_policy())  # fmt: skip
+
+
+@linux
+def test_a_time_limit_copy_follows_no_link_and_stays_under_the_scratch_root(running, tmp_path):  # noqa: F811
+    helper.enroll_scratch(str(running.scratch))
+    # the wrapper log names a run directory outside the enrolled root
+    elsewhere = tmp_path.resolve() / "elsewhere"
+    (elsewhere / f"{JOB_ID}-guess").mkdir(parents=True)
+    (elsewhere / f"{JOB_ID}-guess" / "guess.out").write_text(running.text)
+    timed_out(running, log=running_log(scratch=elsewhere))
+    found = failure(running.scan)
+    assert (
+        found["class"] == "wall_time_no_output"
+        and "outside the enrolled scratch root" in found["evidence"]
+    )
+    # the output is a symbolic link
+    (running.run / "guess.out").unlink()
+    (running.run / "guess.out").symlink_to(elsewhere / f"{JOB_ID}-guess" / "guess.out")
+    timed_out(running)
+    found = failure(running.scan)
+    assert found["class"] == "wall_time_no_output" and "not a regular file" in found["evidence"]
+    # the run directory is a symbolic link
+    (running.run / "guess.out").unlink()
+    running.run.rmdir()
+    running.run.symlink_to(elsewhere / f"{JOB_ID}-guess")
+    found = failure(running.scan)
+    assert found["class"] == "wall_time_no_output" and "No time-limit copy" in found["evidence"]
+    assert not (Path(running.scan["directory"]) / "salvage" / "guess-1.out").exists()
+
+
+@linux
+def test_a_persons_stop_at_the_wall_time_takes_no_copy(running, scancel):  # noqa: F811
+    helper.enroll_scratch(str(running.scratch))
+    request = {"operation": "cancel_node", "attempt": running.scan["attempt"],
+               "revision": running.scan["revision"]}  # fmt: skip
+    helper.node_operation(signed(request), helper_policy())
+    timed_out(running)
+    assert failure(running.scan)["class"] == "cancelled"
+    assert not (Path(running.scan["directory"]) / "salvage").exists()
+
+
 # ---------- the keeper's side (saga_access) ----------
 
 SALVAGED = {"attempt": "7" * 32, "revision": "6" * 64, "job_id": "4321", "state": "salvaged",
@@ -269,3 +408,74 @@ def test_keeper_checks_a_ts_child_from_a_salvage_snapshot():
     approved = {**request, "exception": EXCEPTION}
     reply = asyncio.run(saga_access.prepare_node(responding(extra), ROOT, POLICY, approved))
     assert reply["ok"], reply
+
+
+COPY = {**SNAPSHOT, "purpose": "time_limit", "slurm_state": "TIMEOUT"}
+REPORT = {"attempt": "7" * 32, "revision": "6" * 64, "class": "wall_time", "evidence": "e",
+          "retry": False, "job_id": JOB_ID, "copy": COPY,
+          "top": {"point": 3, "energy": -76.38}}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("change", "ok"),
+    [({}, True), ({"top": None}, True), ({"class": "wall_time_no_output"}, False),
+     ({"job_id": "1"}, False), ({"copy": {**COPY, "purpose": "scan_top"}}, False),
+     ({"copy": None, "top": None}, True), ({"copy": None}, False), ({"retry": True}, False),
+     ({"top": {"point": 3}}, False), ({"top": {"point": 1, "energy": -76.0}}, False)],
+)  # fmt: skip
+def test_the_keeper_checks_a_failure_report_with_a_time_limit_copy(change, ok):
+    """A220: a copy only with a wall-time stop of that job; a top only with it, not retried."""
+    result = {k: v for k, v in {**REPORT, **change}.items() if v is not None}
+    request = {"operation": "node_failure", "attempt": "7" * 32, "revision": "6" * 64}
+    reply = asyncio.run(saga_access.node_job(responding(result), ROOT, POLICY, request))
+    assert reply["ok"] is ok, reply
+
+
+def test_keeper_checks_a_ts_child_from_a_time_limit_copy():
+    """A220: the scan top reads the time-limit copy without an exception; a continuation does
+    not."""
+    from tests.test_saga_scan_next import _next_preview
+    from tests.test_saga_scan_top import TOP_REQUEST, _top_preview
+
+    taken = {**COPY, "attempt": TOP_REQUEST["scan_attempt"]}
+    request = {**TOP_REQUEST, "output_sha256": taken["sha256"], "snapshot": "latest"}
+    good = _top_preview(output_sha256=taken["sha256"], snapshot=taken)
+    reply = asyncio.run(saga_access.prepare_node(responding(good), ROOT, POLICY, request))
+    assert reply["ok"], reply
+    preview = _next_preview()
+    taken = {**COPY, "attempt": preview["scan_attempt"], "job_id": preview["scan_job_id"],
+             "sha256": preview["output_sha256"]}  # fmt: skip
+    with pytest.raises(ValueError, match="invalid snapshot"):
+        saga_access.check_snapshot_read(
+            {**preview, "snapshot": taken}, {"snapshot": "latest", "scan_attempt": taken["attempt"]}
+        )
+
+
+def test_the_answers_say_what_came_back_and_what_follows(monkeypatch):
+    """A220: the failure's follow-up and the watcher's word name the scan top from the copy."""
+    from fastapi import HTTPException
+
+    from chembook3d import saga_watch
+    from chembook3d.api import hpc_jobs
+
+    follow_up = hpc_jobs._failure_follow_up(REPORT, "scan")
+    assert "prepare_saga_scan_top" in follow_up and "'latest'" in follow_up
+    assert "retry_saga_node_job" not in follow_up
+    entry = {"attempt": "7" * 32, "node_id": "n1", "node_label": "TS1", "job_id": JOB_ID,
+             "kind": "scan", "ending": "timed_out", "failure": REPORT}  # fmt: skip
+    text = saga_watch.ended_text(entry)
+    assert "guess-1.out" in text and "past its top (point 3)" in text
+    assert "do not retry" in text and len(text) < 400
+    found = {"value": REPORT}
+
+    async def ended(server_id, attempt, record):
+        return found["value"]
+
+    monkeypatch.setattr(hpc_jobs, "_node_failure", ended)
+    assert asyncio.run(hpc_jobs._time_limit_copy("s", "7" * 32, {}, "latest")) == COPY
+    with pytest.raises(HTTPException, match="Name its time-limit copy"):
+        asyncio.run(hpc_jobs._time_limit_copy("s", "7" * 32, {}, "guess-2.out"))
+    found["value"] = {k: v for k, v in REPORT.items() if k not in ("copy", "top")}
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(hpc_jobs._time_limit_copy("s", "7" * 32, {}, "latest"))
+    assert "time-limit copy" in refused.value.detail

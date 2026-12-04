@@ -814,7 +814,8 @@ Routes for all of these are in `api/pathway.py`.
   log's `Work space:` line, `own_attempt` checks that the log belongs to the attempt's job and
   `run_output` returns the `.out` under the root (regular file, no links). `node_progress` reads
   at most 1 MiB of it and needs no signature. `snapshot_node_output` (signed) copies it to a new
-  `salvage/<stem>-<n>.out` with a JSON record (64 MiB, 5 per attempt); `read_snapshot` loads a
+  `salvage/<stem>-<n>.out` with a JSON record (64 MiB, 5 per attempt; purposes `scan_top`,
+  `salvage` and `time_limit`, the last for a wall-time stop, A220); `read_snapshot` loads a
   snapshot and `converged_part` cuts it at the last converged point; `prepare_node_scan_top`
   then works from the snapshot, and `exception_shape` checks the `exception` record that goes
   into the receipt. `saga_access.node_progress` and `check_snapshot` check the operations
@@ -987,6 +988,16 @@ Routes for all of these are in `api/pathway.py`.
   the notes. `saga_watch.check_one` stores the class as `failure`, which `ended_text` tells
   Claude. Tests: `tests/test_saga_retry.py` and
   `test_saga_node_job_that_did_not_converge_is_retried_once` in `tests/test_remote.py`.
+- A wall-time stop with no output copied back (A220, FR-SSH-45): inside `node_failure`,
+  `time_limit_copy` takes the run directory's `.out` once with `snapshot_node_output` (purpose
+  `TIME_LIMIT`, unsigned, no exception) and `time_limit_found` finds it again; the class is then
+  `wall_time` with `copy`, and `time_limit_top` gives a scan's `top`, which stops the retry.
+  `own_checkpoint` names a TS child whose retry needs its own checkpoint; `prepare_node_retry`
+  reads the copy's last point; `ended_snapshot` lets `prepare_node_scan_top` read the copy.
+  `saga_access._time_limit_ok` checks `copy` and `top` (keeper PROTOCOL 19); in
+  `api/hpc_jobs`, `_failure_follow_up`, `_time_limit_copy` (the scan top's `snapshot`) and
+  `_exception_text`; `saga_watch.ended_text` names the copy. Tests: the A220 tests in
+  `tests/test_saga_salvage.py` and `tests/test_saga_retry.py`.
 - A relaxed scan of a Saga node request (D277, FR-SSH-31): `prepare_saga_node_scan` in
   `mcp_tools.py` calls `prepare_saga_node_scan` (`/prepare-scan`, `PrepareScanIn`, `ScanIn`) in
   `api/hpc_jobs.py`, which shares `_prepare_node_job` with the parent route; the record is kind
