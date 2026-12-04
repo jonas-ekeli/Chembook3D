@@ -2772,7 +2772,8 @@ def with_input(root, record):
 
 
 def node_failure(control, root, record):
-    """D272c: the class of an ended node job, its evidence and whether it may be retried."""
+    """D272c: the class of an ended node job, its evidence and whether it may be retried; a
+    person's Stop is `cancelled`, a stop to salvage `salvaged` (D303e)."""
     record = with_input(root, record)
     outcome = saved_outcome(*(node_paths(control, record["attempt"])[k]
                               for k in ("receipt", "submit_claim")))  # fmt: skip
@@ -2780,6 +2781,14 @@ def node_failure(control, root, record):
         return {"class": "uncertain", "evidence": "No Slurm receipt is recorded.",
                 "retry": False}  # fmt: skip
     stop = stopped_by_person(control, record["attempt"])
+    if stop is not None and stop.get("job_id") == outcome["job_id"] and stop.get("salvage"):
+        # D303e: stopped to salvage at the person's approval: never retried (D272c), but the
+        # node goes on from what it salvaged
+        return {"class": "salvaged", "evidence": "Stopped to salvage in Chembook at the "
+                "person's approval at " + str(stop["at"]) + " (scancel " + outcome["job_id"]
+                + "), salvage snapshot " + str(stop.get("snapshot")) + ". Reason: "
+                + str(stop["salvage"].get("reason")), "retry": False,
+                "job_id": outcome["job_id"]}  # fmt: skip
     if stop is not None and stop.get("job_id") == outcome["job_id"]:
         return {"class": "cancelled", "evidence": "Stopped in Chembook at " + str(stop["at"])
                 + " (scancel " + outcome["job_id"] + ").", "retry": False,
@@ -3366,10 +3375,12 @@ def top_fields(request):
     fields = {"operation", "request", "attempt", "scan_attempt", "charge", "multiplicity",
               "output_sha256", "drops"}  # fmt: skip
     extra = set(request) - fields
-    if not fields <= set(request) or extra not in (set(), {"snapshot", "exception"}):
+    if not fields <= set(request) or extra not in (set(), {"snapshot", "exception"},
+                                                   {"snapshot"}):  # fmt: skip
         raise ValueError("Unexpected fields for prepare_node_scan_top.")
-    if extra:  # D303d: from a snapshot of the running scan, with the person's approval
-        exception_shape(request["exception"])
+    if "exception" in extra:  # D303d: from a snapshot of the running scan, approved
+        exception_shape(request["exception"], ("scan_top_running",))
+    if extra:  # D303e: alone, from the salvage snapshot of a scan stopped to salvage
         if not isinstance(request["snapshot"], str) or not (
             request["snapshot"] == "latest" or SNAPSHOT_NAME.fullmatch(request["snapshot"])
         ):
@@ -3435,6 +3446,15 @@ def read_scan(root, control, scan, named, snapshot=None):
     return job_id, digest(data), points, shape
 
 
+def same_snapshot(request, stored):
+    """A repeated preparation names the snapshot it read, or 'latest', or none as before."""
+    if ("snapshot" in request) != ("snapshot" in stored):
+        return False
+    if "snapshot" not in request:
+        return True
+    return request["snapshot"] in ("latest", stored["snapshot"]["name"])
+
+
 def xyz_text(atoms, title):
     rows = [str(len(atoms)), title]
     rows += [f"{s:<2} {x:16.10f} {y:16.10f} {z:16.10f}" for s, (x, y, z) in atoms]
@@ -3482,18 +3502,17 @@ def prepare_node_scan_top(request, policy, enabled, control):
     computed = ("revision", "xyz_sha256", "scan_job_id", "top", "shape", "snapshot")
     if os.path.lexists(paths["done"]):
         stored = prepared_node(control, request["attempt"])
-        if as_asked(stored, computed) != record or (
-            "snapshot" in request
-            and request["snapshot"] not in ("latest", stored["snapshot"]["name"])
-        ):
+        if as_asked(stored, computed) != record or not same_snapshot(request, stored):
             raise ValueError("This node attempt was prepared with different arguments.")
         return node_preview(folder, stored)
     check_request_open(control, record["request"], record["charge"], record["multiplicity"],
                        "child")  # fmt: skip
     named = {d["point"]: d["reason"].strip() for d in request["drops"]}
     snapshot = None
-    if "snapshot" in request:
+    if "exception" in request:
         snapshot = read_snapshot(root, control, scan, request["snapshot"])
+    elif "snapshot" in request:
+        snapshot = salvage_snapshot(root, control, scan, request["snapshot"])
     job_id, output, points, shape = read_scan(root, control, scan, named, snapshot)
     if output != request["output_sha256"]:
         raise ValueError("The scan's output changed since it was read. Read it again.")
@@ -3556,7 +3575,8 @@ DIRECTIONS = {  # the shape each needs (D277b) and the suffix of its XYZ
 def next_fields(request):
     fields = {"operation", "request", "attempt", "scan_attempt", "direction", "steps", "charge",
               "multiplicity", "output_sha256", "drops"}  # fmt: skip
-    if set(request) != fields:
+    extra = set(request) - fields
+    if not fields <= set(request) or extra not in (set(), {"snapshot"}):  # D303e
         raise ValueError("Unexpected fields for prepare_node_scan_next.")
     if request["direction"] not in DIRECTIONS or type(request["steps"]) is not int:
         raise ValueError("Give the direction, continue or reverse, and the number of steps.")
@@ -3640,16 +3660,19 @@ def prepare_node_scan_next(request, policy, enabled, control):
     paths = node_paths(control, request["attempt"])
     folder = root / ("node-" + request["attempt"])
     computed = ("revision", "xyz_sha256", "coordinate", "constraints", "scan_job_id",
-                "from_point", "shape")  # fmt: skip
+                "from_point", "shape", "snapshot")  # fmt: skip
     if os.path.lexists(paths["done"]):
         stored = prepared_node(control, request["attempt"])
-        if as_asked(stored, computed) != record:
+        if as_asked(stored, computed) != record or not same_snapshot(request, stored):
             raise ValueError("This node attempt was prepared with different arguments.")
         return node_preview(folder, stored)
     check_request_open(control, record["request"], record["charge"], record["multiplicity"],
                        "scan")  # fmt: skip
     named = {d["point"]: d["reason"].strip() for d in request["drops"]}
-    job_id, output, points, shape = read_scan(root, control, scan, named)
+    snapshot = None
+    if "snapshot" in request:  # D303e: from the salvage snapshot of a scan stopped to salvage
+        snapshot = salvage_snapshot(root, control, scan, request["snapshot"])
+    job_id, output, points, shape = read_scan(root, control, scan, named, snapshot)
     if output != request["output_sha256"]:
         raise ValueError("The scan's output changed since it was read. Read it again.")
     if shape["top"] is not None:
@@ -3678,6 +3701,8 @@ def prepare_node_scan_next(request, policy, enabled, control):
         from_point={"point": point[0], "energy": point[1]},
         shape=shape,
     )
+    if snapshot is not None:  # A216: the review names the file it read and its time
+        record["snapshot"] = snapshot[0]
     commit_node(control, paths, record, values, builder)
     return node_preview(folder, record)
 
@@ -3974,20 +3999,25 @@ def cancel_node(control, root, record, policy):
         raise ValueError("This attempt has no Slurm receipt to stop.")
     stopped = control / ("node-" + record["attempt"] + ".stopped")
     atomic_write(stopped, json.dumps({"job_id": outcome["job_id"], "at": now_stamp()}).encode())
+    detail = scancel(outcome["job_id"], SUBMIT_TIMEOUT)
+    return {"attempt": record["attempt"], "revision": record["revision"],
+            "job_id": outcome["job_id"], "state": "stopped", "detail": detail}  # fmt: skip
+
+
+def scancel(job_id, timeout):
+    """scancel on one Slurm job ID; what it said, or why it did not run."""
     try:
         done = subprocess.run(
-            ["scancel", outcome["job_id"]],
-            timeout=SUBMIT_TIMEOUT,
+            ["scancel", job_id],
+            timeout=timeout,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,
         )
         detail = (done.stderr or done.stdout)[:OUTPUT_LIMIT].decode("utf-8", errors="replace")
-        detail = detail.strip() or ("scancel exited with " + str(done.returncode))
+        return detail.strip() or ("scancel exited with " + str(done.returncode))
     except (OSError, subprocess.TimeoutExpired) as exc:
-        detail = "scancel did not run: " + str(exc)
-    return {"attempt": record["attempt"], "revision": record["revision"],
-            "job_id": outcome["job_id"], "state": "stopped", "detail": detail}  # fmt: skip
+        return "scancel did not run: " + str(exc)
 
 
 def stopped_by_person(control, attempt):
@@ -4007,8 +4037,14 @@ SCRATCH_FILE = ".scratch-root.json"  # private to the operator, beside the node 
 SNAPSHOT_DIR = "salvage"
 SNAPSHOT_LIMIT = 64 * 1024 * 1024  # bytes per snapshot (A216)
 SNAPSHOTS = 5  # snapshots per attempt, at most (A216)
-SNAPSHOT_PURPOSES = ("scan_top",)  # what a snapshot is taken for
-EXCEPTION_RULES = ("scan_top_running",)  # D303d: a scan's top from a snapshot of it running
+# what a snapshot is taken for: a scan's top while it runs (D303d), or a salvage stop (D303e);
+# a salvage snapshot is taken only by salvage_node, never asked for on its own
+SNAPSHOT_PURPOSES = ("scan_top", "salvage")
+# D303d: a scan's top from a snapshot of it running; D303e: stop a node job to salvage it
+EXCEPTION_RULES = ("scan_top_running", "stop_salvage")
+SALVAGE_SETTLE = 8.0  # seconds, at most, that a salvage stop waits for the output to settle
+SALVAGE_POLL = 1.0  # seconds between its looks at the output's size
+SALVAGE_CANCEL = 30  # seconds scancel may take in a salvage stop, well inside the keeper's wait
 UTC_STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 SLURM_STATE = re.compile(r"[A-Z][A-Z_]{0,31}")
 SNAPSHOT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,90}-[1-5]\.out")
@@ -4339,12 +4375,92 @@ def converged_part(data):
     return data if end < 0 else data[: end + 1]
 
 
-def exception_shape(exception):
+def salvage_snapshot(root, control, scan, wanted):
+    """D303e: a salvage snapshot of a scan stopped to salvage, which a scan top or continuation
+    reads without a second approval: the helper reads a file it wrote itself."""
+    outcome = saved_outcome(*(node_paths(control, scan["attempt"])[k]
+                              for k in ("receipt", "submit_claim")))  # fmt: skip
+    stop = stopped_by_person(control, scan["attempt"])
+    if (
+        outcome is None
+        or stop is None
+        or not stop.get("salvage")
+        or stop.get("job_id") != outcome.get("job_id")
+    ):
+        raise ValueError(
+            "Only a scan stopped to salvage is read from its snapshot without the person's "
+            "approval (D303e)."
+        )
+    found = read_snapshot(root, control, scan, wanted)
+    if found[0]["purpose"] != "salvage":
+        raise ValueError("Name a salvage snapshot of the scan, or 'latest' (D303e).")
+    return found
+
+
+def output_size(control, root, record):
+    """The running output's size now; None when it cannot be read any more."""
+    try:
+        with run_output(control, root, record) as (_, attrs, _job, _name):
+            return attrs.st_size
+    except (OSError, ValueError):
+        return None
+
+
+def settled_size(control, root, record, size):
+    """The output's size once it stopped growing after a stop, looked at every SALVAGE_POLL
+    seconds for at most SALVAGE_SETTLE seconds (D303e); the last size seen."""
+    deadline = time.monotonic() + SALVAGE_SETTLE
+    steady = 0
+    while time.monotonic() < deadline and steady < 2:
+        time.sleep(SALVAGE_POLL)
+        now = output_size(control, root, record)
+        if now is None:
+            break
+        steady = steady + 1 if now == size else 0
+        size = now
+    return size
+
+
+def salvage_node(control, root, record, exception):
+    """D303e: stop one of the agent's running node jobs to use what it has done, as the person
+    approved it: snapshot its output (purpose salvage), write the stop marker with the
+    exception, scancel its Slurm job, then snapshot again if the output grew. When the first
+    snapshot fails the job is not stopped. The marker makes the job `salvaged`: never retried,
+    but the node goes on. Nothing on Saga is edited or deleted."""
+    paths = node_paths(control, record["attempt"])
+    outcome = saved_outcome(paths["receipt"], paths["submit_claim"])
+    if outcome is None or outcome["state"] != "submitted":
+        raise ValueError("This attempt has no Slurm receipt to stop.")
+    stopped = control / ("node-" + record["attempt"] + ".stopped")
+    if os.path.lexists(str(stopped)):
+        raise ValueError("This job was stopped already, so it is not stopped to salvage.")
+    try:
+        first = snapshot_node_output(control, root, record, "salvage")
+    except ValueError as exc:
+        raise ValueError(
+            "Not stopped: its output could not be salvaged first (" + str(exc) + ")"
+        ) from None
+    marker = {"job_id": outcome["job_id"], "at": now_stamp(), "salvage": exception,
+              "snapshot": first["name"]}  # fmt: skip
+    atomic_write(stopped, json.dumps(marker).encode())
+    detail = scancel(outcome["job_id"], SALVAGE_CANCEL)
+    snapshots, again = [first], None
+    if settled_size(control, root, record, first["size"]) > first["size"]:
+        try:
+            snapshots.append(snapshot_node_output(control, root, record, "salvage"))
+        except ValueError as exc:
+            again = "The output grew after the stop but was not snapshotted again: " + str(exc)
+    return {"attempt": record["attempt"], "revision": record["revision"],
+            "job_id": outcome["job_id"], "state": "salvaged", "detail": detail,
+            "snapshots": snapshots, "again": again}  # fmt: skip
+
+
+def exception_shape(exception, rules=EXCEPTION_RULES):
     """A216: `exception: {rule, reason, confirmation, at}` of a job the person approved."""
     if (
         not isinstance(exception, dict)
         or set(exception) != {"rule", "reason", "confirmation", "at"}
-        or exception["rule"] not in EXCEPTION_RULES
+        or exception["rule"] not in rules
         or not isinstance(exception["reason"], str)
         or not 0 < len(exception["reason"].strip()) <= 1000
         or not isinstance(exception["confirmation"], str)
@@ -4409,6 +4525,8 @@ def node_operation(request, policy):
         keys = keys | {"signature"}
     elif operation == "snapshot_node_output":  # D303d: signed, as the person approved it
         keys = keys | {"purpose", "signature"}
+    elif operation == "salvage_node":  # D303e: signed, as the person approved it
+        keys = keys | {"exception", "signature"}
     elif operation not in ("node_status", "node_failure"):
         raise ValueError("Unsupported node operation.")
     if set(request) != keys:
@@ -4427,16 +4545,25 @@ def node_operation(request, policy):
         )
     ):
         raise ValueError("Request must match the prepared node attempt and resources.")
-    if operation in ("submit_node", "cancel_node", "snapshot_node_output"):
+    if operation in ("submit_node", "cancel_node", "snapshot_node_output", "salvage_node"):
         verify_signature(request, enabled["key"])
     root = Path(policy["work_root"])
     folder = root / ("node-" + attempt)
     if operation == "cancel_node":
         return cancel_node(control, root, record, policy)
     if operation == "snapshot_node_output":
+        if request["purpose"] != "scan_top":  # a salvage snapshot comes with its stop only
+            raise ValueError("Unknown snapshot purpose.")
         check_root(root)
         own_attempt(control, attempt)
         return snapshot_node_output(control, root, record, request["purpose"])
+    if operation == "salvage_node":
+        exception_shape(request["exception"])
+        if request["exception"]["rule"] == "scan_top_running" and record.get("kind") != "scan":
+            raise ValueError("Only a relaxed scan is stopped for its top.")
+        check_root(root)
+        own_attempt(control, attempt)
+        return salvage_node(control, root, record, request["exception"])
     if operation == "node_failure":
         check_root(root)
         return {"attempt": attempt, "revision": record["revision"],
@@ -4885,6 +5012,7 @@ def main():
         "cancel_node",
         "node_progress",
         "snapshot_node_output",
+        "salvage_node",
     ):
         result = node_operation(request, policy)
     else:

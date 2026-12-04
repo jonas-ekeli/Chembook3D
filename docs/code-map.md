@@ -828,6 +828,19 @@ Routes for all of these are in `api/pathway.py`.
   watcher's note. Tests: `tests/test_saga_exceptions.py` and the running-scan scenario in
   `tests/test_remote.py`.
 
+- Stop and salvage of Saga node jobs (D303d stop, e, FR-SSH-43, part 2), in `remote/saga_prepare.py`:
+  `salvage_node` (its own signed op, not `cancel_node`) takes `salvage_snapshot`, runs `scancel`
+  (30 s), waits with `settled_size` for the output to stop growing and takes a second snapshot
+  if it grew; `same_snapshot` compares a request with the stored one. `saga_access` has
+  `check_salvage` (the signed stop and its result) and `check_snapshot_read` (which snapshots a
+  scan top or continuation may read). In `api/hpc_jobs`: `exception_choices` (the two ways for a
+  running scan), `_salvage`, `salvage_follow_up`, `salvage_text` and `salvage_record` (the
+  write-once record in `saga-node-salvage/`). `Action.choices` and `Confirmation.choices`
+  (`api/live`) carry the choices to `ClaudeRequestDialog.tsx`, which preselects nothing and keeps
+  Confirm disabled until a pick; `saga_watch.mark_salvaged` tells a salvaged job from the
+  person's Stop. The keeper's protocol is 17. Tests: `tests/test_saga_salvage.py`, the salvage
+  scenarios in `tests/test_remote.py`, `tests/test_saga_exceptions.py`, `tests/test_saga_watch.py`,
+  `tests/test_claude_panel.py` and the e2e test in `frontend/e2e/claude.spec.ts`.
 - The input builder of Saga node jobs (D279, FR-SSH-34), in `remote/saga_prepare.py`: the
   operator command `enroll-builder` (`enroll_builder`, printed by `builder_text`) pins a script
   in `.submit-node.json` (`builder`, `generator_sha256`) after `trusted_executable`, the

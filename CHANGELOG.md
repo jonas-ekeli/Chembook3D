@@ -16,6 +16,13 @@ artifacts and publishes nothing.
   `python3 ~/.local/lib/chembook3d/saga_prepare.py enroll-scratch PATH` once in your own Saga
   shell, then log out of Saga, close the app and start it again so the keeper restarts. The
   details are A217, awaiting your confirmation.
+- Claude can now ask to stop one of its running Saga node jobs to use what it has done (D303,
+  your ask). The dialog says why; for a running scan you pick one of two ways, keeping it
+  running (a snapshot, both jobs charged) or stopping it and using the salvaged output. A
+  salvaged job is not retried and the node goes on; your own Stop still stops the node. This is
+  part 2 of 3. Install the Saga helper again (its SHA-256 changed), then log out of Saga, close
+  the app and start it again (keeper protocol 17). The details are A218, awaiting your
+  confirmation.
 
 - Claude can now freeze up to four bonds, angles or dihedrals in a Saga pre-optimization, so a
   concerted TS with two forming bonds is held properly (D302, your ask). Before, only one

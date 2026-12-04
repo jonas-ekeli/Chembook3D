@@ -2784,7 +2784,13 @@ export type ClaudeRequest = {
   status: 'pending' | 'running' | 'done' | 'refused' | 'expired' | 'failed'
   seconds_left: number
   error: string | null
+  /** D303d (Q133 c): named ways the user picks one of in the dialog; Claude may suggest one. */
+  choices?: ClaudeRequestChoice[] | null
+  suggested?: string | null
+  choice?: string | null
 }
+
+export type ClaudeRequestChoice = { value: string; label: string; consequence: string }
 
 /** D226: something Claude asks the open page to do, as the user would there. */
 export type PageCommand = { id: string; action: string; params: Record<string, unknown> }
@@ -3051,8 +3057,9 @@ export const api = {
   reportSelection: (selection: SelectionReport) => request<void>('PUT', '/selection', selection),
   viewState: () => request<ViewState>('GET', '/view-state'),
   saveViewState: (state: ViewState) => request<void>('PUT', '/view-state', state),
-  answerClaude: (id: string, confirm: boolean) =>
-    request<ClaudeRequest>('POST', `/confirmations/${id}/answer`, { confirm }),
+  /** `choice`: the user's pick, when the request offers choices (D303d). */
+  answerClaude: (id: string, confirm: boolean, choice?: string | null) =>
+    request<ClaudeRequest>('POST', `/confirmations/${id}/answer`, choice ? { confirm, choice } : { confirm }),
   // D226: this tab takes what Claude asked the page to do, and says how it went.
   claimPageCommand: (id: string) => request<void>('POST', `/page/commands/${id}/claim`),
   reportPageCommand: (id: string, report: { result?: Record<string, unknown>; error?: string }) =>

@@ -58,6 +58,7 @@ SAGA_NODE_OPERATIONS = {
     "cancel_node",
     "node_progress",  # D303c
     "snapshot_node_output",  # D303d
+    "salvage_node",  # D303e
 }
 SAGA_TS_MARKER = saga_prepare.TS_MARKER
 

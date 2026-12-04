@@ -845,8 +845,10 @@ TOOLS: list[ToolSpec] = [
         "From a scan that still runs (while_running, D303d) only with the person's approval: "
         "the app asks them in its window, also while you work on your own; on approval the "
         "helper snapshots the running output, the scan keeps running, and the top comes from "
-        "the snapshot by the same rules. Read the running curve first with "
-        "read_saga_node_progress.",
+        "the snapshot by the same rules; the dialog also offers to stop the scan and salvage "
+        "it (D303e), and the person picks. Read the running curve first with "
+        "read_saga_node_progress. For a scan stopped to salvage, snapshot 'latest' reads its "
+        "salvage snapshot without asking again.",
         help={
             "scan_attempt": "Attempt ID from prepare_saga_node_scan.",
             "drops": "Steps you see as a sudden drop the helper did not find, each {point: the "
@@ -858,6 +860,10 @@ TOOLS: list[ToolSpec] = [
             "its top (D303d): asks the person to approve this one exception.",
             "reason": "With while_running: why the top should not wait for the scan to end, "
             "one or two sentences the person reads in the dialog.",
+            "choice": "With while_running, only a suggestion: 'keep_running' or 'stop' (stop "
+            "and salvage the scan); the person picks in the dialog.",
+            "snapshot": "For a scan stopped to salvage (D303e): 'latest' or the name of one of "
+            "its salvage snapshots, read in place of the copied-back output.",
         },
     ),
     T(
@@ -893,6 +899,8 @@ TOOLS: list[ToolSpec] = [
             "steps": "1 to 10 steps for the new scan, within the limits of the first.",
             "drops": "As for prepare_saga_scan_top: sudden drops in the finished scan that the "
             "helper did not find, each {point, reason}.",
+            "snapshot": "For a scan stopped to salvage (D303e): 'latest' or the name of one of "
+            "its salvage snapshots, read in place of the copied-back output.",
         },
     ),
     T(
@@ -968,11 +976,13 @@ TOOLS: list[ToolSpec] = [
         "/api/hpc-jobs/{server_id}/attempts/{attempt}/failure",
         "Say what ended a Saga node job (D272c), from its wrapper log and copied-back output "
         "on Saga: completed, wall_time (stopped at its time limit), wall_time_no_output (the "
-        "same, with no output copied home), cancelled, unconverged (the optimization step "
+        "same, with no output copied home), cancelled (stopped by the person: stop the node), "
+        "salvaged (stopped to salvage at the person's approval, D303e: never retried, but the "
+        "node goes on from its salvage snapshot), unconverged (the optimization step "
         "stopped at its step limit), scf_failure, crash, unknown, running, or uncertain (no "
         "Slurm receipt). `retry` says whether its one retry is allowed: only after a wall-time "
         "stop or an unconverged optimization (a single point after a wall-time stop), never "
-        "for a retry. Status reads only.",
+        "for a retry. `follow_up` says what may follow. Status reads only.",
         help={"attempt": "Attempt ID of the Saga node parent, TS child or single point."},
     ),
     T(
@@ -2580,7 +2590,13 @@ CONFIRM_DESCRIPTIONS = {
     "aside, your reason and what the job will do. Give the reason: it is recorded with the "
     "job and leads its review and notes. The answer is the prepared TS child for "
     "submit_prepared_job, as prepare_saga_scan_top's. prepare_saga_scan_top with "
-    "while_running true asks this same question.",
+    "while_running true asks this same question. For a running scan the dialog offers the "
+    "person both ways, keep it running or stop it to salvage (D303d-e); your choice is only a "
+    "suggestion and the person picks. exception 'stop_salvage' (attempt: any running node job "
+    "of yours; no choice, drops or bonds): the helper snapshots its output, stops it and "
+    "snapshots again if it grew; it ends stopped to salvage, is never retried, but its node "
+    "goes on (for a scan: prepare_saga_scan_top or prepare_saga_scan_next with snapshot "
+    "'latest').",
     "delete_node": "Delete a node (or free species) with its calculations, notes and every "
     "edge touching it.",
     "delete_group": "Delete a group with its contents: its members, their calculations and "
@@ -2777,8 +2793,11 @@ def exception_properties() -> dict[str, Any]:
     operation = openapi()["paths"][spec.path][spec.method.lower()]
     body = _inline(operation["requestBody"]["content"]["application/json"]["schema"], components)
     texts = {
-        "exception": "'scan_top_running': the TS child from the top of a scan still running.",
-        "choice": "'keep_running': the scan goes on and the top comes from a snapshot.",
+        "exception": "'scan_top_running': the TS child from the top of a scan still running; "
+        "'stop_salvage': stop a running node job of yours to use what it has done (D303e).",
+        "choice": "Only with 'scan_top_running', a suggestion the person may override: "
+        "'keep_running' (the scan goes on, the top from a snapshot) or 'stop' (stopped to "
+        "salvage, the top from its salvage snapshot).",
         "drops": "As for prepare_saga_scan_top.",
         "bonds": "As for prepare_saga_scan_top.",
     }

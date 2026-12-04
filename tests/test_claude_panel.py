@@ -337,3 +337,16 @@ def test_only_the_web_and_the_notebook_tools_are_offered(monkeypatch):
     assert argv[:3] == ["cmd.exe", "/c", "C:/npm/claude.cmd"]
     assert not [a for a in argv if "," in a]  # cmd.exe would split it
     assert argv[argv.index("--tools") + 1 :] == list(claude_panel.PANEL_TOOLS)
+
+
+def test_the_guide_tells_a_stop_to_salvage_from_a_plain_stop():
+    """D303e: the panel's guide says a job stopped to salvage is never retried but its node
+    goes on, while a person's plain Stop still stops the node."""
+    from chembook3d import claude_panel
+
+    assert "a stopped job is never retried and stops its node" in claude_panel.SAGA_ALLOWED
+    assert "salvage snapshot" in claude_panel.SAGA_ALLOWED
+    guide = claude_panel.AUTONOMY_GUIDE
+    assert "saga_exception ('stop_salvage')" in guide
+    assert "stopped from the panel still means: stop this node" in guide
+    assert "you may suggest one (choice), but the person picks" in guide

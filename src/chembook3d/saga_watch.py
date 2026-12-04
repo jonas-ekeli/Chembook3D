@@ -111,6 +111,7 @@ def follow(attempt: str, record: dict, job_id: str, *, unattended: bool = False)
             "retry_of": record.get("retry_of"),  # D272c
             "unattended": unattended,  # D272b: listed in the panel with a Stop
             "stopped": None,  # D272b: when the person stopped it
+            "salvaged": None,  # D303e: when and why it was stopped to salvage
             "input_name": record["input_name"],
             "submitted": _stamp(_now()),
             "checked": None,
@@ -167,6 +168,17 @@ def mark_stopped(attempt: str, job_id: str) -> None:
         update(entry, stopped=_stamp(_now()))
 
 
+def mark_salvaged(attempt: str, job_id: str, exception: dict) -> None:
+    """D303e: the job was stopped to salvage at the person's approval; the watcher still sees
+    it end, and says the node goes on."""
+    try:
+        entry = json.loads(_path(attempt).read_text("utf-8"))
+    except (OSError, ValueError):
+        return
+    if entry.get("job_id") == job_id:
+        update(entry, salvaged={"at": _stamp(_now()), "reason": exception["reason"]})
+
+
 # D272b: the standing budget as the app last read it from Saga, by server
 _budgets: dict[str, dict] = {}
 
@@ -220,6 +232,23 @@ def ended_text(entry: dict) -> str:
             f"{job} completed, but the app could not import it: {entry.get('import_error')} "
             "Import it with import_saga_node_result, with the choices that message asks for"
         )
+    failure = entry.get("failure")
+    salvaged = entry.get("salvaged")
+    if salvaged or (failure and failure.get("class") == "salvaged"):
+        when = f" at {salvaged['at']}" if salvaged else ""
+        why = f" (Claude's reason: {salvaged['reason']})" if salvaged else ""
+        if entry.get("kind") == "scan":
+            follows = (
+                "a scan top (prepare_saga_scan_top) or a scan continuation "
+                "(prepare_saga_scan_next) from its salvage snapshot, with snapshot 'latest'"
+            )
+        else:
+            follows = "a TS from a structure you choose from its salvage snapshot (D303b)"
+        return (
+            f"{job} was stopped to salvage at the person's approval{when}{why}. It is not "
+            "retried (D303e, D272c): do not resubmit it. The node continues: what may follow "
+            f"is {follows}"
+        )
     if entry.get("stopped"):
         return (
             f"{job} was stopped by the person from the panel at {entry['stopped']}. It is not "
@@ -231,7 +260,6 @@ def ended_text(entry: dict) -> str:
         "abnormal": "ended without a normally terminated output copied home",
     }.get(str(ending), "ended in a way the app could not tell")
     evidence = f" (wrapper log: {entry['evidence']})" if entry.get("evidence") else ""
-    failure = entry.get("failure")
     if failure and failure.get("retry"):
         return (
             f"{job} {what}{evidence}. The helper classes it as "

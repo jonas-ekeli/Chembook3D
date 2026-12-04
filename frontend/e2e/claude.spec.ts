@@ -37,6 +37,39 @@ test('review the generated Gaussian input before submitting', async ({ page }) =
   await expect.poll(() => confirmed).toBe(true)
 })
 
+// D303d (Q133 c): a request with named choices; the user picks one, Claude's suggestion is
+// only shown, and Confirm waits for the pick.
+test('the user picks one of the ways a Claude request offers', async ({ page }) => {
+  const folder = join(E2E_DIR, `choices-${Date.now()}`)
+  await page.request.post('/api/investigations', { data: { folder, name: 'Choices' } })
+  await page.route('**/api/live?**', async (route) => {
+    if (new URL(route.request().url()).searchParams.has('since')) return route.continue()
+    const response = await route.fetch()
+    const live = await response.json()
+    await route.fulfill({ json: { ...live, confirmations: [{
+      id: 'scan-top', action: 'saga_exception', summary: 'Pick one of two ways', reason: 'It passed its top',
+      status: 'pending', seconds_left: 60, suggested: 'stop', choices: [
+        { value: 'keep_running', label: 'Keep the scan running', consequence: 'The scan goes on.' },
+        { value: 'stop', label: 'Stop the scan and salvage it', consequence: 'The scan stops.' },
+      ],
+    }] } })
+  })
+  let sent: { confirm?: boolean; choice?: string } = {}
+  await page.route('**/api/confirmations/scan-top/answer', async (route) => {
+    sent = route.request().postDataJSON()
+    await route.fulfill({ json: { status: 'done' } })
+  })
+  await page.goto('/')
+  const dialog = page.getByRole('dialog', { name: 'Allow an exception to the Saga job order?' })
+  await expect(dialog).toContainText('Stop the scan and salvage it (Claude suggests this)')
+  await expect(dialog).toContainText('The scan goes on.')
+  const confirm = dialog.getByRole('button', { name: 'Confirm' })
+  await expect(confirm).toBeDisabled()
+  await dialog.getByRole('radio', { name: /Keep the scan running/ }).check()
+  await confirm.click()
+  await expect.poll(() => sent).toEqual({ confirm: true, choice: 'keep_running' })
+})
+
 test.afterEach(async ({ request }) => {
   await request.post('/api/investigations/close')
 })

@@ -264,8 +264,10 @@ def test_scan_top_from_a_snapshot_refuses_what_does_not_match(running):
         return helper.node_operation(top_request(running.scan, taken["sha256"], **fields),
                                      helper_policy())  # fmt: skip
 
+    with pytest.raises(ValueError, match="Only a scan stopped to salvage"):
+        top(exception=None)  # D303e: without the approval, only a salvaged scan's snapshot
     with pytest.raises(ValueError, match="Unexpected fields"):
-        top(exception=None)
+        top(snapshot=None)
     with pytest.raises(ValueError, match="Invalid exception record"):
         top(exception={**EXCEPTION, "rule": "anything"})
     with pytest.raises(ValueError, match="Invalid exception record"):

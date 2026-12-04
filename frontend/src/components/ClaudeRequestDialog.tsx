@@ -20,6 +20,9 @@ export function ClaudeRequestDialog({
   onError: (message: string) => void
 }) {
   const [busy, setBusy] = useState(false)
+  // D303d: the user picks one of the named ways; Claude's suggestion is shown, never preselected
+  const [picked, setPicked] = useState<string | null>(null)
+  const choices = request.choices ?? []
   const [left, setLeft] = useState(Math.round(request.seconds_left))
   useEffect(() => {
     const timer = setInterval(() => setLeft((s) => Math.max(0, s - 1)), 1000)
@@ -29,7 +32,7 @@ export function ClaudeRequestDialog({
   const answer = (confirm: boolean) => {
     if (busy) return
     setBusy(true)
-    api.answerClaude(request.id, confirm).then(
+    api.answerClaude(request.id, confirm, confirm ? picked : null).then(
       (answered) => {
         setBusy(false)
         if (answered.status === 'failed') onError(`Claude's request could not be done: ${answered.error}`)
@@ -50,7 +53,11 @@ export function ClaudeRequestDialog({
           <button disabled={busy} onClick={() => answer(false)}>
             Refuse
           </button>
-          <button className="danger" disabled={busy} onClick={() => answer(true)}>
+          <button
+            className="danger"
+            disabled={busy || (choices.length > 0 && picked === null)}
+            onClick={() => answer(true)}
+          >
             {request.action === 'submit_prepared_job' ? 'Submit job' : 'Confirm'}
           </button>
         </>
@@ -64,6 +71,28 @@ export function ClaudeRequestDialog({
         </details>
       )}
       {request.reason && <p>Claude's reason: {request.reason}</p>}
+      {choices.length > 0 && (
+        <fieldset className="choice" aria-label="Your choice">
+          <legend>Pick one</legend>
+          {choices.map((c) => (
+            <label className="check" key={c.value}>
+              <input
+                type="radio"
+                name={`claude-choice-${request.id}`}
+                value={c.value}
+                checked={picked === c.value}
+                onChange={() => setPicked(c.value)}
+              />
+              <span>
+                <strong>{c.label}</strong>
+                {request.suggested === c.value && ' (Claude suggests this)'}
+                <br />
+                <span className="muted">{c.consequence}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
+      )}
       <p className="muted">
         Nothing changes unless you confirm. Without an answer this is refused in {left} s.
       </p>

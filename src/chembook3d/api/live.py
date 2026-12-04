@@ -136,6 +136,11 @@ class Confirmation:
     error: str | None = None
     finished: float | None = None
     unasked: bool = False  # D223: Claude's own record, deleted without asking while it works alone
+    # D303d (Q133 c): named ways the person picks one of in the dialog; Claude may suggest one,
+    # and the pick goes into the action's params under `choice` before its request runs
+    choices: list[dict[str, str]] | None = None
+    suggested: str | None = None
+    choice: str | None = None
 
 
 confirmed_action: ContextVar[Confirmation | None] = ContextVar("confirmed_action", default=None)
@@ -359,6 +364,12 @@ def read_only_message(investigation: Any) -> str:
 # ---------- changes ----------
 
 
+class ChoiceOut(BaseModel):
+    value: str
+    label: str
+    consequence: str
+
+
 class ConfirmationOut(BaseModel):
     id: str
     action: str
@@ -370,6 +381,9 @@ class ConfirmationOut(BaseModel):
     result: Any = None
     error: str | None = None
     unasked: bool = False
+    choices: list[ChoiceOut] | None = None  # the person picks one in the dialog
+    suggested: str | None = None  # Claude's suggestion among them, if any
+    choice: str | None = None  # what the person picked
 
 
 class PageCommandOut(BaseModel):
@@ -400,6 +414,9 @@ def _confirmation_out(c: Confirmation) -> ConfirmationOut:
         result=c.result,
         error=c.error,
         unasked=c.unasked,
+        choices=[ChoiceOut(**x) for x in c.choices] if c.choices else None,
+        suggested=c.suggested,
+        choice=c.choice,
     )
 
 
@@ -548,6 +565,9 @@ class Action:
     # D223: whether everything the change removes is Claude's own (made by it, and changed by
     # nobody else since); None: it always asks
     own: Callable[[Session, dict[str, Any], Autonomy], bool] | None = None
+    # D303d (Q133 c): the named ways the person picks one of in the dialog, each
+    # {value, label, consequence}, or None for a plain Confirm; with choices it always asks
+    choices: Callable[[dict[str, Any]], list[dict[str, str]] | None] | None = None
 
     @property
     def params(self) -> list[str]:
@@ -942,6 +962,12 @@ def _describe_saga_exception(session: Session, params: dict) -> tuple[str, str |
     return describe_exception(session, params)
 
 
+def _saga_exception_choices(params: dict) -> list[dict[str, str]] | None:
+    from chembook3d.api.hpc_jobs import exception_choices
+
+    return exception_choices(params)
+
+
 EXCEPTION_FIELDS = ("exception", "choice", "drops", "bonds")
 
 
@@ -960,6 +986,7 @@ ACTIONS: dict[str, Action] = {
         _describe_saga_exception,
         lambda p: {k: p[k] for k in EXCEPTION_FIELDS if k in p},
         own=None,
+        choices=_saga_exception_choices,  # D303d: keep the scan running, or stop and salvage
     ),
     "delete_node": Action("DELETE", "/api/nodes/{node_id}", _describe_node, own=_own_node),
     "delete_group": Action("DELETE", "/api/groups/{group_id}", _describe_group, own=_own_group),
@@ -1075,18 +1102,27 @@ def ask(body: ConfirmationIn, request: Request, session: DbSession):
         value = body.params.get(name)
         if not isinstance(value, str) or not value or "/" in value:
             raise HTTPException(422, f"'{name}' must be the id of a record")
-    description = action.describe(session, body.params)
+    params = dict(body.params)
+    choices = action.choices(params) if action.choices is not None else None
+    suggested = None
+    if choices:  # D303d: Claude's `choice` is only a suggestion; the person's pick is the one
+        suggested = params.pop("choice", None)
+        if suggested not in {c["value"] for c in choices}:
+            suggested = None
+    description = action.describe(session, params)
     summary, preview = description if isinstance(description, tuple) else (description, None)
     timeout = max(5.0, min(body.timeout, 600.0))
     confirmation = Confirmation(
         id=uuid.uuid4().hex,
         action=body.action,
-        params=dict(body.params),
+        params=params,
         summary=summary,
         preview=preview,
         reason=body.reason.strip()[:1000],
         folder=_folder(request) or "",
         expires=time.monotonic() + timeout,
+        choices=[dict(c) for c in choices] if choices else None,
+        suggested=suggested,
     )
     state = live_state(request)
     made = state.autonomy
@@ -1094,7 +1130,8 @@ def ask(body: ConfirmationIn, request: Request, session: DbSession):
         request.headers.get(CLIENT_HEADER) == AGENT
         and made.on_for(_folder(request))
         and action.own is not None
-        and action.own(session, body.params, made)
+        and not choices  # a pick is always the person's
+        and action.own(session, params, made)
     )
     with state.lock:
         state.confirmations[confirmation.id] = confirmation
@@ -1158,6 +1195,7 @@ async def answer_of(request: Request, confirmation_id: str, wait: float = 0):
 
 class AnswerIn(BaseModel):
     confirm: bool
+    choice: str | None = None  # D303d: the person's pick, when the request offers choices
 
 
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
@@ -1183,6 +1221,13 @@ async def answer(request: Request, confirmation_id: str, body: AnswerIn):
         if not body.confirm:
             state._finish(found, "refused")
             return _confirmation_out(found)
+        if found.choices:  # D303d: the person picks one of the named ways
+            if body.choice not in {c["value"] for c in found.choices}:
+                raise HTTPException(422, "Pick one of the request's choices.")
+            found.choice = body.choice
+            found.params = {**found.params, "choice": body.choice}
+        elif body.choice is not None:
+            raise HTTPException(422, "This request offers no choice.")
         found.status = "running"
     await _run(request.app, state, found)
     return _confirmation_out(found)
