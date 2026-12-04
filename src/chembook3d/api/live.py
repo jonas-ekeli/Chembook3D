@@ -568,10 +568,19 @@ class Action:
     # D303d (Q133 c): the named ways the person picks one of in the dialog, each
     # {value, label, consequence}, or None for a plain Confirm; with choices it always asks
     choices: Callable[[dict[str, Any]], list[dict[str, str]] | None] | None = None
+    # D303b: the path for these params when it is not always `path`, or None
+    route: Callable[[dict[str, Any]], str] | None = None
 
     @property
     def params(self) -> list[str]:
         return re.findall(r"{(\w+)}", self.path)
+
+    def path_for(self, params: dict[str, Any]) -> str:
+        return self.route(params) if self.route is not None else self.path
+
+    def params_for(self, params: dict[str, Any]) -> list[str]:
+        """The record ids the path for these params takes."""
+        return re.findall(r"{(\w+)}", self.path_for(params))
 
 
 def _count(n: int, one: str, many: str | None = None) -> str:
@@ -968,7 +977,15 @@ def _saga_exception_choices(params: dict) -> list[dict[str, str]] | None:
     return exception_choices(params)
 
 
-EXCEPTION_FIELDS = ("exception", "choice", "drops", "bonds")
+EXCEPTION_FIELDS = ("exception", "choice", "drops", "bonds", "request_id", "xyz", "xyz_text",
+                    "source", "seed", "ts_bonds")  # fmt: skip
+
+
+def _saga_exception_path(params: dict) -> str:
+    """D303b: a TS child from a chosen structure names the node, not a job."""
+    if params.get("exception") == "ts_from_structure":
+        return "/api/hpc-jobs/{server_id}/nodes/{node_id}/ts-from-structure"
+    return "/api/hpc-jobs/{server_id}/attempts/{attempt}/exception"
 
 
 ACTIONS: dict[str, Action] = {
@@ -987,6 +1004,7 @@ ACTIONS: dict[str, Action] = {
         lambda p: {k: p[k] for k in EXCEPTION_FIELDS if k in p},
         own=None,
         choices=_saga_exception_choices,  # D303d: keep the scan running, or stop and salvage
+        route=_saga_exception_path,  # D303b: a TS child from a chosen structure, by its node
     ),
     "delete_node": Action("DELETE", "/api/nodes/{node_id}", _describe_node, own=_own_node),
     "delete_group": Action("DELETE", "/api/groups/{group_id}", _describe_group, own=_own_group),
@@ -1098,7 +1116,7 @@ def ask(body: ConfirmationIn, request: Request, session: DbSession):
     action = ACTIONS.get(body.action)
     if action is None:
         raise HTTPException(422, f"'{body.action}' is not a change that can be asked for")
-    for name in action.params:
+    for name in action.params_for(body.params):
         value = body.params.get(name)
         if not isinstance(value, str) or not value or "/" in value:
             raise HTTPException(422, f"'{name}' must be the id of a record")
@@ -1149,7 +1167,9 @@ def ask(body: ConfirmationIn, request: Request, session: DbSession):
 async def _run(app: ASGIApp, state: LiveState, found: Confirmation) -> None:
     """Make the app's own request for a confirmed (or, D223, unasked) change, as Claude."""
     action = ACTIONS[found.action]
-    path = action.path.format(**{k: quote(found.params[k], safe="") for k in action.params})
+    path = action.path_for(found.params).format(
+        **{k: quote(found.params[k], safe="") for k in action.params_for(found.params)}
+    )
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
         token = confirmed_action.set(found)

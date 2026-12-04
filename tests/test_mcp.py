@@ -77,6 +77,8 @@ NOT_OFFERED = re.compile(
     r"|transitions/(accept-high|[^/]+/(accept|reject|fix))"
     # D272b: the person's Stop of an unattended Saga job is the panel's own
     r"|hpc-jobs/[^/]+/attempts/[^/]+/stop"
+    # D303b: reached only through saga_exception's confirmation (ts_from_structure)
+    r"|hpc-jobs/[^/]+/nodes/[^/]+/ts-from-structure"
     r"|presence(/.*)?|shutdown)$"  # D107: tabs coming and going, and the Shut down button
 )
 

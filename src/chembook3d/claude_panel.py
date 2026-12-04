@@ -547,6 +547,11 @@ to ask, to show the person something first, or to wait for them to agree.
   stopped to salvage is never retried, but unlike a person's plain Stop it does not stop
   the node: a scan top or continuation from its salvage snapshot (snapshot 'latest') may
   follow. A job the person stopped from the panel still means: stop this node.
+- TS from a chosen structure (D303b): for a TS guess you built or found outside the parent
+  and scan path (a node's geometry, an imported structure, a frame of an output), write it
+  first as a new XYZ in geometries/ with write_server_file, then ask with saga_exception
+  ('ts_from_structure', node_id, xyz, xyz_text, source, seed, ts_bonds) and your reason;
+  only the person approves it. It is one of the node request's 2 TS children.
 - Waiting (D285): to wait inside a turn, call wait_for_jobs (up to 30 minutes; it returns
   when a job you started ends or the person writes). Never build a timer of your own, with a
   browser, a web page or repeated checks: you have no browser, and the app keeps the time.

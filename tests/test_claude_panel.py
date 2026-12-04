@@ -350,3 +350,13 @@ def test_the_guide_tells_a_stop_to_salvage_from_a_plain_stop():
     assert "saga_exception ('stop_salvage')" in guide
     assert "stopped from the panel still means: stop this node" in guide
     assert "you may suggest one (choice), but the person picks" in guide
+
+
+def test_the_guide_says_when_to_ask_for_a_ts_from_a_chosen_structure():
+    """D303b: the guide names the exception, the write tool first and the person's approval."""
+    from chembook3d import claude_panel
+
+    guide = claude_panel.AUTONOMY_GUIDE
+    assert "- TS from a chosen structure (D303b):" in guide
+    assert "saga_exception\n  ('ts_from_structure'" in guide
+    assert "with write_server_file, then ask" in guide and "only the person approves it" in guide

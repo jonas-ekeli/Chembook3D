@@ -2083,11 +2083,13 @@ def commit_node(control, paths, record, values=None, builder=None):
             os.fsync(directory)
 
 
-def check_request_open(control, request, charge, multiplicity, kind):
+def check_request_open(control, request, charge, multiplicity, kind, opens=None):
+    """The request's electronic state and its starts of this kind (D271c). A TS child needs
+    its request open, except one from a chosen structure (D303b), which may open it (`opens`)."""
     with policy_lock(control, ".submit-node.lock"):
         _, state = node_request_state(control, request)
     if state is None:
-        if kind == "child":
+        if not (kind != "child" if opens is None else opens):
             raise ValueError("Unknown node request.")
         return
     if (state["charge"], state["multiplicity"]) != (charge, multiplicity):
@@ -2892,8 +2894,13 @@ def prepare_node_retry(request, policy, enabled, control):
     # A TS child from a scan's top (D277b) starts from coordinates as a parent does, with the
     # TS job description's five steps and no freeze.
     # D279d: as does a TS child whose whole input ran on its parent's last geometry.
+    # D303b: as does a TS child from a chosen structure, from its own copy of that XYZ.
     regenerated = kind == "parent" or (
-        kind == "child" and (bool(source.get("scan_attempt")) or not source["checkpoint_name"])
+        kind == "child"
+        and (
+            bool(source.get("scan_attempt") or source.get("structure"))
+            or not source["checkpoint_name"]
+        )
     )
     values = kind_resources(read_resources(control), kind)
     builder = None  # a retry that reuses the job's input keeps the builder's name it had
@@ -4471,6 +4478,117 @@ def exception_shape(exception, rules=EXCEPTION_RULES):
         raise ValueError("Invalid exception record (rule, reason, confirmation, at).")
 
 
+# ---------- D303b: a TS from a structure the agent chose, as the person approved it ----------
+# A TS child needs a finished constrained parent (D271b, D302) or a finished scan (D277b); with
+# the person's approval it starts instead from an XYZ the agent wrote in geometries/, with all
+# steps of the enrolled TS job description, as from a scan's top. The bonds the agent names are
+# the job's frozen coordinates for the verdict (D272d, D302d) only: the input constrains nothing.
+
+SOURCE_LIMIT = 200  # characters of the agent's word on where the structure came from
+
+
+def structure_fields(request):
+    fields = {"operation", "request", "attempt", "geometry", "charge", "multiplicity", "bonds",
+              "source", "xyz_sha256", "exception"}  # fmt: skip
+    if set(request) != fields:
+        raise ValueError("Unexpected fields for prepare_node_ts_structure.")
+    exception_shape(request["exception"], ("ts_from_structure",))
+    source = request["source"]
+    if (
+        any(
+            not isinstance(request[k], str) or not HEX32.fullmatch(request[k])
+            for k in ("request", "attempt")
+        )
+        or not isinstance(request["geometry"], str)
+        or not XYZ_NAME.fullmatch(request["geometry"])
+        or not isinstance(request["xyz_sha256"], str)
+        or not HEX64.fullmatch(request["xyz_sha256"])
+        or type(request["charge"]) is not int
+        or not -20 <= request["charge"] <= 20
+        or type(request["multiplicity"]) is not int
+        or not 1 <= request["multiplicity"] <= 20
+        or not isinstance(source, str)
+        or not 0 < len(source.strip()) <= SOURCE_LIMIT
+        or any(ord(c) < 32 for c in source)
+    ):
+        raise ValueError(
+            "Invalid node request, attempt, geometry, charge, multiplicity, digest or source."
+        )
+    bonds = request["bonds"]
+    if not isinstance(bonds, list) or any(not isinstance(b, list) or len(b) != 2 for b in bonds):
+        raise ValueError("Name 1 to " + str(FREEZE_LIMIT) + " bonds, each by two atom numbers.")
+    freeze_shape(bonds)  # 1 to 4, distinct atoms, none named twice
+
+
+def prepare_node_ts_structure(request, policy, enabled, control):
+    """D303b: the TS child from a structure the agent chose, all steps of the enrolled TS job
+    description started from the XYZ it wrote in geometries/ (read here, by name, and only if
+    its digest is the one the person approved), checked as for a parent. The named bonds are
+    recorded as the job's `freeze`, for the verdict; no ModRedundant line is written. One of
+    the request's 2 TS children (D271c)."""
+    structure_fields(request)
+    root = Path(policy["work_root"])
+    check_root(root)
+    name = request["geometry"]
+    stem = name[:-4]
+    job = enabled["jobs"][NODE_KINDS["child"]]
+    record = {
+        "kind": "child",
+        "request": request["request"],
+        "attempt": request["attempt"],
+        "geometry": name,
+        "charge": request["charge"],
+        "multiplicity": request["multiplicity"],
+        "freeze": request["bonds"],  # D302d: the verdict reads them via saga_verify.frozen
+        "structure": {"xyz": name, "sha256": request["xyz_sha256"], "source": request["source"]},
+        "exception": request["exception"],  # D303f, A216
+        "job_file": job["name"],
+        "job_sha256": job["sha256"],
+        "generator_sha256": enabled["generator_sha256"],
+        "input_name": stem + ".inp",
+    }
+    paths = node_paths(control, request["attempt"])
+    folder = root / ("node-" + request["attempt"])
+    if os.path.lexists(paths["done"]):
+        stored = prepared_node(control, request["attempt"])
+        if as_asked(stored, ("revision", "xyz_sha256")) != record:
+            raise ValueError("This node attempt was prepared with different arguments.")
+        return node_preview(folder, stored)
+    # D271c: counted as a TS child; like a parent it may open the request (charge, spin)
+    check_request_open(control, record["request"], record["charge"], record["multiplicity"],
+                       "child", opens=True)  # fmt: skip
+    command = enrolled_tools(root, enabled, "child")
+    inbox = root / "geometries"
+    if inbox.is_symlink():
+        raise ValueError("The geometries directory must be inside the pilot.")
+    with open_directory(inbox) as directory:
+        chosen = read_file(Path("/proc/self/fd") / str(directory) / name, FILE_LIMIT)
+    if digest(chosen) != request["xyz_sha256"]:
+        raise ValueError(
+            "geometries/" + name + " is not the structure the person approved (its SHA-256 "
+            "differs). Ask again with the file as it is."
+        )
+    atoms = parse_xyz(chosen)
+    freeze_plan(request["bonds"], [a[1] for a in atoms])  # atoms within it, apart; lines unused
+    values = kind_resources(read_resources(control), "child")
+    env = builder_env("child", record["charge"], record["multiplicity"], values)
+    text, xyz = generate(folder, paths["claim"], command, name, atoms, env)
+    try:
+        check_node_input(text, atoms, stem, record["charge"], record["multiplicity"], ts=True)
+        if any("MODREDUNDANT" in " ".join(route_keys(step).get("OPT", []))
+               for step in linked_steps(text)):  # fmt: skip
+            raise ValueError("The TS input must constrain nothing (D303b).")
+    except ValueError as exc:
+        raise ValueError(str(exc) + " Inspect " + str(folder)) from None
+    data = text.encode("utf-8")
+    if len(data) > LIMIT:
+        raise ValueError("The TS input is too large.")
+    atomic_write(folder / record["input_name"], data)
+    record.update(revision=digest(data), xyz_sha256=digest(xyz))
+    commit_node(control, paths, record, values, builder_name(command))
+    return node_preview(folder, record)
+
+
 def node_preview(folder, record):
     with open_directory(folder) as directory:
         data = read_file(Path("/proc/self/fd") / str(directory) / record["input_name"])
@@ -4507,6 +4625,8 @@ def node_operation(request, policy):
         return prepare_node_scan_top(request, policy, enabled, control)
     if operation == "prepare_node_scan_next":
         return prepare_node_scan_next(request, policy, enabled, control)
+    if operation == "prepare_node_ts_structure":  # D303b, as the person approved it
+        return prepare_node_ts_structure(request, policy, enabled, control)
     if operation == "node_budget":
         if set(request) != {"operation"}:
             raise ValueError("Unexpected fields for node_budget.")

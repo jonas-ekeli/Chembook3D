@@ -877,6 +877,25 @@ def _node_summary(record: dict) -> str:
             f"are started. {_seed_text(record['seed'], 'Scan seed')}. {_bonds_text(record)}"
             f"Directory {record['directory']}. Prepared input SHA-256 {record['revision']}"
         )
+    if record.get("kind") == "child" and record.get("structure"):  # D303b
+        found = record["structure"]
+        named = record.get("named_bonds") or [
+            {"atoms": a, "elements": ["?", "?"], "length": float("nan")} for a in record["freeze"]
+        ]
+        return (
+            f"Submit the TS optimization and frequency {record['input_name']} from a structure "
+            f"Claude chose, for node {record['node_label'] or record['node_id']} (charge "
+            f"{record['charge']}, multiplicity {record['multiplicity']}) on "
+            f"{record['server_id']} ({username}@{host}, port {port}), {_nodes(record)}, "
+            f"{record['cores']} cores, {record['hours']} h. Structure {found['xyz']} from the "
+            f"pilot's geometries/ (SHA-256 {found['sha256']}), from: {found['source']}. Named "
+            f"bonds, checked on the imaginary mode as frozen bonds (D302d), with nothing "
+            f"constrained in the input: {_named_text(named)}. Job description "
+            f"{record['job_file']} SHA-256 {record['job_sha256']}, all its steps (D303b). Node "
+            f"request {record['request_id']}: at most {record['limits']['child']} TS children "
+            f"are started. {_seed_text(record['seed'])}. {_bonds_text(record)}"
+            f"Directory {record['directory']}. Prepared input SHA-256 {record['revision']}"
+        )
     if record.get("kind") == "child":
         mode = record["mode_evidence"]
         return (
@@ -1758,9 +1777,9 @@ async def _prepare_top(
 # Each sets aside one rule for one job, only after the person's Confirm in the app: its
 # action has no automatic approval (api/live.py ACTIONS, own=None), so "Work on its own" never
 # grants it, and the route does nothing without that confirmation. A scan's top while it runs,
-# kept running or stopped to salvage as the person picks in the dialog (D303d-e, Q133 c), and
-# a stop to salvage of any running node job (D303e); a TS from a chosen structure (D303b)
-# comes as a further `exception` value.
+# kept running or stopped to salvage as the person picks in the dialog (D303d-e, Q133 c), a
+# stop to salvage of any running node job (D303e), and a TS child from a structure Claude chose
+# (D303b), which names the node, not a job, and goes to its own route.
 
 EXCEPTION_RULES = {
     "scan_top_running": (
@@ -1771,6 +1790,10 @@ EXCEPTION_RULES = {
     "stop_salvage": (
         "A node job that is stopped ends cancelled, is never retried and stops its node "
         "(D272c); this one is stopped to salvage what it has done, and its node goes on (D303e)"
+    ),
+    "ts_from_structure": (
+        "A TS child needs a finished constrained parent (D271b, D302) or a finished scan "
+        "(D277b); this one starts from a structure Claude chose (D303b)"
     ),
 }
 # D303d (Q133 c): for a running scan the person picks one of both ways, each time
@@ -1794,19 +1817,42 @@ SCAN_TOP_CHOICES = (
 
 class ExceptionIn(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    exception: Literal["scan_top_running", "stop_salvage"]
+    exception: Literal["scan_top_running", "stop_salvage", "ts_from_structure"]
     # D303d: the way the person picked in the dialog (Claude's own is only a suggestion)
     choice: Literal["keep_running", "stop"] | None = None
     drops: list[DropIn] = Field(default_factory=list, max_length=saga_prepare.SCAN_STEPS)
+    # D272d: further bonds checked on the TS child's imaginary mode when it ends
     bonds: list[BondIn] = Field(default_factory=list, max_length=8)
+    # D303b, ts_from_structure only (the node in the path): continue this node request, as a
+    # parent's request_id; the XYZ Claude wrote in the pilot's geometries/ by name and its
+    # text as written, so the dialog shows its bonds and the helper uses only that file; where
+    # the structure came from; the seed (D271f); and the 1 to 4 bonds that change in the TS,
+    # recorded as the job's frozen coordinates for the verdict (D302d)
+    request_id: str | None = Field(default=None, pattern=_HEX32)
+    xyz: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}\.xyz$")
+    xyz_text: str | None = Field(default=None, min_length=1, max_length=saga_prepare.FILE_LIMIT)
+    source: str | None = Field(default=None, min_length=1, max_length=saga_prepare.SOURCE_LIMIT)
+    seed: SeedIn | None = None
+    ts_bonds: list[_AtomPair] | None = Field(
+        default=None, min_length=1, max_length=saga_prepare.FREEZE_LIMIT
+    )
+
+
+_STRUCTURE_FIELDS = ("request_id", "xyz", "xyz_text", "source", "seed", "ts_bonds")
 
 
 def _exception_params(params: dict) -> tuple[ExceptionIn, dict]:
-    if not {"server_id", "attempt", "exception"} <= params.keys():
-        raise HTTPException(422, "Name the server, the attempt and the exception.")
+    structure = params.get("exception") == "ts_from_structure"
+    where, other = ("node_id", "attempt") if structure else ("attempt", "node_id")
+    if not {"server_id", where, "exception"} <= params.keys() or other in params:
+        raise HTTPException(
+            422,
+            "Name the server, the exception and the attempt (for ts_from_structure, the node "
+            "instead).",
+        )
     try:
         body = ExceptionIn.model_validate(
-            {k: v for k, v in params.items() if k not in ("server_id", "attempt")}
+            {k: v for k, v in params.items() if k not in ("server_id", "attempt", "node_id")}
         )
     except ValidationError as exc:
         raise HTTPException(422, f"Invalid exception request: {exc.errors()[0]['msg']}") from exc
@@ -1814,6 +1860,28 @@ def _exception_params(params: dict) -> tuple[ExceptionIn, dict]:
         raise HTTPException(422, "Name each drop once.")
     if body.exception == "stop_salvage" and (body.choice or body.drops or body.bonds):
         raise HTTPException(422, "A stop to salvage takes only Claude's reason (D303e).")
+    if structure:
+        if (
+            body.choice
+            or body.drops
+            or any(getattr(body, k) is None for k in _STRUCTURE_FIELDS if k != "request_id")
+        ):
+            raise HTTPException(
+                422,
+                "A TS from a chosen structure takes xyz, xyz_text, source, seed and ts_bonds "
+                "(1 to 4 atom pairs), and may take request_id and bonds; no choice or drops "
+                "(D303b).",
+            )
+        pairs = body.ts_bonds or []
+        if any(a == b for a, b in pairs):
+            raise HTTPException(422, "Name each bond by two distinct atoms.")
+        if len({tuple(sorted(p)) for p in pairs}) != len(pairs):
+            raise HTTPException(422, "Name each bond once: the same atoms in any order are the "
+                                "same bond (D302).")  # fmt: skip
+    elif any(getattr(body, k) is not None for k in _STRUCTURE_FIELDS):
+        raise HTTPException(
+            422, ", ".join(_STRUCTURE_FIELDS) + " go only with ts_from_structure (D303b)."
+        )
     return body, body.model_dump()
 
 
@@ -1890,6 +1958,9 @@ def _kind_name(record: dict) -> str:
 def describe_exception(session, params: dict) -> tuple[str, str | None]:
     """The dialog of a saga_exception request (D303a)."""
     body, _ = _exception_params(params)
+    if body.exception == "ts_from_structure":
+        node = session.get(Node, params["node_id"])
+        return _structure_summary(params["server_id"], node, body), None
     folder = Path(session.get_bind().url.database).parent
     info = session.get(InvestigationInfo, 1)
     record = _exception_job(
@@ -1908,6 +1979,13 @@ def _exception_text(record: dict) -> str:
         text += (
             f"Exception approved by the person (D303) at {exception['at']}, confirmation "
             f"{exception['confirmation']}: {rule}. Claude's reason: {exception['reason']}. "
+        )
+    if (found := record.get("structure")) and exception:  # D303b: the structure and its bonds
+        text += (
+            f"The TS child starts from {found['xyz']} (SHA-256 {found['sha256']}), which "
+            f"Claude chose from: {found['source']}; its named bonds "
+            f"{_freeze_text(record['freeze'])} are checked on the imaginary mode as frozen bonds "
+            "(D302d), and its input constrains nothing. "
         )
     if salvaged := record.get("salvaged"):
         text += salvage_text(salvaged) + " "
@@ -2063,8 +2141,9 @@ def salvage_follow_up(salvaged: dict | None, kind: str | None) -> str:
         )
     return (
         "It was stopped to salvage at the person's approval: it is not retried, but the node "
-        "goes on (D303e); a TS from a structure you choose from its salvage snapshot comes "
-        "with the next Saga exception (D303b). Report it to the person."
+        "goes on (D303e). A TS from a structure you choose from what it salvaged may follow: "
+        "write it as a new XYZ and ask with saga_exception ('ts_from_structure', D303b). "
+        "Report it to the person."
     )
 
 
@@ -2155,6 +2234,277 @@ def _exception_history(investigation, node_id: str, entry: dict) -> None:
     with investigation.sessions.begin() as db:
         if db.get(Node, node_id) is not None:
             history.record(db, "node", node_id, "saga_exception", new=entry)
+
+
+# ---------- D303b: a TS child from a structure Claude chose ----------
+
+
+def _structure_bytes(body: ExceptionIn) -> bytes:
+    """The XYZ as the helper's create_xyz writes it, so its digest is the file's on Saga."""
+    return (body.xyz_text or "").replace("\r\n", "\n").encode("utf-8")
+
+
+def _named_bonds(body: ExceptionIn) -> list[dict]:
+    """Each bond Claude named on its structure, with its elements and length in Å, read from
+    the XYZ text it passed: what the person sees before approving (D303b)."""
+    try:
+        atoms = saga_prepare.parse_xyz(_structure_bytes(body))
+    except ValueError as exc:
+        raise HTTPException(422, f"xyz_text: {exc}") from exc
+    found = []
+    for pair in body.ts_bonds or []:
+        if max(pair) > len(atoms):
+            raise HTTPException(
+                422, f"Atom {max(pair)} is not in {body.xyz}, which has {len(atoms)} atoms."
+            )
+        length = saga_prepare.coordinate_value([a[1] for a in atoms], pair)
+        if length < 0.1:
+            raise HTTPException(422, f"Atoms {pair[0]} and {pair[1]} coincide in {body.xyz}.")
+        elements = [atoms[n - 1][0] for n in pair]
+        found.append({"atoms": list(pair), "elements": elements, "length": round(length, 3)})
+    for bond in body.bonds:
+        if max(bond.atoms) > len(atoms):
+            raise HTTPException(422, f"Atom {max(bond.atoms)} of a further bond is not in "
+                                f"{body.xyz}.")  # fmt: skip
+    return found
+
+
+def _named_text(named: list[dict]) -> str:
+    return "; ".join(
+        f"atoms {b['atoms'][0]} ({b['elements'][0]}) and {b['atoms'][1]} ({b['elements'][1]}), "
+        f"{b['length']:.3f} Å"
+        for b in named
+    )
+
+
+def _structure_summary(server_id: str, node: Node | None, body: ExceptionIn) -> str:
+    """D303a-b: the dialog of a TS child from a chosen structure: the rule it sets aside, the
+    structure, where it came from, the named bonds with their lengths in it, and what the job
+    will do. The digest shown is the one the helper requires of the file."""
+    if node is None:
+        raise HTTPException(404, "Unknown node.")
+    if node.charge is None or node.multiplicity is None:
+        raise HTTPException(
+            409, "Set the node's charge and multiplicity first: the helper checks them (D271a)."
+        )
+    if node.role != Role.TRANSITION_STATE:
+        raise HTTPException(
+            409,
+            f"“{node.label}” is not a transition state: a TS child from a chosen structure is "
+            "for a transition-state node (D288). Set its role first with update_node.",
+        )
+    named = _named_bonds(body)
+    data = _structure_bytes(body)
+    seed = body.seed
+    further = (
+        "; further named bonds, checked as for any TS child (D273): "
+        + "; ".join(
+            f"atoms {b.atoms[0]} and {b.atoms[1]}" + (f" {b.change}" if b.change else "")
+            for b in body.bonds
+        )
+        if body.bonds
+        else ""
+    )
+    request = (
+        f"in node request {body.request_id}"
+        if body.request_id
+        else "in the node's request with room for a TS child, or a new one"
+    )
+    return (
+        f"Allow one exception for node {node.label or node.id} on {server_id} (D303). Rule set "
+        f"aside: {EXCEPTION_RULES['ts_from_structure']}. Structure: {body.xyz} in the pilot's "
+        f"geometries/ on Saga ({len(saga_prepare.parse_xyz(data))} atoms, SHA-256 "
+        f"{hashlib.sha256(data).hexdigest()}), which Claude chose from: {body.source.strip()}. "
+        f"Seed: {seed.source}. Why: {seed.reason}. Named bonds, recorded as the job's frozen "
+        f"coordinates for the verdict only, so the input constrains nothing: "
+        f"{_named_text(named)}. On your approval the helper uses that file only if it still "
+        f"has this SHA-256, checks it and the node's charge {node.charge} and multiplicity "
+        f"{node.multiplicity} as for a parent, and prepares all steps of the enrolled TS job "
+        f"description from it, {request}. When it ends, it is verified as a TS only with one "
+        "imaginary frequency whose mode meets the D269 floor on at least one named bond "
+        f"(D272d, D302d){further}. It is one of the node request's "
+        f"{saga_prepare.START_LIMITS['child']} TS children (D271c); its submission follows the "
+        "usual rule (D272b) and the standing budget applies. Nothing on Saga is edited or "
+        "deleted"
+    )
+
+
+@router.post("/{server_id}/nodes/{node_id}/ts-from-structure")
+async def saga_ts_from_structure(server_id: str, node_id: str, body: ExceptionIn, request: Request):
+    """D303b: the TS child of node X from a structure Claude chose, only as the person approved
+    it in the app (a saga_exception confirmation, never "Work on its own"); a direct call does
+    nothing. The helper prepares all steps of the enrolled TS job description from the XYZ in
+    geometries/ whose digest the person saw, and records the named bonds as its `freeze`."""
+    from chembook3d.api.live import confirmed_action
+
+    approval = confirmed_action.get()
+    if (
+        approval is None
+        or approval.action != "saga_exception"
+        or getattr(approval, "unasked", False)
+        or approval.params.get("server_id") != server_id
+        or approval.params.get("node_id") != node_id
+        or approval.params.get("exception") != "ts_from_structure"
+    ):
+        raise HTTPException(403, "Only the person approves an exception, in the app (D303a).")
+    approved, wanted = _exception_params(approval.params)
+    if body.model_dump() != wanted:
+        raise HTTPException(409, "The request no longer matches the person's approval.")
+    reason = approval.reason.strip()
+    if not reason:
+        raise HTTPException(422, "Give Claude's reason for the exception (D303a).")
+    _check(request, page_only=False)
+    investigation = _investigation(request)
+    info = investigation.info()
+    if info is None or not info.uuid:
+        raise HTTPException(409, "The current investigation has no ID for this preparation.")
+    opened = _node_state(investigation, server_id, info)
+    with investigation.sessions.begin() as db:
+        node = db.get(Node, node_id)
+        summary = _structure_summary(server_id, node, approved)
+        opened.update(node_id=node.id, node_label=node.label, charge=node.charge,
+                      multiplicity=node.multiplicity)  # fmt: skip
+        seed = _seed(db, node, approved.seed)
+    if approval.summary != summary:
+        raise HTTPException(409, "The node no longer matches the person's approval.")
+    exception = {
+        "rule": approved.exception,
+        "reason": reason,
+        "confirmation": approval.id,
+        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    entry: dict = {**exception, "xyz": approved.xyz, "source": approved.source,
+                   "ts_bonds": approved.ts_bonds}  # fmt: skip
+    try:
+        result = await _prepare_structure(server_id, opened, approved, seed, exception)
+        entry["prepared"] = result["attempt"]
+    except HTTPException as exc:
+        entry["error"] = str(exc.detail)
+        raise
+    finally:
+        _exception_history(investigation, node_id, entry)
+    return {**result, "exception": exception}
+
+
+async def _prepare_structure(
+    server_id: str, opened: dict, body: ExceptionIn, seed: dict, exception: dict
+) -> dict:
+    """Have the helper prepare the TS child from the chosen structure in the node's request
+    with room for a TS child (D289, as a parent), and store its review."""
+    target = opened["target"]
+    named = _named_bonds(body)
+    request_id = _open_node_request(body, opened)
+    continued = None
+    if body.request_id is None:
+        continued = _request_with_room(opened, "child")
+        if continued is not None:
+            request_id = continued
+    attempt = secrets.token_hex(16)
+    wire = {
+        "request": request_id,
+        "attempt": attempt,
+        "geometry": body.xyz,
+        "charge": opened["charge"],
+        "multiplicity": opened["multiplicity"],
+        "bonds": body.ts_bonds,
+        "source": body.source,
+        "xyz_sha256": hashlib.sha256(_structure_bytes(body)).hexdigest(),
+        "exception": exception,
+    }
+    try:
+        try:
+            reply = await client.call(
+                "saga_prepare_node", server=server_id, target=target, request=wire, timeout=115
+            )
+        except client.KeeperError as exc:
+            if continued is None or "(D271c)" not in str(exc):
+                raise
+            # Saga counted a start this computer has no record of: open a new request.
+            request_id = wire["request"] = secrets.token_hex(16)
+            continued = None
+            reply = await client.call(
+                "saga_prepare_node", server=server_id, target=target, request=wire, timeout=115
+            )
+    except client.KeeperError as exc:
+        if "Unknown operation" in str(exc):
+            raise HTTPException(
+                409, "The open HPC login uses an older keeper. See the Saga test procedure."
+            ) from exc
+        raise HTTPException(409, str(exc)) from exc
+    structure = {"xyz": body.xyz, "sha256": wire["xyz_sha256"], "source": body.source}
+    try:
+        result = dict(reply["result"])
+        key_id = result.pop("key_id")
+        contents = result["input"]
+        if (
+            result.keys()
+            != saga_access.NODE_STRUCTURE_FIELDS | {"submission_enabled", *saga_access.RESOURCES}
+            or result["submission_enabled"] is not True
+            or reply.get("target") != target
+            or not isinstance(key_id, str)
+            or not re.fullmatch(r"[a-f0-9]{64}", key_id)
+            or result["kind"] != "child"
+            or any(
+                result[k] != wire[k]
+                for k in ("request", "attempt", "geometry", "charge", "multiplicity", "exception")
+            )
+            or result["freeze"] != body.ts_bonds
+            or result["structure"] != structure
+            or hashlib.sha256(contents.encode()).hexdigest() != result["revision"]
+            or not saga_access.resources_within(result)  # D278: the operator's job settings
+            or not re.fullmatch(
+                rf"/cluster/projects/[A-Za-z0-9_-]+/{re.escape(target[2])}/{saga_access.WORKSPACE}/"
+                rf"node-{attempt}",
+                result["directory"],
+            )
+            or set(saga_access.electrons_in_steps(contents))
+            != {(opened["charge"], opened["multiplicity"])}
+            or saga_access.constraint_lines(contents)
+        ):
+            raise ValueError
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(
+            409, "The keeper returned an invalid TS child from a chosen structure."
+        ) from exc
+    _store_node_request(request_id, opened)
+    record = {
+        **opened,
+        "pilot": _SAGA_NODE,
+        "kind": "child",
+        "key_id": key_id,
+        "request_id": request_id,
+        "directory": result["directory"] + "/submission",
+        "seed": seed,
+        "named_bonds": named,  # D303b: with their lengths in the structure, for the review
+        "bonds": [bond.model_dump() for bond in body.bonds],  # D272d
+        **{
+            k: result[k]
+            for k in (
+                "input_name",
+                "revision",
+                "input",
+                "geometry",
+                "freeze",  # D302d: the named bonds, read by the verdict
+                "structure",
+                "exception",  # D303f, A216
+                "xyz_sha256",
+                "job_file",
+                "job_sha256",
+                "generator_sha256",  # D279b: the input builder, shown in the review
+                "builder",
+                "limits",
+                *saga_access.RESOURCES,
+            )
+        },
+    }
+    _store_record(attempt, record)
+    answer = {**result, "node_id": opened["node_id"], "named_bonds": named}
+    if continued is not None:
+        answer["request_note"] = (
+            "Continued this node's request, which had room for this job (D289); pass "
+            "request_id to name another."
+        )
+    return answer
 
 
 class ScanNextIn(BaseModel):
@@ -2603,6 +2953,14 @@ def _origin(attempt: str, job_id: str, record: dict) -> str:
             + _curve_text(record).rstrip(".")
         )
         seed = _seed_text(record["seed"], "Scan seed")
+    elif record.get("kind") == "child" and record.get("structure"):  # D303b
+        found = record["structure"]
+        what = (
+            f"TS child attempt {attempt} (Slurm job {job_id}) from a structure Claude chose, "
+            f"{found['xyz']} (SHA-256 {found['sha256']}; from: {found['source']}), named bonds "
+            f"{_freeze_text(record['freeze'])}, all steps of the TS job description (D303b)"
+        )
+        seed = _seed_text(record["seed"])
     elif record.get("kind") == "child":
         mode = record["mode_evidence"]
         what = (
@@ -3289,10 +3647,12 @@ async def retry_saga_node_job(server_id: str, attempt: str, request: Request):
             or result["directory"]
             != source["directory"].removesuffix(f"node-{attempt}/submission") + f"node-{new}"
             or hashlib.sha256(contents.encode()).hexdigest() != result["revision"]
-            # a parent, a scan and a TS child from a scan's top (D277b-c) restart from coordinates
+            # a parent, a scan, a TS child from a scan's top (D277b-c) and one from a chosen
+            # structure (D303b) restart from coordinates
             or (
                 kind not in ("parent", "scan")
                 and not source.get("scan_attempt")
+                and not source.get("structure")
                 and contents != source["input"]
             )
             or set(saga_access.electrons_in_steps(contents))
