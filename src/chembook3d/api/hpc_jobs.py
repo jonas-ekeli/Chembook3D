@@ -3871,7 +3871,9 @@ def _node_attempts(server_id: str, investigation_id: str | None, node_id: str | 
 
 
 @router.get("/{server_id}/node-attempts")
-async def list_saga_node_attempts(server_id: str, request: Request, node_id: str | None = None):
+async def list_saga_node_attempts(
+    server_id: str, request: Request, node_id: str | None = None, compact: bool = False
+):
     """D282: the Saga node attempts prepared for this investigation (or one node), with their
     state: `prepared` ones were never submitted from this app; submit one with
     submit_prepared_job instead of preparing it again, which would use one more of the node
@@ -3881,7 +3883,13 @@ async def list_saga_node_attempts(server_id: str, request: Request, node_id: str
     info = _investigation(request).info()
     rows = await asyncio.to_thread(_node_attempts, server_id, info.uuid if info else None, node_id)
     prepared = [r["attempt"] for r in rows if r["state"] == "prepared"]
+    left = 0
+    if compact and node_id is None:  # A222: attempts already imported are not listed
+        left = sum(r["state"] == "imported" for r in rows)
+        rows = [r for r in rows if r["state"] != "imported"]
     answer: dict = {"attempts": rows}
+    if left:
+        answer["left_out"] = f"{left} imported attempts; compact=false or a node_id lists them."
     if prepared:
         answer["next"] = (
             f"{len(prepared)} prepared and never submitted from this app: submit them with "

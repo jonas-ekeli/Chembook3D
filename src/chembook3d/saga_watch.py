@@ -202,83 +202,67 @@ def name(entry: dict) -> str:
 
 
 def _verdict_text(entry: dict) -> str:
-    """D272d–f: the app's check of what it imported, and what it leaves to do."""
+    """D272d–f: the app's check of what it imported, and what it leaves to do (A222: short;
+    the guide says what each next step means)."""
     verdict = entry.get("verification")
     if verdict:
-        return f". The app's check: {verdict['reason']}. Next: {verdict['follow_up']}"
+        return f"; check: {verdict['reason']}. Next: {verdict['follow_up']}"
     if entry.get("kind") == "sp":
-        return "; its notes say how the SCF started (D272f)"
+        return "; SCF start in its notes (D272f)"
     if entry.get("kind") == "scan":
-        return (
-            "; as a relaxed scan it is a TS guess with no verdict (D277): read its curve, then "
-            "prepare_saga_scan_top prepares the TS child from its top, or "
-            "prepare_saga_scan_next continues or reverses a scan with none"
-        )
-    return "; as a constrained parent it is a TS guess, not checked as a TS or minimum"
+        return "; TS guess, no verdict (D277); next prepare_saga_scan_top or prepare_saga_scan_next"
+    return "; constrained parent: a TS guess, unchecked"
 
 
 def ended_text(entry: dict) -> str:
-    """What Claude is told about a followed job that ended (D272g)."""
-    job = f"“{name(entry)}” (Slurm job {entry['job_id']})"
+    """One line about a followed job that ended (D272g, A222): what changed and the next tool;
+    the rules (retries, salvage, a stop) are in the guide."""
+    job = f"{name(entry)} (Slurm {entry['job_id']})"
     ending = entry.get("ending")
     if ending == "completed" and entry.get("imported"):
         ids = ", ".join(entry["imported"]["calculation_ids"])
-        return (
-            f"{job} completed, and the app imported its output into the node (calculations "
-            f"{ids}){_verdict_text(entry)}"
-        )
+        return f"{job} ended: imported (calculations {ids}){_verdict_text(entry)}"
     if ending == "completed":
         return (
-            f"{job} completed, but the app could not import it: {entry.get('import_error')} "
-            "Import it with import_saga_node_result, with the choices that message asks for"
+            f"{job} completed, import failed: {entry.get('import_error')} "
+            "Use import_saga_node_result with the choices it asks for"
         )
     failure = entry.get("failure")
     salvaged = entry.get("salvaged")
     if salvaged or (failure and failure.get("class") == "salvaged"):
         when = f" at {salvaged['at']}" if salvaged else ""
-        why = f" (Claude's reason: {salvaged['reason']})" if salvaged else ""
+        why = f" ({salvaged['reason']})" if salvaged else ""
         if entry.get("kind") == "scan":
-            follows = (
-                "a scan top (prepare_saga_scan_top) or a scan continuation "
-                "(prepare_saga_scan_next) from its salvage snapshot, with snapshot 'latest'"
-            )
+            follows = "prepare_saga_scan_top or prepare_saga_scan_next, snapshot 'latest'"
         else:
-            follows = (
-                "a TS from a structure you choose from its salvage snapshot, asked with "
-                "saga_exception ('ts_from_structure', D303b)"
-            )
+            follows = "saga_exception 'ts_from_structure' (D303b)"
         return (
-            f"{job} was stopped to salvage at the person's approval{when}{why}. It is not "
-            "retried (D303e, D272c): do not resubmit it. The node continues: what may follow "
-            f"is {follows}"
+            f"{job} stopped to salvage{when}{why}; not retried (D303e), never resubmit. "
+            f"Node goes on: {follows}"
         )
     if entry.get("stopped"):
         return (
-            f"{job} was stopped by the person from the panel at {entry['stopped']}. It is not "
-            "retried (D272b): do not resubmit it; report it and stop this node"
+            f"{job} stopped by the person at {entry['stopped']}; not retried (D272b), "
+            "never resubmit. Stop this node"
         )
     what = {
-        "timed_out": "stopped at its wall-time limit",
+        "timed_out": "hit its wall-time limit",
         "cancelled": "was cancelled",
-        "abnormal": "ended without a normally terminated output copied home",
-    }.get(str(ending), "ended in a way the app could not tell")
+        "abnormal": "ended without a normally terminated output",
+    }.get(str(ending), "ended, cause unknown")
     evidence = f" (wrapper log: {entry['evidence']})" if entry.get("evidence") else ""
     if failure and failure.get("retry"):
         return (
-            f"{job} {what}{evidence}. The helper classes it as "
-            f"{failure['class'].replace('_', ' ')} ({failure['evidence']}), which is retried "
-            "once (D272c): prepare the retry with retry_saga_node_job on this attempt"
+            f"{job} {what}{evidence}; class {failure['class'].replace('_', ' ')} "
+            f"({failure['evidence']}). Retry once: retry_saga_node_job on this attempt"
         )
     if failure:
         return (
-            f"{job} {what}{evidence}. The helper classes it as "
-            f"{failure['class'].replace('_', ' ')} ({failure['evidence']}), which is not "
-            "retried (D272c): report it to the person and stop this node; do not resubmit it"
+            f"{job} {what}{evidence}; class {failure['class'].replace('_', ' ')} "
+            f"({failure['evidence']}), not retried (D272c), never resubmit. "
+            "Report it and stop this node"
         )
-    return (
-        f"{job} {what}{evidence}. Read its wrapper log with check_server_job before deciding "
-        "anything; do not resubmit it"
-    )
+    return f"{job} {what}{evidence}. Read it with check_server_job; never resubmit"
 
 
 def jobs(folder: Path | str) -> list[dict]:

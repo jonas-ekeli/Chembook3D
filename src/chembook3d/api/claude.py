@@ -460,16 +460,13 @@ async def wait_for_jobs(request: Request, minutes: float = 30) -> dict:
         "running": [job.text() for job in running],
     }
     if live.panel_typed != typed:
-        answer["next"] = "The person wrote in the panel: read what they wrote."
+        answer["next"] = "The person wrote in the panel."
     elif done:
-        answer["next"] = "Read the results of the jobs that ended and go on with the request."
+        answer["next"] = "Read the results and go on."
     elif running:
-        answer["next"] = (
-            "Still running. Do other work of the request that does not need them, wait again, "
-            "or end the turn with one line: the app wakes you when one ends."
-        )
+        answer["next"] = "Still running: do other work, wait again or end the turn."
     else:
-        answer["next"] = "No job you started is running: there is nothing to wait for."
+        answer["next"] = "Nothing you started is running."
     return answer
 
 

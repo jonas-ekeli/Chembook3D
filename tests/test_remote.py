@@ -3255,8 +3255,7 @@ def test_saga_watcher_follows_the_agents_node_jobs(at_work, saga, monkeypatch, t
             check = "/api/claude/stop-check"
             answer = (await http.post(check, json={"session_id": "s"}, headers=hook)).json()
             assert answer["decision"] == "block", answer
-            assert "“Saga parent of node TS1” (Slurm job 72412) completed" in answer["reason"]
-            assert "imported its output into the node" in answer["reason"]
+            assert "Saga parent of node TS1 (Slurm 72412) ended: imported" in answer["reason"]
             assert saga_watch.unreported(folder) == []  # told once
 
             # A job that was cancelled is reported, with its evidence, and never resubmitted.
@@ -3285,7 +3284,7 @@ def test_saga_watcher_follows_the_agents_node_jobs(at_work, saga, monkeypatch, t
             [looked] = await saga_watch.check(app, force=True)
             assert looked["ending"] == "cancelled" and looked["imported"] is None
             text = saga_watch.ended_text(looked)
-            assert "was cancelled" in text and "CANCELLED AT" in text and "do not resubmit" in text
+            assert "was cancelled" in text and "CANCELLED AT" in text and "never resubmit" in text
             assert saga_watch.summary(folder)["following"] == 0
             calls = (stage / "scheduler-calls.txt").read_text().splitlines()
             assert len(calls) == 1  # status reads only: nothing submitted again
@@ -3414,8 +3413,8 @@ def test_saga_relaxed_scan_is_prepared_reviewed_and_imported(at_work, saga, monk
             assert looked["ending"] == "completed", looked
             assert looked["verification"] is None
             text = saga_watch.ended_text(looked)
-            assert "“Saga relaxed scan of node TS1” (Slurm job 72412) completed" in text
-            assert "TS guess with no verdict (D277)" in text
+            assert "Saga relaxed scan of node TS1 (Slurm 72412) ended: imported" in text
+            assert "TS guess, no verdict (D277)" in text
             calculations = await _calculations(http, ts1)
             assert {c["id"] for c in calculations} == {
                 parent_id,
@@ -3847,8 +3846,8 @@ def test_saga_running_scan_stopped_to_salvage_for_its_top_at_the_persons_pick(
             ]
             assert looked["failure"]["class"] == "salvaged" and looked["failure"]["retry"] is False
             text = saga_watch.ended_text(looked)
-            assert "stopped to salvage at the person's approval" in text
-            assert "The node continues" in text and "stop this node" not in text
+            assert "stopped to salvage" in text
+            assert "Node goes on" in text and "stop this node" not in text
             assert "prepare_saga_scan_next" in text
             found = await result("get_saga_node_failure", attempt=scan["attempt"])
             assert found["class"] == "salvaged" and "node goes on" in found["follow_up"]
@@ -3982,8 +3981,8 @@ def test_saga_parent_stopped_to_salvage_only_with_the_persons_approval(
             [entry] = [e for e in saga_watch.entries(folder) if e["attempt"] == parent["attempt"]]
             assert entry["salvaged"]["reason"] == reason and entry["stopped"] is None
             text = saga_watch.ended_text({**entry, "state": "ended", "ending": "cancelled"})
-            assert "stopped to salvage at the person's approval" in text
-            assert "TS from a structure you choose" in text
+            assert "stopped to salvage" in text
+            assert "ts_from_structure" in text
             history = (await http.get("/api/history", params={"record_id": ts1})).json()
             [entry] = [e for e in history if e["action"] == "saga_exception"]
             assert entry["new_value"]["rule"] == "stop_salvage"
@@ -4720,7 +4719,7 @@ def test_saga_node_job_that_did_not_converge_is_retried_once(at_work, saga, monk
             assert looked["ending"] == "abnormal", looked
             assert looked["failure"]["class"] == "unconverged", looked["failure"]
             text = saga_watch.ended_text(looked)
-            assert "classes it as unconverged" in text and "retry_saga_node_job" in text
+            assert "class unconverged" in text and "retry_saga_node_job" in text
 
             found = await result("get_saga_node_failure", attempt=parent["attempt"])
             assert found["class"] == "unconverged" and found["retry"] is True
@@ -4866,7 +4865,7 @@ def test_saga_node_jobs_go_unattended_within_the_budget_and_the_person_stops_the
             ]
             assert looked["failure"]["class"] == "cancelled", looked
             assert looked["failure"]["retry"] is False
-            assert "stopped by the person from the panel" in saga_watch.ended_text(looked)
+            assert "stopped by the person" in saga_watch.ended_text(looked)
             answer = await bridge.call("retry_saga_node_job", params)
             assert answer.is_error and "cancelled" in answer.content[0].text
 
