@@ -73,8 +73,10 @@ def _download_destination(folder: Path, name: str) -> Path:
 # 16: a running node job's output read (node_progress) and its signed snapshot, and a scan top
 # from that snapshot (D303c-d); 17: a signed stop to salvage (salvage_node), and a scan's top or
 # continuation from its salvage snapshot (D303e); 18: a TS child from a structure the agent
-# chose, as the person approved it (prepare_node_ts_structure, D303b)
-PROTOCOL = 18
+# chose, as the person approved it (prepare_node_ts_structure, D303b); 19: a failure report
+# names the time-limit copy of a wall-time stop and a scan's top in it, and a scan top reads
+# that copy (A220)
+PROTOCOL = 19
 KEEPER_FILE = "keeper.json"
 KNOWN_HOSTS = "known_hosts"
 LOG_FILE = "keeper.log"

@@ -1662,6 +1662,12 @@ async def prepare_saga_scan_top(
         raise HTTPException(409, "Choose a relaxed scan of a Saga node request (D277).")
     if len({d.point for d in body.drops}) != len(body.drops):
         raise HTTPException(422, "Name each drop once.")
+    if body.snapshot is not None and salvage_record(scan_attempt) is None:
+        # A220: a scan stopped at its wall time, from the time-limit copy the helper took
+        taken = await _time_limit_copy(server_id, scan_attempt, scan, body.snapshot)
+        return await _prepare_top(
+            server_id, scan_attempt, scan, body, taken["job_id"], taken["sha256"], taken
+        )
     if body.snapshot is not None:  # D303e: a scan stopped to salvage, from its snapshot
         salvaged, taken = _salvage_snapshot(scan_attempt, body.snapshot)
         return await _prepare_top(
@@ -1670,6 +1676,22 @@ async def prepare_saga_scan_top(
         )  # fmt: skip
     job_id, output = await _scan_output_digest(server_id, scan_attempt, scan)
     return await _prepare_top(server_id, scan_attempt, scan, body, job_id, output)
+
+
+async def _time_limit_copy(server_id: str, scan_attempt: str, scan: dict, wanted: str) -> dict:
+    """A220: the time-limit copy of a scan stopped at its wall time, as the helper's class of
+    its ending names it; read without the person's approval, since the job has ended."""
+    copy = (await _node_failure(server_id, scan_attempt, scan)).get("copy")
+    if copy is None:
+        raise HTTPException(
+            409,
+            "Only a scan stopped to salvage, or one stopped at its wall time with a time-limit "
+            "copy, is read from a snapshot without the person's approval (D303e, A220). For a "
+            "scan that still runs, ask with saga_exception ('scan_top_running').",
+        )
+    if wanted not in ("latest", copy["name"]):
+        raise HTTPException(409, f"Name its time-limit copy ({copy['name']}) or 'latest'.")
+    return copy
 
 
 async def _prepare_top(
@@ -1990,7 +2012,13 @@ def _exception_text(record: dict) -> str:
     if salvaged := record.get("salvaged"):
         text += salvage_text(salvaged) + " "
     if taken := record.get("snapshot"):
-        if taken.get("purpose") == "salvage":
+        if taken.get("purpose") == saga_prepare.TIME_LIMIT:  # A220
+            text += (
+                f"Read from time-limit copy {taken['name']} of the scan stopped at its wall "
+                f"time (Slurm job {taken['job_id']}), which the helper copied from its run "
+                f"directory at {taken['at']}, {taken['size']} bytes, SHA-256 {taken['sha256']}. "
+            )
+        elif taken.get("purpose") == "salvage":
             text += (
                 f"Read from salvage snapshot {taken['name']} of the scan stopped to salvage "
                 f"(Slurm job {taken['job_id']}, state {taken['slurm_state']}), taken "
@@ -3408,14 +3436,19 @@ async def _node_failure(server_id: str, attempt: str, record: dict) -> dict:
     result = response.get("result")
     if not isinstance(result, dict) or result.get("attempt") != attempt:
         raise HTTPException(409, "The helper returned a different attempt.")
-    return {k: result[k] for k in ("class", "evidence", "retry") if k in result} | (
-        {"job_id": result["job_id"]} if "job_id" in result else {}
-    )
+    # A220: `copy`, the time-limit copy of a wall-time stop, and `top`, a scan's top in it
+    kept = ("class", "evidence", "retry", "job_id", "copy", "top")
+    return {k: result[k] for k in kept if k in result}
 
 
 def _failure_follow_up(failure: dict, kind: str | None = None) -> str:
     if failure["class"] == "salvaged":  # D303e: never retried, but the node goes on
         return salvage_follow_up(None, kind)
+    if failure.get("top"):  # A220: timed out past its top
+        return (
+            f"It timed out past its top (point {failure['top']['point']}): prepare the TS child "
+            "with prepare_saga_scan_top, snapshot 'latest' (its time-limit copy); no retry."
+        )
     if failure["retry"]:
         return (
             "Retry it once with retry_saga_node_job (D272c): the helper resubmits the same job "
@@ -3569,7 +3602,8 @@ async def read_saga_node_progress(server_id: str, attempt: str, request: Request
 @router.get("/{server_id}/attempts/{attempt}/failure")
 async def saga_node_failure(server_id: str, attempt: str, request: Request):
     """D272c: what ended a Saga node job, by the helper's markers on Saga, and whether its one
-    retry is allowed. Status reads only."""
+    retry is allowed. Status reads only, but for the time-limit copy of a wall-time stop with
+    no output copied back, which the helper takes once (A220)."""
     _check(request, page_only=False)
     investigation = _investigation(request)
     info = investigation.info()

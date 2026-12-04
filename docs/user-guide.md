@@ -585,6 +585,9 @@ python3 ~/.local/lib/chembook3d/saga_prepare.py enroll-scratch PATH
 running job and look for its `Work space:` line: `PATH` is that path without its last part,
 `<job ID>-<job name>`. It must be an existing folder that you own. `enroll-scratch` alone shows
 what is enrolled.
+The enrolled folder also lets a job that ran out of wall time without its output copied back
+keep that output: the helper copies it from the run directory into the attempt's folder, and the
+job is retried once from its last point, or a scan past its top goes on to its TS child.
 The helper's SHA-256 changed with this feature, so install the helper again
 ([how](#install-or-update-the-saga-helper)), then log out of Saga and restart the app.
 

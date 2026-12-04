@@ -485,7 +485,8 @@ NODE_NEXT_FIELDS = NODE_SCAN_FIELDS | {
     "shape",
 }
 RETRY_FIELDS = {"retry_of", "retry_class", "retry_evidence", "retry_job_id", "retry_from"}
-FAILURE_FIELDS = {"attempt", "revision", "class", "evidence", "retry", "job_id"}
+# A220: `copy`, the time-limit copy of a wall-time stop; `top`, a scan's top in it
+FAILURE_FIELDS = {"attempt", "revision", "class", "evidence", "retry", "job_id", "copy", "top"}
 FAILURE_CLASSES = {
     "completed",
     "wall_time",
@@ -835,9 +836,12 @@ def check_structure_preview(result: dict, root: str, policy: NodePolicy, request
 
 def check_snapshot_read(result: dict, request: dict) -> None:
     """D303d-e: a scan's top or continuation read the snapshot named: with the person's
-    approval (an exception) any snapshot of the scan, without it only a salvage snapshot."""
+    approval (an exception) any snapshot of the scan, without it only a salvage snapshot or,
+    for a top (A220), the time-limit copy of a scan stopped at its wall time."""
     taken = result.get("snapshot")
-    purposes = saga_prepare.SNAPSHOT_PURPOSES if "exception" in request else ("salvage",)
+    purposes = ("salvage", saga_prepare.TIME_LIMIT) if "direction" not in result else ("salvage",)
+    if "exception" in request:
+        purposes = saga_prepare.SNAPSHOT_PURPOSES
     check_snapshot(taken, request["scan_attempt"], purposes)
     if (
         request["snapshot"] not in ("latest", taken["name"])
@@ -1207,6 +1211,30 @@ def check_snapshot(
         raise ValueError("The Saga helper returned an invalid snapshot.")
 
 
+def _time_limit_ok(result: dict) -> bool:
+    """A220: a time-limit copy comes only with a wall-time stop, of that job; a top only with
+    it, as a converged point, and then the job is not retried."""
+    if "copy" in result:
+        try:
+            check_snapshot(result["copy"], result["attempt"], saga_prepare.TIME_LIMIT)
+        except ValueError:
+            return False
+        if result["class"] != "wall_time" or result["copy"]["job_id"] != result.get("job_id"):
+            return False
+    if "top" in result:
+        top = result["top"]
+        return (
+            "copy" in result
+            and result["retry"] is False
+            and isinstance(top, dict)
+            and top.keys() == {"point", "energy"}
+            and type(top["point"]) is int
+            and 2 <= top["point"] <= saga_prepare.SCAN_STEPS
+            and type(top["energy"]) is float
+        )
+    return True
+
+
 def _exception_shape(exception) -> bool:
     try:
         saga_prepare.exception_shape(exception)
@@ -1327,6 +1355,7 @@ async def node_job(connection, root: str, policy: NodePolicy, request: dict) -> 
             or not isinstance(result["evidence"], str)
             or type(result["retry"]) is not bool
             or ("job_id" in result and not re.fullmatch(r"[1-9][0-9]{0,19}", result["job_id"]))
+            or not _time_limit_ok(result)
         ):
             return {"ok": False, "error": "The Saga helper returned an invalid failure report."}
         return answer

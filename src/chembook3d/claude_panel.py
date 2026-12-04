@@ -310,8 +310,9 @@ list_saga_node_attempts lists a node's attempts with their state: submit one sti
 with submit_prepared_job rather than preparing it again, which uses one more of the request's
 starts. When a Saga node job ends
 without importing, get_saga_node_failure says why (D272c); only after a wall-time stop or an
-unconverged optimization, retry_saga_node_job prepares its one retry. Never resubmit any other
-job yourself: report it and stop the node.
+unconverged optimization, retry_saga_node_job prepares its one retry; a scan that timed out
+past its top goes on with prepare_saga_scan_top from its time-limit copy instead (A220). Never
+resubmit any other job yourself: report it and stop the node.
 A minimum that ends as another structure (D280): before a minimum goes to Saga, optimize a
 guess you built or edited here with start_local_refine (mace-omol when installed, else gfn2), so
 Saga starts close to the intended structure. When a minimum is imported, compare it with its

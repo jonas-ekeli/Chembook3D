@@ -2775,7 +2775,9 @@ def with_input(root, record):
 
 def node_failure(control, root, record):
     """D272c: the class of an ended node job, its evidence and whether it may be retried; a
-    person's Stop is `cancelled`, a stop to salvage `salvaged` (D303e)."""
+    person's Stop is `cancelled`, a stop to salvage `salvaged` (D303e). A wall-time stop with
+    no output copied back gets its time-limit copy here (A220): then `copy` names it, and a
+    scan past its top in it has `top` and is not retried."""
     record = with_input(root, record)
     outcome = saved_outcome(*(node_paths(control, record["attempt"])[k]
                               for k in ("receipt", "submit_claim")))  # fmt: skip
@@ -2802,9 +2804,41 @@ def node_failure(control, root, record):
     except UnicodeDecodeError:
         raise ValueError("The wrapper log or output is not text.") from None
     found, evidence = classify_failure(log, outcome["job_id"], output, record)
+    extra = {}
+    if found == "wall_time_no_output":  # A220: the run directory's output, copied once
+        copy, why_not = time_limit_copy(control, root, record)
+        if copy is None:
+            evidence += " " + why_not
+        else:
+            found, extra["copy"] = "wall_time", copy[0]
+            evidence += (
+                " The wrapper copied no output back; the helper copied the run directory's "
+                "output to " + SNAPSHOT_DIR + "/" + copy[0]["name"] + " (A220)."
+            )  # fmt: skip
     allowed = found in RETRYABLE[record["kind"]] and not record.get("retry_of")
+    if "copy" in extra and record["kind"] == "scan":
+        top = time_limit_top(root, control, record, copy)
+        if top is not None:  # A220: past its top, the scan top comes from the copy
+            extra["top"], allowed = top, False
+            evidence += (
+                " It timed out past its top (point " + str(top["point"]) + "); take the scan "
+                "top from the time-limit copy."
+            )  # fmt: skip
+    elif "copy" in extra and own_checkpoint(record):
+        allowed = False
+        evidence += " Its retry needs its own checkpoint, which did not come back."
     return {"class": found, "evidence": evidence, "retry": allowed,
-            "job_id": outcome["job_id"]}  # fmt: skip
+            "job_id": outcome["job_id"], **extra}  # fmt: skip
+
+
+def own_checkpoint(record):
+    """A TS child whose retry restarts from its own copied-back checkpoint (D272c), not from
+    coordinates (a scan's top, a chosen structure, or a whole input on its parent's geometry)."""
+    return (
+        record["kind"] == "child"
+        and not (record.get("scan_attempt") or record.get("structure"))
+        and bool(record.get("checkpoint_name"))
+    )
 
 
 def retry_fields(request):
@@ -2874,6 +2908,11 @@ def prepare_node_retry(request, policy, enabled, control):
         )
     source = with_input(root, source)
     failure = node_failure(control, root, source)
+    if "top" in failure:
+        raise ValueError(
+            "Not retried: the scan timed out past its top (point " + str(failure["top"]["point"])
+            + "); prepare the scan top from its time-limit copy (A220)."
+        )  # fmt: skip
     if not failure["retry"]:
         raise ValueError(
             "Not retried: the job ended as " + failure["class"].replace("_", " ") + " ("
@@ -2882,6 +2921,11 @@ def prepare_node_retry(request, policy, enabled, control):
         )  # fmt: skip
     files = attempt_results(root, source)
     output = None if files[".out"] is None else files[".out"].decode("utf-8")
+    if output is None and "copy" in failure:  # A220: from its time-limit copy
+        try:
+            output = read_snapshot(root, control, source, failure["copy"]["name"])[1].decode()
+        except UnicodeDecodeError:
+            raise ValueError("The time-limit copy is not text.") from None
     point = None if output is None or kind == "scan" else last_point(output, source)
     record = {k: v for k, v in source.items() if k not in ("attempt", "revision", "input")}
     record.update(
@@ -2895,13 +2939,7 @@ def prepare_node_retry(request, policy, enabled, control):
     # TS job description's five steps and no freeze.
     # D279d: as does a TS child whose whole input ran on its parent's last geometry.
     # D303b: as does a TS child from a chosen structure, from its own copy of that XYZ.
-    regenerated = kind == "parent" or (
-        kind == "child"
-        and (
-            bool(source.get("scan_attempt") or source.get("structure"))
-            or not source["checkpoint_name"]
-        )
-    )
+    regenerated = kind == "parent" or (kind == "child" and not own_checkpoint(source))
     values = kind_resources(read_resources(control), kind)
     builder = None  # a retry that reuses the job's input keeps the builder's name it had
     if kind == "scan":
@@ -2975,6 +3013,10 @@ def prepare_node_retry(request, policy, enabled, control):
         if os.path.lexists(folder):
             raise ValueError("Existing or incomplete attempt. Inspect " + str(folder))
         folder.mkdir(mode=0o700)
+    if "copy" in failure and record["retry_from"].startswith(
+        ("the optimization step's last point", "the scan's last converged point")
+    ):
+        record["retry_from"] += ", read from its time-limit copy " + failure["copy"]["name"]
     data = text.encode("utf-8")
     if len(data) > LIMIT:
         raise ValueError("The retried input is too large.")
@@ -3518,8 +3560,8 @@ def prepare_node_scan_top(request, policy, enabled, control):
     snapshot = None
     if "exception" in request:
         snapshot = read_snapshot(root, control, scan, request["snapshot"])
-    elif "snapshot" in request:
-        snapshot = salvage_snapshot(root, control, scan, request["snapshot"])
+    elif "snapshot" in request:  # D303e, A220: a salvage snapshot or a time-limit copy
+        snapshot = ended_snapshot(root, control, scan, request["snapshot"])
     job_id, output, points, shape = read_scan(root, control, scan, named, snapshot)
     if output != request["output_sha256"]:
         raise ValueError("The scan's output changed since it was read. Read it again.")
@@ -4044,9 +4086,11 @@ SCRATCH_FILE = ".scratch-root.json"  # private to the operator, beside the node 
 SNAPSHOT_DIR = "salvage"
 SNAPSHOT_LIMIT = 64 * 1024 * 1024  # bytes per snapshot (A216)
 SNAPSHOTS = 5  # snapshots per attempt, at most (A216)
-# what a snapshot is taken for: a scan's top while it runs (D303d), or a salvage stop (D303e);
-# a salvage snapshot is taken only by salvage_node, never asked for on its own
-SNAPSHOT_PURPOSES = ("scan_top", "salvage")
+# what a snapshot is taken for: a scan's top while it runs (D303d), a salvage stop (D303e), or
+# a job that stopped at its wall time with no output copied back (A220); a salvage snapshot is
+# taken only by salvage_node and a time-limit copy only by node_failure, never asked for alone
+TIME_LIMIT = "time_limit"
+SNAPSHOT_PURPOSES = ("scan_top", "salvage", TIME_LIMIT)
 # D303d: a scan's top from a snapshot of it running; D303e: stop a node job to salvage it
 EXCEPTION_RULES = ("scan_top_running", "stop_salvage")
 SALVAGE_SETTLE = 8.0  # seconds, at most, that a salvage stop waits for the output to settle
@@ -4402,6 +4446,81 @@ def salvage_snapshot(root, control, scan, wanted):
     if found[0]["purpose"] != "salvage":
         raise ValueError("Name a salvage snapshot of the scan, or 'latest' (D303e).")
     return found
+
+
+def ended_snapshot(root, control, scan, wanted):
+    """D303e: the salvage snapshot of a scan stopped to salvage; A220: or the time-limit copy
+    of a scan that stopped at its wall time. Either is a file the helper wrote itself after the
+    job ended, so a scan top reads it without the person's approval."""
+    stop = stopped_by_person(control, scan["attempt"])
+    if stop is not None and stop.get("salvage"):
+        return salvage_snapshot(root, control, scan, wanted)
+    found = time_limit_found(root, control, scan)
+    if found is None:
+        raise ValueError(
+            "Only a scan stopped to salvage, or one stopped at its wall time with a time-limit "
+            "copy, is read from a snapshot without the person's approval (D303e, A220)."
+        )
+    if wanted not in ("latest", found[0]["name"]):
+        raise ValueError("Name the scan's time-limit copy, or 'latest' (A220).")
+    return found
+
+
+# ---------- A220: a job stopped at its wall time, its output copied from the run directory ----
+# When the wrapper copied no output back, the helper copies the run directory's `.out` into the
+# attempt's own folder once, as the wrapper's copy-back would have: the same scratch root, the
+# path from the attempt's own wrapper log, the same snapshot files and caps (D303c-d). The job
+# has ended, so nothing is asked of the person; a person's Stop or a salvage keeps its class.
+
+
+def time_limit_found(root, control, record):
+    """The attempt's time-limit copy, (its record, its bytes), or None."""
+    try:
+        with open_directory(root / ("node-" + record["attempt"]) / SNAPSHOT_DIR) as directory:
+            base = Path("/proc/self/fd") / str(directory)
+            for name in snapshot_names(record):
+                try:
+                    meta = json.loads(read_file(base / (name[:-4] + ".json"), 4096),
+                                      object_pairs_hook=distinct_fields)  # fmt: skip
+                except FileNotFoundError:
+                    continue
+                if isinstance(meta, dict) and meta.get("purpose") == TIME_LIMIT:
+                    return read_snapshot(root, control, record, name)
+    except FileNotFoundError:
+        return None
+    return None
+
+
+def time_limit_copy(control, root, record):
+    """The attempt's time-limit copy, taken now when there is none: ((record, bytes), None),
+    or (None, why there is none)."""
+    with policy_lock(control, ".submit-node.lock"):
+        found = time_limit_found(root, control, record)
+        if found is not None:
+            return found, None
+        try:
+            if read_scratch(control) is None:
+                return None, (
+                    "No output came back; with the scratch root enrolled the helper copies a "
+                    "timed-out job's output from its run directory (A220): " + scratch_command()
+                )  # fmt: skip
+            taken = snapshot_node_output(control, root, record, TIME_LIMIT)
+            return read_snapshot(root, control, record, taken["name"]), None
+        except (OSError, ValueError) as exc:
+            return None, "No time-limit copy from its run directory: " + str(exc)
+
+
+def time_limit_top(root, control, scan, copy):
+    """A scan's top in its time-limit copy by the D277b shape rules a scan top uses (with no
+    named drops), or None."""
+    try:
+        _, _, _, shape = read_scan(root, control, scan, {}, copy)
+    except ValueError:
+        return None
+    again = any(step["drop"] for step in shape["steps"])
+    if shape["top"] is None or (scan.get("direction") == "reverse" and again):
+        return None
+    return dict(shape["points"][shape["top"] - 1])
 
 
 def output_size(control, root, record):
