@@ -6,6 +6,17 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Claude can now ask, with a reason, for a TS child from the top of a relaxed Saga scan that
+  still runs (D303, your ask). You confirm it in a dialog, "Allow an exception to the Saga job
+  order?", which says the rule set aside and what the job will do; "Work on its own" never
+  approves it. The scan keeps running: the helper copies its output into a snapshot and the top
+  comes from that. Claude can also read how far a running node job has got, and the watcher
+  shows it. This is part 1 of 3 (stopping a job to use what it has done, and a TS from a chosen
+  structure, follow). Pull and restart the app, install the Saga helper again, run
+  `python3 ~/.local/lib/chembook3d/saga_prepare.py enroll-scratch PATH` once in your own Saga
+  shell, then log out of Saga, close the app and start it again so the keeper restarts. The
+  details are A217, awaiting your confirmation.
+
 - Claude can now freeze up to four bonds, angles or dihedrals in a Saga pre-optimization, so a
   concerted TS with two forming bonds is held properly (D302, your ask). Before, only one
   distance could be frozen. A mode counts as a TS guess when it moves at least one frozen bond

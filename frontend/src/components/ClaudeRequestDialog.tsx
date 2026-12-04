@@ -5,6 +5,7 @@ import { errorText } from '../util'
 
 const TITLES: Record<string, string> = {
   submit_prepared_job: 'Submit the prepared Gaussian job?',
+  saga_exception: 'Allow an exception to the Saga job order?',
   dissolve_group: 'Claude asks to dissolve a group',
   remove_coordinates: 'Claude asks to remove coordinates',
 }

@@ -36,6 +36,7 @@ STALE = 7 * 24 * 3600.0  # a job not seen to end this long after its submission 
 FOLDER = "saga-watch"
 ACTIVE = ("submitted", "queued", "running")  # followed; "ended" is not
 LOG_HEAD = 512 * 1024  # bytes of a long wrapper log read from each end
+PROGRESS_TAIL = 1024 * 1024  # bytes of a running output read at each look, at most (A216)
 AGENT = "claude"
 
 _lock = threading.Lock()  # one app writes the entries; the lock keeps reads whole
@@ -256,6 +257,8 @@ def jobs(folder: Path | str) -> list[dict]:
     for entry in entries(folder):
         if entry["state"] in ACTIVE:
             status = entry["state"]
+            if entry["state"] == "running" and entry.get("progress"):  # D303c
+                status += f" ({entry['progress']})"
         elif not entry.get("reported"):
             status = ended_text(entry)
         else:
@@ -349,6 +352,23 @@ async def _wrapper_log(server_id: str, directory: str, stem: str) -> tuple[str, 
     return data.decode("utf-8", errors="replace"), head["path"]
 
 
+async def _progress(entry: dict, record: dict) -> str | None:
+    """D303c, A216: a short line on a running job from at most the last 1 MiB of its output,
+    which the helper reads once the operator enrolled the scratch root; None when it cannot
+    (none enrolled, no output yet, the login gone). A failed read never stops the look."""
+    from chembook3d.api import hpc_jobs
+
+    try:
+        found = await hpc_jobs.node_progress(
+            entry["server_id"], entry["attempt"], record, -PROGRESS_TAIL, PROGRESS_TAIL
+        )
+        if found.get("job_id") != entry["job_id"]:
+            return None
+        return hpc_jobs.tail_progress(found["data"])
+    except Exception:  # noqa: BLE001 - whatever goes wrong, the watcher carries on
+        return None
+
+
 async def _import(investigation, entry: dict) -> dict:
     from fastapi import HTTPException
 
@@ -427,7 +447,7 @@ async def check_one(investigation, entry: dict, now: datetime | None = None) -> 
     else:
         report = saga_job.parse(log[0], entry["job_id"], log[1])
         if report.state == "started":
-            changes = {"state": "running"}
+            changes = {"state": "running", "progress": await _progress(entry, record)}
         elif report.state in {"completed", "ended"}:
             if report.wrapper_termination == "normal" and report.copy_announced:
                 changes = {"state": "ended", "ending": "completed", "evidence": report.evidence}

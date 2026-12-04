@@ -3437,6 +3437,8 @@ def test_saga_relaxed_scan_is_prepared_reviewed_and_imported(at_work, saga, monk
                 "scan_attempt",
                 "drops",
                 "bonds",
+                "while_running",  # D303d: through the person's approval
+                "reason",
             }
             answer = await call(
                 top.name,
@@ -3504,6 +3506,170 @@ def test_saga_relaxed_scan_is_prepared_reviewed_and_imported(at_work, saga, monk
             assert all(
                 math.dist(a, b) < 1e-4 for a, b in zip(moved, [r[2:] for r in water], strict=True)
             ), xyz
+
+    anyio.run(exercise)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
+def test_saga_scan_top_from_a_running_scan_needs_the_persons_approval(
+    at_work, saga, monkeypatch, tmp_path
+):
+    """D303a, c, d, f: Claude reads a running scan's output under the enrolled scratch root;
+    a TS child from its top goes only through the person's Confirm, never by "Work on its own"
+    nor by a direct call; on approval the helper snapshots the output and the scan keeps
+    running; the exception leads the review and the notes, and the node's history has it."""
+    from chembook3d import saga_watch
+    from chembook3d.api import hpc_jobs
+    from chembook3d.api.live import AGENT, CLIENT_HEADER
+
+    monkeypatch.setattr(saga_prepare, "slurm", lambda command: "RUNNING\n")
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=at_work.app), base_url=APP
+        ) as http:
+            bridge = Bridge(APP, http=http)
+
+            async def call(name, **params):
+                return await bridge.call(name, {"server_id": "saga", **params})
+
+            async def result(name, **params):
+                answer = await call(name, **params)
+                assert not answer.is_error, answer.content
+                return json.loads(answer.content[0].text)
+
+            work = _enroll_saga(saga, install_helper=True)
+            enable_saga_node(saga, SAGA_WORK, monkeypatch)
+            response = await http.post(
+                "/api/nodes", json={"label": "TS1", "charge": 0, "multiplicity": 1}, headers=ORIGIN
+            )
+            ts1 = response.json()["id"]
+            (work / "geometries/guess.xyz").write_text(
+                "3\nwater guess\nO 0 0 0\nH 0 0.757 0.587\nH 0 -0.757 0.587\n"
+            )
+            seed = {"source": "the parent's last point", "reason": "no mode passed D269"}
+            scan = await result(
+                "prepare_saga_node_scan",
+                node_id=ts1,
+                geometry="guess.xyz",
+                scan={"atoms": [1, 2], "steps": 4, "step": 0.05},
+                hold=[],
+                seed=seed,
+            )
+            status, _ = await _review_saga_node(http, bridge, scan, True, [])
+            assert status == "done"
+            # the scan runs: its output is in the run directory under the scratch root
+            scratch = tmp_path.resolve() / "scratch"
+            run = scratch / "72412-guess"
+            run.mkdir(parents=True)
+            energies = [-76.40, -76.39, -76.38, -76.385, -76.39]
+            running = gaussian_text.relaxed_scan(
+                [1, 2], 0.05, energies, converged=4, terminate=False
+            )
+            (run / "guess.out").write_text(running, encoding="ascii")
+            stage = saga.root / scan["directory"].lstrip("/") / "submission"
+            (stage / "guess.log").write_text(
+                "Starting job 72412 on pilot-node on Saga at Tue Nov 24 09:00:00 CET 2026\n"
+                f"JobName: guess\nWork space: {run}\nRunning Gaussian\n",
+                encoding="ascii",
+            )
+            # D303c: without the operator's enroll-scratch, nothing is read
+            answer = await call("read_saga_node_progress", attempt=scan["attempt"])
+            assert answer.is_error and "enroll-scratch PATH" in answer.content[0].text
+            on = {"on": True, "job_limit": 3600, "cloud": False, "saga_jobs": True}
+            assert (await http.put("/api/claude/autonomy", json=on, headers=ORIGIN)).is_success
+            folder = str(at_work.app.state.investigation.folder)
+            [looked] = await saga_watch.check(at_work.app, force=True)
+            assert looked["state"] == "running" and looked["progress"] is None
+            saga_prepare.enroll_scratch(str(scratch))
+            progress = await result("read_saga_node_progress", attempt=scan["attempt"])
+            assert progress["job_id"] == "72412" and progress["slurm_state"] == "RUNNING"
+            assert progress["size"] == progress["read"] == len(running)
+            assert "relaxed scan, 4 converged point(s) so far" in progress["progress"]
+            assert "point 3 -76.380000 Eh" in progress["progress"], progress["progress"]
+            # D272g, A216: the watcher adds a line from the output's last MiB
+            [looked] = await saga_watch.check(at_work.app, force=True)
+            assert looked["state"] == "running"
+            assert "scan point 5 of 5" in looked["progress"], looked["progress"]
+            [listed] = [j for j in saga_watch.jobs(folder) if j["id"] == scan["attempt"]]
+            assert listed["status"].startswith("running (scan point 5 of 5")
+
+            salvage = saga.root / scan["directory"].lstrip("/").removesuffix("/submission")
+            salvage = salvage / "salvage"
+            # D303a: neither a direct call nor the plain route does anything
+            exception = f"/api/hpc-jobs/saga/attempts/{scan['attempt']}/exception"
+            agent = {**ORIGIN, CLIENT_HEADER: AGENT}
+            for headers in (ORIGIN, agent):
+                response = await http.post(
+                    exception, json={"exception": "scan_top_running"}, headers=headers
+                )
+                assert response.status_code == 403, response.text
+            top = f"/api/hpc-jobs/saga/attempts/{scan['attempt']}/prepare-top"
+            response = await http.post(
+                top, json={"while_running": True, "reason": "x"}, headers=agent
+            )
+            assert response.status_code == 403 and "saga_exception" in response.text
+            assert not salvage.exists()
+            # Work on its own with Saga jobs ticked and a budget set: still the dialog
+            saga_prepare.set_budget(4, 4000)
+            reason = "The scan passed its top at point 3 two points ago."
+            task = asyncio.create_task(
+                call(
+                    "prepare_saga_scan_top",
+                    scan_attempt=scan["attempt"],
+                    while_running=True,
+                    reason=reason,
+                )
+            )
+            try:
+                with anyio.fail_after(10):
+                    while not (pending := (await http.get("/api/live")).json()["confirmations"]):
+                        assert not task.done(), (await task).content
+                        await asyncio.sleep(0.02)
+                [dialog] = pending
+                assert dialog["action"] == "saga_exception" and dialog["reason"] == reason
+                rule = "Rule set aside: A TS child from a scan's top needs the finished"
+                assert rule in dialog["summary"]
+                assert "still running and keeps running" in dialog["summary"]
+                assert not salvage.exists()
+                response = await http.post(
+                    f"/api/confirmations/{dialog['id']}/answer",
+                    json={"confirm": True},
+                    headers=ORIGIN,
+                )
+                assert response.json()["status"] == "done", response.text
+                answer = await task
+            finally:
+                task.cancel()
+            assert not answer.is_error, answer.content
+            assert answer.content[0].text.startswith("The user confirmed; done:")
+            child = json.loads(answer.content[0].text.split("\n", 1)[1])
+            assert child["top"] == {"point": 3, "energy": -76.38}
+            assert child["exception"]["reason"] == reason
+            assert child["exception"]["confirmation"] == dialog["id"]
+            assert child["snapshot"]["name"] == "guess-1.out"
+            assert (salvage / "guess-1.out").read_text() == running
+            assert (run / "guess.out").read_text() == running  # the scan keeps running
+            # D303f: the record, the review and the notes start with the exception
+            info = at_work.app.state.investigation.info()
+            record, _ = hpc_jobs._record(
+                "saga", child["attempt"], at_work.app.state.investigation.folder, info.uuid
+            )
+            assert record["exception"] == child["exception"]
+            lead = "Exception approved by the person (D303) at "
+            assert hpc_jobs._summary(record).startswith(lead)
+            assert "Read from snapshot guess-1.out of the running scan (Slurm job 72412" in (
+                hpc_jobs._summary(record)
+            )
+            assert hpc_jobs._provenance(child["attempt"], "72413", record).startswith(lead)
+            on["on"] = False
+            assert (await http.put("/api/claude/autonomy", json=on, headers=ORIGIN)).is_success
+            status, _ = await _review_saga_node(http, bridge, child, False, [lead, reason])
+            assert status == "refused"
+            history = (await http.get("/api/history", params={"record_id": ts1})).json()
+            [entry] = [e for e in history if e["action"] == "saga_exception"]
+            assert entry["new_value"]["prepared"] == child["attempt"]
+            assert entry["new_value"]["snapshot"]["name"] == "guess-1.out"
 
     anyio.run(exercise)
 

@@ -841,7 +841,12 @@ TOOLS: list[ToolSpec] = [
         "ends (climbs to its end, falls after a drop, falls from its start) and prepares "
         "nothing. The review shows the curve, the drops and the top. Counts as one of the "
         "request's 2 TS children; when it ends it is verified as other children are, with a "
-        "scanned bond as the frozen bond, an angle or dihedral by its change along the mode.",
+        "scanned bond as the frozen bond, an angle or dihedral by its change along the mode. "
+        "From a scan that still runs (while_running, D303d) only with the person's approval: "
+        "the app asks them in its window, also while you work on your own; on approval the "
+        "helper snapshots the running output, the scan keeps running, and the top comes from "
+        "the snapshot by the same rules. Read the running curve first with "
+        "read_saga_node_progress.",
         help={
             "scan_attempt": "Attempt ID from prepare_saga_node_scan.",
             "drops": "Steps you see as a sudden drop the helper did not find, each {point: the "
@@ -849,7 +854,25 @@ TOOLS: list[ToolSpec] = [
             "structures}; the energy must fall in that step.",
             "bonds": "As for prepare_ts_from_preoptimization (D272d): further bonds the step "
             "forms or breaks, checked on the imaginary mode when the child ends.",
+            "while_running": "true for a scan that is still running and has visibly passed "
+            "its top (D303d): asks the person to approve this one exception.",
+            "reason": "With while_running: why the top should not wait for the scan to end, "
+            "one or two sentences the person reads in the dialog.",
         },
+    ),
+    T(
+        "read_saga_node_progress",
+        "read",
+        "GET",
+        "/api/hpc-jobs/{server_id}/attempts/{attempt}/progress",
+        "Read the output so far of one of your own running Saga node jobs (D303c), parsed as "
+        "a Gaussian output: each step's route and whether it ended, and for a scan its "
+        "converged points with their SCF energies, for an optimization its structures and "
+        "last energy, with the job's Slurm state. The helper finds the file itself from the "
+        "job's wrapper log, under the scratch root the operator enrolled on Saga; it works only "
+        "after they ran `saga_prepare.py enroll-scratch PATH` there (there is no tool for "
+        "that). Reads in 1 MiB parts, up to 64 MiB. Reads only; do not call it in a loop.",
+        help={"attempt": "Attempt ID of the running node job (a scan, parent or TS child)."},
     ),
     T(
         "prepare_saga_scan_next",
@@ -2548,6 +2571,16 @@ CONFIRM_DESCRIPTIONS = {
     "shows the node, its charge and multiplicity, the frozen coordinates, the enrolled job "
     "description and the node request's limits; its TS child also shows the parent's Slurm "
     "job, the selected mode and the checkpoint digest.",
+    "saga_exception": "Ask the person to allow one exception to the Saga node-job order "
+    "(D303), for one job; never granted while you work on your own. exception "
+    "'scan_top_running': the TS child from the top of a relaxed scan that is still running "
+    "(attempt: the scan's attempt ID); the helper snapshots its output, the scan keeps "
+    "running (choice 'keep_running'), and the top comes from the snapshot by the same rules "
+    "as prepare_saga_scan_top (drops and bonds as there). The dialog shows the rule it sets "
+    "aside, your reason and what the job will do. Give the reason: it is recorded with the "
+    "job and leads its review and notes. The answer is the prepared TS child for "
+    "submit_prepared_job, as prepare_saga_scan_top's. prepare_saga_scan_top with "
+    "while_running true asks this same question.",
     "delete_node": "Delete a node (or free species) with its calculations, notes and every "
     "edge touching it.",
     "delete_group": "Delete a group with its contents: its members, their calculations and "
@@ -2704,6 +2737,9 @@ def input_schema(spec: ToolSpec) -> dict[str, Any]:
                 "instead of putting back those it had before (D286).",
                 "default": False,
             }
+        if spec.name == "saga_exception":
+            properties.update(exception_properties())
+            required.append("exception")
         properties["reason"] = {
             "type": "string",
             "description": "One sentence for the user on why, shown in the app's dialog.",
@@ -2731,6 +2767,25 @@ def input_schema(spec: ToolSpec) -> dict[str, Any]:
             properties[name] = _describe(prop, name, spec)
         required += [n for n in body.get("required", []) if n not in spec.exclude]
     return {"type": "object", "properties": properties, "required": required}
+
+
+def exception_properties() -> dict[str, Any]:
+    """D303: what a saga_exception request takes beside the server and attempt, from the
+    exception route's own body."""
+    spec = BY_NAME["saga_exception"]
+    components = openapi().get("components", {}).get("schemas", {})
+    operation = openapi()["paths"][spec.path][spec.method.lower()]
+    body = _inline(operation["requestBody"]["content"]["application/json"]["schema"], components)
+    texts = {
+        "exception": "'scan_top_running': the TS child from the top of a scan still running.",
+        "choice": "'keep_running': the scan goes on and the top comes from a snapshot.",
+        "drops": "As for prepare_saga_scan_top.",
+        "bonds": "As for prepare_saga_scan_top.",
+    }
+    return {
+        name: {**prop, "description": texts[name]} if name in texts else prop
+        for name, prop in body.get("properties", {}).items()
+    }
 
 
 def body_fields(spec: ToolSpec) -> set[str] | None:

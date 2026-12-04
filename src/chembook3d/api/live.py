@@ -936,12 +936,30 @@ def _own_saga_submission(session: Session, params: dict, made: Autonomy) -> bool
     return unattended_submission(session, params, made.saga_jobs)
 
 
+def _describe_saga_exception(session: Session, params: dict) -> tuple[str, str | None]:
+    from chembook3d.api.hpc_jobs import describe_exception
+
+    return describe_exception(session, params)
+
+
+EXCEPTION_FIELDS = ("exception", "choice", "drops", "bonds")
+
+
 ACTIONS: dict[str, Action] = {
     "submit_prepared_job": Action(
         "POST",
         "/api/hpc-jobs/{server_id}/attempts/{attempt}/submit",
         _describe_hpc_submission,
         own=_own_saga_submission,
+    ),
+    # D303a: an exception to the Saga node-job order is always the person's to approve: no
+    # `own`, so "Work on its own" never grants it, and the route checks the confirmation.
+    "saga_exception": Action(
+        "POST",
+        "/api/hpc-jobs/{server_id}/attempts/{attempt}/exception",
+        _describe_saga_exception,
+        lambda p: {k: p[k] for k in EXCEPTION_FIELDS if k in p},
+        own=None,
     ),
     "delete_node": Action("DELETE", "/api/nodes/{node_id}", _describe_node, own=_own_node),
     "delete_group": Action("DELETE", "/api/groups/{group_id}", _describe_group, own=_own_group),

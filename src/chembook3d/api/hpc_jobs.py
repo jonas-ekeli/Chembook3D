@@ -1,6 +1,7 @@
 """D266 Gaussian jobs. Bind each app confirmation to the prepared input and destination."""
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -1051,7 +1052,12 @@ def _builder_text(record: dict) -> str:
 
 def _summary(record: dict) -> str:
     if record.get("pilot") == _SAGA_NODE:
-        return _retry_text(record) + _node_summary(record) + _builder_text(record)
+        return (
+            _exception_text(record)  # D303f: an approved exception comes first
+            + _retry_text(record)
+            + _node_summary(record)
+            + _builder_text(record)
+        )
     if record.get("pilot") in _SAGA_PILOTS:
         host, port, username = record["target"]
         summary = (
@@ -1600,6 +1606,10 @@ class ScanTopIn(BaseModel):
     drops: list[DropIn] = Field(default_factory=list, max_length=saga_prepare.SCAN_STEPS)
     # D272d: further bonds checked on the child's imaginary mode when it ends
     bonds: list[BondIn] = Field(default_factory=list, max_length=8)
+    # D303d: from the scan while it still runs; only with the person's approval in the app,
+    # which the MCP tool asks for (saga_exception). This route itself refuses it.
+    while_running: bool = False
+    reason: str = Field(default="", max_length=1000)
 
 
 @router.post("/{server_id}/attempts/{scan_attempt}/prepare-top")
@@ -1610,6 +1620,13 @@ async def prepare_saga_scan_top(
     own output, splits it at sudden drops (A202) and starts all steps of the enrolled TS
     job description from the top's coordinates."""
     _check(request, page_only=False)
+    if body.while_running:
+        raise HTTPException(
+            403,
+            "A TS child from a scan that still runs sets aside D277b, so only the person "
+            "approves it, in the app (D303a): ask with saga_exception (exception "
+            "'scan_top_running') and your reason.",
+        )
     investigation = _investigation(request)
     info = investigation.info()
     scan, _ = _record(
@@ -1621,6 +1638,21 @@ async def prepare_saga_scan_top(
     if len({d.point for d in body.drops}) != len(body.drops):
         raise HTTPException(422, "Name each drop once.")
     job_id, output = await _scan_output_digest(server_id, scan_attempt, scan)
+    return await _prepare_top(server_id, scan_attempt, scan, body, job_id, output)
+
+
+async def _prepare_top(
+    server_id: str,
+    scan_attempt: str,
+    scan: dict,
+    body,
+    job_id: str,
+    output: str,
+    snapshot: dict | None = None,
+    exception: dict | None = None,
+) -> dict:
+    """Have the helper prepare the TS child from a scan's top, from its copied-back output or,
+    D303d, from a snapshot of it running with the person's approval, and store its review."""
     attempt = secrets.token_hex(16)
     drops = [d.model_dump() for d in body.drops]
     wire = {
@@ -1632,6 +1664,10 @@ async def prepare_saga_scan_top(
         "output_sha256": output,
         "drops": drops,
     }
+    fields = saga_access.NODE_TOP_FIELDS
+    if snapshot is not None:
+        wire.update(snapshot=snapshot["name"], exception=exception)
+        fields = fields | {"snapshot", "exception"}
     try:
         reply = await client.call(
             "saga_prepare_node", server=server_id, target=scan["target"], request=wire, timeout=115
@@ -1643,13 +1679,13 @@ async def prepare_saga_scan_top(
         key_id = result.pop("key_id")
         contents = result["input"]
         if (
-            result.keys()
-            != saga_access.NODE_TOP_FIELDS | {"submission_enabled", *saga_access.RESOURCES}
+            result.keys() != fields | {"submission_enabled", *saga_access.RESOURCES}
             or result["submission_enabled"] is not True
             or not saga_access.resources_within(result)  # D278
             or reply.get("target") != scan["target"]
             or key_id != scan["key_id"]
-            or any(result[k] != v for k, v in wire.items())
+            or any(result[k] != v for k, v in wire.items() if k != "snapshot")
+            or (snapshot is not None and result["snapshot"] != snapshot)
             or result["scan_job_id"] != job_id
             or result["coordinate_atoms"] != scan["scan"]["atoms"]
             or result["directory"]
@@ -1691,8 +1727,186 @@ async def prepare_saga_scan_top(
             )
         },
     }
+    if snapshot is not None:  # D303f, A216: the exception and the file it read
+        record.update(exception=exception, snapshot=snapshot)
     _store_record(attempt, record)
     return {**result, "node_id": scan["node_id"]}
+
+
+# ---------- D303: exceptions the person approves (05 §9) ----------
+# Each sets aside one rule for one job, only after the person's Confirm in the app: its
+# action has no automatic approval (api/live.py ACTIONS, own=None), so "Work on its own" never
+# grants it, and the route does nothing without that confirmation. PR 1: a scan's top while it
+# keeps running (D303d); the stop choice (D303e) and a TS from a chosen structure (D303b) come
+# as further `choice` and `exception` values.
+
+EXCEPTION_RULES = {
+    "scan_top_running": (
+        "A TS child from a scan's top needs the finished scan's own copied-back output "
+        "(D277b); this one reads a snapshot of the scan while it runs (D303d)"
+    ),
+}
+
+
+class ExceptionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    exception: Literal["scan_top_running"]
+    choice: Literal["keep_running"] = "keep_running"  # D303d; "stop" comes with D303e
+    drops: list[DropIn] = Field(default_factory=list, max_length=saga_prepare.SCAN_STEPS)
+    bonds: list[BondIn] = Field(default_factory=list, max_length=8)
+
+
+def _exception_params(params: dict) -> tuple[ExceptionIn, dict]:
+    if not {"server_id", "attempt", "exception"} <= params.keys():
+        raise HTTPException(422, "Name the server, the scan attempt and the exception.")
+    try:
+        body = ExceptionIn.model_validate(
+            {k: v for k, v in params.items() if k not in ("server_id", "attempt")}
+        )
+    except ValidationError as exc:
+        raise HTTPException(422, f"Invalid exception request: {exc.errors()[0]['msg']}") from exc
+    if len({d.point for d in body.drops}) != len(body.drops):
+        raise HTTPException(422, "Name each drop once.")
+    return body, body.model_dump()
+
+
+def _exception_scan(server_id: str, attempt: str, folder: Path, investigation_id) -> dict:
+    scan, _ = _record(server_id, attempt, folder, investigation_id, require_identity=True)
+    if scan.get("pilot") != _SAGA_NODE or scan.get("kind") != "scan":
+        raise HTTPException(409, "Choose a relaxed scan of a Saga node request (D277).")
+    return scan
+
+
+def _exception_summary(scan: dict, attempt: str, body: ExceptionIn) -> str:
+    """D303a: the rule it sets aside and what the job will do, for the person's dialog."""
+    drops = "".join(
+        f" You named a sudden drop into point {d.point}: {d.reason.strip()}." for d in body.drops
+    )
+    return (
+        f"Allow one exception for node {scan['node_label'] or scan['node_id']} on "
+        f"{scan['server_id']} (D303). Rule set aside: {EXCEPTION_RULES[body.exception]}. "
+        f"Relaxed scan attempt {attempt} ({scan['input_name']}) is still running and keeps "
+        "running. On your approval the helper copies its output so far into a new snapshot "
+        f"file in the scan's folder on Saga ({saga_prepare.SNAPSHOT_DIR}/, at most "
+        f"{saga_prepare.SNAPSHOTS} per attempt), then prepares the TS child from the "
+        "snapshot's top with the same rules as for a finished scan: only converged points "
+        "count, split at sudden drops (A202), the top between two lower converged points, all "
+        f"steps of the enrolled TS job description.{drops} The child is one of the node "
+        "request's 2 TS children; its submission follows the usual rule (D272b), and both the "
+        "scan and the child are charged to the budget. Nothing on Saga is edited or deleted"
+    )
+
+
+def describe_exception(session, params: dict) -> tuple[str, str | None]:
+    """The dialog of a saga_exception request (D303a)."""
+    body, _ = _exception_params(params)
+    folder = Path(session.get_bind().url.database).parent
+    info = session.get(InvestigationInfo, 1)
+    scan = _exception_scan(
+        params["server_id"], params["attempt"], folder, info.uuid if info else None
+    )
+    return _exception_summary(scan, params["attempt"], body), None
+
+
+def _exception_text(record: dict) -> str:
+    """D303f: what the review and the imported calculations' notes say first."""
+    exception = record.get("exception")
+    if not exception:
+        return ""
+    rule = EXCEPTION_RULES.get(exception["rule"], exception["rule"])
+    text = (
+        f"Exception approved by the person (D303) at {exception['at']}, confirmation "
+        f"{exception['confirmation']}: {rule}. Claude's reason: {exception['reason']}. "
+    )
+    if taken := record.get("snapshot"):
+        text += (
+            f"Read from snapshot {taken['name']} of the running scan (Slurm job "
+            f"{taken['job_id']}, state {taken['slurm_state']}), taken {taken['at']}, "
+            f"{taken['size']} bytes, SHA-256 {taken['sha256']}; the scan kept running. "
+        )
+    return text
+
+
+async def _snapshot(server_id: str, attempt: str, record: dict, purpose: str) -> dict:
+    """D303d: the helper's signed copy of a running node job's output into a new file."""
+    wire = {"operation": "snapshot_node_output", "attempt": attempt,
+            "revision": record["revision"], "purpose": purpose}  # fmt: skip
+    try:
+        response = await client.call(
+            "saga_node_job",
+            server=server_id,
+            target=record["target"],
+            key_id=record["key_id"],
+            request=wire,
+            directory=record["directory"],
+            timeout=115,
+        )
+    except client.KeeperError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    result = response.get("result")
+    try:
+        saga_access.check_snapshot(result, attempt, purpose, record["input_name"][:-4])
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return result
+
+
+@router.post("/{server_id}/attempts/{attempt}/exception")
+async def saga_exception(server_id: str, attempt: str, body: ExceptionIn, request: Request):
+    """D303: the exception the person approved in the app, for one job. Without that
+    confirmation (a direct call, or Claude working on its own) it does nothing."""
+    from chembook3d.api.live import confirmed_action
+
+    approval = confirmed_action.get()
+    if (
+        approval is None
+        or approval.action != "saga_exception"
+        or getattr(approval, "unasked", False)
+        or approval.params.get("server_id") != server_id
+        or approval.params.get("attempt") != attempt
+    ):
+        raise HTTPException(403, "Only the person approves an exception, in the app (D303a).")
+    approved, wanted = _exception_params(approval.params)
+    if body.model_dump() != wanted:
+        raise HTTPException(409, "The request no longer matches the person's approval.")
+    reason = approval.reason.strip()
+    if not reason:
+        raise HTTPException(422, "Give Claude's reason for the exception (D303a).")
+    _check(request, page_only=False)
+    investigation = _investigation(request)
+    info = investigation.info()
+    scan = _exception_scan(server_id, attempt, investigation.folder, info.uuid if info else None)
+    if approval.summary != _exception_summary(scan, attempt, approved):
+        raise HTTPException(409, "The scan no longer matches the person's approval.")
+    exception = {
+        "rule": approved.exception,
+        "reason": reason,
+        "confirmation": approval.id,
+        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    taken = await _snapshot(server_id, attempt, scan, "scan_top")
+    entry = {**exception, "attempt": attempt, "choice": approved.choice, "snapshot": taken}
+    try:
+        result = await _prepare_top(
+            server_id, attempt, scan, approved, taken["job_id"], taken["sha256"], taken, exception
+        )
+    except HTTPException as exc:
+        entry["error"] = str(exc.detail)
+        raise
+    else:
+        entry["prepared"] = result["attempt"]
+    finally:
+        _exception_history(investigation, scan["node_id"], entry)
+    return {**result, "exception": exception, "snapshot": taken}
+
+
+def _exception_history(investigation, node_id: str, entry: dict) -> None:
+    """D303f: the node's history gets an entry when the person approves an exception."""
+    from chembook3d.services import history
+
+    with investigation.sessions.begin() as db:
+        if db.get(Node, node_id) is not None:
+            history.record(db, "node", node_id, "saga_exception", new=entry)
 
 
 class ScanNextIn(BaseModel):
@@ -2079,9 +2293,9 @@ async def _saga_finished_output(
 
 
 def _provenance(attempt: str, job_id: str, record: dict) -> str:
-    """D271e: what the imported calculations record about where they came from; a retry says
-    so first (D272c)."""
-    return _retry_text(record) + _origin(attempt, job_id, record)
+    """D271e: what the imported calculations record about where they came from; an approved
+    exception says so first (D303f), then a retry (D272c)."""
+    return _exception_text(record) + _retry_text(record) + _origin(attempt, job_id, record)
 
 
 def _origin(attempt: str, job_id: str, record: dict) -> str:
@@ -2589,6 +2803,146 @@ def _failure_follow_up(failure: dict) -> str:
     if failure["class"] in ("running", "completed"):
         return "Nothing to retry."
     return "Report it to the person and stop this node; do not resubmit it (D272c)."
+
+
+# ---------- D303c: a running node job's output, read through the helper ----------
+
+PROGRESS_CHUNK = saga_prepare.FILE_LIMIT  # bytes per helper read (A216)
+PROGRESS_TOTAL = 64 * 1024**2  # bytes read at most for one answer
+STEP_LINE = re.compile(
+    r"^ Step number\s+(\d+) out of a maximum of\s+(\d+)"
+    r"(?: on scan point\s+(\d+) out of\s+(\d+))?",
+    re.M,
+)
+SCF_LINE = re.compile(r"^ SCF Done:\s+E\(\S+\)\s+=\s+(\S+)", re.M)
+
+
+async def node_progress(
+    server_id: str, attempt: str, record: dict, offset: int, length: int
+) -> dict:
+    """One helper read of a running node job's `.out` (D303c): at most 1 MiB."""
+    wire = {"operation": "node_progress", "attempt": attempt, "offset": offset,
+            "length": length}  # fmt: skip
+    try:
+        response = await client.call(
+            "saga_node_job",
+            server=server_id,
+            target=record["target"],
+            key_id=record["key_id"],
+            request=wire,
+            directory=record["directory"],
+            timeout=115,
+        )
+    except client.KeeperError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    result = response.get("result")
+    if not isinstance(result, dict) or result.get("attempt") != attempt:
+        raise HTTPException(409, "The helper returned a different attempt.")
+    if result.get("name") != record["input_name"][:-4] + ".out":
+        raise HTTPException(409, "The helper read another file than the job's output.")
+    return {**result, "data": base64.b64decode(result["data"])}
+
+
+def tail_progress(data: bytes) -> str:
+    """A short line on a running Gaussian output from its last bytes (D303c, A216): where the
+    optimization is, the last SCF energy and how many points converged in what was read."""
+    text = data.decode("utf-8", errors="replace")
+    parts = []
+    steps = list(STEP_LINE.finditer(text))
+    if steps:
+        step, most, point, points = steps[-1].groups()
+        if point:
+            parts.append(f"scan point {point} of {points}, optimization step {step} of {most}")
+        else:
+            parts.append(f"optimization step {step} of {most}")
+    energies = SCF_LINE.findall(text)
+    if energies:
+        try:
+            parts.append(f"last SCF energy {float(energies[-1].replace('D', 'E')):.6f} Eh")
+        except ValueError:
+            pass
+    converged = text.count("\n Optimization completed.")
+    if converged:
+        parts.append(f"{converged} optimization(s) converged in the last {len(data) // 1024} KiB")
+    if "\n Normal termination of Gaussian" in text:
+        parts.append("a step terminated normally")
+    if "\n Error termination" in text:
+        parts.append("an error termination")
+    return "; ".join(parts) or "no optimization step or SCF energy printed yet"
+
+
+def output_progress(text: str) -> str:
+    """D303c: a running Gaussian output read with the app's own parser: each step's job,
+    and for an optimization or scan its converged points, steps and energies so far."""
+    try:
+        parsed = gaussian.parse(text)
+    except (ValueError, IndexError, KeyError):
+        return f"Not readable as a Gaussian output yet. {tail_progress(text.encode())}."
+    lines = []
+    for step in parsed.steps:
+        route = step.route.text if step.route else "(no route read)"
+        what = f"Step {step.index}: {route}"
+        done = "terminated normally" if step.termination == "normal" else "not ended"
+        if step.scan:
+            points = {}
+            for index in step.converged_geometries:
+                point = step.geometry_points[index] if index < len(step.geometry_points) else None
+                energy = (
+                    step.geometry_energies[index] if index < len(step.geometry_energies) else None
+                )
+                if point is not None and energy is not None:
+                    points[point] = energy
+            listed = ", ".join(f"point {p} {e:.6f} Eh" for p, e in sorted(points.items()))
+            what += f"; {step.scan} scan, {len(points)} converged point(s) so far" + (
+                f": {listed}" if listed else ""
+            )
+        elif step.optimization_converged is not None:
+            what += f"; optimization, {len(step.geometries)} structure(s), " + (
+                "converged" if step.optimization_converged else "not converged yet"
+            )
+        energies = [e for e in step.geometry_energies if e is not None]
+        last = energies[-1] if energies else step.scf_energy
+        if last is not None:
+            what += f"; last SCF energy {last:.6f} Eh"
+        lines.append(f"{what}; {done}.")
+    return "\n".join(lines) or "No Gaussian job step printed yet."
+
+
+@router.get("/{server_id}/attempts/{attempt}/progress")
+async def read_saga_node_progress(server_id: str, attempt: str, request: Request):
+    """D303c: the output of one of Claude's own running Saga node jobs so far, which the
+    helper reads under the scratch root the operator enrolled (enroll-scratch), in 1 MiB
+    reads up to 64 MiB, parsed as a Gaussian output. Reads only."""
+    _check(request, page_only=False)
+    investigation = _investigation(request)
+    info = investigation.info()
+    record, _ = _record(
+        server_id, attempt, investigation.folder, info.uuid if info else None, require_identity=True
+    )
+    if record.get("pilot") != _SAGA_NODE:
+        raise HTTPException(409, "Only a Saga node job's running output is read here (D303c).")
+    first = await node_progress(server_id, attempt, record, 0, PROGRESS_CHUNK)
+    data, size = first["data"], first["size"]
+    while len(data) < min(size, PROGRESS_TOTAL):
+        found = await node_progress(server_id, attempt, record, len(data), PROGRESS_CHUNK)
+        if found["job_id"] != first["job_id"] or not found["data"]:
+            break
+        data += found["data"][: PROGRESS_TOTAL - len(data)]
+        size = found["size"]
+    text = data.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    note = f" Only its first {len(data) // 1024**2} MiB were read." if size > len(data) else ""
+    return {
+        "attempt": attempt,
+        "job_id": first["job_id"],
+        "slurm_state": first["slurm_state"],
+        "name": first["name"],
+        "size": size,
+        "read": len(data),
+        "progress": (
+            f"{first['name']} of Slurm job {first['job_id']} ({first['slurm_state']}), "
+            f"{size} bytes.{note}\n" + output_progress(text)
+        ),
+    }
 
 
 @router.get("/{server_id}/attempts/{attempt}/failure")

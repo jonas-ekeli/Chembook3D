@@ -745,11 +745,26 @@ def check_top_preview(result: dict, root: str, policy: NodePolicy, request: dict
     job = policy.jobs[saga_prepare.NODE_KINDS["child"]]
     shape, top = result["shape"], result["top"]
     atoms = result["coordinate_atoms"]
+    fields = NODE_TOP_FIELDS
+    if "snapshot" in request:  # D303d: from a snapshot of the running scan, approved
+        fields = NODE_TOP_FIELDS | {"snapshot", "exception"}
+        taken = result.get("snapshot")
+        check_snapshot(taken, request["scan_attempt"], "scan_top")
+        if (
+            request["snapshot"] not in ("latest", taken["name"])
+            or taken["sha256"] != request["output_sha256"]
+            or taken["job_id"] != result["scan_job_id"]
+        ):
+            raise ValueError("The TS child does not come from the snapshot named.")
     if (
-        result.keys() != NODE_TOP_FIELDS
+        result.keys() != fields
         or result["kind"] != "child"
         or result["state"] != "prepared"
-        or any(type(result[k]) is not type(v) or result[k] != v for k, v in request.items())
+        or any(
+            type(result[k]) is not type(v) or result[k] != v
+            for k, v in request.items()
+            if k != "snapshot"
+        )
         or result["job_file"] != job["name"]
         or result["job_sha256"] != job["sha256"]
         or result["limits"] != saga_prepare.NODE_LIMITS
@@ -1048,22 +1063,97 @@ async def node_budget(connection) -> dict:
     return answer
 
 
+async def node_progress(connection, request: dict) -> dict:
+    """D303c: a byte range, at most 1 MiB, of one of the agent's own running node jobs'
+    output, which the helper finds under the enrolled scratch root. A read: nothing signed."""
+    if (
+        request.keys() != {"operation", "attempt", "offset", "length"}
+        or not isinstance(request["attempt"], str)
+        or not job_pilot.ATTEMPT.fullmatch(request["attempt"])
+        or type(request["offset"]) is not int
+        or type(request["length"]) is not int
+        or not 0 <= request["length"] <= saga_prepare.FILE_LIMIT
+    ):
+        return {"ok": False, "error": "The request does not match a node attempt's output."}
+    answer = await _request(connection, request)
+    if not answer["ok"]:
+        return answer
+    result = answer["result"]
+    try:
+        data = base64.b64decode(result["data"], validate=True)
+        if (
+            result.keys() != PROGRESS_FIELDS
+            or result["attempt"] != request["attempt"]
+            or not re.fullmatch(r"[1-9][0-9]{0,19}", result["job_id"])
+            or not saga_prepare.SLURM_STATE.fullmatch(result["slurm_state"])
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,127}\.out", result["name"])
+            or not all(_count(result[k]) for k in ("size", "offset"))
+            or type(result["modified"]) is not int
+            or len(data) > request["length"]
+            or result["offset"] + len(data) > result["size"]
+        ):
+            raise ValueError
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return {"ok": False, "error": "The Saga helper returned an invalid running output."}
+    return answer
+
+
+PROGRESS_FIELDS = {"attempt", "job_id", "slurm_state", "name", "size", "modified", "offset",
+                   "data"}  # fmt: skip
+SNAPSHOT_FIELDS = {"attempt", "name", "source", "size", "sha256", "at", "slurm_state", "job_id",
+                   "purpose"}  # fmt: skip
+
+
+def check_snapshot(result, attempt: str, purpose: str, stem: str | None = None) -> None:
+    """D303d, A216: a snapshot record: a new file `<stem>-<n>.out` of at most 64 MiB, n at most
+    5, with its digest, time (UTC), Slurm state and job ID and what it was taken for."""
+    if (
+        not isinstance(result, dict)
+        or result.keys() != SNAPSHOT_FIELDS
+        or result["attempt"] != attempt
+        or result["purpose"] != purpose
+        or not isinstance(result["name"], str)
+        or not saga_prepare.SNAPSHOT_NAME.fullmatch(result["name"])
+        or (stem is not None and result["name"].rsplit("-", 1)[0] != stem)
+        or result["source"] != result["name"].rsplit("-", 1)[0] + ".out"
+        or type(result["size"]) is not int
+        or not 0 < result["size"] <= saga_prepare.SNAPSHOT_LIMIT
+        or not isinstance(result["sha256"], str)
+        or not re.fullmatch(r"[0-9a-f]{64}", result["sha256"])
+        or not isinstance(result["at"], str)
+        or not saga_prepare.UTC_STAMP.fullmatch(result["at"])
+        or not isinstance(result["slurm_state"], str)
+        or not saga_prepare.SLURM_STATE.fullmatch(result["slurm_state"])
+        or not isinstance(result["job_id"], str)
+        or not re.fullmatch(r"[1-9][0-9]{0,19}", result["job_id"])
+    ):
+        raise ValueError("The Saga helper returned an invalid snapshot.")
+
+
 async def node_job(connection, root: str, policy: NodePolicy, request: dict) -> dict:
-    """Sign only a submission of a prepared node attempt with its fixed resources, or the
-    person's Stop of one (D272b)."""
+    """Sign only a submission of a prepared node attempt with its fixed resources, the
+    person's Stop of one (D272b), or the snapshot of its running output that the person
+    approved (D303d); read its running output (D303c)."""
     if not isinstance(request, dict) or request.get("operation") not in (
         "submit_node",
         "node_status",
         "node_failure",
         "cancel_node",
+        "node_progress",
+        "snapshot_node_output",
     ):
         return {"ok": False, "error": "Unknown Saga node job operation."}
+    if request["operation"] == "node_progress":
+        return await node_progress(connection, request)
     submitting = request["operation"] == "submit_node"
     failure = request["operation"] == "node_failure"
     cancel = request["operation"] == "cancel_node"
+    snapshotting = request["operation"] == "snapshot_node_output"
     fields = {"operation", "attempt", "revision"}
     if submitting:
         fields.update(RESOURCES)
+    if snapshotting:
+        fields.add("purpose")
     if (
         request.keys() != fields
         or not isinstance(request["attempt"], str)
@@ -1071,14 +1161,21 @@ async def node_job(connection, root: str, policy: NodePolicy, request: dict) -> 
         or not isinstance(request["revision"], str)
         or not re.fullmatch(r"[0-9a-f]{64}", request["revision"])
         or (submitting and not resources_within(request))
+        or (snapshotting and request["purpose"] not in saga_prepare.SNAPSHOT_PURPOSES)
     ):
         return {"ok": False, "error": "The request does not match the prepared node attempt."}
-    if submitting or cancel:
+    if submitting or cancel or snapshotting:
         request = {**request, "signature": job_pilot.signature(policy.key, request)}
     answer = await _request(connection, request)
     if not answer["ok"]:
         return answer
     result = answer["result"]
+    if snapshotting:
+        try:
+            check_snapshot(result, request["attempt"], request["purpose"])
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        return answer
     if cancel:  # D272b: scancel ran on the receipt's job ID
         if (
             not isinstance(result, dict)
