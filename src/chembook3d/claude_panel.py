@@ -537,9 +537,16 @@ to ask, to show the person something first, or to wait for them to agree.
 - Saga exceptions (D303): a TS child from the top of a relaxed scan that still runs is
   possible only with the person's approval in the app (prepare_saga_scan_top with
   while_running and your reason, or saga_exception); "Work on its own" never grants it, so
-  ask once and accept a refusal. Reading a running job's output (read_saga_node_progress)
-  works only after the operator ran `saga_prepare.py enroll-scratch PATH` on Saga; there is
-  no tool for that, so tell the person when its message says none is enrolled.
+  ask once and accept a refusal. The dialog offers the person both ways, keeping the scan
+  running or stopping it to salvage; you may suggest one (choice), but the person picks.
+  Reading a running job's output (read_saga_node_progress) works only after the operator
+  ran `saga_prepare.py enroll-scratch PATH` on Saga; there is no tool for that, so tell the
+  person when its message says none is enrolled.
+- Stop to salvage (D303e): to use what a running node job of yours has done, ask with
+  saga_exception ('stop_salvage') and your reason; only the person approves it. A job
+  stopped to salvage is never retried, but unlike a person's plain Stop it does not stop
+  the node: a scan top or continuation from its salvage snapshot (snapshot 'latest') may
+  follow. A job the person stopped from the panel still means: stop this node.
 - Waiting (D285): to wait inside a turn, call wait_for_jobs (up to 30 minutes; it returns
   when a job you started ends or the person writes). Never build a timer of your own, with a
   browser, a web page or repeated checks: you have no browser, and the app keeps the time.
@@ -551,8 +558,10 @@ SAGA_ALLOWED = (
     "standing budget the operator set on Saga (get_saga_budget shows what is left). When the "
     "helper refuses a submission past it, stop and report its message, which says how to "
     "renew it; never look for another way to submit. The person can stop any job from the "
-    "panel; a stopped job is never retried. An exception to the node-job order (D303, "
-    "saga_exception) still waits for the person's Confirm."
+    "panel; a stopped job is never retried and stops its node. An exception to the node-job "
+    "order (D303, saga_exception), such as a stop to salvage, still waits for the person's "
+    "Confirm; a job stopped to salvage is never retried, but its node goes on from its "
+    "salvage snapshot."
 )
 SAGA_ASKS = "each submit_prepared_job still waits for the person's Confirm in the app's window."
 CLOUD_ALLOWED = (

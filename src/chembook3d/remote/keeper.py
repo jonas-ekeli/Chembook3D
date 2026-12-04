@@ -71,8 +71,9 @@ def _download_destination(folder: Path, name: str) -> Path:
 # previews name the input builder (D279); 14: node previews checked by the layout rule (D279d);
 # 15: node parents freeze one to four coordinates, `freeze` in place of `freeze_distance` (D302);
 # 16: a running node job's output read (node_progress) and its signed snapshot, and a scan top
-# from that snapshot (D303c-d)
-PROTOCOL = 16
+# from that snapshot (D303c-d); 17: a signed stop to salvage (salvage_node), and a scan's top or
+# continuation from its salvage snapshot (D303e)
+PROTOCOL = 17
 KEEPER_FILE = "keeper.json"
 KNOWN_HOSTS = "known_hosts"
 LOG_FILE = "keeper.log"
@@ -1057,7 +1058,7 @@ class Keeper:
 
     async def _saga_node(self, op: str, msg: dict) -> dict:
         """D271: a parent the agent prepares for one node request, and its signed submission;
-        D303c-d: a read of a running job's output, and its signed snapshot."""
+        D303c-e: a read of a running job's output, its signed snapshot and its stop to salvage."""
         fields = {"op", "token", "server", "target", "request"}
         if op == "saga_node_job":
             fields.update(("key_id", "directory"))

@@ -488,6 +488,8 @@ class Bridge:
         if found["status"] == "done":
             result = found.get("result")
             text = f"The user confirmed; done: {summary}."
+            if found.get("choice"):  # D303d: the way the person picked
+                text = f"The user confirmed, choosing '{found['choice']}'; done: {summary}."
             if found.get("unasked") and asked["action"] == "submit_prepared_job":
                 text = (  # D272b
                     "Submitted without asking, within the standing budget on Saga (the person "
@@ -517,7 +519,8 @@ def running_top(arguments: dict[str, Any]) -> dict[str, Any]:
         "server_id": arguments.get("server_id"),
         "attempt": arguments.get("scan_attempt"),
         "exception": "scan_top_running",
-        "choice": "keep_running",
+        # D303d: only a suggestion; the person picks in the dialog
+        "choice": arguments.get("choice") or "keep_running",
         "reason": arguments.get("reason", ""),
     }
     for name in ("drops", "bonds"):

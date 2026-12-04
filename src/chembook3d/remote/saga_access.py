@@ -489,6 +489,7 @@ FAILURE_CLASSES = {
     "wall_time",
     "wall_time_no_output",
     "cancelled",
+    "salvaged",  # D303e: stopped to salvage at the person's approval
     "unconverged",
     "scf_failure",
     "crash",
@@ -746,16 +747,9 @@ def check_top_preview(result: dict, root: str, policy: NodePolicy, request: dict
     shape, top = result["shape"], result["top"]
     atoms = result["coordinate_atoms"]
     fields = NODE_TOP_FIELDS
-    if "snapshot" in request:  # D303d: from a snapshot of the running scan, approved
-        fields = NODE_TOP_FIELDS | {"snapshot", "exception"}
-        taken = result.get("snapshot")
-        check_snapshot(taken, request["scan_attempt"], "scan_top")
-        if (
-            request["snapshot"] not in ("latest", taken["name"])
-            or taken["sha256"] != request["output_sha256"]
-            or taken["job_id"] != result["scan_job_id"]
-        ):
-            raise ValueError("The TS child does not come from the snapshot named.")
+    if "snapshot" in request:
+        fields = fields | ({"snapshot", "exception"} if "exception" in request else {"snapshot"})
+        check_snapshot_read(result, request)
     if (
         result.keys() != fields
         or result["kind"] != "child"
@@ -797,6 +791,20 @@ def check_top_preview(result: dict, root: str, policy: NodePolicy, request: dict
     if set(electrons_in_steps(result["input"])) != {(request["charge"], request["multiplicity"])}:
         raise ValueError("The TS child must keep the node's charge and spin in every step.")
     _check_ts_steps(result["input"], "The TS child from a scan")
+
+
+def check_snapshot_read(result: dict, request: dict) -> None:
+    """D303d-e: a scan's top or continuation read the snapshot named: with the person's
+    approval (an exception) any snapshot of the scan, without it only a salvage snapshot."""
+    taken = result.get("snapshot")
+    purposes = saga_prepare.SNAPSHOT_PURPOSES if "exception" in request else ("salvage",)
+    check_snapshot(taken, request["scan_attempt"], purposes)
+    if (
+        request["snapshot"] not in ("latest", taken["name"])
+        or taken["sha256"] != request["output_sha256"]
+        or taken["job_id"] != result["scan_job_id"]
+    ):
+        raise ValueError("The scan's next job does not come from the snapshot named.")
 
 
 def _check_ts_steps(text: str, what: str) -> None:
@@ -841,9 +849,13 @@ def check_next_preview(result: dict, root: str, policy: NodePolicy, request: dic
     shape, point = result["shape"], result["from_point"]
     scan = result["scan"]
     direction = request["direction"]
-    echoed = {k: v for k, v in request.items() if k != "steps"}
+    echoed = {k: v for k, v in request.items() if k not in ("steps", "snapshot")}
+    fields = NODE_NEXT_FIELDS
+    if "snapshot" in request:  # D303e: from the salvage snapshot of a scan stopped to salvage
+        fields = fields | {"snapshot"}
+        check_snapshot_read(result, request)
     if (
-        result.keys() != NODE_NEXT_FIELDS
+        result.keys() != fields
         or direction not in saga_prepare.DIRECTIONS
         or any(type(result[k]) is not type(v) or result[k] != v for k, v in echoed.items())
         or not isinstance(scan, dict)
@@ -864,7 +876,7 @@ def check_next_preview(result: dict, root: str, policy: NodePolicy, request: dic
     start = len(shape["points"]) if direction == "continue" else again["parts"][-1][0]
     if point != shape["points"][start - 1]:
         raise ValueError("The scan does not start from the point its direction gives (D277b).")
-    base = {k: v for k, v in result.items() if k not in NODE_NEXT_FIELDS - NODE_SCAN_FIELDS}
+    base = {k: v for k, v in result.items() if k not in fields - NODE_SCAN_FIELDS}
     echo = {k: result[k] for k in ("request", "attempt", "geometry", "charge", "multiplicity")}
     check_scan_preview(base, root, policy, {**echo, "scan": scan, "hold": result["hold"]})
 
@@ -915,15 +927,17 @@ def check_retry_preview(result: dict, root: str, policy: NodePolicy, request: di
     base = {k: v for k, v in result.items() if k not in RETRY_FIELDS}
     if kind == "child" and "scan_attempt" in base:  # D277b: its retry restarts from coordinates
         echo = ("request", "attempt", "scan_attempt", "charge", "multiplicity", "output_sha256",
-                "drops")  # fmt: skip
-        check_top_preview(base, root, policy, {k: base[k] for k in echo})
+                "drops", "exception")  # fmt: skip
+        check_top_preview(base, root, policy, {k: base[k] for k in echo if k in base}
+                          | _snapshot_echo(base))  # fmt: skip
         return
     if kind == "scan":  # D277c: it continues from its last converged point
         echo = ("request", "attempt", "charge", "multiplicity")
         if "direction" in base:
             echo += ("scan_attempt", "direction", "output_sha256", "drops")
             check_next_preview(base, root, policy, {**{k: base[k] for k in echo},
-                                                     "steps": base["scan"]["steps"]})  # fmt: skip
+                                                     "steps": base["scan"]["steps"],
+                                                     **_snapshot_echo(base)})  # fmt: skip
         else:
             echo += ("geometry", "scan", "hold")
             check_scan_preview(base, root, policy, {k: base[k] for k in echo})
@@ -952,6 +966,12 @@ def check_retry_preview(result: dict, root: str, policy: NodePolicy, request: di
     }[kind]
     check = {"parent": check_node_preview, "child": check_child_preview, "sp": check_sp_preview}
     check[kind](base, root, policy, {k: base[k] for k in echoed})
+
+
+def _snapshot_echo(base: dict) -> dict:
+    """A retry copies the snapshot its source read (D303d-e), named as the source asked."""
+    taken = base.get("snapshot")
+    return {"snapshot": taken["name"]} if isinstance(taken, dict) else {}
 
 
 async def prepare_node(connection, root: str, policy: NodePolicy, request: dict) -> dict:
@@ -1104,14 +1124,16 @@ SNAPSHOT_FIELDS = {"attempt", "name", "source", "size", "sha256", "at", "slurm_s
                    "purpose"}  # fmt: skip
 
 
-def check_snapshot(result, attempt: str, purpose: str, stem: str | None = None) -> None:
+def check_snapshot(
+    result, attempt: str, purpose: str | tuple[str, ...], stem: str | None = None
+) -> None:
     """D303d, A216: a snapshot record: a new file `<stem>-<n>.out` of at most 64 MiB, n at most
     5, with its digest, time (UTC), Slurm state and job ID and what it was taken for."""
     if (
         not isinstance(result, dict)
         or result.keys() != SNAPSHOT_FIELDS
         or result["attempt"] != attempt
-        or result["purpose"] != purpose
+        or result["purpose"] not in ((purpose,) if isinstance(purpose, str) else purpose)
         or not isinstance(result["name"], str)
         or not saga_prepare.SNAPSHOT_NAME.fullmatch(result["name"])
         or (stem is not None and result["name"].rsplit("-", 1)[0] != stem)
@@ -1130,10 +1152,49 @@ def check_snapshot(result, attempt: str, purpose: str, stem: str | None = None) 
         raise ValueError("The Saga helper returned an invalid snapshot.")
 
 
+def _exception_shape(exception) -> bool:
+    try:
+        saga_prepare.exception_shape(exception)
+    except ValueError:
+        return False
+    return True
+
+
+SALVAGE_FIELDS = {"attempt", "revision", "job_id", "state", "detail", "snapshots", "again"}
+
+
+def check_salvage(result, request: dict) -> None:
+    """D303e: the helper snapshotted the output, stopped the job on its receipt's job ID and,
+    when the output grew, snapshotted it again: one or two salvage snapshots of that job."""
+    if (
+        not isinstance(result, dict)
+        or result.keys() != SALVAGE_FIELDS
+        or result["attempt"] != request["attempt"]
+        or result["revision"] != request["revision"]
+        or result["state"] != "salvaged"
+        or not isinstance(result["job_id"], str)
+        or not re.fullmatch(r"[1-9][0-9]{0,19}", result["job_id"])
+        or not isinstance(result["detail"], str)
+        or not (result["again"] is None or isinstance(result["again"], str))
+        or not isinstance(result["snapshots"], list)
+        or not 1 <= len(result["snapshots"]) <= 2
+    ):
+        raise ValueError("The Saga helper returned an invalid salvage stop.")
+    for taken in result["snapshots"]:
+        check_snapshot(taken, request["attempt"], "salvage")
+        if taken["job_id"] != result["job_id"]:
+            raise ValueError("The salvage snapshot is of another Slurm job.")
+    snapshots = result["snapshots"]
+    if len(snapshots) == 2 and (
+        snapshots[0]["name"] == snapshots[1]["name"] or snapshots[1]["size"] <= snapshots[0]["size"]
+    ):
+        raise ValueError("The second salvage snapshot is not of the grown output.")
+
+
 async def node_job(connection, root: str, policy: NodePolicy, request: dict) -> dict:
     """Sign only a submission of a prepared node attempt with its fixed resources, the
-    person's Stop of one (D272b), or the snapshot of its running output that the person
-    approved (D303d); read its running output (D303c)."""
+    person's Stop of one (D272b), or the snapshot of its running output (D303d) or its stop to
+    salvage (D303e) that the person approved; read its running output (D303c)."""
     if not isinstance(request, dict) or request.get("operation") not in (
         "submit_node",
         "node_status",
@@ -1141,6 +1202,7 @@ async def node_job(connection, root: str, policy: NodePolicy, request: dict) -> 
         "cancel_node",
         "node_progress",
         "snapshot_node_output",
+        "salvage_node",
     ):
         return {"ok": False, "error": "Unknown Saga node job operation."}
     if request["operation"] == "node_progress":
@@ -1149,11 +1211,14 @@ async def node_job(connection, root: str, policy: NodePolicy, request: dict) -> 
     failure = request["operation"] == "node_failure"
     cancel = request["operation"] == "cancel_node"
     snapshotting = request["operation"] == "snapshot_node_output"
+    salvaging = request["operation"] == "salvage_node"
     fields = {"operation", "attempt", "revision"}
     if submitting:
         fields.update(RESOURCES)
     if snapshotting:
         fields.add("purpose")
+    if salvaging:
+        fields.add("exception")
     if (
         request.keys() != fields
         or not isinstance(request["attempt"], str)
@@ -1161,10 +1226,11 @@ async def node_job(connection, root: str, policy: NodePolicy, request: dict) -> 
         or not isinstance(request["revision"], str)
         or not re.fullmatch(r"[0-9a-f]{64}", request["revision"])
         or (submitting and not resources_within(request))
-        or (snapshotting and request["purpose"] not in saga_prepare.SNAPSHOT_PURPOSES)
+        or (snapshotting and request["purpose"] != "scan_top")  # salvage: with its stop only
+        or (salvaging and not _exception_shape(request["exception"]))
     ):
         return {"ok": False, "error": "The request does not match the prepared node attempt."}
-    if submitting or cancel or snapshotting:
+    if submitting or cancel or snapshotting or salvaging:
         request = {**request, "signature": job_pilot.signature(policy.key, request)}
     answer = await _request(connection, request)
     if not answer["ok"]:
@@ -1173,6 +1239,12 @@ async def node_job(connection, root: str, policy: NodePolicy, request: dict) -> 
     if snapshotting:
         try:
             check_snapshot(result, request["attempt"], request["purpose"])
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        return answer
+    if salvaging:
+        try:
+            check_salvage(result, request)
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
         return answer

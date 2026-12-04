@@ -3439,6 +3439,8 @@ def test_saga_relaxed_scan_is_prepared_reviewed_and_imported(at_work, saga, monk
                 "bonds",
                 "while_running",  # D303d: through the person's approval
                 "reason",
+                "choice",  # D303d: a suggestion; the person picks
+                "snapshot",  # D303e: a scan stopped to salvage
             }
             answer = await call(
                 top.name,
@@ -3630,19 +3632,27 @@ def test_saga_scan_top_from_a_running_scan_needs_the_persons_approval(
                 assert dialog["action"] == "saga_exception" and dialog["reason"] == reason
                 rule = "Rule set aside: A TS child from a scan's top needs the finished"
                 assert rule in dialog["summary"]
-                assert "still running and keeps running" in dialog["summary"]
+                assert "Pick one of two ways. Keep it running" in dialog["summary"]
+                assert "Or stop it" in dialog["summary"]
+                # D303d (Q133 c): both ways offered, and Claude's own is only a suggestion
+                assert [c["value"] for c in dialog["choices"]] == ["keep_running", "stop"]
+                assert dialog["suggested"] == "keep_running" and dialog["choice"] is None
                 assert not salvage.exists()
+                answer_url = f"/api/confirmations/{dialog['id']}/answer"
+                for no_pick in ({"confirm": True}, {"confirm": True, "choice": "other"}):
+                    response = await http.post(answer_url, json=no_pick, headers=ORIGIN)
+                    assert response.status_code == 422, response.text
                 response = await http.post(
-                    f"/api/confirmations/{dialog['id']}/answer",
-                    json={"confirm": True},
-                    headers=ORIGIN,
+                    answer_url, json={"confirm": True, "choice": "keep_running"}, headers=ORIGIN
                 )
                 assert response.json()["status"] == "done", response.text
                 answer = await task
             finally:
                 task.cancel()
             assert not answer.is_error, answer.content
-            assert answer.content[0].text.startswith("The user confirmed; done:")
+            assert answer.content[0].text.startswith(
+                "The user confirmed, choosing 'keep_running'; done:"
+            )
             child = json.loads(answer.content[0].text.split("\n", 1)[1])
             assert child["top"] == {"point": 3, "energy": -76.38}
             assert child["exception"]["reason"] == reason
@@ -3674,6 +3684,333 @@ def test_saga_scan_top_from_a_running_scan_needs_the_persons_approval(
     anyio.run(exercise)
 
 
+def _salvage_scancel(tmp_path, monkeypatch, output: Path) -> Path:
+    """A scancel on PATH that records its call and makes the output grow, as a stopped job
+    flushes it (D303e)."""
+    calls = tmp_path / "scancel-calls"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "scancel").write_text(
+        f'#!/bin/sh\necho "$*" >> {calls}\nprintf " Flushed after the stop.\\n" >> {output}\n'
+    )
+    (bin_dir / "scancel").chmod(0o700)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    monkeypatch.setattr(saga_prepare, "SALVAGE_POLL", 0.01)
+    return calls
+
+
+async def _pending_dialog(http, task):
+    with anyio.fail_after(10):
+        while not (pending := (await http.get("/api/live")).json()["confirmations"]):
+            assert not task.done(), (await task).content
+            await asyncio.sleep(0.02)
+    [dialog] = pending
+    return dialog
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
+def test_saga_running_scan_stopped_to_salvage_for_its_top_at_the_persons_pick(
+    at_work, saga, monkeypatch, tmp_path
+):
+    """D303d-e (Q133 c): for a running scan the dialog offers both ways and the person picks;
+    Claude's suggestion cannot decide it. On "stop" the helper snapshots, stops and snapshots
+    again, and the top comes from the salvage snapshot in the same approval; the scan ends
+    stopped to salvage, never retried, and the node goes on: a second top from the salvage
+    snapshot needs no second approval."""
+    from chembook3d import saga_watch
+    from chembook3d.api import hpc_jobs
+
+    monkeypatch.setattr(saga_prepare, "slurm", lambda command: "RUNNING\n")
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=at_work.app), base_url=APP
+        ) as http:
+            bridge = Bridge(APP, http=http)
+
+            async def call(name, **params):
+                return await bridge.call(name, {"server_id": "saga", **params})
+
+            async def result(name, **params):
+                answer = await call(name, **params)
+                assert not answer.is_error, answer.content
+                return json.loads(answer.content[0].text)
+
+            work = _enroll_saga(saga, install_helper=True)
+            enable_saga_node(saga, SAGA_WORK, monkeypatch)
+            response = await http.post(
+                "/api/nodes", json={"label": "TS1", "charge": 0, "multiplicity": 1}, headers=ORIGIN
+            )
+            ts1 = response.json()["id"]
+            (work / "geometries/guess.xyz").write_text(
+                "3\nwater guess\nO 0 0 0\nH 0 0.757 0.587\nH 0 -0.757 0.587\n"
+            )
+            seed = {"source": "the parent's last point", "reason": "no mode passed D269"}
+            scan = await result(
+                "prepare_saga_node_scan",
+                node_id=ts1,
+                geometry="guess.xyz",
+                scan={"atoms": [1, 2], "steps": 4, "step": 0.05},
+                hold=[],
+                seed=seed,
+            )
+            status, _ = await _review_saga_node(http, bridge, scan, True, [])
+            assert status == "done"
+            scratch = tmp_path.resolve() / "scratch"
+            run = scratch / "72412-guess"
+            run.mkdir(parents=True)
+            energies = [-76.40, -76.39, -76.38, -76.385, -76.39]
+            running = gaussian_text.relaxed_scan(
+                [1, 2], 0.05, energies, converged=4, terminate=False
+            )
+            (run / "guess.out").write_text(running, encoding="ascii")
+            stage = saga.root / scan["directory"].lstrip("/") / "submission"
+            started = (
+                "Starting job 72412 on pilot-node on Saga at Tue Nov 24 09:00:00 CET 2026\n"
+                f"JobName: guess\nWork space: {run}\nRunning Gaussian\n"
+            )
+            (stage / "guess.log").write_text(started, encoding="ascii")
+            saga_prepare.enroll_scratch(str(scratch))
+            calls = _salvage_scancel(tmp_path, monkeypatch, run / "guess.out")
+            on = {"on": True, "job_limit": 3600, "cloud": False, "saga_jobs": True}
+            assert (await http.put("/api/claude/autonomy", json=on, headers=ORIGIN)).is_success
+            saga_prepare.set_budget(4, 4000)
+            [looked] = await saga_watch.check(at_work.app, force=True)
+            assert looked["state"] == "running"
+
+            # an ordinary call cannot read a snapshot of a scan that was not stopped to salvage
+            answer = await call(
+                "prepare_saga_scan_top", scan_attempt=scan["attempt"], snapshot="latest"
+            )
+            assert answer.is_error and "stopped to salvage" in answer.content[0].text
+
+            reason = "The scan passed its top at point 3; its last points are not needed."
+            task = asyncio.create_task(
+                call(
+                    "prepare_saga_scan_top",
+                    scan_attempt=scan["attempt"],
+                    while_running=True,
+                    choice="keep_running",  # Claude's suggestion; the person picks "stop"
+                    reason=reason,
+                )
+            )
+            try:
+                dialog = await _pending_dialog(http, task)
+                assert dialog["suggested"] == "keep_running"
+                labels = [c["label"] for c in dialog["choices"]]
+                assert labels == ["Keep the scan running", "Stop the scan and salvage it"]
+                assert not calls.exists()
+                response = await http.post(
+                    f"/api/confirmations/{dialog['id']}/answer",
+                    json={"confirm": True, "choice": "stop"},
+                    headers=ORIGIN,
+                )
+                assert response.json()["status"] == "done", response.text
+                assert response.json()["choice"] == "stop"
+                answer = await task
+            finally:
+                task.cancel()
+            assert not answer.is_error, answer.content
+            assert answer.content[0].text.startswith("The user confirmed, choosing 'stop'")
+            child = json.loads(answer.content[0].text.split("\n", 1)[1])
+            assert calls.read_text() == "72412\n"
+            assert [s["name"] for s in child["salvaged"]["snapshots"]] == [
+                "guess-1.out",
+                "guess-2.out",
+            ]
+            assert child["snapshot"]["name"] == "guess-2.out"
+            assert child["snapshot"]["purpose"] == "salvage"
+            assert child["top"] == {"point": 3, "energy": -76.38}
+            assert child["exception"]["rule"] == "scan_top_running"
+            info = at_work.app.state.investigation.info()
+            folder = at_work.app.state.investigation.folder
+            record, _ = hpc_jobs._record("saga", child["attempt"], folder, info.uuid)
+            summary = hpc_jobs._summary(record)
+            assert summary.startswith("Exception approved by the person (D303)")
+            assert "Read from salvage snapshot guess-2.out of the scan stopped to salvage" in (
+                summary
+            )
+            history = (await http.get("/api/history", params={"record_id": ts1})).json()
+            [entry] = [e for e in history if e["action"] == "saga_exception"]
+            assert entry["new_value"]["choice"] == "stop"
+            assert entry["new_value"]["prepared"] == child["attempt"]
+
+            # the scan ends: stopped to salvage, never retried, and the node goes on
+            (stage / "guess.log").write_text(
+                started + "slurmstepd: *** JOB 72412 ON c1-2 CANCELLED AT noon ***\n",
+                encoding="ascii",
+            )
+            [looked] = [
+                e
+                for e in await saga_watch.check(at_work.app, force=True)
+                if e["attempt"] == scan["attempt"]
+            ]
+            assert looked["failure"]["class"] == "salvaged" and looked["failure"]["retry"] is False
+            text = saga_watch.ended_text(looked)
+            assert "stopped to salvage at the person's approval" in text
+            assert "The node continues" in text and "stop this node" not in text
+            assert "prepare_saga_scan_next" in text
+            found = await result("get_saga_node_failure", attempt=scan["attempt"])
+            assert found["class"] == "salvaged" and "node goes on" in found["follow_up"]
+            answer = await call("retry_saga_node_job", attempt=scan["attempt"])
+            assert answer.is_error
+
+            # Q134 c spirit: later reads of the salvaged scan are ordinary calls
+            answer = await call(
+                "prepare_saga_scan_next",
+                scan_attempt=scan["attempt"],
+                direction="continue",
+                steps=2,
+                snapshot="latest",
+            )
+            assert answer.is_error and "has a top at point 3" in answer.content[0].text
+            second = await result(
+                "prepare_saga_scan_top", scan_attempt=scan["attempt"], snapshot="guess-1.out"
+            )
+            assert second["top"] == {"point": 3, "energy": -76.38}
+            assert "exception" not in second and second["snapshot"]["name"] == "guess-1.out"
+            record, _ = hpc_jobs._record("saga", second["attempt"], folder, info.uuid)
+            summary = hpc_jobs._summary(record)
+            assert summary.startswith(f"Attempt {scan['attempt']} (Slurm job 72412) was stopped")
+            assert reason in summary
+
+    anyio.run(exercise)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
+def test_saga_parent_stopped_to_salvage_only_with_the_persons_approval(
+    at_work, saga, monkeypatch, tmp_path
+):
+    """D303e: Claude asks to stop one of its running node jobs (here a parent) to salvage it;
+    neither a direct call nor "Work on its own" does it, the dialog offers no choice, and on
+    the person's Confirm the job is salvaged: never retried, but the node goes on."""
+    from chembook3d import saga_watch
+    from chembook3d.api.live import AGENT, CLIENT_HEADER
+
+    monkeypatch.setattr(saga_prepare, "slurm", lambda command: "RUNNING\n")
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=at_work.app), base_url=APP
+        ) as http:
+            bridge = Bridge(APP, http=http)
+
+            async def call(name, **params):
+                return await bridge.call(name, {"server_id": "saga", **params})
+
+            work = _enroll_saga(saga, install_helper=True)
+            enable_saga_node(saga, SAGA_WORK, monkeypatch)
+            response = await http.post(
+                "/api/nodes",
+                json={"label": "TS1", "charge": 0, "multiplicity": 1, "role": "minimum"},
+                headers=ORIGIN,
+            )
+            ts1 = response.json()["id"]
+            (work / "geometries/guess.xyz").write_text(
+                "3\nwater guess\nO 0 0 0\nH 0.76 0.59 0\nH -0.76 0.59 0\n"
+            )
+            seed = {"source": "built with build_ts_guess", "reason": "no frame fits"}
+            answer = await call(
+                "prepare_saga_node_parent", node_id=ts1, geometry="guess.xyz", seed=seed
+            )
+            parent = json.loads(answer.content[0].text)
+            status, _ = await _review_saga_node(http, bridge, parent, True, ["Unconstrained"])
+            assert status == "done"
+            scratch = tmp_path.resolve() / "scratch"
+            run = scratch / "72412-guess"
+            run.mkdir(parents=True)
+            (run / "guess.out").write_text(" Entering Link 1 = guess\n", encoding="ascii")
+            stage = saga.root / parent["directory"].lstrip("/") / "submission"
+            (stage / "guess.log").write_text(
+                "Starting job 72412 on pilot-node on Saga at Tue Nov 24 09:00:00 CET 2026\n"
+                f"JobName: guess\nWork space: {run}\nRunning Gaussian\n",
+                encoding="ascii",
+            )
+            saga_prepare.enroll_scratch(str(scratch))
+            calls = _salvage_scancel(tmp_path, monkeypatch, run / "guess.out")
+            on = {"on": True, "job_limit": 3600, "cloud": False, "saga_jobs": True}
+            assert (await http.put("/api/claude/autonomy", json=on, headers=ORIGIN)).is_success
+            saga_prepare.set_budget(4, 4000)
+
+            exception = f"/api/hpc-jobs/saga/attempts/{parent['attempt']}/exception"
+            for headers in (ORIGIN, {**ORIGIN, CLIENT_HEADER: AGENT}):
+                response = await http.post(
+                    exception, json={"exception": "stop_salvage"}, headers=headers
+                )
+                assert response.status_code == 403, response.text
+            # a stop to salvage takes no choice, drops or bonds
+            answer = await call(
+                "saga_exception",
+                attempt=parent["attempt"],
+                exception="stop_salvage",
+                choice="stop",
+                reason="r",
+            )
+            assert answer.is_error and "takes only Claude's reason" in answer.content[0].text
+            assert not calls.exists()
+
+            reason = "Its first optimization steps are enough to choose the TS structure."
+            task = asyncio.create_task(
+                call(
+                    "saga_exception",
+                    attempt=parent["attempt"],
+                    exception="stop_salvage",
+                    reason=reason,
+                )
+            )
+            try:
+                dialog = await _pending_dialog(http, task)  # Work on its own: still the dialog
+                assert dialog["choices"] is None and dialog["reason"] == reason
+                assert "is stopped to salvage what it has done" in dialog["summary"]
+                assert "only once that copy is made, stops the job" in dialog["summary"]
+                answer_url = f"/api/confirmations/{dialog['id']}/answer"
+                response = await http.post(
+                    answer_url, json={"confirm": True, "choice": "stop"}, headers=ORIGIN
+                )
+                assert response.status_code == 422  # no choice is offered
+                response = await http.post(answer_url, json={"confirm": True}, headers=ORIGIN)
+                assert response.json()["status"] == "done", response.text
+                answer = await task
+            finally:
+                task.cancel()
+            assert not answer.is_error, answer.content
+            done = json.loads(answer.content[0].text.split("\n", 1)[1])
+            assert done["salvaged"]["exception"]["reason"] == reason
+            assert len(done["salvaged"]["snapshots"]) == 2 and calls.read_text() == "72412\n"
+            assert "node goes on" in done["follow_up"]
+            folder = str(at_work.app.state.investigation.folder)
+            [entry] = [e for e in saga_watch.entries(folder) if e["attempt"] == parent["attempt"]]
+            assert entry["salvaged"]["reason"] == reason and entry["stopped"] is None
+            text = saga_watch.ended_text({**entry, "state": "ended", "ending": "cancelled"})
+            assert "stopped to salvage at the person's approval" in text
+            assert "TS from a structure you choose" in text
+            history = (await http.get("/api/history", params={"record_id": ts1})).json()
+            [entry] = [e for e in history if e["action"] == "saga_exception"]
+            assert entry["new_value"]["rule"] == "stop_salvage"
+            # stopped once: a second approval is refused by the helper
+            task = asyncio.create_task(
+                call(
+                    "saga_exception",
+                    attempt=parent["attempt"],
+                    exception="stop_salvage",
+                    reason=reason,
+                )
+            )
+            try:
+                dialog = await _pending_dialog(http, task)
+                response = await http.post(
+                    f"/api/confirmations/{dialog['id']}/answer",
+                    json={"confirm": True},
+                    headers=ORIGIN,
+                )
+                assert response.json()["status"] == "failed"
+                assert "stopped already" in response.json()["error"]
+            finally:
+                task.cancel()
+
+    anyio.run(exercise)
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
 def test_saga_scan_is_reversed_and_its_stopped_reversal_retried(at_work, saga, monkeypatch):
     """D277b-c, T-SSH-49: a scan that falls after a sudden drop is reversed from the first
@@ -3688,6 +4025,7 @@ def test_saga_scan_is_reversed_and_its_stopped_reversal_retried(at_work, saga, m
         "direction",
         "steps",
         "drops",
+        "snapshot",  # D303e: a scan stopped to salvage
     }
 
     async def exercise():

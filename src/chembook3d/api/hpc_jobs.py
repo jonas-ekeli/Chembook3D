@@ -1610,6 +1610,10 @@ class ScanTopIn(BaseModel):
     # which the MCP tool asks for (saga_exception). This route itself refuses it.
     while_running: bool = False
     reason: str = Field(default="", max_length=1000)
+    # D303d: with while_running, the way Claude suggests; the person picks in the dialog
+    choice: Literal["keep_running", "stop"] | None = None
+    # D303e: from the salvage snapshot of a scan stopped to salvage (a name, or 'latest')
+    snapshot: str | None = Field(default=None, max_length=100)
 
 
 @router.post("/{server_id}/attempts/{scan_attempt}/prepare-top")
@@ -1627,6 +1631,8 @@ async def prepare_saga_scan_top(
             "approves it, in the app (D303a): ask with saga_exception (exception "
             "'scan_top_running') and your reason.",
         )
+    if body.choice is not None:
+        raise HTTPException(422, "A choice goes only with while_running (D303d).")
     investigation = _investigation(request)
     info = investigation.info()
     scan, _ = _record(
@@ -1637,6 +1643,12 @@ async def prepare_saga_scan_top(
         raise HTTPException(409, "Choose a relaxed scan of a Saga node request (D277).")
     if len({d.point for d in body.drops}) != len(body.drops):
         raise HTTPException(422, "Name each drop once.")
+    if body.snapshot is not None:  # D303e: a scan stopped to salvage, from its snapshot
+        salvaged, taken = _salvage_snapshot(scan_attempt, body.snapshot)
+        return await _prepare_top(
+            server_id, scan_attempt, scan, body, taken["job_id"], taken["sha256"], taken,
+            salvaged=salvaged,
+        )  # fmt: skip
     job_id, output = await _scan_output_digest(server_id, scan_attempt, scan)
     return await _prepare_top(server_id, scan_attempt, scan, body, job_id, output)
 
@@ -1650,9 +1662,11 @@ async def _prepare_top(
     output: str,
     snapshot: dict | None = None,
     exception: dict | None = None,
+    salvaged: dict | None = None,
 ) -> dict:
     """Have the helper prepare the TS child from a scan's top, from its copied-back output or,
-    D303d, from a snapshot of it running with the person's approval, and store its review."""
+    D303d, from a snapshot of it running with the person's approval, or, D303e, from the
+    salvage snapshot of a scan stopped to salvage, and store its review."""
     attempt = secrets.token_hex(16)
     drops = [d.model_dump() for d in body.drops]
     wire = {
@@ -1666,8 +1680,11 @@ async def _prepare_top(
     }
     fields = saga_access.NODE_TOP_FIELDS
     if snapshot is not None:
-        wire.update(snapshot=snapshot["name"], exception=exception)
-        fields = fields | {"snapshot", "exception"}
+        wire["snapshot"] = snapshot["name"]
+        fields = fields | {"snapshot"}
+    if exception is not None:
+        wire["exception"] = exception
+        fields = fields | {"exception"}
     try:
         reply = await client.call(
             "saga_prepare_node", server=server_id, target=scan["target"], request=wire, timeout=115
@@ -1727,8 +1744,12 @@ async def _prepare_top(
             )
         },
     }
-    if snapshot is not None:  # D303f, A216: the exception and the file it read
-        record.update(exception=exception, snapshot=snapshot)
+    if exception is not None:  # D303f, A216: the exception
+        record["exception"] = exception
+    if snapshot is not None:  # A216: the file it read
+        record["snapshot"] = snapshot
+    if salvaged is not None:  # D303e: the scan's stop to salvage, which the person approved
+        record["salvaged"] = salvaged
     _store_record(attempt, record)
     return {**result, "node_id": scan["node_id"]}
 
@@ -1736,29 +1757,53 @@ async def _prepare_top(
 # ---------- D303: exceptions the person approves (05 §9) ----------
 # Each sets aside one rule for one job, only after the person's Confirm in the app: its
 # action has no automatic approval (api/live.py ACTIONS, own=None), so "Work on its own" never
-# grants it, and the route does nothing without that confirmation. PR 1: a scan's top while it
-# keeps running (D303d); the stop choice (D303e) and a TS from a chosen structure (D303b) come
-# as further `choice` and `exception` values.
+# grants it, and the route does nothing without that confirmation. A scan's top while it runs,
+# kept running or stopped to salvage as the person picks in the dialog (D303d-e, Q133 c), and
+# a stop to salvage of any running node job (D303e); a TS from a chosen structure (D303b)
+# comes as a further `exception` value.
 
 EXCEPTION_RULES = {
     "scan_top_running": (
         "A TS child from a scan's top needs the finished scan's own copied-back output "
-        "(D277b); this one reads a snapshot of the scan while it runs (D303d)"
+        "(D277b); this one reads a snapshot of the scan while it runs, or after it is stopped "
+        "to salvage (D303d)"
+    ),
+    "stop_salvage": (
+        "A node job that is stopped ends cancelled, is never retried and stops its node "
+        "(D272c); this one is stopped to salvage what it has done, and its node goes on (D303e)"
     ),
 }
+# D303d (Q133 c): for a running scan the person picks one of both ways, each time
+SCAN_TOP_CHOICES = (
+    {
+        "value": "keep_running",
+        "label": "Keep the scan running",
+        "consequence": "The helper copies the scan's output so far into a new snapshot file "
+        "and the scan goes on; the TS child comes from the snapshot's top, and both the scan "
+        "and the child are charged to the budget.",
+    },
+    {
+        "value": "stop",
+        "label": "Stop the scan and salvage it",
+        "consequence": "The helper snapshots the scan's output, stops the scan (stopped to "
+        "salvage: never retried, the node goes on) and snapshots again if the output grew; "
+        "the TS child comes from the last salvage snapshot's top.",
+    },
+)
 
 
 class ExceptionIn(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    exception: Literal["scan_top_running"]
-    choice: Literal["keep_running"] = "keep_running"  # D303d; "stop" comes with D303e
+    exception: Literal["scan_top_running", "stop_salvage"]
+    # D303d: the way the person picked in the dialog (Claude's own is only a suggestion)
+    choice: Literal["keep_running", "stop"] | None = None
     drops: list[DropIn] = Field(default_factory=list, max_length=saga_prepare.SCAN_STEPS)
     bonds: list[BondIn] = Field(default_factory=list, max_length=8)
 
 
 def _exception_params(params: dict) -> tuple[ExceptionIn, dict]:
     if not {"server_id", "attempt", "exception"} <= params.keys():
-        raise HTTPException(422, "Name the server, the scan attempt and the exception.")
+        raise HTTPException(422, "Name the server, the attempt and the exception.")
     try:
         body = ExceptionIn.model_validate(
             {k: v for k, v in params.items() if k not in ("server_id", "attempt")}
@@ -1767,34 +1812,79 @@ def _exception_params(params: dict) -> tuple[ExceptionIn, dict]:
         raise HTTPException(422, f"Invalid exception request: {exc.errors()[0]['msg']}") from exc
     if len({d.point for d in body.drops}) != len(body.drops):
         raise HTTPException(422, "Name each drop once.")
+    if body.exception == "stop_salvage" and (body.choice or body.drops or body.bonds):
+        raise HTTPException(422, "A stop to salvage takes only Claude's reason (D303e).")
     return body, body.model_dump()
 
 
-def _exception_scan(server_id: str, attempt: str, folder: Path, investigation_id) -> dict:
-    scan, _ = _record(server_id, attempt, folder, investigation_id, require_identity=True)
-    if scan.get("pilot") != _SAGA_NODE or scan.get("kind") != "scan":
+def exception_choices(params: dict) -> list[dict[str, str]] | None:
+    """D303d (Q133 c): the ways the person picks one of in the dialog, or None."""
+    if params.get("exception") == "scan_top_running":
+        return [dict(c) for c in SCAN_TOP_CHOICES]
+    return None
+
+
+def _exception_job(
+    server_id: str, attempt: str, folder: Path, investigation_id, exception: str
+) -> dict:
+    record, _ = _record(server_id, attempt, folder, investigation_id, require_identity=True)
+    if record.get("pilot") != _SAGA_NODE:
+        raise HTTPException(409, "Choose a node job of a Saga node request (D303).")
+    if exception == "scan_top_running" and record.get("kind") != "scan":
         raise HTTPException(409, "Choose a relaxed scan of a Saga node request (D277).")
-    return scan
+    return record
 
 
-def _exception_summary(scan: dict, attempt: str, body: ExceptionIn) -> str:
-    """D303a: the rule it sets aside and what the job will do, for the person's dialog."""
+def _exception_summary(record: dict, attempt: str, body: ExceptionIn) -> str:
+    """D303a: the rule it sets aside and what the job will do, for the person's dialog; for a
+    running scan both ways, which the person picks between (D303d)."""
+    node = f"node {record['node_label'] or record['node_id']} on {record['server_id']}"
+    start = (
+        f"Allow one exception for {node} (D303). Rule set aside: "
+        f"{EXCEPTION_RULES[body.exception]}. "
+    )
+    if body.exception == "stop_salvage":
+        what = _kind_name(record)
+        return start + (
+            f"{what} attempt {attempt} ({record['input_name']}) is running. On your approval "
+            "the helper copies its output so far into a new salvage snapshot file in the "
+            f"attempt's folder on Saga ({saga_prepare.SNAPSHOT_DIR}/, at most "
+            f"{saga_prepare.SNAPSHOTS} per attempt) and, only once that copy is made, stops "
+            "the job with the signed stop and copies the output again if it grew. The job "
+            "ends stopped to salvage, with Claude's reason: it is never retried, but the node "
+            "goes on from what it salvaged"
+            + (
+                " (a scan top or a scan continuation from the salvage snapshot)"
+                if record.get("kind") == "scan"
+                else ""
+            )
+            + ". The budget charges the time it used. Nothing on Saga is edited or deleted"
+        )
     drops = "".join(
         f" You named a sudden drop into point {d.point}: {d.reason.strip()}." for d in body.drops
     )
-    return (
-        f"Allow one exception for node {scan['node_label'] or scan['node_id']} on "
-        f"{scan['server_id']} (D303). Rule set aside: {EXCEPTION_RULES[body.exception]}. "
-        f"Relaxed scan attempt {attempt} ({scan['input_name']}) is still running and keeps "
-        "running. On your approval the helper copies its output so far into a new snapshot "
-        f"file in the scan's folder on Saga ({saga_prepare.SNAPSHOT_DIR}/, at most "
-        f"{saga_prepare.SNAPSHOTS} per attempt), then prepares the TS child from the "
-        "snapshot's top with the same rules as for a finished scan: only converged points "
-        "count, split at sudden drops (A202), the top between two lower converged points, all "
-        f"steps of the enrolled TS job description.{drops} The child is one of the node "
-        "request's 2 TS children; its submission follows the usual rule (D272b), and both the "
-        "scan and the child are charged to the budget. Nothing on Saga is edited or deleted"
+    return start + (
+        f"Relaxed scan attempt {attempt} ({record['input_name']}) is still running. Pick one "
+        "of two ways. Keep it running: the helper copies its output so far into a new "
+        "snapshot file in the scan's folder on Saga, and the scan goes on. Or stop it: the "
+        "helper copies its output into a new salvage snapshot, stops the scan with the signed "
+        "stop (stopped to salvage: never retried, but the node goes on) and copies it again "
+        f"if it grew. Snapshots go in {saga_prepare.SNAPSHOT_DIR}/, at most "
+        f"{saga_prepare.SNAPSHOTS} per attempt. Either way the helper then prepares the TS "
+        "child from the snapshot's top with the same rules as for a finished scan: only "
+        "converged points count, split at sudden drops (A202), the top between two lower "
+        f"converged points, all steps of the enrolled TS job description.{drops} The child "
+        "is one of the node request's 2 TS children; its submission follows the usual rule "
+        "(D272b), and the scan's time and the child are charged to the budget. Nothing on "
+        "Saga is edited or deleted"
     )
+
+
+def _kind_name(record: dict) -> str:
+    from chembook3d.saga_watch import KINDS
+
+    what = KINDS.get(record.get("kind"), "parent")
+    return what[0].upper() + what[1:]
 
 
 def describe_exception(session, params: dict) -> tuple[str, str | None]:
@@ -1802,29 +1892,95 @@ def describe_exception(session, params: dict) -> tuple[str, str | None]:
     body, _ = _exception_params(params)
     folder = Path(session.get_bind().url.database).parent
     info = session.get(InvestigationInfo, 1)
-    scan = _exception_scan(
-        params["server_id"], params["attempt"], folder, info.uuid if info else None
-    )
-    return _exception_summary(scan, params["attempt"], body), None
+    record = _exception_job(
+        params["server_id"], params["attempt"], folder, info.uuid if info else None,
+        body.exception,
+    )  # fmt: skip
+    return _exception_summary(record, params["attempt"], body), None
 
 
 def _exception_text(record: dict) -> str:
     """D303f: what the review and the imported calculations' notes say first."""
+    text = ""
     exception = record.get("exception")
-    if not exception:
-        return ""
-    rule = EXCEPTION_RULES.get(exception["rule"], exception["rule"])
-    text = (
-        f"Exception approved by the person (D303) at {exception['at']}, confirmation "
-        f"{exception['confirmation']}: {rule}. Claude's reason: {exception['reason']}. "
-    )
-    if taken := record.get("snapshot"):
+    if exception:
+        rule = EXCEPTION_RULES.get(exception["rule"], exception["rule"])
         text += (
-            f"Read from snapshot {taken['name']} of the running scan (Slurm job "
-            f"{taken['job_id']}, state {taken['slurm_state']}), taken {taken['at']}, "
-            f"{taken['size']} bytes, SHA-256 {taken['sha256']}; the scan kept running. "
+            f"Exception approved by the person (D303) at {exception['at']}, confirmation "
+            f"{exception['confirmation']}: {rule}. Claude's reason: {exception['reason']}. "
         )
+    if salvaged := record.get("salvaged"):
+        text += salvage_text(salvaged) + " "
+    if taken := record.get("snapshot"):
+        if taken.get("purpose") == "salvage":
+            text += (
+                f"Read from salvage snapshot {taken['name']} of the scan stopped to salvage "
+                f"(Slurm job {taken['job_id']}, state {taken['slurm_state']}), taken "
+                f"{taken['at']}, {taken['size']} bytes, SHA-256 {taken['sha256']}. "
+            )
+        else:
+            text += (
+                f"Read from snapshot {taken['name']} of the running scan (Slurm job "
+                f"{taken['job_id']}, state {taken['slurm_state']}), taken {taken['at']}, "
+                f"{taken['size']} bytes, SHA-256 {taken['sha256']}; the scan kept running. "
+            )
     return text
+
+
+def salvage_text(salvaged: dict) -> str:
+    """D303e: a job stopped to salvage, as the review and notes of what follows from it say."""
+    exception = salvaged["exception"]
+    rule = EXCEPTION_RULES.get(exception["rule"], exception["rule"])
+    names = ", ".join(s["name"] for s in salvaged["snapshots"])
+    return (
+        f"Attempt {salvaged['attempt']} (Slurm job {salvaged['job_id']}) was stopped to "
+        f"salvage at the person's approval (D303e) at {exception['at']}, confirmation "
+        f"{exception['confirmation']}: {rule}. Claude's reason: {exception['reason']}. "
+        f"Salvage snapshots: {names}."
+    )
+
+
+def _salvage_path(attempt: str) -> Path:
+    if not job_pilot.ATTEMPT.fullmatch(attempt):
+        raise HTTPException(422, "Invalid prepared attempt ID.")
+    return servers.folder() / "saga-node-salvage" / f"{int(attempt, 16):032x}.json"
+
+
+def salvage_record(attempt: str) -> dict | None:
+    """D303e: the app's record of an attempt stopped to salvage, or None."""
+    try:
+        return json.loads(_salvage_path(attempt).read_text("utf-8"))
+    except FileNotFoundError:
+        return None
+
+
+def _store_salvage(attempt: str, salvaged: dict) -> None:
+    """Written once: a job is stopped to salvage once."""
+    path = _salvage_path(attempt)
+    path.parent.mkdir(exist_ok=True, parents=True)
+    with open(path, "x", encoding="utf-8") as stream:
+        json.dump(salvaged, stream)
+
+
+def _salvage_snapshot(scan_attempt: str, wanted: str) -> tuple[dict, dict]:
+    """D303e: a salvage snapshot of a scan stopped to salvage, by name or the latest, read
+    without a second approval: the helper reads a file it wrote itself (Q134 c)."""
+    salvaged = salvage_record(scan_attempt)
+    if salvaged is None:
+        raise HTTPException(
+            409,
+            "Only a scan stopped to salvage is read from a snapshot without the person's "
+            "approval (D303e). For a scan that still runs, ask with saga_exception "
+            "('scan_top_running').",
+        )
+    snapshots = salvaged["snapshots"]
+    if wanted == "latest":
+        return salvaged, snapshots[-1]
+    for taken in snapshots:
+        if taken["name"] == wanted:
+            return salvaged, taken
+    names = ", ".join(t["name"] for t in snapshots)
+    raise HTTPException(409, f"Name one of the scan's salvage snapshots ({names}) or 'latest'.")
 
 
 async def _snapshot(server_id: str, attempt: str, record: dict, purpose: str) -> dict:
@@ -1851,10 +2007,74 @@ async def _snapshot(server_id: str, attempt: str, record: dict, purpose: str) ->
     return result
 
 
+async def _salvage(server_id: str, attempt: str, record: dict, exception: dict) -> dict:
+    """D303e: the helper's signed stop to salvage: snapshot, stop marker, scancel, and a
+    second snapshot when the output grew. Recorded in the app once, and followed by the
+    watcher as stopped to salvage."""
+    from chembook3d import saga_watch
+
+    wire = {"operation": "salvage_node", "attempt": attempt, "revision": record["revision"],
+            "exception": exception}  # fmt: skip
+    try:
+        response = await client.call(
+            "saga_node_job",
+            server=server_id,
+            target=record["target"],
+            key_id=record["key_id"],
+            request=wire,
+            directory=record["directory"],
+            timeout=115,
+        )
+    except client.KeeperError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    result = response.get("result")
+    try:
+        saga_access.check_salvage(result, wire)
+        for taken in result["snapshots"]:
+            saga_access.check_snapshot(taken, attempt, "salvage", record["input_name"][:-4])
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    salvaged = {
+        "attempt": attempt,
+        "job_id": result["job_id"],
+        "kind": record.get("kind", "parent"),
+        "exception": exception,
+        "snapshots": result["snapshots"],
+        "again": result["again"],
+        "detail": result["detail"],
+    }
+    try:
+        _store_salvage(attempt, salvaged)
+    except FileExistsError:
+        raise HTTPException(409, "This attempt was stopped to salvage already.") from None
+    saga_watch.mark_salvaged(attempt, result["job_id"], exception)
+    return salvaged
+
+
+def salvage_follow_up(salvaged: dict | None, kind: str | None) -> str:
+    """D303e: what may follow a job stopped to salvage."""
+    if kind == "scan":
+        return (
+            "It was stopped to salvage at the person's approval: it is not retried, but the "
+            "node goes on (D303e). From its salvage snapshot prepare the TS child from the top "
+            "with prepare_saga_scan_top (snapshot 'latest'), or, with no top, continue it with "
+            "prepare_saga_scan_next (snapshot 'latest'); read the curve first with "
+            "get_saga_node_failure or the review."
+        )
+    return (
+        "It was stopped to salvage at the person's approval: it is not retried, but the node "
+        "goes on (D303e); a TS from a structure you choose from its salvage snapshot comes "
+        "with the next Saga exception (D303b). Report it to the person."
+    )
+
+
 @router.post("/{server_id}/attempts/{attempt}/exception")
 async def saga_exception(server_id: str, attempt: str, body: ExceptionIn, request: Request):
     """D303: the exception the person approved in the app, for one job. Without that
-    confirmation (a direct call, or Claude working on its own) it does nothing."""
+    confirmation (a direct call, or Claude working on its own) it does nothing. A scan's top
+    while it runs (scan_top_running) goes the way the person picked: keep it running, or stop
+    and salvage it (D303d); a stop to salvage (stop_salvage) stops any running node job of
+    Claude's to use what it has done (D303e)."""
     from chembook3d.api.live import confirmed_action
 
     approval = confirmed_action.get()
@@ -1869,35 +2089,63 @@ async def saga_exception(server_id: str, attempt: str, body: ExceptionIn, reques
     approved, wanted = _exception_params(approval.params)
     if body.model_dump() != wanted:
         raise HTTPException(409, "The request no longer matches the person's approval.")
+    offered = {c["value"] for c in (approval.choices or [])}
+    if approved.exception == "scan_top_running" and (
+        offered != {c["value"] for c in SCAN_TOP_CHOICES}
+        or approved.choice not in offered
+        or approval.choice != approved.choice
+    ):  # D303d: both ways offered, and the person picked one
+        raise HTTPException(403, "Only the person picks how the scan goes on, in the app.")
     reason = approval.reason.strip()
     if not reason:
         raise HTTPException(422, "Give Claude's reason for the exception (D303a).")
     _check(request, page_only=False)
     investigation = _investigation(request)
     info = investigation.info()
-    scan = _exception_scan(server_id, attempt, investigation.folder, info.uuid if info else None)
-    if approval.summary != _exception_summary(scan, attempt, approved):
-        raise HTTPException(409, "The scan no longer matches the person's approval.")
+    record = _exception_job(
+        server_id, attempt, investigation.folder, info.uuid if info else None, approved.exception
+    )
+    if approval.summary != _exception_summary(record, attempt, approved):
+        raise HTTPException(409, "The job no longer matches the person's approval.")
     exception = {
         "rule": approved.exception,
         "reason": reason,
         "confirmation": approval.id,
         "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
-    taken = await _snapshot(server_id, attempt, scan, "scan_top")
-    entry = {**exception, "attempt": attempt, "choice": approved.choice, "snapshot": taken}
+    entry: dict = {**exception, "attempt": attempt, "choice": approved.choice}
     try:
+        if approved.exception == "stop_salvage":
+            salvaged = await _salvage(server_id, attempt, record, exception)
+            entry["salvaged"] = salvaged
+            return {
+                "attempt": attempt,
+                "exception": exception,
+                "salvaged": salvaged,
+                "follow_up": salvage_follow_up(salvaged, record.get("kind")),
+            }
+        salvaged = None
+        if approved.choice == "stop":  # D303d-e: stopped to salvage, the top from its snapshot
+            salvaged = await _salvage(server_id, attempt, record, exception)
+            entry["salvaged"] = salvaged
+            taken = salvaged["snapshots"][-1]
+        else:
+            taken = await _snapshot(server_id, attempt, record, "scan_top")
+        entry["snapshot"] = taken
         result = await _prepare_top(
-            server_id, attempt, scan, approved, taken["job_id"], taken["sha256"], taken, exception
-        )
+            server_id, attempt, record, approved, taken["job_id"], taken["sha256"], taken,
+            exception,
+        )  # fmt: skip
+        entry["prepared"] = result["attempt"]
     except HTTPException as exc:
         entry["error"] = str(exc.detail)
         raise
-    else:
-        entry["prepared"] = result["attempt"]
     finally:
-        _exception_history(investigation, scan["node_id"], entry)
-    return {**result, "exception": exception, "snapshot": taken}
+        _exception_history(investigation, record["node_id"], entry)
+    out = {**result, "exception": exception, "snapshot": taken}
+    if salvaged is not None:
+        out["salvaged"] = salvaged
+    return out
 
 
 def _exception_history(investigation, node_id: str, entry: dict) -> None:
@@ -1914,6 +2162,8 @@ class ScanNextIn(BaseModel):
     direction: Literal["continue", "reverse"]
     steps: int = Field(ge=1, le=saga_prepare.SCAN_STEPS)
     drops: list[DropIn] = Field(default_factory=list, max_length=saga_prepare.SCAN_STEPS)
+    # D303e: from the salvage snapshot of a scan stopped to salvage (a name, or 'latest')
+    snapshot: str | None = Field(default=None, max_length=100)
 
 
 @router.post("/{server_id}/attempts/{scan_attempt}/prepare-next")
@@ -1935,7 +2185,12 @@ async def prepare_saga_scan_next(
         raise HTTPException(409, "Choose a relaxed scan of a Saga node request (D277).")
     if len({d.point for d in body.drops}) != len(body.drops):
         raise HTTPException(422, "Name each drop once.")
-    job_id, output = await _scan_output_digest(server_id, scan_attempt, scan)
+    salvaged = taken = None
+    if body.snapshot is not None:  # D303e: a scan stopped to salvage, from its snapshot
+        salvaged, taken = _salvage_snapshot(scan_attempt, body.snapshot)
+        job_id, output = taken["job_id"], taken["sha256"]
+    else:
+        job_id, output = await _scan_output_digest(server_id, scan_attempt, scan)
     attempt = secrets.token_hex(16)
     wire = {
         "request": scan["request_id"],
@@ -1948,6 +2203,10 @@ async def prepare_saga_scan_next(
         "output_sha256": output,
         "drops": [d.model_dump() for d in body.drops],
     }
+    fields = saga_access.NODE_NEXT_FIELDS
+    if taken is not None:
+        wire["snapshot"] = taken["name"]
+        fields = fields | {"snapshot"}
     try:
         reply = await client.call(
             "saga_prepare_node", server=server_id, target=scan["target"], request=wire, timeout=115
@@ -1960,13 +2219,13 @@ async def prepare_saga_scan_next(
         key_id = result.pop("key_id")
         contents = result["input"]
         if (
-            result.keys()
-            != saga_access.NODE_NEXT_FIELDS | {"submission_enabled", *saga_access.RESOURCES}
+            result.keys() != fields | {"submission_enabled", *saga_access.RESOURCES}
             or result["submission_enabled"] is not True
             or not saga_access.resources_within(result)  # D278
             or reply.get("target") != scan["target"]
             or key_id != scan["key_id"]
-            or any(result[k] != v for k, v in wire.items() if k != "steps")
+            or any(result[k] != v for k, v in wire.items() if k not in ("steps", "snapshot"))
+            or (taken is not None and result["snapshot"] != taken)
             or result["scan"] != {**scan["scan"], "steps": body.steps, "step": step}
             or result["hold"] != scan["hold"]
             or result["scan_job_id"] != job_id
@@ -2012,6 +2271,8 @@ async def prepare_saga_scan_next(
             )
         },
     }
+    if taken is not None:  # D303e, A216: the salvage snapshot it read, and the stop
+        record.update(snapshot=taken, salvaged=salvaged)
     _store_record(attempt, record)
     return {**result, "node_id": scan["node_id"]}
 
@@ -2794,7 +3055,9 @@ async def _node_failure(server_id: str, attempt: str, record: dict) -> dict:
     )
 
 
-def _failure_follow_up(failure: dict) -> str:
+def _failure_follow_up(failure: dict, kind: str | None = None) -> str:
+    if failure["class"] == "salvaged":  # D303e: never retried, but the node goes on
+        return salvage_follow_up(None, kind)
     if failure["retry"]:
         return (
             "Retry it once with retry_saga_node_job (D272c): the helper resubmits the same job "
@@ -2958,7 +3221,11 @@ async def saga_node_failure(server_id: str, attempt: str, request: Request):
     if record.get("pilot") != _SAGA_NODE:
         raise HTTPException(409, "Only a Saga node attempt is classified here (D272c).")
     failure = await _node_failure(server_id, attempt, record)
-    return {"attempt": attempt, **failure, "follow_up": _failure_follow_up(failure)}
+    return {
+        "attempt": attempt,
+        **failure,
+        "follow_up": _failure_follow_up(failure, record.get("kind")),
+    }
 
 
 @router.post("/{server_id}/attempts/{attempt}/retry")

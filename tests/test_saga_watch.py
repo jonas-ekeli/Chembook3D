@@ -235,3 +235,22 @@ def test_a_message_sent_while_claude_works_ends_the_next_check(local, monkeypatc
     assert local.post(CHECK, json={"session_id": "s"}, headers=HOOK).json()["decision"] == "wait"
     other = {"Origin": "http://evil.example"}
     assert local.post("/api/claude/prompt-seen", json={}, headers=other).status_code == 403
+
+
+def test_a_salvaged_job_is_told_apart_from_the_persons_stop():
+    """D303e: stopped to salvage is never retried but the node goes on; a person's plain Stop
+    still means: stop this node."""
+    base = {"attempt": ATTEMPT, "node_id": "n1", "node_label": "TS1", "job_id": "7",
+            "ending": "cancelled"}  # fmt: skip
+    salvaged = {"at": "2026-12-04T10:00:00Z", "reason": "Its top is passed."}
+    scan = saga_watch.ended_text({**base, "kind": "scan", "salvaged": salvaged})
+    assert "stopped to salvage at the person's approval at 2026-12-04T10:00:00Z" in scan
+    assert "Its top is passed." in scan and "not retried" in scan
+    assert "The node continues" in scan and "prepare_saga_scan_top" in scan
+    assert "prepare_saga_scan_next" in scan and "stop this node" not in scan
+    parent = saga_watch.ended_text(
+        {**base, "failure": {"class": "salvaged", "evidence": "e", "retry": False}}
+    )
+    assert "The node continues" in parent and "TS from a structure you choose" in parent
+    stopped = saga_watch.ended_text({**base, "stopped": "2026-12-04T10:00:00Z"})
+    assert "stopped by the person from the panel" in stopped and "stop this node" in stopped
