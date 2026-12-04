@@ -4012,6 +4012,112 @@ def test_saga_parent_stopped_to_salvage_only_with_the_persons_approval(
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
+def test_saga_ts_from_a_chosen_structure_only_with_the_persons_approval(at_work, saga, monkeypatch):
+    """D303b: Claude asks for a TS child of a transition-state node from a structure it wrote
+    in geometries/; neither a direct call nor "Work on its own" prepares it, the dialog shows
+    the rule, the structure, its source and the named bonds, and on the person's Confirm the
+    helper prepares all steps of the TS job description from that file, unconstrained, with
+    the bonds as its frozen ones for the verdict; the exception leads the review and notes."""
+    from chembook3d.api import hpc_jobs
+    from chembook3d.api.live import AGENT, CLIENT_HEADER
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=at_work.app), base_url=APP
+        ) as http:
+            bridge = Bridge(APP, http=http)
+
+            async def call(name, **params):
+                return await bridge.call(name, {"server_id": "saga", **params})
+
+            work = _enroll_saga(saga, install_helper=True)
+            enable_saga_node(saga, SAGA_WORK, monkeypatch)
+            response = await http.post(
+                "/api/nodes",
+                json={"label": "TS1", "charge": 0, "multiplicity": 1, "role": "transition_state"},
+                headers=ORIGIN,
+            )
+            ts1 = response.json()["id"]
+            text = "3\nTS1's geometry, H3 moved\nO 0 0 0\nH 0.76 0.59 0\nH -0.96 0.69 0\n"
+            (work / "geometries/ts-guess.xyz").write_text(text, encoding="ascii")
+            asked = {
+                "node_id": ts1,
+                "exception": "ts_from_structure",
+                "xyz": "ts-guess.xyz",
+                "xyz_text": text,
+                "source": "node TS1's geometry with hydrogen 3 moved toward the oxygen",
+                "seed": {"source": "node TS1", "reason": "no parent mode passed D269"},
+                "ts_bonds": [[1, 3]],
+            }
+            # D303a: a direct call does nothing, from the page or as Claude
+            route = f"/api/hpc-jobs/saga/nodes/{ts1}/ts-from-structure"
+            body = {k: v for k, v in asked.items() if k != "node_id"}
+            for headers in (ORIGIN, {**ORIGIN, CLIENT_HEADER: AGENT}):
+                response = await http.post(route, json=body, headers=headers)
+                assert response.status_code == 403, response.text
+            # the dialog is refused before it shows for bonds outside the rules
+            for bad in ([], [[1, 4]], [[1, 2], [2, 1]], [[1, 2], [1, 3], [2, 3], [2, 1], [3, 1]]):
+                answer = await call("saga_exception", **{**asked, "ts_bonds": bad}, reason="r")
+                assert answer.is_error, bad
+            assert (await http.get("/api/live")).json()["confirmations"] == []
+            # Work on its own with Saga jobs ticked and a budget set: still the dialog
+            on = {"on": True, "job_limit": 3600, "cloud": False, "saga_jobs": True}
+            assert (await http.put("/api/claude/autonomy", json=on, headers=ORIGIN)).is_success
+            saga_prepare.set_budget(4, 4000)
+            reason = "No mode of a constrained parent passed D269; the node's geometry is closer."
+            task = asyncio.create_task(call("saga_exception", **asked, reason=reason))
+            try:
+                dialog = await _pending_dialog(http, task)
+                assert dialog["action"] == "saga_exception" and dialog["reason"] == reason
+                assert dialog["choices"] is None
+                summary = dialog["summary"]
+                assert "Rule set aside: A TS child needs a finished constrained parent" in summary
+                assert "ts-guess.xyz in the pilot's geometries/ on Saga (3 atoms" in summary
+                assert "which Claude chose from: node TS1's geometry" in summary
+                assert "atoms 1 (O) and 3 (H), 1.182 Å" in summary, summary
+                assert "one of the node request's 2 TS children (D271c)" in summary
+                assert not [p for p in work.glob("node-*")]
+                response = await http.post(
+                    f"/api/confirmations/{dialog['id']}/answer", json={"confirm": True},
+                    headers=ORIGIN,
+                )  # fmt: skip
+                assert response.json()["status"] == "done", response.text
+                answer = await task
+            finally:
+                task.cancel()
+            assert not answer.is_error, answer.content
+            child = json.loads(answer.content[0].text.split("\n", 1)[1])
+            assert child["kind"] == "child" and child["freeze"] == [[1, 3]]
+            assert child["exception"]["confirmation"] == dialog["id"]
+            assert child["structure"]["sha256"] == hashlib.sha256(text.encode()).hexdigest()
+            assert child["named_bonds"][0]["length"] == 1.182
+            assert "ModRedundant" not in child["input"]
+            assert len(saga_prepare.linked_steps(child["input"])) == 5
+            # D303f: the record, the receipt, the review and the notes start with it
+            info = at_work.app.state.investigation.info()
+            record, _ = hpc_jobs._record(
+                "saga", child["attempt"], at_work.app.state.investigation.folder, info.uuid
+            )
+            assert record["exception"] == child["exception"] and record["freeze"] == [[1, 3]]
+            assert record["structure"] == child["structure"]
+            lead = "Exception approved by the person (D303) at "
+            assert hpc_jobs._summary(record).startswith(lead)
+            assert hpc_jobs._provenance(child["attempt"], "72413", record).startswith(lead)
+            on["on"] = False
+            assert (await http.put("/api/claude/autonomy", json=on, headers=ORIGIN)).is_success
+            status, _ = await _review_saga_node(
+                http, bridge, child, False, [lead, reason, "from a structure Claude chose"]
+            )
+            assert status == "refused"
+            history = (await http.get("/api/history", params={"record_id": ts1})).json()
+            [entry] = [e for e in history if e["action"] == "saga_exception"]
+            assert entry["new_value"]["prepared"] == child["attempt"]
+            assert entry["new_value"]["xyz"] == "ts-guess.xyz"
+
+    anyio.run(exercise)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
 def test_saga_scan_is_reversed_and_its_stopped_reversal_retried(at_work, saga, monkeypatch):
     """D277b-c, T-SSH-49: a scan that falls after a sudden drop is reversed from the first
     point after it; the reversal, stopped at its wall time, is retried once with the steps it

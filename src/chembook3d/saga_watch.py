@@ -243,7 +243,10 @@ def ended_text(entry: dict) -> str:
                 "(prepare_saga_scan_next) from its salvage snapshot, with snapshot 'latest'"
             )
         else:
-            follows = "a TS from a structure you choose from its salvage snapshot (D303b)"
+            follows = (
+                "a TS from a structure you choose from its salvage snapshot, asked with "
+                "saga_exception ('ts_from_structure', D303b)"
+            )
         return (
             f"{job} was stopped to salvage at the person's approval{when}{why}. It is not "
             "retried (D303e, D272c): do not resubmit it. The node continues: what may follow "

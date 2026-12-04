@@ -470,6 +470,8 @@ NODE_TOP_FIELDS = NODE_PREVIEW_FIELDS | {
     "top",
     "shape",
 }
+# D303b: the TS child from a structure the agent chose, as the person approved it
+NODE_STRUCTURE_FIELDS = NODE_PREVIEW_FIELDS | {"structure", "exception"}
 NODE_JOB_FIELDS = {"request", "attempt", "revision", *RESOURCES, "directory", "job_id", "detail"}
 # D272c: what a retry adds to the preview of its kind
 # D277b: a scan that continues or reverses another
@@ -793,6 +795,44 @@ def check_top_preview(result: dict, root: str, policy: NodePolicy, request: dict
     _check_ts_steps(result["input"], "The TS child from a scan")
 
 
+def check_structure_preview(result: dict, root: str, policy: NodePolicy, request: dict) -> None:
+    """D303b: the TS child from a chosen structure echoes the request, the exception and the
+    approved XYZ's name, digest and source; its `freeze` is exactly the named bonds; it runs
+    every step of the enrolled TS job description from coordinates with the node's state in
+    each, and constrains nothing (no ModRedundant, no frozen line)."""
+    contents = result["input"].encode("utf-8")
+    job = policy.jobs[saga_prepare.NODE_KINDS["child"]]
+    echoed = ("request", "attempt", "geometry", "charge", "multiplicity", "exception")
+    bonds = request["bonds"]
+    saga_prepare.freeze_shape(bonds)
+    saga_prepare.exception_shape(request["exception"], ("ts_from_structure",))
+    structure = {k: request[v] for k, v in (("xyz", "geometry"), ("sha256", "xyz_sha256"),
+                                            ("source", "source"))}  # fmt: skip
+    if (
+        result.keys() != NODE_STRUCTURE_FIELDS
+        or result["kind"] != "child"
+        or result["state"] != "prepared"
+        or any(type(result[k]) is not type(request[k]) or result[k] != request[k] for k in echoed)
+        or any(len(pair) != 2 for pair in bonds)
+        or result["freeze"] != bonds
+        or result["structure"] != structure
+        or result["job_file"] != job["name"]
+        or result["job_sha256"] != job["sha256"]
+        or result["limits"] != saga_prepare.NODE_LIMITS
+        or result["input_name"] != request["geometry"][:-4] + ".inp"
+        or result["directory"] != posixpath.join(root, "node-" + request["attempt"])
+        or not 0 < len(contents) <= saga_prepare.LIMIT
+        or hashlib.sha256(contents).hexdigest() != result["revision"]
+        or not re.fullmatch(r"[0-9a-f]{64}", result["xyz_sha256"])
+        or not re.fullmatch(r"[0-9a-f]{64}", result["generator_sha256"])
+        or not _builder_named(result["builder"])
+    ):
+        raise ValueError("The Saga helper returned an invalid TS child from a chosen structure.")
+    if set(electrons_in_steps(result["input"])) != {(request["charge"], request["multiplicity"])}:
+        raise ValueError("The TS child must keep the node's charge and spin in every step.")
+    _check_ts_steps(result["input"], "The TS child from a chosen structure")
+
+
 def check_snapshot_read(result: dict, request: dict) -> None:
     """D303d-e: a scan's top or continuation read the snapshot named: with the person's
     approval (an exception) any snapshot of the scan, without it only a salvage snapshot."""
@@ -931,6 +971,14 @@ def check_retry_preview(result: dict, root: str, policy: NodePolicy, request: di
         check_top_preview(base, root, policy, {k: base[k] for k in echo if k in base}
                           | _snapshot_echo(base))  # fmt: skip
         return
+    if kind == "child" and "structure" in base:  # D303b: it restarts from coordinates
+        found = base["structure"]
+        check_structure_preview(base, root, policy, {
+            **{k: base[k] for k in ("request", "attempt", "geometry", "charge", "multiplicity",
+                                    "exception")},
+            "bonds": base["freeze"], "source": found["source"], "xyz_sha256": found["sha256"],
+        })  # fmt: skip
+        return
     if kind == "scan":  # D277c: it continues from its last converged point
         echo = ("request", "attempt", "charge", "multiplicity")
         if "direction" in base:
@@ -981,7 +1029,13 @@ async def prepare_node(connection, root: str, policy: NodePolicy, request: dict)
     scan = "scan" in request
     following = "direction" in request
     top = "scan_attempt" in request and not following
-    operation = {
+    if "xyz_sha256" in request:  # D303b: a TS child from a chosen structure
+        operation = "prepare_node_ts_structure"
+        if retry or sp or child or scan or top or following:
+            return {"ok": False, "error": "Invalid fields for the Saga node request."}
+    else:
+        operation = None
+    operation = operation or {
         (True, False, False, False, False, False): "prepare_node_retry",
         (False, True, False, False, False, False): "prepare_node_sp",
         (False, False, True, False, False, False): "prepare_node_child",
@@ -999,6 +1053,7 @@ async def prepare_node(connection, root: str, policy: NodePolicy, request: dict)
         if not resources_within(result):
             raise ValueError("The Saga helper returned job settings outside its bounds.")
         check = {
+            "prepare_node_ts_structure": check_structure_preview,
             "prepare_node_scan_top": check_top_preview,
             "prepare_node_scan_next": check_next_preview,
             "prepare_node_scan": check_scan_preview,

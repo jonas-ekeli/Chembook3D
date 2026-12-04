@@ -597,6 +597,13 @@ and pay for both jobs, or stop the scan and use the salvaged output. Claude may 
 nothing is preselected, and **Confirm** stays disabled until you pick. A salvaged job is not
 retried, but the node continues. Your own **Stop** from the panel still stops the node.
 
+Claude may also ask to start a TS optimization on Saga from a structure it chose, such as a
+node's geometry, an imported structure or a frame of an output, when there is no finished
+constrained parent or scan. The dialog shows where the structure came from and the bonds that
+should change, with their lengths; nothing starts until you confirm. The job counts as one of the
+node's two TS children and is checked in the same way when it ends: one imaginary mode that
+moves one of the named bonds. **Work on its own** never approves it.
+
 ### Job settings and budget for Claude's Saga jobs
 
 Every node job asks Saga for 1 node, 40 cores and 24 hours unless you change it. Only you can

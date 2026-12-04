@@ -2596,7 +2596,13 @@ CONFIRM_DESCRIPTIONS = {
     "of yours; no choice, drops or bonds): the helper snapshots its output, stops it and "
     "snapshots again if it grew; it ends stopped to salvage, is never retried, but its node "
     "goes on (for a scan: prepare_saga_scan_top or prepare_saga_scan_next with snapshot "
-    "'latest').",
+    "'latest'). exception 'ts_from_structure' (node_id in place of attempt; D303b): a TS "
+    "child from a structure you chose outside the parent and scan path (a node's geometry, "
+    "an imported structure, a frame of an output): write it first as a new XYZ with "
+    "write_server_file, then pass xyz, xyz_text, source, seed and ts_bonds (1 to 4 bonds); "
+    "the helper prepares all steps of the enrolled TS job description from that file, and "
+    "the verdict checks the named bonds as frozen ones. It is one of the node request's 2 TS "
+    "children; the answer is the prepared TS child for submit_prepared_job.",
     "delete_node": "Delete a node (or free species) with its calculations, notes and every "
     "edge touching it.",
     "delete_group": "Delete a group with its contents: its members, their calculations and "
@@ -2754,6 +2760,17 @@ def input_schema(spec: ToolSpec) -> dict[str, Any]:
                 "default": False,
             }
         if spec.name == "saga_exception":
+            # D303b: ts_from_structure names the node instead of a job
+            properties["attempt"] = {
+                "type": "string",
+                "description": "The job's attempt ID, for scan_top_running and stop_salvage.",
+            }
+            properties["node_id"] = {
+                "type": "string",
+                "description": "Only for ts_from_structure: the transition-state node the TS "
+                "child is for.",
+            }
+            required.remove("attempt")
             properties.update(exception_properties())
             required.append("exception")
         properties["reason"] = {
@@ -2794,12 +2811,27 @@ def exception_properties() -> dict[str, Any]:
     body = _inline(operation["requestBody"]["content"]["application/json"]["schema"], components)
     texts = {
         "exception": "'scan_top_running': the TS child from the top of a scan still running; "
-        "'stop_salvage': stop a running node job of yours to use what it has done (D303e).",
+        "'stop_salvage': stop a running node job of yours to use what it has done (D303e); "
+        "'ts_from_structure': a TS child of node_id from a structure you chose (D303b).",
         "choice": "Only with 'scan_top_running', a suggestion the person may override: "
         "'keep_running' (the scan goes on, the top from a snapshot) or 'stop' (stopped to "
         "salvage, the top from its salvage snapshot).",
         "drops": "As for prepare_saga_scan_top.",
-        "bonds": "As for prepare_saga_scan_top.",
+        "bonds": "As for prepare_saga_scan_top: further bonds of the step checked on the TS "
+        "child's imaginary mode (scan_top_running, ts_from_structure).",
+        "request_id": "Only for ts_from_structure, as for prepare_saga_node_parent: the node "
+        "request to continue; left out, the node's request with room for a TS child.",
+        "xyz": "Only for ts_from_structure: file name of the XYZ you wrote in the pilot's "
+        "geometries directory with write_server_file, e.g. 'ts-guess.xyz'.",
+        "xyz_text": "Only for ts_from_structure: that file's text exactly as you wrote it; the "
+        "dialog shows its named bonds, and the helper uses the file only if its SHA-256 matches.",
+        "source": "Only for ts_from_structure: where the structure came from, at most 200 "
+        "characters (a node's geometry, an imported structure, or a frame of an output, named).",
+        "seed": "Only for ts_from_structure, as for prepare_saga_node_parent (D271f).",
+        "ts_bonds": "Only for ts_from_structure: 1 to 4 bonds that form or break in the TS, each "
+        "[i, j] by atom numbers of the XYZ from 1; recorded as the job's frozen bonds for the "
+        "verdict (one imaginary mode meeting the D269 floor on at least one), never "
+        "constrained in the input.",
     }
     return {
         name: {**prop, "description": texts[name]} if name in texts else prop

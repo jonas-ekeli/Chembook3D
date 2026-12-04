@@ -6,6 +6,13 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Claude can now ask to start a TS optimization on Saga from a structure it chose, when there is
+  no finished constrained parent or scan (D303, your ask). The dialog shows where the structure
+  came from and the bonds that should change, with their lengths; the job counts as one of the
+  node's two TS children. This is part 3 of 3. Install the Saga helper again (its SHA-256
+  changed), then log out of Saga and restart the app (keeper protocol 18). The details are A219,
+  awaiting your confirmation.
+
 - Claude can now ask, with a reason, for a TS child from the top of a relaxed Saga scan that
   still runs (D303, your ask). You confirm it in a dialog, "Allow an exception to the Saga job
   order?", which says the rule set aside and what the job will do; "Work on its own" never
