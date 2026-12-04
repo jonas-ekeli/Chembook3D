@@ -138,7 +138,8 @@ moves one of the named bonds. **Work on its own** never approves it.
 
 ### Standing rules
 
-If you will be away, you can set a standing rule in the investigation's Saga settings, so Claude
+If you will be away, you can set a standing rule in the Saga tab of the side panel (open **Standing rules** under its
+title; it works before you log in), so Claude
 can take the top of a running scan without waiting for you. A rule covers only a scan that has
 clearly passed its top: the highest converged point followed by two converged points that each
 fall. The app checks this itself from the scan's own output, not from Claude. You pick whether
