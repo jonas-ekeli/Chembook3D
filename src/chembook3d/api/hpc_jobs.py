@@ -40,7 +40,7 @@ from chembook3d.remote import (
     saga_verify,
     servers,
 )
-from chembook3d.services import imports, irc_ends, trajectory
+from chembook3d.services import imports, irc_ends, thermo_settings, trajectory
 
 router = APIRouter(prefix="/api/hpc-jobs")
 _TS_PILOT = "local_ts"
@@ -2733,8 +2733,27 @@ def _shown(verdict: dict | None) -> dict | None:
     )
 
 
+def _node_basis(investigation, record: dict) -> dict:
+    """A221: what a single point's verdict compares with, the node's geometry and the
+    investigation's geometry tolerance; nothing for any other job."""
+    if record.get("kind") != "sp":
+        return {}
+    with investigation.sessions.begin() as db:
+        node = db.get(Node, record["node_id"])
+        return {
+            "node_geometry": node.geometry if node is not None else None,
+            "tolerance": thermo_settings.tolerance(db),
+        }
+
+
 def _verdict_follow_up(attempt: str, record: dict, verdict: dict) -> str:
     """D272e–f: what the verdict leaves to do."""
+    if verdict["kind"] == "single point":  # A221: reported, never retried
+        return (
+            "Nothing more to prepare for this node."
+            if verdict["verified"]
+            else "Tell the person in one sentence; do not resubmit it."
+        )
     if verdict["verified"]:
         return "Prepare its single point with prepare_saga_node_sp (D272f)."
     if verdict["kind"] == "minimum" and verdict.get("displaced_xyz"):
@@ -3077,7 +3096,9 @@ async def import_node_result(investigation, server_id: str, attempt: str, body: 
         provenance = _provenance(attempt, job_id, record)
         # D272d–e: checked on the bytes imported, and recorded with their digest
         data = output.read_bytes()
-        verdict = saga_verify.verify(record, data, record.get("bonds"))
+        verdict = saga_verify.verify(
+            record, data, record.get("bonds"), **_node_basis(investigation, record)
+        )
         if verdict is not None:
             verdict["follow_up"] = _verdict_follow_up(attempt, record, verdict)
         options = routes._options(
@@ -3203,12 +3224,11 @@ async def verify_saga_node_result(
         job_id, output = await _saga_finished_output(server_id, attempt, record, Path(folder))
         data = output.read_bytes()
     bonds = [*record.get("bonds", []), *(b.model_dump() for b in body.bonds)]
-    verdict = saga_verify.verify(record, data, bonds)
+    verdict = saga_verify.verify(record, data, bonds, **_node_basis(investigation, record))
     if verdict is None:
         raise HTTPException(
             409,
-            "A constrained parent is a TS guess and a single point moves nothing: neither is "
-            "verified (D272d–e).",
+            "A constrained parent is a TS guess: it is not verified (D272d–e).",
         )
     verdict["follow_up"] = _verdict_follow_up(attempt, record, verdict)
     marker = _marker(attempt)

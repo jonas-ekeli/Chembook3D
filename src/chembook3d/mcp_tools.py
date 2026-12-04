@@ -1038,9 +1038,12 @@ TOOLS: list[ToolSpec] = [
         "are named (D273), and one named without a change must pass the floor. A minimum "
         "is verified with no imaginary frequency; with "
         "one, displaced_xyz is the geometry moved along it for one more minimum. The verdict, "
-        "with the output's SHA-256, replaces the one recorded on the imported calculations.",
+        "with the output's SHA-256, replaces the one recorded on the imported calculations. A "
+        "single point (A221) is verified when every step ended normally, the SCF converged, "
+        "and its geometry, charge and multiplicity are the node's with a finite negative "
+        "energy; spin contamination only warns. A failed one is told to the person, not rerun.",
         help={
-            "attempt": "Attempt ID of the TS child or unconstrained parent.",
+            "attempt": "Attempt ID of the TS child, unconstrained parent or single point.",
             "bonds": "Further bonds the step forms or breaks: [{atoms: [i, j], change: "
             "'forms' or 'breaks'}]. They only add checks; the frozen bonds are always checked.",
         },

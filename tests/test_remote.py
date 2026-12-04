@@ -4411,7 +4411,9 @@ def test_saga_node_ts_is_verified_then_its_single_point_prepared(at_work, saga, 
             )
             preopt_fixture.write_finished(sp_stage, "guess-ts-sp", receipt["job_id"], sp_text)
             done = await result("import_saga_node_result", attempt=sp["attempt"])
-            assert done["verification"] is None
+            assert done["verification"]["verified"], done["verification"]
+            assert done["verification"]["reason"] == "Single point on TS1: verified"
+            assert "single point" not in done["verification"]["follow_up"].lower()
             assert done["provenance"].startswith("Saga single point (D272f).")
             assert f"on the verified TS of attempt {child['attempt']}" in done["provenance"]
             assert "Its job description has a stability step." in done["provenance"]

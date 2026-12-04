@@ -261,3 +261,16 @@ def test_route_words_keep_parenthesised_options_together():
         "SCF=(VSHIFT=300,CONVER=9)",
     ]
     assert gaussian.parse_route("# b3lyp/genecp empiricaldispersion=gd3bj").dispersion == "GD3BJ"
+
+
+def test_an_scf_convergence_failure_is_flagged():
+    # D272f: the single point's verdict reads it from the step
+    water = [("O", 8, 0.0, 0.0, 0.0), ("H", 1, 0.76, 0.59, 0.0), ("H", 1, -0.76, 0.59, 0.0)]
+    failed = g.step(
+        "#P B3LYP/6-31G(d) SP",
+        [water],
+        after=(" >>>>>>>>>> Convergence failure -- run terminated.",),
+        terminate=False,
+    )
+    assert gaussian.parse(g.output(failed)).steps[0].scf_failed
+    assert not gaussian.parse(g.single_point(water)).steps[0].scf_failed

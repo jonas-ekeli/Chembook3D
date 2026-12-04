@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import anyio
 
 from chembook3d import keep_going, saga_watch
+from chembook3d.api import hpc_jobs
 from chembook3d.remote import client, keeper, servers
 from tests.test_claude_panel import ORIGIN, local  # noqa: F401 - the fixture
 
@@ -100,6 +101,15 @@ def test_what_claude_is_told_names_the_next_step():
     base = {"attempt": ATTEMPT, "node_id": "n1", "node_label": "TS1", "job_id": "7"}
     failed = saga_watch.ended_text({**base, "ending": "completed", "import_error": "Pick one."})
     assert "import failed: Pick one. Use import_saga_node_result" in failed
+    sp = {**base, "kind": "sp", "ending": "completed", "imported": {"calculation_ids": ["c1"]}}
+    unverified = {
+        "reason": "Single point on TS1: not verified (SCF did not converge)",
+        "follow_up": hpc_jobs._verdict_follow_up(
+            ATTEMPT, {}, {"kind": "single point", "verified": False}
+        ),
+    }
+    told = saga_watch.ended_text({**sp, "verification": unverified})
+    assert "Single point on TS1: not verified (SCF did not converge). Next: Tell the person" in told
     assert "ended, cause unknown" in saga_watch.ended_text({**base, "ending": "unknown"})
 
 

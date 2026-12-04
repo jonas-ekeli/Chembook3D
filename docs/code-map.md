@@ -941,7 +941,10 @@ Routes for all of these are in `api/pathway.py`.
   the mode from `preopt_modes._frequency_evidence`, the displaced geometry from `_displaced`;
   D302d: `frozen` lists the held coordinates and the verdict reports every frozen bond, at
   least one meeting the D269 floor; each bond's `rule` is `D269` or, for a further bond with a direction, `direction` with
-  `DIRECTION_SHARE`, D273).
+  `DIRECTION_SHARE`, D273). A single point (FR-SSH-46, A221) is judged by `_verify_sp`: normal
+  termination, `ParsedStep.scf_failed`, the node's geometry (`_node_basis` in `api/hpc_jobs.py`
+  reads it and the tolerance), charge and multiplicity, a negative energy; spin contamination
+  only warns. It is stored and shown like the others.
   `import_node_result` in `api/hpc_jobs.py` runs it as it imports (a TS child's ChkBasis steps
   take the parent's basis set, `_parent_basis`, A199) and writes the verdict
   (`_shown` drops the frequency geometry) to the notes and the import marker (`_write_marker`);
@@ -956,7 +959,7 @@ Routes for all of these are in `api/pathway.py`.
   first step reads `Geom=Check`; then `checkpoint_name` is set and `submit_node` stages the
   verified checkpoint, D274); `START_LIMITS` holds the
   per-request starts. `saga_access.check_sp_preview` is the keeper's check. Tests:
-  `tests/test_saga_verify.py`, the SP tests in `tests/test_saga_node_helper.py` and
+  `tests/test_saga_verify.py` (T-SSH-64), the SP tests in `tests/test_saga_node_helper.py` and
   `test_saga_node_ts_is_verified_then_its_single_point_prepared` in `tests/test_remote.py`.
 - What ended a Saga node job and its one retry (D272c, FR-SSH-29): in the helper,
   `classify_failure` (`log_ending`, `output_steps`, `optimization_step`) and `node_failure`
