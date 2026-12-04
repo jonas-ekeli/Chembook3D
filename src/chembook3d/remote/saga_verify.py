@@ -27,7 +27,11 @@ checked again rather than trusted.
   imaginary frequency. With one,
   the verdict carries the geometry displaced along it, 0.1 Å for the atom moving most (as
   D261 starts), for one more minimum.
-- A constrained parent is a TS guess and a single point moves nothing: no verdict.
+- A single point (D272f, A221) is verified when every step terminated normally, its SCF
+  converged (an "SCF Done" energy, no convergence failure), its geometry is the node's, its
+  charge and multiplicity are the node's, and its energy is finite and negative. A spin
+  contamination of <S**2> more than `SPIN_TOLERANCE` from s(s+1) only adds a warning.
+- A constrained parent is a TS guess: no verdict.
 - A TS child from the top of a relaxed scan (D277b, A202) is checked as other children, with a
   scanned bond in the frozen bond's place. For a scanned angle or dihedral the imaginary mode
   must change that coordinate by more than the printed rounding of its displacements could;
@@ -43,12 +47,15 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
+from chembook3d import settings as app_settings
 from chembook3d.parsers import gaussian
 from chembook3d.remote import preopt_modes, saga_prepare
+from chembook3d.services import geometry
 
 DISPLACEMENT = 0.1  # Å for the atom moving most along the imaginary mode (D261's first try)
 _NORMAL_END = re.compile(r"^ Normal termination of Gaussian [^\r\n]+", re.M)
 CHANGES = ("forms", "breaks")
+SPIN_TOLERANCE = 0.1  # A221: <S**2> may differ from s(s+1) by this much before a warning
 DIRECTION_SHARE = 0.1  # D273: a further bond checked by its direction must move this much
 
 
@@ -97,9 +104,76 @@ def _steps(record: dict, text: str):
     return steps, endings, None
 
 
-def verify(record: dict, data: bytes, bonds: list[dict] | None = None) -> dict[str, Any] | None:
+def _verify_sp(
+    record: dict, data: bytes, node_geometry: list | None, tolerance: float | None
+) -> dict:
+    """D272f, A221: the verdict on a single point's output. `node_geometry` is the node's
+    rows (element, x, y, z) as stored."""
+    if tolerance is None:
+        tolerance = app_settings.load().geometry_tolerance
+    label = record.get("node_label") or record.get("node_id")
+    text = data.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    steps, _, problem = _steps(record, text)
+    problems = [problem] if problem else []
+    warnings: list[str] = []
+    parsed = steps or gaussian.parse(text).steps
+    if any(step.scf_failed for step in parsed):
+        problems.append("SCF did not converge")
+    elif not parsed or parsed[-1].scf_energy is None:
+        problems.append("no SCF energy")
+    else:
+        energy = parsed[-1].scf_energy
+        if not math.isfinite(energy) or energy >= 0:
+            problems.append(f"energy {energy:g} is not finite and negative")
+    wanted = (record.get("charge"), record.get("multiplicity"))
+    found = {(s.charge, s.multiplicity) for s in parsed if s.charge is not None}
+    if found - {wanted}:
+        problems.append(
+            f"charge and multiplicity {sorted(found - {wanted})[0]} are not the node's {wanted}"
+        )
+    firsts = [s.geometries[0] for s in parsed if s.geometries]
+    rows = [[[a.element, a.x, a.y, a.z] for a in atoms] for atoms in firsts]
+    if not node_geometry:
+        problems.append("the node's geometry is not known")
+    elif not rows:
+        problems.append("the output has no geometry")
+    elif not all(geometry.matches(r, node_geometry, tolerance) for r in rows):
+        problems.append("the geometry is not the node's")
+    spin = parsed[-1].printed.get("s2") if parsed else None  # printed by unrestricted SCFs only
+    if spin is not None and wanted[1]:
+        expected = (wanted[1] - 1) / 2 * ((wanted[1] - 1) / 2 + 1)
+        if abs(float(spin) - expected) > SPIN_TOLERANCE:
+            warnings.append(f"spin contamination <S**2>={float(spin):g}, expected {expected:g}")
+    verified = not problems
+    detail = "; ".join(problems if problems else warnings)
+    verdict = {
+        "kind": "single point",
+        "verified": verified,
+        "output_sha256": hashlib.sha256(data).hexdigest(),
+        "checked": datetime.now(UTC).isoformat(timespec="seconds"),
+        "imaginary_cm1": [],
+        "bonds": [],
+        "frequency_geometry": None,
+        "displaced_xyz": None,
+        "warnings": warnings,
+        "reason": f"Single point on {label}: "
+        + ("verified" if verified else "not verified")
+        + (f" ({detail})" if detail else ""),
+    }
+    return verdict
+
+
+def verify(
+    record: dict,
+    data: bytes,
+    bonds: list[dict] | None = None,
+    node_geometry: list | None = None,
+    tolerance: float | None = None,
+) -> dict[str, Any] | None:
     """The verdict on one Saga node output's bytes, or None when the kind has none."""
     kind = record.get("kind", "parent")
+    if kind == "sp":  # D272f, A221
+        return _verify_sp(record, data, node_geometry, tolerance)
     if kind == "child":
         what = "TS"
     elif kind == "parent" and not frozen(record):  # D272e, D302e

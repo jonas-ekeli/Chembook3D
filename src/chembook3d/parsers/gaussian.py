@@ -288,6 +288,8 @@ _S2_RE = re.compile(r"<S\*\*2>=\s*(-?\d+\.\d+)")
 _ANNIHILATION_RE = re.compile(
     r"^ S\*\*2 before annihilation\s+(-?\d+\.\d+),\s+after\s+(-?\d+\.\d+)"
 )
+# D272f: what Gaussian prints when an SCF does not converge.
+_SCF_FAILED_RE = re.compile(r"Convergence failure|SCF has not converged")
 _UNITS = {"Force": "Eh/bohr", "Displacement": "bohr"}
 # D135: the coordinate a scan drives, from the initial parameter table Gaussian prints
 # (`! R5    R(2,3)    2.5262    Scan    !`), else from a ModRedundant line in the echoed input
@@ -853,6 +855,8 @@ def _parse_step(lines: list[str], index: int) -> ParsedStep:
             step.thermo["point_group"] = line.split()[3]
         elif line.startswith(" Normal termination of Gaussian"):
             step.termination = "normal"
+        elif _SCF_FAILED_RE.search(line):
+            step.scf_failed = True  # D272f: the SCF did not converge
         else:
             for key, pattern in _THERMO_RE.items():
                 if (match := pattern.match(line)) is not None:
