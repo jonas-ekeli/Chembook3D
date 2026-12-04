@@ -312,6 +312,17 @@ def test_a_nodes_saga_attempts_with_their_state(tmp_path, monkeypatch):
         everything = await page.get("/api/hpc-jobs/saga/node-attempts")
         assert len(everything.json()["attempts"]) == 4
 
+        # A222: Claude's default leaves the imported attempts out and says how many
+        short = json.loads(
+            (await bridge.call("list_saga_node_attempts", {"server_id": "saga"})).content[0].text
+        )
+        assert len(short["attempts"]) == 3 and "imported" not in {
+            r["state"] for r in short["attempts"]
+        }
+        assert short["left_out"].startswith("1 imported")
+        full = await bridge.call("list_saga_node_attempts", {"server_id": "saga", "compact": False})
+        assert len(json.loads(full.content[0].text)["attempts"]) == 4
+
         # a prepare tool's answer keeps its attempt and only the input's start
         record = json.loads(hpc_jobs._record_path(sp).read_text("utf-8"))
         spec = BY_NAME["prepare_saga_node_sp"]
@@ -372,13 +383,13 @@ def test_claude_waits_for_its_jobs(tmp_path, monkeypatch):
         page = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN)
         await page.post("/api/investigations", json={"folder": str(tmp_path / "i"), "name": "T"})
         nothing = json.loads((await bridge.call("wait_for_jobs", {"minutes": 1})).content[0].text)
-        assert nothing["running"] == [] and "nothing to wait for" in nothing["next"]
+        assert nothing["running"] == [] and "Nothing you started" in nothing["next"]
         monkeypatch.setattr(saga_watch, "jobs", jobs)
         waited = await bridge.call("wait_for_jobs", {"minutes": 1})
         answer = json.loads(waited.content[0].text)
         assert answer["ended"] == ["Ru-MCB-bridge single point ended: completed"]
         assert answer["running"] == []
-        assert "go on with the request" in answer["next"]
+        assert "go on" in answer["next"]
         for minutes in (0, 31):
             refused = await bridge.call("wait_for_jobs", {"minutes": minutes})
             assert refused.is_error and "1 to 30 minutes" in refused.content[0].text

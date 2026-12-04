@@ -365,6 +365,7 @@ Routes for all of these are in `api/pathway.py`.
 - Routes in `api/energies.py`.
 - D257: `services/energy_memo.py` keeps each node's answers between requests (`Memo`, one per open investigation, made by `investigation._keep_energies` and handed to every session as `session.info["energy_memo"]`). Temporary triggers on each connection call `chembook_touch` on writes (`NODE_TABLES`, `CALCULATION_TABLES`; `UNUSED_TABLES` and `UNUSED_NODE_COLUMNS` touch nothing; any other table touches every node); `_on_commit`/`_on_checkin` turn them into revisions, `_on_begin` notes the count a session began at, and `Memo.entry` gives a node's `Entry` or nothing when the session wrote or began before the change landed. `NodeEnergies._kept` wraps `value`, `available`, `thermo_of`, `job_temperature` and `has_counterpoise`; `by_key` is sorted (`_sort`) only when an answer is not kept, and `Energies._read_rest` reads the calculations of every node lacking it in one query.
 - A node's energies come only from calculations for its own charge and multiplicity (D155, `NodeEnergies.other_state`); two states at one level give n/a, never the latest.
+- A single point on a node's own DFT geometry (D305) is the composite level "single point // geometry level" in `get_energy_options`; `get_energy_view` at it gives the single point's E and its energy plus the geometry level's thermal correction for H, G and G_qh (T-EN-64, `tests/test_energy_qz_dz.py`). A route still split into X and "X-dft" shows each node at its own levels only; `merge_nodes` (D262) joins them.
 
 ### Thermochemistry settings (D159, D95, D183)
 
@@ -920,6 +921,12 @@ Routes for all of these are in `api/pathway.py`.
   completed output with `hpc_jobs.import_node_result`, the body of `import_saga_node_result`.
   Its keeper calls run with `client.QUIET`, which marks them `watch` so `Keeper.quietly` leaves
   the idle time as it was (keeper `PROTOCOL` 9). `keep_going.wait_for_jobs` reads
+  `saga_watch.jobs`; A222: what Claude is told is short: `saga_watch.ended_text` is one line per
+  ended job (what changed and the next tool; the rules are in the guide), `keep_going.
+  finished_reason` joins those lines with one pointer to the guide's "You are working on your
+  own", `GOAL_CHECK` and `waiting_reason` are one sentence each, and `list_local_jobs` and
+  `list_saga_node_attempts` take `compact` (an MCP default, `api/local.py` `list_jobs`,
+  `hpc_jobs.list_saga_node_attempts`); the cap of `mcp_server.MAX_ANSWER` is unchanged.
   `saga_watch.jobs`; `api/claude.py` `stop_check` answers "wait" while only Saga jobs run, and
   `keep_going.hook_main` asks again; `saga_watch.summary` is `saga` in `/api/claude/autonomy`,
   shown by `sagaWatchText` (`util.ts`) in `ClaudePanel.tsx`. A key typed in the panel's

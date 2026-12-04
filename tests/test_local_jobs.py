@@ -135,6 +135,10 @@ def test_refine_runs_detached_and_imports_onto_the_node(open_client, water, stub
     assert again.status_code == 422  # once only
     listed = open_client.get("/api/local/jobs").json()
     assert listed[0]["imported"]["present"] is True and not listed[0]["importable"]
+    assert listed[0]["progress"]["energies"]
+    # A222: Claude's compact list leaves imported jobs out and never carries the histories
+    compact = open_client.get("/api/local/jobs?compact=true").json()
+    assert compact["jobs"] == [] and compact["left_out"].startswith("1 imported")
 
 
 def test_cancel_stops_the_process(open_client, water, stub_tools, monkeypatch):
