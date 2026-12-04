@@ -132,3 +132,17 @@ constrained parent or scan. The dialog shows where the structure came from and t
 should change, with their lengths; nothing starts until you confirm. The job counts as one of the
 node's two TS children and is checked in the same way when it ends: one imaginary mode that
 moves one of the named bonds. **Work on its own** never approves it.
+
+### Standing rules
+
+If you will be away, you can set a standing rule in the investigation's Saga settings, so Claude
+can take the top of a running scan without waiting for you. A rule covers only a scan that has
+clearly passed its top: the highest converged point followed by two converged points that each
+fall. The app checks this itself from the scan's own output, not from Claude. You pick whether
+the scan is then stopped and salvaged (the default) or kept running, and how long the rule lasts
+(24 hours unless you change it, at most 7 days) and how many uses it allows (2 unless you change
+it, at most 10); it ends at whichever comes first, or when you end it. A rule belongs to one
+investigation or playground: a new playground starts with none, and a playground made into its
+own investigation keeps none. Each use is recorded like an approved exception, naming the rule,
+and the Claude panel shows a short line. Claude can see your rules and suggest one, but only you
+set or end them, in the app. Every other exception still asks you each time.

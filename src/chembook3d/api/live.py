@@ -42,6 +42,7 @@ from chembook3d.models import (
     ConformerEquilibrium,
     EnergyProfile,
     GroupNode,
+    InvestigationInfo,
     Node,
     NodeNote,
     ReactionStep,
@@ -141,6 +142,9 @@ class Confirmation:
     choices: list[dict[str, str]] | None = None
     suggested: str | None = None
     choice: str | None = None
+    # D306: approved on the person's standing rule, not in the dialog: {id, use, uses_allowed,
+    # created_at, created_by, choice}. Never set from a request; only `ask` sets it.
+    standing_rule: dict[str, Any] | None = None
 
 
 confirmed_action: ContextVar[Confirmation | None] = ContextVar("confirmed_action", default=None)
@@ -384,6 +388,7 @@ class ConfirmationOut(BaseModel):
     choices: list[ChoiceOut] | None = None  # the person picks one in the dialog
     suggested: str | None = None  # Claude's suggestion among them, if any
     choice: str | None = None  # what the person picked
+    standing_rule: dict[str, Any] | None = None  # D306: approved on this rule instead
 
 
 class PageCommandOut(BaseModel):
@@ -417,6 +422,7 @@ def _confirmation_out(c: Confirmation) -> ConfirmationOut:
         choices=[ChoiceOut(**x) for x in c.choices] if c.choices else None,
         suggested=c.suggested,
         choice=c.choice,
+        standing_rule=c.standing_rule,
     )
 
 
@@ -1151,17 +1157,59 @@ def ask(body: ConfirmationIn, request: Request, session: DbSession):
         and not choices  # a pick is always the person's
         and action.own(session, params, made)
     )
+    ruled = None if unasked else _standing_rule(request, session, confirmation)
     with state.lock:
         state.confirmations[confirmation.id] = confirmation
-        if unasked:
-            confirmation.unasked = True
+        if unasked or ruled:
+            confirmation.unasked = unasked
             confirmation.status = "running"  # never shown in the page's dialog
         else:
             state.confirm_version += 1
-    if unasked:
+    if unasked or ruled:
         session.close()  # the delete below is a request of its own; hold no read open over it
         anyio.from_thread.run(_run, request.app, state, confirmation)
+    if ruled and confirmation.status != "done":  # D306: what did nothing counts no use
+        from chembook3d import standing_rules
+
+        standing_rules.release(
+            ruled, _folder(request) or "", confirmation.standing_rule["id"], confirmation.id
+        )
     return _confirmation_out(confirmation)
+
+
+def _standing_rule(request: Request, session: Session, confirmation: Confirmation) -> str | None:
+    """D306: a running scan's top that a standing rule of this investigation may approve in
+    place of the dialog: the rule's use is counted here, at once, so two requests cannot both
+    take its last use. The route then checks the clear top itself from the scan's own output
+    and gives the use back when it does nothing (api/hpc_jobs.py saga_exception)."""
+    from chembook3d import standing_rules
+
+    params = confirmation.params
+    if (
+        confirmation.action != "saga_exception"
+        or params.get("exception") != "scan_top_running"
+        or params.get("drops")  # named drops may move the helper's top: the person decides
+        or not confirmation.reason
+    ):
+        return None
+    info = session.get(InvestigationInfo, 1)
+    use = {"confirmation": confirmation.id, "server_id": params.get("server_id"),
+           "attempt": params.get("attempt")}  # fmt: skip
+    claimed = standing_rules.claim(info.uuid if info else None, _folder(request) or "", use)
+    if claimed is None:
+        return None
+    rule, number = claimed
+    confirmation.standing_rule = {
+        "id": rule["id"],
+        "use": number,
+        "uses_allowed": rule["uses_allowed"],
+        "created_at": rule["created_at"],
+        "created_by": rule["created_by"],
+        "choice": rule["choice"],
+    }
+    confirmation.choice = rule["choice"]  # D306b: the rule's way, set by the person
+    confirmation.params = {**params, "choice": rule["choice"]}
+    return info.uuid
 
 
 async def _run(app: ASGIApp, state: LiveState, found: Confirmation) -> None:

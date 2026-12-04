@@ -1003,6 +1003,16 @@ TOOLS: list[ToolSpec] = [
         "Read only; only the operator sets or renews it, on Saga.",
     ),
     T(
+        "list_saga_standing_rules",
+        "read",
+        "GET",
+        "/api/saga-rules",
+        "List the person's standing rules in this investigation (D306): each approves a "
+        "running scan's top past a clear top without the dialog, with its choice (stop or "
+        "keep_running), end time, uses and state. Read only; only the person sets or ends one, "
+        "in the app.",
+    ),
+    T(
         "retry_saga_node_job",
         "write",
         "POST",
@@ -2585,7 +2595,9 @@ CONFIRM_DESCRIPTIONS = {
     "description and the node request's limits; its TS child also shows the parent's Slurm "
     "job, the selected mode and the checkpoint digest.",
     "saga_exception": "Ask the person to allow one exception to the Saga node-job order "
-    "(D303), for one job; never granted while you work on your own. exception "
+    "(D303), for one job; never granted while you work on your own. A standing rule the "
+    "person set (D306) may approve 'scan_top_running' past a clear top instead, without the "
+    "dialog; you cannot set rules, but may suggest one to the person. exception "
     "'scan_top_running': the TS child from the top of a relaxed scan that is still running "
     "(attempt: the scan's attempt ID); the helper snapshots its output, the scan keeps "
     "running (choice 'keep_running'), and the top comes from the snapshot by the same rules "

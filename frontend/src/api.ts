@@ -2634,6 +2634,50 @@ export type ClaudeAutonomy = {
   backup: string | null
   /** D272g: the Saga jobs of Claude's the app follows, while it is on. */
   saga?: SagaWatch | null
+  /** D306f: one line on the latest use of a standing rule for Saga, in the last day. */
+  rule_notice?: string | null
+}
+
+/** D306b: what a standing rule does with the running scan: stop and salvage it, or keep it running. */
+export type SagaRuleChoice = 'stop' | 'keep_running'
+
+/** D306f: one use of a standing rule. */
+export type SagaRuleUse = {
+  use: number
+  at: string
+  state: 'reserved' | 'used'
+  server_id: string
+  attempt: string
+  node_id?: string
+  node_label?: string | null
+  done?: string
+  prepared?: string | null
+  snapshot?: string
+}
+
+/** D306: a standing rule that approves a running Saga scan's top past a clear top. */
+export type SagaRule = {
+  id: string
+  kind: 'scan_top_clear'
+  choice: SagaRuleChoice
+  created_at: string
+  created_by: string
+  expires_at: string
+  uses_allowed: number
+  uses: SagaRuleUse[]
+  ended_at: string | null
+  ended_by: string | null
+  state: 'active' | 'ended' | 'expired' | 'used_up'
+  uses_left: number
+}
+
+export type SagaRuleLimits = {
+  choices: SagaRuleChoice[]
+  default_choice: SagaRuleChoice
+  default_hours: number
+  max_hours: number
+  default_uses: number
+  max_uses: number
 }
 
 /** D272g: the app looks at each followed Saga job every 30 minutes while the login is live. */
@@ -3037,6 +3081,13 @@ export const api = {
       'POST',
       `/hpc-jobs/${encodeURIComponent(serverId)}/attempts/${encodeURIComponent(attempt)}/stop`,
     ),
+  /** D306: the open investigation's standing rules for Saga, newest first, and their limits. */
+  sagaRules: () => request<{ rules: SagaRule[]; limits: SagaRuleLimits }>('GET', '/saga-rules'),
+  /** D306: the person sets a rule (this page only; one active rule at a time). */
+  createSagaRule: (body: { choice?: SagaRuleChoice; hours?: number; uses?: number }) =>
+    request<SagaRule>('POST', '/saga-rules/create', { kind: 'scan_top_clear', ...body }),
+  /** D306e: the person ends a rule at any time. */
+  endSagaRule: (ruleId: string) => request<SagaRule>('POST', `/saga-rules/${encodeURIComponent(ruleId)}/end`),
   /** A long poll: answers when something changed elsewhere, the requests changed, or after `wait` s. */
   live: (since: number | null, confirmVersion: number | null, wait: number, signal?: AbortSignal) => {
     const query = new URLSearchParams({ client: CLIENT_ID, wait: String(wait) })
