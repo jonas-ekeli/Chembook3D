@@ -597,15 +597,32 @@ def start_single_points(
         raise _refused(exc) from exc
 
 
-@router.get("/jobs")
-def list_jobs(request: Request, session: DbSession) -> list[dict[str, Any]]:
-    """The investigation's local jobs, newest first, with where each stands."""
+@router.get("/jobs", response_model=None)
+def list_jobs(
+    request: Request, session: DbSession, compact: bool = False
+) -> list[dict[str, Any]] | dict[str, Any]:
+    """The investigation's local jobs, newest first, with where each stands. A222 `compact` (the
+    MCP tool's default): only jobs under way or not yet imported, each without its optimizer
+    history, and how many were left out."""
     folder = _investigation(request).folder
     jobs = local_jobs.list_jobs(folder)
     for job in jobs:
         if job.get("imported"):
             job["imported"]["present"] = session.get(Node, job["imported"]["node_id"]) is not None
-    return jobs
+    if not compact:
+        return jobs
+    open_jobs = [j for j in jobs if j.get("active") or not j.get("imported")]
+    for job in open_jobs:
+        progress = job.get("progress")
+        if isinstance(progress, dict):
+            job["progress"] = {k: v for k, v in progress.items() if k != "energies"}
+    answer: dict[str, Any] = {"jobs": open_jobs}
+    if len(open_jobs) < len(jobs):
+        answer["left_out"] = (
+            f"{len(jobs) - len(open_jobs)} imported jobs; compact=false lists every job "
+            "with its optimizer history."
+        )
+    return answer
 
 
 @router.get("/jobs/{job_id}")

@@ -454,7 +454,11 @@ TOOLS: list[ToolSpec] = [
         "/api/energies/view",
         "Every node's and group's energy at one composite level and type (hartree, absolute), "
         "ΔX on every edge, and with a reference each node's ΔX from it balanced by the free "
-        "species along the route. Missing values come with the reason.",
+        "species along the route. Missing values come with the reason. A level 'single point // "
+        "geometry' (e.g. QZ // DZ: the single point's energy with the thermal correction of the "
+        "geometry's frequencies) is an entry of get_energy_options, named by its label. "
+        "Results of one structure split over two nodes (e.g. X and X-dft) are joined with "
+        "merge_nodes (D262).",
     ),
     T(
         "get_energy_profile",
@@ -1090,7 +1094,9 @@ TOOLS: list[ToolSpec] = [
         "'running', how it ended, or 'imported', with the Slurm job ID and any verdict. Before "
         "you prepare a job for a node, look here: submit a prepared one with "
         "submit_prepared_job rather than preparing it again, which uses one more of the node "
-        "request's starts. Reads this computer's records only; get_prepared_job asks Saga.",
+        "request's starts. Reads this computer's records only; get_prepared_job asks Saga. "
+        "Without node_id, imported attempts are left out (compact=false lists them).",
+        defaults={"compact": True},
         help={"node_id": "Only this node's attempts; left out, every node's."},
     ),
     T(
@@ -2114,7 +2120,9 @@ TOOLS: list[ToolSpec] = [
         "local-jobs/), newest first: node, method, status (starting, queued behind another "
         "local job, running, cancelling, converged, not_converged, failed, cancelled, or "
         "stopped when the process ended without a result), the optimizer's progress and "
-        "whether the result was imported.",
+        "whether the result was imported. By default only jobs under way or not yet imported, "
+        "without optimizer histories; compact=false for every job in full.",
+        defaults={"compact": True},
     ),
     T(
         "get_local_job",

@@ -46,7 +46,7 @@ def test_saga_jobs_are_waited_for_without_an_age_limit():
     ended = {**old, "id": "t", "status": "“X” completed"}
     found = keep_going.claude_jobs([], [], [old, ended])
     assert set(found) == {("saga", "s")}
-    assert found[("saga", "s")].text() == "“Saga parent of node TS1” (Saga job, queued)"
+    assert found[("saga", "s")].text() == "Saga parent of node TS1 (queued)"
 
 
 def test_only_saga_jobs_running_means_wait_without_waking_claude(local, monkeypatch):  # noqa: F811
@@ -77,12 +77,10 @@ def test_only_saga_jobs_running_means_wait_without_waking_claude(local, monkeypa
     answer = local.post(CHECK, json={"session_id": "s"}, headers=HOOK).json()
     assert answer["decision"] == "block", answer
     reason = answer["reason"]
-    assert (
-        "a job you started ended: “Saga parent of node TS1” (Slurm job 72412) completed" in reason
-    )
+    assert "Saga parent of node TS1 (Slurm 72412) ended: imported" in reason
     assert "calculations c1, c2" in reason
-    assert "a TS guess, not checked as a TS or minimum" in reason
-    assert "get_prepared_job for a Saga job" in reason
+    assert "a TS guess, unchecked" in reason
+    assert reason.count("\n") == 1  # A222: one line for the job, one for the guide
     assert saga_watch.unreported(local.app.state.investigation.folder) == []
     assert local.get("/api/claude/autonomy").json()["saga"]["following"] == 0
 
@@ -93,11 +91,8 @@ def test_a_saga_job_that_ended_between_turns_is_told_at_the_next_stop(local):  #
     saga_watch.update(entry, state="ended", ending="timed_out", evidence="DUE TO TIME LIMIT")
     answer = local.post(CHECK, json={"session_id": "s"}, headers=HOOK).json()
     assert answer["decision"] == "block"
-    assert (
-        "“Saga TS child of node TS1” (Slurm job 72412) stopped at its wall-time limit"
-        in (answer["reason"])
-    )
-    assert "do not resubmit it" in answer["reason"]
+    assert "Saga TS child of node TS1 (Slurm 72412) hit its wall-time limit" in (answer["reason"])
+    assert "never resubmit" in answer["reason"]
     again = local.post(CHECK, json={"session_id": "s"}, headers=HOOK).json()
     assert again == {"decision": "block", "reason": keep_going.GOAL_CHECK}  # told once
 
@@ -105,7 +100,7 @@ def test_a_saga_job_that_ended_between_turns_is_told_at_the_next_stop(local):  #
 def test_what_claude_is_told_names_the_next_step():
     base = {"attempt": ATTEMPT, "node_id": "n1", "node_label": "TS1", "job_id": "7"}
     failed = saga_watch.ended_text({**base, "ending": "completed", "import_error": "Pick one."})
-    assert "could not import it: Pick one. Import it with import_saga_node_result" in failed
+    assert "import failed: Pick one. Use import_saga_node_result" in failed
     sp = {**base, "kind": "sp", "ending": "completed", "imported": {"calculation_ids": ["c1"]}}
     unverified = {
         "reason": "Single point on TS1: not verified (SCF did not converge)",
@@ -115,9 +110,7 @@ def test_what_claude_is_told_names_the_next_step():
     }
     told = saga_watch.ended_text({**sp, "verification": unverified})
     assert "Single point on TS1: not verified (SCF did not converge). Next: Tell the person" in told
-    assert "ended in a way the app could not tell" in saga_watch.ended_text(
-        {**base, "ending": "unknown"}
-    )
+    assert "ended, cause unknown" in saga_watch.ended_text({**base, "ending": "unknown"})
 
 
 def test_the_hook_asks_again_while_the_app_says_wait(monkeypatch, capsys):
@@ -254,13 +247,13 @@ def test_a_salvaged_job_is_told_apart_from_the_persons_stop():
             "ending": "cancelled"}  # fmt: skip
     salvaged = {"at": "2026-12-04T10:00:00Z", "reason": "Its top is passed."}
     scan = saga_watch.ended_text({**base, "kind": "scan", "salvaged": salvaged})
-    assert "stopped to salvage at the person's approval at 2026-12-04T10:00:00Z" in scan
+    assert "stopped to salvage at 2026-12-04T10:00:00Z" in scan
     assert "Its top is passed." in scan and "not retried" in scan
-    assert "The node continues" in scan and "prepare_saga_scan_top" in scan
+    assert "Node goes on" in scan and "prepare_saga_scan_top" in scan
     assert "prepare_saga_scan_next" in scan and "stop this node" not in scan
     parent = saga_watch.ended_text(
         {**base, "failure": {"class": "salvaged", "evidence": "e", "retry": False}}
     )
-    assert "The node continues" in parent and "TS from a structure you choose" in parent
+    assert "Node goes on" in parent and "ts_from_structure" in parent
     stopped = saga_watch.ended_text({**base, "stopped": "2026-12-04T10:00:00Z"})
-    assert "stopped by the person from the panel" in stopped and "stop this node" in stopped
+    assert "stopped by the person" in stopped and "Stop this node" in stopped
