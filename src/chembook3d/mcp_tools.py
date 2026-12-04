@@ -456,7 +456,9 @@ TOOLS: list[ToolSpec] = [
         "ΔX on every edge, and with a reference each node's ΔX from it balanced by the free "
         "species along the route. Missing values come with the reason. A level 'single point // "
         "geometry' (e.g. QZ // DZ: the single point's energy with the thermal correction of the "
-        "geometry's frequencies) is an entry of get_energy_options, named by its label.",
+        "geometry's frequencies) is an entry of get_energy_options, named by its label. "
+        "Results of one structure split over two nodes (e.g. X and X-dft) are joined with "
+        "merge_nodes (D262).",
     ),
     T(
         "get_energy_profile",
