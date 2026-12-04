@@ -841,6 +841,18 @@ Routes for all of these are in `api/pathway.py`.
   person's Stop. The keeper's protocol is 17. Tests: `tests/test_saga_salvage.py`, the salvage
   scenarios in `tests/test_remote.py`, `tests/test_saga_exceptions.py`, `tests/test_saga_watch.py`,
   `tests/test_claude_panel.py` and the e2e test in `frontend/e2e/claude.spec.ts`.
+- TS from a chosen structure (D303b, FR-SSH-44, part 3): in `remote/saga_prepare.py`,
+  `prepare_node_ts_structure` prepares all steps of the TS job description from an XYZ in
+  `geometries/` used only if its SHA-256 is the approved one; `structure_fields` checks the
+  request's fields, `SOURCE_LIMIT` is the 200 characters of `source`, and the `opens` argument of
+  `check_request_open` lets this kind open a request while counting as a TS child. In
+  `remote/saga_access.py`, `NODE_STRUCTURE_FIELDS` and `check_structure_preview` (the keeper's
+  check, protocol 18). In `api/hpc_jobs`: `saga_ts_from_structure` (the route, reached only
+  through the confirmation), `_structure_summary` (the dialog text), `_prepare_structure`,
+  `_named_bonds` (the named bonds with lengths), `_structure_bytes` (the XYZ as Claude wrote it)
+  and `_named_text`. In `api/live`, `Action.route`, `path_for` and `params_for` pick the route by
+  exception kind. Tests: `tests/test_saga_ts_structure.py`, the structure scenario in
+  `tests/test_remote.py` and the guide test in `tests/test_claude_panel.py`.
 - The input builder of Saga node jobs (D279, FR-SSH-34), in `remote/saga_prepare.py`: the
   operator command `enroll-builder` (`enroll_builder`, printed by `builder_text`) pins a script
   in `.submit-node.json` (`builder`, `generator_sha256`) after `trusted_executable`, the
