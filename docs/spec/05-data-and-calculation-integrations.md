@@ -583,6 +583,19 @@ python3 ~/.local/lib/chembook3d/saga_prepare.py set-budget 4 4000
 
 The switch is refused while a node job of the current folder is queued or running. The old folder and its results stay as they are, and its enrollment files are kept in `~/.local/lib/chembook3d/retired-<attempt>/`. The input builder and the job settings stay enrolled. The helper's SHA-256 changes with D281: reinstall `saga_prepare.py`, log out of Saga, close the app and start it again, both after installing and after a switch.
 
+### Standing approvals for exceptions (proposal, Q137–Q142)
+
+On the night of 3–4 December the in-app agent worked alone on Jonas's Ru metathesis playground. From 07:08Z it waited for him: a relaxed scan had run past its top and then hit its time limit, and every way on (scan top from an unfinished scan, stop and salvage, a TS from a chosen structure) is an exception he approves in the app each time (D303a). Jonas was away, so the node stood still for hours. Jonas said on 2026-12-04 to fix this. A timed-out job's output now comes back by itself (A220), so a scan that timed out past its top continues without any exception. The remaining case is a scan that is still running and has clearly passed its top, and any other exception that comes up while he is away.
+
+The proposal: the person may set a standing rule in advance that approves one kind of exception under stated conditions, for a stated time and number of uses. Claude can never set, widen or renew a rule itself, as D303 already says for single approvals. A use of a rule is recorded as an approved exception is (D303f), naming the rule in place of the person's confirmation. Everything else stays as it is: the per-request counts (D271c, D277), the standing budget on Saga (D272a), the enrolled job descriptions and job settings, the verdicts (D272d), and the rule that Claude never edits or deletes a file on Saga. Open choices:
+
+- Which exceptions a rule may cover (Q137).
+- Where a rule is set (Q138).
+- What a rule does with a running scan that has passed its top (Q139).
+- How far a rule reaches (Q140).
+- When a rule ends (Q141).
+- What the person sees of each use (Q142).
+
 ### Behaviour of the supplied preparation and submission scripts
 
 `submit_all_DFT.sh` explicitly handles XYZ and SDF and invokes the configured Java generator's `PrepareInputGaussian` task, writing its output messages to `<stem>.accLog`. With one selected geometry, the `nosub` branch exits successfully without checking the generator's status or validating the new input. For agent preparation, supply one geometry and one trusted project job file in a fresh attempt directory. Verify that this invocation produced a usable input before offering it for review or submission.
