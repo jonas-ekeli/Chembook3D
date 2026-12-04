@@ -853,7 +853,7 @@ Routes for all of these are in `api/pathway.py`.
   and `_named_text`. In `api/live`, `Action.route`, `path_for` and `params_for` pick the route by
   exception kind. Tests: `tests/test_saga_ts_structure.py`, the structure scenario in
   `tests/test_remote.py` and the guide test in `tests/test_claude_panel.py`.
-- Standing rules for one exception (D306, FR-SSH-47, A223): `standing_rules.py` keeps each
+- Standing rules for one exception (D306, FR-SSH-47, A223): the page's part is `components/StandingRules.tsx` (Standing rules, a `details` under the head of the Saga tab in `ServerPanel.tsx`, shown for server `saga`, logged in or not: form, list with uses, End rule; `e2e/saga-rules.spec.ts`, T-UI-123); `standing_rules.py` keeps each
   investigation's rules in `standing-rules/<uuid>.json` in the config folder with its folder
   (`create`, `end`, `rules`, `claim` under one lock, `held`, `release`, `record_use`, `notice`,
   `forget`, which `playgrounds._unlink` calls on detach) and reads the clear top itself
