@@ -5,6 +5,7 @@ import re
 import pytest
 
 from chembook3d.remote import saga_verify
+from tests import gaussian_text as g
 from tests import preopt_fixture
 from tests.test_saga_node_helper import generated
 
@@ -145,9 +146,8 @@ def test_one_imaginary_frequency_gives_the_displaced_geometry():
     assert "2 imaginary frequencies" in two["reason"] and two["displaced_xyz"] is None
 
 
-def test_guesses_and_single_points_get_no_verdict():
+def test_a_guess_gets_no_verdict():
     assert check({**MINIMUM, "freeze_distance": [1, 3]}, preopt_fixture.minimum_text()) is None
-    assert check({"kind": "sp", "input": CHILD_INPUT}, preopt_fixture.minimum_text()) is None
 
 
 # ---------- D302d, T-SSH-57: a TS child of a parent with several frozen coordinates ----------
@@ -225,3 +225,57 @@ def test_a_parent_with_no_freeze_is_a_minimum_and_one_with_any_a_guess():
     assert check(plain, preopt_fixture.minimum_text())["kind"] == "minimum"
     angle = {**plain, "freeze": [[2, 1, 3]]}
     assert check(angle, preopt_fixture.minimum_text()) is None
+
+
+# ---------- D272f, A221, T-SSH-64: the verdict on a single point ----------
+SP_INPUT = "%chk=a\n# SP\n\nt\n\n0 1\n\n"
+SP = {"kind": "sp", "input": SP_INPUT, "node_label": "TS1", "charge": 0, "multiplicity": 1}
+NODE = [[a[0], *a[2:]] for a in g.WATER]
+ROUTE = "#P B3LYP/6-31G(d) SP"
+
+
+def sp_check(text, record=SP, node=NODE):
+    return saga_verify.verify(record, text.encode("ascii"), node_geometry=node, tolerance=0.01)
+
+
+def sp_text(atoms=g.WATER, **options):
+    return g.output(g.step(ROUTE, [atoms], **options))
+
+
+def test_a_good_single_point_is_verified():
+    verdict = sp_check(sp_text())
+    assert verdict["verified"] and verdict["kind"] == "single point"
+    assert verdict["reason"] == "Single point on TS1: verified" and verdict["warnings"] == []
+    assert len(verdict["output_sha256"]) == 64
+
+
+@pytest.mark.parametrize(
+    ("text", "record", "reason"),
+    [
+        (sp_text(terminate=False), SP, "not all 1 steps terminated normally"),
+        (
+            sp_text(terminate=False, after=(" >>>>>>>>>> Convergence failure -- run terminated.",)),
+            SP,
+            "SCF did not converge",
+        ),
+        (sp_text(g.moved(g.WATER, 0.3)), SP, "the geometry is not the node's"),
+        (sp_text(charge=1, multiplicity=2), SP, "are not the node's"),
+        (sp_text(), {**SP, "charge": -1}, "are not the node's"),
+        (sp_text(energy=0.5), SP, "is not finite and negative"),
+    ],
+)
+def test_a_single_point_failing_a_rule_is_unverified_with_its_reason(text, record, reason):
+    verdict = sp_check(text, record)
+    assert not verdict["verified"]
+    assert verdict["reason"].startswith("Single point on TS1: not verified (")
+    assert reason in verdict["reason"], verdict["reason"]
+
+
+def test_spin_contamination_warns_and_the_single_point_stays_verified():
+    doublet = {**SP, "multiplicity": 2}
+    verdict = sp_check(sp_text(multiplicity=2, spin=(1.2, 0.8)), doublet)
+    assert verdict["verified"]
+    assert verdict["reason"] == (
+        "Single point on TS1: verified (spin contamination <S**2>=1.2, expected 0.75)"
+    )
+    assert sp_check(sp_text(multiplicity=2, spin=(0.76, 0.75)), doublet)["warnings"] == []
