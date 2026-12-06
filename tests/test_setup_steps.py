@@ -128,3 +128,53 @@ def test_whole_file_leaves_out_setup_steps_instead_of_refusing_them():
     assert refused == []
     assert [(o["index"], o["type"]) for o in left_out] == [(1, "single_point"), (2, "frequency")]
     assert all("D307" in o["reason"] for o in left_out)
+
+
+# ---------- D307: notebooks imported before it are repaired once ----------
+
+
+def test_opening_an_old_notebook_removes_the_setup_steps(open_client, monkeypatch):
+    from chembook3d import investigation as inv
+    from chembook3d.models import Calculation, HistoryEntry, InvestigationInfo, Node
+    from chembook3d.services import repairs
+
+    node_id = pre_optimized_node(open_client)
+    # The import as it was before D307: steps 1-3 went onto the node.
+    with monkeypatch.context() as patched:
+        patched.setattr(imports, "setup_steps", lambda steps, tolerance: {})
+        plan = upload(open_client, "A_saga.log", setup_then_optimization(), node_id)
+        assert assignments(plan) == ["node"] * 5
+        commit(open_client, plan, target_node_id=node_id)
+    lone = upload(open_client, "A_sp.log", g.single_point(PRE_END), node_id)
+    commit(open_client, lone, target_node_id=node_id)
+    investigation = open_client.app.state.investigation
+    folder = investigation.folder
+    with investigation.sessions.begin() as session:
+        geometry_before = session.get(Node, node_id).geometry
+        info = session.get(InvestigationInfo, 1)
+        info.repairs = [n for n in info.repairs if n != "setup_steps"]
+    open_client.post("/api/investigations/close")
+
+    opened = inv.open_investigation(folder)
+    try:
+        with opened.sessions() as session:
+            node_ = session.get(Node, node_id)
+            kept = sorted((c.type, c.step_index, c.step_count) for c in node_.calculations)
+            # the pre-optimization, the file's optimization and frequency job, the lone SP
+            assert kept == [
+                ("frequency", 5, 5),
+                ("optimization", 1, 1),
+                ("optimization", 4, 5),
+                ("single_point", 1, 1),
+            ]
+            assert node_.geometry == geometry_before  # coordinates are never moved
+            removed = [
+                e
+                for e in session.query(HistoryEntry)
+                if e.record_id == node_id and e.action == "remove_calculations"
+            ]
+            assert len(removed) == 1
+            assert session.get(InvestigationInfo, 1).repairs == list(repairs.REPAIRS)
+            assert session.query(Calculation).count() == 4
+    finally:
+        opened.close()

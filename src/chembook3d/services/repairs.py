@@ -33,6 +33,7 @@ from chembook3d.parsers.common import (
     THERMO_MODEL_KEYS,
 )
 from chembook3d.services import (
+    calculation_removal,
     energies,
     energy_profiles,
     geometry,
@@ -466,6 +467,56 @@ def geometry_links(session: Session, folder: Path) -> dict[str, int]:
     return counts
 
 
+def setup_steps(session: Session, folder: Path) -> dict[str, int]:
+    """D307: steps that only prepared a later optimization of their file (an SCF guess, a
+    single point or stability check at its start geometry) and were attached to a node as
+    single points at the pre-optimization's level, because the file was imported onto a node
+    holding that geometry, are removed as a calculation is removed (D259, a history entry on
+    the node), keeping the node's coordinates. A step at the geometry the file ended on stays
+    (an optimization that did not move). The copied file stays on disk."""
+    tolerance = thermo_settings.tolerance(session)
+    query = (
+        select(Calculation)
+        .where(
+            Calculation.type.not_in(levels.OPTIMIZATION_TYPES),
+            Calculation.irc_part.is_(None),
+            Calculation.step_index < Calculation.step_count,  # a later step of its file follows
+        )
+        .options(selectinload(Calculation.source_file))
+    )
+    going: dict[str, list[Calculation]] = {}
+    files: dict[str, tuple[dict[int, int], list[Any] | None]] = {}
+    for calculation in session.scalars(query):
+        source = calculation.source_file
+        if source is None or not calculation.geometry:
+            continue
+        if source.id not in files:
+            files[source.id] = ({}, None)
+            try:
+                text = (folder / source.stored_path).read_bytes().decode("utf-8", errors="replace")
+                steps = getattr(imports.read_file(text, source.original_name), "steps", None)
+            except (OSError, imports.ImportFailed):
+                steps = None
+            if steps:
+                with_geometry = [s for s in steps if s.final_geometry]
+                files[source.id] = (
+                    imports.setup_steps(steps, tolerance),
+                    imports._rows(with_geometry[-1].final_geometry) if with_geometry else None,
+                )
+        setup, result = files[source.id]
+        if calculation.step_index not in setup:
+            continue
+        if result and geometry.matches(calculation.geometry, result, tolerance):
+            continue  # at the geometry the file ended on: an optimization that did not move
+        going.setdefault(calculation.node_id, []).append(calculation)
+    removed = 0
+    for calculations in going.values():
+        removal = calculation_removal.plan_many(session, calculations)
+        removed += len(removal.all)
+        calculation_removal.apply(session, removal, keep_coordinates=True)
+    return {"removed": removed, "nodes": len(going)}
+
+
 REPAIRS: dict[str, Callable[[Session, Path], Any]] = {
     # D252: first, so the repairs after it match geometries with the investigation's tolerance.
     "geometry_tolerance": geometry_tolerance,
@@ -481,6 +532,7 @@ REPAIRS: dict[str, Callable[[Session, Path], Any]] = {
     "energy_profiles": drawer_profiles,
     "dispersion_without_model": dispersion_without_model,
     "geometry_links": geometry_links,  # D255: last, on the levels the repairs above leave
+    "setup_steps": setup_steps,  # D307: after it, so removals follow the stored links
 }
 
 
