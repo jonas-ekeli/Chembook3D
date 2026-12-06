@@ -360,6 +360,9 @@ class StepPlan:
     basis_given: str | None = None  # D104: given at import, the file names none
     # D304: assigned "preview" because this file's step is on the node already
     already: bool = False
+    # D307: the later optimization step of this file that this step prepares (an SCF guess,
+    # a single point or a stability check at its start geometry); then listed only
+    prepares: int | None = None
 
 
 @dataclass
@@ -843,6 +846,34 @@ def _beside(
     }
 
 
+def _step(steps: list[ParsedStep], index: int) -> ParsedStep:
+    return next(s for s in steps if s.index == index)
+
+
+def setup_steps(steps: list[ParsedStep], tolerance: float) -> dict[int, int]:
+    """D307 (05 §3.1): a step that is no optimization or scan, followed in the same file by an
+    optimization or scan that starts from the geometry it ended on, only prepares that job: an
+    SCF guess (HF, then the method itself), a stability check, a Hessian. Such steps are listed
+    in the preview only, also when their geometry is one the node holds (an import onto the
+    node whose MACE or xTB geometry the job started from); `_plan_steps` drops a step whose
+    geometry the node takes from this file (a chosen step, or an optimization that did not
+    move). Returns, per such step, the step it prepares."""
+    found: dict[int, int] = {}
+    for n, step in enumerate(steps):
+        rows = _rows(step.final_geometry)
+        if not rows or step.job_type in OPTIMIZATION_TYPES or step.scan or step.irc:
+            continue
+        for later in steps[n + 1 :]:
+            if (
+                (later.job_type in OPTIMIZATION_TYPES or later.scan)
+                and later.geometries
+                and geometry.matches(_rows(later.geometries[0]), rows, tolerance)
+            ):
+                found[step.index] = later.index
+                break
+    return found
+
+
 def _last_free_optimization(
     steps: list[ParsedStep], chosen_rows: list[Any], tolerance: float
 ) -> ParsedStep | None:
@@ -1283,10 +1314,20 @@ def _plan_steps(
             }
         )
 
+    setup = {
+        index: prepared
+        for index, prepared in setup_steps(steps, tolerance).items()
+        if not (  # the geometry chosen for the node from this file (by default its last) stays
+            chosen_rows
+            and geometry.matches(_rows(_step(steps, index).final_geometry), chosen_rows, tolerance)
+        )
+    }
     step_plans: list[StepPlan] = []
     for step in steps:
         rows = _rows(step.final_geometry)
-        if rows and (
+        if step.index in setup:
+            assignment = "preview"  # D307: it prepares a later optimization of this file
+        elif rows and (
             geometry.matches(rows, node_rows, tolerance)
             or any(geometry.matches(rows, other, tolerance) for other in others)
         ):
@@ -1326,7 +1367,35 @@ def _plan_steps(
                 assignment=assignment,
                 missing=_still_missing(step, resolved[step.index]),
                 basis_given=resolved[step.index].basis_given,
+                prepares=setup.get(step.index),
             )
+        )
+    kept_out = [
+        p
+        for p in step_plans
+        if p.prepares is not None
+        and target is not None
+        and (rows := _rows(_step(steps, p.index).final_geometry))
+        and (
+            geometry.matches(rows, node_rows, tolerance)
+            or any(geometry.matches(rows, other, tolerance) for other in others)
+        )
+    ]
+    if kept_out:
+        # D307: only where the step would otherwise have gone onto the node (its start geometry
+        # is one the node holds); on a new node such steps were never written.
+        named = ", ".join(str(p.index) for p in kept_out)
+        prepared = ", ".join(sorted({str(p.prepares) for p in kept_out}))
+        warnings.append(
+            {
+                "code": "SETUP",
+                "message": (
+                    f"Step{'s' if len(kept_out) > 1 else ''} {named} only prepare"
+                    f"{'' if len(kept_out) > 1 else 's'} the optimization in step {prepared} "
+                    "(SCF guess, single point or stability check at its start geometry). "
+                    f"They are listed here, not added to '{target.label}' (D307)."
+                ),
+            }
         )
 
     # D304: a step of this very file (checksum and step number) that is on the target node, or

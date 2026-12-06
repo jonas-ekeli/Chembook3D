@@ -4519,13 +4519,20 @@ def test_saga_minimum_from_a_geometry_beside_the_node_becomes_its_geometry(
             )
             importing = "import_saga_node_result"
             plan = await result(importing, attempt=parent["attempt"], preview=True)
-            assert [s["assignment"] for s in plan["steps"]] == ["node"] * 5
+            # D307: steps 1-3 (SCF guess, single point, stability check at the MACE end) only
+            # prepare the optimization and are left out
+            assert [s["assignment"] for s in plan["steps"]] == ["preview"] * 3 + ["node"] * 2
+            assert [s["prepares"] for s in plan["steps"][:3]] == [4, 4, 4]
+            assert "SETUP" in [w["code"] for w in plan["warnings"]]
             assert plan["continues_from"]["level_label"] == "MACE MACE-OMOL-0"
             [pre_opt] = [w["message"] for w in plan["warnings"] if w["code"] == "PRE-OPT"]
             assert "beside its own (D305)" in pre_opt
             imported = await result(importing, attempt=parent["attempt"])
             assert imported["node_id"] == x and imported["derived_node_id"] is None
-            assert len(imported["calculation_ids"]) == 5
+            assert len(imported["calculation_ids"]) == 2
+            assert [o["index"] for o in imported["steps_left_out"]] == [1, 2, 3]
+            assert all("D307" in o["reason"] for o in imported["steps_left_out"])
+            assert not [c for c in await _calculations(http, x) if c["type"] == "single_point"]
             assert imported["verification"]["verified"], imported["verification"]
             assert await _oxygen_z(http, x) == 0.0  # the DFT result
             pre = {
@@ -4606,7 +4613,8 @@ def test_saga_constrained_parent_is_held_beside_and_its_ts_child_continues_it(
 
             importing = "import_saga_node_result"
             plan = await result(importing, attempt=parent["attempt"], preview=True)
-            assert [s["assignment"] for s in plan["steps"]] == ["node"] * 5
+            # D307: steps 1-3 only prepare the constrained optimization
+            assert [s["assignment"] for s in plan["steps"]] == ["preview"] * 3 + ["node"] * 2
             assert plan["continues_from"] is None and not plan["derived_offered"]
             [beside] = [w["message"] for w in plan["warnings"] if w["code"] == "BESIDE"]
             assert beside == (
@@ -4615,10 +4623,10 @@ def test_saga_constrained_parent_is_held_beside_and_its_ts_child_continues_it(
             )
             assert "FREQ-LEVEL" not in [w["code"] for w in plan["warnings"]]
             imported = await result(importing, attempt=parent["attempt"])
-            assert imported["node_id"] == y and len(imported["calculation_ids"]) == 5
+            assert imported["node_id"] == y and len(imported["calculation_ids"]) == 2
             assert await _oxygen_z(http, y) == 0.16  # Y keeps its geometry
             by_id = {c["id"]: c for c in await _calculations(http, y)}
-            held, frequency = (by_id[i] for i in imported["calculation_ids"][3:])
+            held, frequency = (by_id[i] for i in imported["calculation_ids"])
             assert held["type"] == "optimization" and held["constraints"]
             assert frequency["geometry_source_id"] == held["id"]  # D305 b, D255
 
