@@ -3279,6 +3279,15 @@ def _whole_file(found: dict) -> tuple[list[str], list[dict]]:
             left_out.append(
                 {"index": step["index"], "type": kind, "reason": "it is on the node already"}
             )
+        elif step.get("prepares") is not None:
+            left_out.append(
+                {
+                    "index": step["index"],
+                    "type": kind,
+                    "reason": f"it only prepares the optimization in step {step['prepares']} "
+                    "(SCF guess, single point or stability check at its start geometry, D307)",
+                }
+            )
         elif kind in _MUST_BE_WRITTEN:
             refused.append(f"step {step['index']} ({kind})")
         else:
