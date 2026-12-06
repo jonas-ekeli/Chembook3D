@@ -9,6 +9,7 @@ a merged calculation keeps its node's numbering, not its file's (D262c)."""
 
 import logging
 import re
+import shutil
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -509,12 +510,63 @@ def setup_steps(session: Session, folder: Path) -> dict[str, int]:
         if result and geometry.matches(calculation.geometry, result, tolerance):
             continue  # at the geometry the file ended on: an optimization that did not move
         going.setdefault(calculation.node_id, []).append(calculation)
-    removed = 0
+    removed = added = 0
     for calculations in going.values():
+        added += _finish_saga_parent(session, folder, calculations, tolerance)
         removal = calculation_removal.plan_many(session, calculations)
         removed += len(removal.all)
         calculation_removal.apply(session, removal, keep_coordinates=True)
-    return {"removed": removed, "nodes": len(going)}
+    return {"removed": removed, "added": added, "nodes": len(going)}
+
+
+def _finish_saga_parent(
+    session: Session, folder: Path, calculations: list[Calculation], tolerance: float
+) -> int:
+    """D307e: a Saga parent imported before D304 and D305 kept only its setup steps: its
+    constrained pre-optimization ended elsewhere and was left out with its frequency job. Its
+    stored file is imported onto the node again as a Saga parent is now, the constrained
+    optimization kept beside the node's geometry (D305) and the setup steps left out. Only
+    when every optimization and frequency step of the file that no calculation holds would go
+    onto the node; no derived node is made. Returns the calculations added."""
+    added = 0
+    node = calculations[0].node
+    for source in {c.source_file_id: c.source_file for c in calculations}.values():
+        if source is None or not source.origin_path.startswith("saga:"):
+            continue
+        held = set(
+            session.scalars(
+                select(Calculation.step_index).where(Calculation.source_file_id == source.id)
+            )
+        )
+        try:
+            data = (folder / source.stored_path).read_bytes()
+            staged = imports.Staging().add(
+                data, source.original_name, source.origin_path, device=source.origin_device
+            )
+        except (OSError, imports.ImportFailed):
+            continue
+        try:
+            missing = [
+                s.index
+                for s in staged.parsed.steps
+                if s.index not in held
+                and s.job_type in (*levels.OPTIMIZATION_TYPES, CalculationType.FREQUENCY)
+            ]
+            if not missing:
+                continue
+            options = imports.ImportOptions(
+                target_node_id=node.id, create_derived=False, constrained_beside=True
+            )
+            found = imports.plan(session, staged, options)
+            going_on = {p.index for p in found.steps if p.assignment == "node"}
+            if found.blockers or not set(missing) <= going_on or going_on - set(missing):
+                continue
+            added += len(imports.commit(session, folder, staged, options).calculation_ids)
+        except imports.ImportBlocked:
+            continue
+        finally:
+            shutil.rmtree(staged.folder, ignore_errors=True)
+    return added
 
 
 REPAIRS: dict[str, Callable[[Session, Path], Any]] = {
@@ -531,8 +583,8 @@ REPAIRS: dict[str, Callable[[Session, Path], Any]] = {
     "start_geometries": start_geometries,
     "energy_profiles": drawer_profiles,
     "dispersion_without_model": dispersion_without_model,
+    "setup_steps": setup_steps,  # D307
     "geometry_links": geometry_links,  # D255: last, on the levels the repairs above leave
-    "setup_steps": setup_steps,  # D307: after it, so removals follow the stored links
 }
 
 

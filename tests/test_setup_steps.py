@@ -178,3 +178,52 @@ def test_opening_an_old_notebook_removes_the_setup_steps(open_client, monkeypatc
             assert session.query(Calculation).count() == 4
     finally:
         opened.close()
+
+
+def test_the_repair_finishes_a_saga_parent_cut_short_before_d305(open_client, monkeypatch):
+    """D307e: a Saga parent imported before D304/D305 kept only its setup steps; its
+    constrained optimization (which ended elsewhere) and frequency job were left out."""
+    from chembook3d import investigation as inv
+    from chembook3d.models import InvestigationInfo, Node, SourceFile
+
+    node_id = pre_optimized_node(open_client)
+    held_end = g.moved(PRE_END, 0.2)
+    frozen = [" The following ModRedundant input section has been read:", " B 1 2 F", ""]
+    text = g.output(
+        g.step("#P HF/STO-3G SP", [PRE_END], -74.9),
+        g.step(f"{PBE} SP", [PRE_END], -76.3),
+        g.step(f"{PBE} Stable=(Opt,RRHF)", [PRE_END], -76.3),
+        g.step(f"{PBE} Opt=(Tight,ModRedundant)", [PRE_END, held_end], -76.4, converged=True,
+               body=frozen),
+        g.step(f"{PBE} Freq", [held_end], -76.4, frequencies=[-425.0, 1600.0, 3600.0]),
+    )  # fmt: skip
+    with monkeypatch.context() as patched:  # as imported before D305 and D307
+        patched.setattr(imports, "setup_steps", lambda steps, tolerance: {})
+        plan = upload(open_client, "A_parent.out", text, node_id)
+        commit(open_client, plan, target_node_id=node_id, create_derived=False)
+    investigation = open_client.app.state.investigation
+    folder = investigation.folder
+    with investigation.sessions.begin() as session:
+        node_ = session.get(Node, node_id)
+        assert sorted(c.step_index for c in node_.calculations if c.step_count == 5) == [1, 2, 3]
+        geometry_before = node_.geometry
+        for source in session.query(SourceFile):
+            if source.original_name == "A_parent.out":
+                source.origin_path = "saga:/cluster/projects/x/submission/A_parent.out"
+        info = session.get(InvestigationInfo, 1)
+        info.repairs = [n for n in info.repairs if n != "setup_steps"]
+    open_client.post("/api/investigations/close")
+
+    opened = inv.open_investigation(folder)
+    try:
+        with opened.sessions() as session:
+            node_ = session.get(Node, node_id)
+            from_file = sorted(
+                (c.step_index, c.type, bool(c.constraints))
+                for c in node_.calculations
+                if c.step_count == 5
+            )
+            assert from_file == [(4, "optimization", True), (5, "frequency", False)]
+            assert node_.geometry == geometry_before  # kept beside, as D305 does
+    finally:
+        opened.close()
