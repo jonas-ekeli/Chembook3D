@@ -66,7 +66,9 @@ export default defineConfig({
         // D213: local jobs run the worker's test method with the app's own Python
         CHEMBOOK3D_LOCAL_PYTHON: venvPython(),
         CHEMBOOK3D_LOCAL_STUB: '1',
-        CHEMBOOK3D_LOCAL_STUB_DELAY: '1',
+        // Seconds the stub engine waits per energy; a test that must see its job running asks for
+        // more with `stub_delay_s` in the job's start request (local-jobs.spec.ts).
+        CHEMBOOK3D_LOCAL_STUB_DELAY: '0.15',
         CHEMBOOK3D_TOOLS_DIR: join(process.env.E2E_DIR, 'tools'),
         // D235g: Discard moves playgrounds here, not to this computer's recycle bin
         CHEMBOOK3D_TRASH_DIR: join(process.env.E2E_DIR, 'trash'),
