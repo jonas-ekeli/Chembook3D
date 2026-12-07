@@ -84,12 +84,15 @@ jobs:
         run: npm audit --omit=dev --audit-level=high
         working-directory: frontend
 
+  # The UI tests take ~15 min on one runner, so each OS runs them in two shards (Playwright
+  # splits by spec file; local-jobs.spec.ts is in two files so that the halves are about equal).
   ui:
-    name: UI tests (${{ matrix.os }})
+    name: UI tests (${{ matrix.os }}, part ${{ matrix.shard }} of 2)
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        shard: [1, 2]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -113,9 +116,17 @@ jobs:
         with:
           path: ${{ runner.os == 'Windows' && '~\AppData\Local\ms-playwright' || '~/.cache/ms-playwright' }}
           key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
-      - run: npx playwright install --with-deps chromium
+      # --with-deps installs the system libraries, which only Linux needs; on Windows it spent
+      # ~3 min enabling the Media Foundation feature on every run.
+      - name: Install Chromium and its system libraries
+        if: runner.os == 'Linux'
+        run: npx playwright install --with-deps chromium
         working-directory: frontend
-      - run: npm run test:e2e
+      - name: Install Chromium
+        if: runner.os == 'Windows'
+        run: npx playwright install chromium
+        working-directory: frontend
+      - run: npm run test:e2e -- --shard=${{ matrix.shard }}/2
         working-directory: frontend
         env:
           CHEMBOOK3D_SLOW_REQUESTS: "2"  # the backend prints requests slower than 2 s
@@ -126,9 +137,32 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: failure()
         with:
-          name: playwright-report-${{ runner.os }}
+          name: playwright-report-${{ runner.os }}-${{ matrix.shard }}
           path: frontend/playwright-report
           retention-days: 7
+
+  # The repository's ruleset requires checks named exactly "UI tests (ubuntu-latest)" and
+  # "UI tests (windows-latest)", which the two shards of each OS no longer have. These two small
+  # jobs carry those names and pass when every shard passed. Both wait for the whole `ui` matrix
+  # (a job cannot depend on only some of its legs); `if: always()` makes them fail, not skip,
+  # when a shard fails or is cancelled, since a skipped required check counts as passed.
+  ui-gate-ubuntu:
+    name: UI tests (ubuntu-latest)
+    needs: ui
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.ui.result }}" = success
+
+  ui-gate-windows:
+    name: UI tests (windows-latest)
+    needs: ui
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.ui.result }}" = success
 
   # T-OPS-01: zip an investigation on each OS, then open it on the other one.
   portability-create:

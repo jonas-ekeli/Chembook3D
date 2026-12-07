@@ -79,7 +79,7 @@ file names; CI runs them as `npm run test:coverage`, which prints Node's coverag
 `tests/fixtures/file-names.json` holds download file name examples that both the backend's
 `api/downloads.py` and the frontend's `fileName` are tested on. The frontend's TypeScript is
 compiled with `strict`, and `npm run lint` (oxlint) fails on a warning as well as an error.
-CI (`.github/workflows/ci.yml`, Ubuntu + Windows): Backend, Frontend, UI tests, Portability
+CI (`.github/workflows/ci.yml`, Ubuntu + Windows): Backend, Frontend, UI tests (two shards per OS, with gate jobs named "UI tests (<os>)" for the required checks), Portability
 (`tests/portability.py` makes an investigation on one OS and opens it on the other), and Local
 tools (installs the real tools and runs `tests/test_local_*.py`).
 `tests/test_migrations.py` upgrades a seeded database from every schema revision, checks that a
