@@ -944,7 +944,10 @@ Routes for all of these are in `api/pathway.py`.
   own", `GOAL_CHECK` and `waiting_reason` are one sentence each, and `list_local_jobs` and
   `list_saga_node_attempts` take `compact` (an MCP default, `api/local.py` `list_jobs`,
   `hpc_jobs.list_saga_node_attempts`); the cap of `mcp_server.MAX_ANSWER` is unchanged.
-  `saga_watch.jobs`; `api/claude.py` `stop_check` answers "wait" while only Saga jobs run, and
+  `saga_watch.jobs`, which gives a job's state alone as `status` and a running job's line from
+  its output (D303c) beside it as `progress` (`keep_going.Job.detail`), so a running job with a
+  progress line still counts as under way; `api/claude.py` `stop_check` answers "wait" while
+  only Saga jobs run, and
   `keep_going.hook_main` asks again; `saga_watch.summary` is `saga` in `/api/claude/autonomy`,
   shown by `sagaWatchText` (`util.ts`) in `ClaudePanel.tsx`. A key typed in the panel's
   terminal (`_typed`, counted in `live.panel_typed`) ends a wait (`live.saga_waits`). D287: the
