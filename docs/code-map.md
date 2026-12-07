@@ -688,7 +688,7 @@ Routes for all of these are in `api/pathway.py`.
 - `components/RefineDialog.tsx` (node menu and the panel's ⋯ menu): the ONIOM core editor with its 3D view in `components/RefineCore.tsx`; constraints read by `readConstraints`, and D165's earlier ones by `heldBefore` in `localJobs.ts`.
 - `components/LocalJobsDialog.tsx` (canvas toolbar, palette; Show mode animates the final TS check's mode, D217).
 - `localJobs.ts` (`tsCheckText`, `progressText`; `useLocalJobs`: reads every 3 s while a job runs, else every minute, and imports finished results).
-- Tests: `tests/test_local_jobs.py`, `tests/test_local_oniom.py`, `tests/test_local_ts.py`, `tests/test_local_gxtb.py`, `tests/test_local_mace.py` (stub method with the test's Python via `CHEMBOOK3D_LOCAL_PYTHON` and `CHEMBOOK3D_LOCAL_STUB`; the real tools with `CHEMBOOK3D_REAL_TOOLS=1`, CI job "Local tools"), `e2e/local-jobs.spec.ts`.
+- Tests: `tests/test_local_jobs.py`, `tests/test_local_oniom.py`, `tests/test_local_ts.py`, `tests/test_local_gxtb.py`, `tests/test_local_mace.py` (stub method with the test's Python via `CHEMBOOK3D_LOCAL_PYTHON` and `CHEMBOOK3D_LOCAL_STUB`; the real tools with `CHEMBOOK3D_REAL_TOOLS=1`, CI job "Local tools"), `e2e/local-jobs.spec.ts` (the stub waits `CHEMBOOK3D_LOCAL_STUB_DELAY` = 0.15 s per energy; a test that must see its job running sends `stub_delay_s` with the start request, honoured for test methods only).
 
 ## Cloud calculation jobs (D93, A40)
 

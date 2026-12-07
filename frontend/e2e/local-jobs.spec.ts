@@ -115,8 +115,11 @@ test('a running local job is inspected as it runs', async ({ page }) => {
   await expect(page.locator('.investigation')).toHaveText('Local inspect')
   const node = await page.request.post('/api/nodes', { data: { label: 'water', xyz: WATER } })
   expect(node.ok()).toBeTruthy()
-  // Each step of the test method waits 1 s here (playwright.config.ts), so the job is seen running.
-  const started = await page.request.post('/api/local/jobs', { data: { node_id: (await node.json()).id, method: 'stub' } })
+  // The test method waits 0.15 s per energy by default (playwright.config.ts); this job asks for
+  // 1 s, so it is still running when the list and Inspect read it (every 3 s and 5 s).
+  const started = await page.request.post('/api/local/jobs', {
+    data: { node_id: (await node.json()).id, method: 'stub', stub_delay_s: 1 },
+  })
   expect(started.ok()).toBeTruthy()
   await page.reload()
 
@@ -165,7 +168,7 @@ test('a running grid scan fills in its map in the Inspect window', async ({ page
   const oh = { kind: 'distance', atoms: [0, 1], start: 0.9, end: 1.2, points: 3 }
   const scan = { grid: true, points: 6, coordinates: [oh, { ...oh, atoms: [0, 2], points: 2 }] }
   const started = await page.request.post('/api/local/jobs', {
-    data: { node_id: (await node.json()).id, method: 'stub', scan },
+    data: { node_id: (await node.json()).id, method: 'stub', scan, stub_delay_s: 1 }, // see above
   })
   expect(started.ok()).toBeTruthy()
   await page.reload()
@@ -355,9 +358,8 @@ test('a relaxed scan on this computer comes in as a scan node', async ({ page })
 // T-UI-88, D219: a 2D grid scan of water's two O–H bonds; it comes in as a node whose step
 // movie shows the energy surface, and a cell shows its point.
 test('a 2D grid scan shows its energy surface', async ({ page }) => {
-  // The UI tests run the stub engine with a 1 s sleep per energy (CHEMBOOK3D_LOCAL_STUB_DELAY in
-  // playwright.config.ts), and the 9 points of this grid take about 50 energies: about 55 s of
-  // planned work on every run, which a 60 s wait left almost no room for.
+  // The UI tests run the stub engine with a 0.15 s sleep per energy (CHEMBOOK3D_LOCAL_STUB_DELAY in
+  // playwright.config.ts), and the 9 points of this grid take about 50 energies.
   test.setTimeout(180_000)
   await startPage(page)
   await page.getByRole('button', { name: /^New/ }).first().click()

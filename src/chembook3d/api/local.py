@@ -13,6 +13,7 @@ from typing import Any, Literal
 import numpy as np
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
+from pydantic.json_schema import SkipJsonSchema
 
 from chembook3d import local_jobs, local_tools, xyz
 from chembook3d.api import builds
@@ -278,6 +279,9 @@ class RefineIn(BaseModel):
         "user confirms in the app",
     )
     name: str | None = None
+    # Tests only (not in the OpenAPI schema, so not an MCP tool argument): seconds the stub
+    # engine waits per energy, in place of CHEMBOOK3D_LOCAL_STUB_DELAY, for a test method only.
+    stub_delay_s: SkipJsonSchema[float | None] = Field(None, ge=0, le=10)
 
 
 def _check_atoms(constraints: ConstraintsIn | None, count: int) -> dict[str, Any] | None:
@@ -402,6 +406,7 @@ def start_refine(body: RefineIn, request: Request, session: DbSession) -> dict[s
             _claude_limit(request, folder),
             start,
             body.replace,
+            stub_delay_s=body.stub_delay_s,
         )
     except local_jobs.LocalJobError as exc:
         raise _refused(exc) from exc
