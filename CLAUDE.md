@@ -29,6 +29,14 @@ This file is loaded into every session, so keep it short. Detail belongs in `doc
 - Imported files are copied to `files/<source-file-id>/<name>`; the stored path uses `/`.
 - The Claude panel's help skills (`src/chembook3d/assets/skills/`) are cut from README.md and docs/user-guide.md: after editing either, run `uv run python scripts/make_skills.py` (D294).
 
+## Tests and CI time
+Keep CI time down when adding tests (Jonas, 2026-12-07; a run on main takes ~9 min, see `docs/code-map.md` "UI tests"):
+- Add an assertion to an existing test before writing a new test with its own setup.
+- No real waiting. Stub jobs stay fast (UI default 0.15 s per energy; `stub_delay_s: 1` only for a test that must see a job running); lower a timeout through its module constant (e.g. `api.live.MIN_CONFIRM_TIMEOUT`); wait for an event or poll, never a fixed sleep.
+- Reuse built data: `example`/`energetic` (copied from a template), `at_revision`, `openDemo`. UI tests create or open investigations through the API unless the dialog itself is under test.
+- Check a new test's time (`pytest --durations`, Playwright's list output). A backend test over ~3 s or a UI test over ~10 s needs a reason in the PR.
+- The UI tests run in two shards split by spec file; keep a large new spec from unbalancing them.
+
 ## Commands
 - Backend setup: `uv sync`
 - Lint and format: `uv run ruff check .` and `uv run ruff format --check .`
