@@ -277,10 +277,13 @@ def jobs(folder: Path | str) -> list[dict]:
     yet told to Claude by what it is told."""
     out = []
     for entry in entries(folder):
+        progress = None
         if entry["state"] in ACTIVE:
+            # the state alone, which `keep_going` tells running jobs by; a running job's line
+            # from its output (D303c) goes beside it, never into it
             status = entry["state"]
-            if entry["state"] == "running" and entry.get("progress"):  # D303c
-                status += f" ({entry['progress']})"
+            if entry["state"] == "running":
+                progress = entry.get("progress")
         elif not entry.get("reported"):
             status = ended_text(entry)
         else:
@@ -290,6 +293,7 @@ def jobs(folder: Path | str) -> list[dict]:
                 "id": entry["attempt"],
                 "name": name(entry),
                 "status": status,
+                "progress": progress,
                 "started_by": AGENT,
                 "job_id": entry["job_id"],
             }

@@ -85,6 +85,37 @@ def test_only_saga_jobs_running_means_wait_without_waking_claude(local, monkeypa
     assert local.get("/api/claude/autonomy").json()["saga"]["following"] == 0
 
 
+def test_a_running_saga_job_with_progress_is_still_waited_for(local, monkeypatch):  # noqa: F811
+    """A running job's line from its output (D303c) stays beside its state: with it inside the
+    status, a running job no longer counted as under way, so the stop check let the turn end,
+    wait_for_jobs answered at once and Claude was never woken when the jobs ended."""
+    monkeypatch.setattr(keep_going, "WAIT", 0.3)
+    monkeypatch.setattr(keep_going, "LOCAL_EVERY", 0.05)
+    entry = _follow(local)
+    progress = "optimization step 9 of 150; last SCF energy -2045.604548 Eh"
+    saga_watch.update(entry, state="running", progress=progress)
+    folder = local.app.state.investigation.folder
+    [listed] = saga_watch.jobs(folder)
+    assert listed["status"] == "running" and listed["progress"] == progress
+    [job] = keep_going.claude_jobs([], [], [listed]).values()
+    assert job.text() == f"Saga parent of node TS1 (running: {progress})"
+
+    local.put("/api/claude/autonomy", json=ON, headers=ORIGIN)
+    answer = local.post(CHECK, json={"session_id": "s"}, headers=HOOK).json()
+    assert answer == {"decision": "wait", "reason": None}
+    real_wait = keep_going.wait_for_jobs
+
+    async def short_wait(*args, **kwargs):  # Claude's own wait, cut to a moment
+        return await real_wait(*args, **{**kwargs, "wait": 0.2})
+
+    monkeypatch.setattr(keep_going, "wait_for_jobs", short_wait)
+    waited = local.get("/api/claude/wait", params={"minutes": 1}).json()
+    assert waited["running"] == [job.text()] and waited["waited_minutes"] >= 0
+    assert waited["next"].startswith("Still running")
+    out = local.get("/api/claude/autonomy").json()["saga"]
+    assert out["following"] == 1 and out["running"] == 1
+
+
 def test_a_saga_job_that_ended_between_turns_is_told_at_the_next_stop(local):  # noqa: F811
     local.put("/api/claude/autonomy", json=ON, headers=ORIGIN)
     entry = _follow(local, kind="child")

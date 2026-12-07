@@ -20,6 +20,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from chembook3d import keep_going
 from chembook3d import settings as app_settings
 from chembook3d.app import create_app
 from chembook3d.mcp_server import Bridge
@@ -3593,7 +3594,9 @@ def test_saga_scan_top_from_a_running_scan_needs_the_persons_approval(
             assert looked["state"] == "running"
             assert "scan point 5 of 5" in looked["progress"], looked["progress"]
             [listed] = [j for j in saga_watch.jobs(folder) if j["id"] == scan["attempt"]]
-            assert listed["status"].startswith("running (scan point 5 of 5")
+            assert listed["status"] == "running"
+            assert listed["progress"].startswith("scan point 5 of 5")
+            assert ("saga", scan["attempt"]) in keep_going.claude_jobs([], [], [listed])
 
             salvage = saga.root / scan["directory"].lstrip("/").removesuffix("/submission")
             salvage = salvage / "salvage"

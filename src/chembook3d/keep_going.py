@@ -53,10 +53,12 @@ class Job:
     id: str
     name: str
     status: str
+    detail: str | None = None  # a running Saga job's line from its output (D303c)
 
     def text(self) -> str:
         """A running job in a few words (A222): the name already says Saga, local or cloud."""
-        return f"{self.name} ({self.status.replace('_', ' ')})"
+        detail = f": {self.detail}" if self.detail else ""
+        return f"{self.name} ({self.status.replace('_', ' ')}{detail})"
 
 
 LOCAL_ACTIVE = ("starting", "queued", "running", "cancelling")
@@ -96,7 +98,8 @@ def claude_jobs(
             if kind != "saga" and _age(job) > MAX_AGE:
                 continue
             name = str(job.get("name") or job["id"])
-            out[(kind, job["id"])] = Job(kind, job["id"], name, str(job["status"]))
+            detail = job.get("progress") if kind == "saga" else None
+            out[(kind, job["id"])] = Job(kind, job["id"], name, str(job["status"]), detail)
     return out
 
 
