@@ -165,6 +165,11 @@ class PageCommand:
     finished: float | None = None
 
 
+# The seconds a confirmation waits for the person's answer: what Claude asks for is kept between
+# these. Module-level so a test of an unanswered one need not wait out the real floor.
+MIN_CONFIRM_TIMEOUT = 5.0
+MAX_CONFIRM_TIMEOUT = 600.0
+
 LISTENING = 45.0  # seconds after its last poll a tab still counts as open (one poll: 30 s)
 
 
@@ -1135,7 +1140,7 @@ def ask(body: ConfirmationIn, request: Request, session: DbSession):
             suggested = None
     description = action.describe(session, params)
     summary, preview = description if isinstance(description, tuple) else (description, None)
-    timeout = max(5.0, min(body.timeout, 600.0))
+    timeout = max(MIN_CONFIRM_TIMEOUT, min(body.timeout, MAX_CONFIRM_TIMEOUT))
     confirmation = Confirmation(
         id=uuid.uuid4().hex,
         action=body.action,

@@ -116,7 +116,7 @@ def test_the_app_waits_for_claudes_job_then_wakes_it(local, monkeypatch):  # noq
     """T-PANEL-09: with the switch on, a stop while Claude's job runs waits until it ends and
     says so; one that waits past the limit says what still runs."""
     monkeypatch.setattr(keep_going, "LOCAL_EVERY", 0.1)
-    monkeypatch.setenv("CHEMBOOK3D_LOCAL_STUB_DELAY", "3")
+    monkeypatch.setenv("CHEMBOOK3D_LOCAL_STUB_DELAY", "0.4")
     local.put("/api/claude/autonomy", json=ON, headers=ORIGIN)
     node = local.post("/api/nodes", json={"label": "w", "xyz": WATER}, headers=CLAUDE).json()["id"]
 
@@ -145,7 +145,7 @@ def test_the_app_waits_for_claudes_job_then_wakes_it(local, monkeypatch):  # noq
 
 @pytest.mark.usefixtures("stub_tools")
 def test_the_persons_own_job_is_not_waited_for(local, monkeypatch):  # noqa: F811
-    monkeypatch.setenv("CHEMBOOK3D_LOCAL_STUB_DELAY", "2")
+    monkeypatch.setenv("CHEMBOOK3D_LOCAL_STUB_DELAY", "0.4")
     local.put("/api/claude/autonomy", json=ON, headers=ORIGIN)
     node = local.post("/api/nodes", json={"label": "w", "xyz": WATER}).json()["id"]
     job = local.post("/api/local/jobs", json={"node_id": node, "method": "stub"}).json()
