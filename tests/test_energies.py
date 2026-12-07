@@ -13,8 +13,11 @@ import sys
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 from chembook3d import thermochem
+from chembook3d.app import create_app
+from chembook3d.investigation import LOCK_NAME, OWNER_NAME
 from chembook3d.models import Calculation, CalculationResult
 from chembook3d.parsers import gaussian
 from chembook3d.services import levels, pathways
@@ -22,7 +25,17 @@ from chembook3d.units import GAS_CONSTANT, J_PER_MOL_HARTREE
 from tests import gaussian_text as g
 from tests.test_gaussian_parser import FIXTURES, MINIMUM, TS, TS_SP
 from tests.test_import import calculations, commit, fixture, import_ts, named, upload
-from tests.test_pathway import Example, edge, example, get, node, patch, post  # noqa: F401
+from tests.test_pathway import (  # noqa: F401
+    Example,
+    edge,
+    example,
+    example_template,
+    get,
+    node,
+    open_copy,
+    patch,
+    post,
+)
 
 SCRIPT = Path(__file__).parents[1] / "docs" / "reference" / "thermochem_corr_G16.py"
 KCAL = 627.5094740631
@@ -617,16 +630,42 @@ def add_energies(
             )
 
 
+_ENERGETIC: dict[str, tuple[Example, Path]] = {}  # per worker process; one entry once built
+
+
+def energetic_template(tmp_path_factory) -> tuple[Example, Path]:
+    """The example with G at def2-SVP on every node; TSs 15 kcal/mol above their neighbours.
+    Built once per worker process from a copy of the example's template, into a closed folder."""
+    if "built" not in _ENERGETIC:
+        built, source = example_template(tmp_path_factory)
+        base = tmp_path_factory.mktemp("energetic_template")
+        folder = base / "inv"
+        with pytest.MonkeyPatch.context() as patched:
+            patched.setenv("CHEMBOOK3D_CONFIG_DIR", str(base / "config"))
+            with TestClient(create_app()) as client:
+                shutil.copytree(
+                    source, folder, ignore=shutil.ignore_patterns(LOCK_NAME, OWNER_NAME)
+                )
+                response = client.post("/api/investigations/open", json={"folder": str(folder)})
+                assert response.status_code == 200, response.text
+                for name, node_id in built.nodes.items():
+                    index = int(name[-1]) if name[-1].isdigit() else 0
+                    energy = -100.0 - index * 0.004 + (0.024 if index in (2, 4) else 0.0)
+                    if name.startswith("B1"):
+                        energy -= 0.01  # B1 lies lower than A1 throughout
+                    add_energies(client, node_id, energy)
+                assert client.post("/api/investigations/close").status_code == 200
+        _ENERGETIC["built"] = (built, folder)
+    return _ENERGETIC["built"]
+
+
 @pytest.fixture
-def energetic(open_client, example) -> Example:  # noqa: F811
-    """The example with G at def2-SVP on every node; TSs 15 kcal/mol above their neighbours."""
-    for name, node_id in example.nodes.items():
-        index = int(name[-1]) if name[-1].isdigit() else 0
-        energy = -100.0 - index * 0.004 + (0.024 if index in (2, 4) else 0.0)
-        if name.startswith("B1"):
-            energy -= 0.01  # B1 lies lower than A1 throughout
-        add_energies(open_client, node_id, energy)
-    return example
+def energetic(open_client, tmp_path, tmp_path_factory) -> Example:
+    """The example with G at def2-SVP on every node, as a copy of the template in the test's own
+    investigation."""
+    built, template = energetic_template(tmp_path_factory)
+    open_copy(open_client, template, tmp_path / "inv")
+    return Example(list(built.steps), dict(built.branches), dict(built.nodes))
 
 
 def svp(client) -> str:
