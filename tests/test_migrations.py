@@ -4,9 +4,12 @@ every revision keeps the rows it finds, a failed one changes nothing (NFR-DATA-0
 revision can be undone."""
 
 import json
+import os
 import shutil
 import sqlite3
+import time
 import zlib
+from pathlib import Path
 
 import pytest
 from alembic.autogenerate import compare_metadata
@@ -110,19 +113,42 @@ def test_tables_without_a_schema_revision_are_left_alone(tmp_path):
 REVISIONS = [script.revision for script in reversed(list(inv._scripts().walk_revisions()))]
 
 
-@pytest.fixture(scope="session")
-def at_revision(tmp_path_factory) -> dict:
-    """An empty database at every revision, from one replay of the migrations."""
-    folder = tmp_path_factory.mktemp("revisions")
+def _replay_every_revision(folder: Path) -> None:
     path = folder / "replay.sqlite"
     engine = create_engine(f"sqlite:///{path}")
-    files = {}
     for revision in REVISIONS:
         with engine.begin() as connection:
             inv.command.upgrade(inv._alembic_config(connection), revision)
         engine.dispose()  # Windows cannot copy a file SQLite still has open
-        files[revision] = shutil.copy(path, folder / f"{revision}.sqlite")
-    return files
+        shutil.copy(path, folder / f"{revision}.sqlite")
+
+
+@pytest.fixture(scope="session")
+def at_revision(tmp_path_factory, worker_id) -> dict:
+    """An empty database at every revision, from one replay of the migrations. pytest-xdist runs
+    a session per worker, so under it the workers share one replay: the first to ask builds it
+    in the folder all workers' temporary folders sit in, the others wait for it. Tests only
+    copy from it."""
+    base = tmp_path_factory.getbasetemp()
+    folder = (base if worker_id == "master" else base.parent) / "revisions"
+    done, building = folder / "done", folder / "building"
+    folder.mkdir(exist_ok=True)
+    try:
+        os.close(os.open(building, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        owner = True
+    except FileExistsError:
+        owner = False
+    if owner:
+        _replay_every_revision(folder)
+        done.touch()
+    else:
+        deadline = time.monotonic() + 300
+        while not done.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if not done.exists():  # the builder died: replay privately
+            folder = tmp_path_factory.mktemp("revisions")
+            _replay_every_revision(folder)
+    return {revision: folder / f"{revision}.sqlite" for revision in REVISIONS}
 
 
 @pytest.fixture(scope="session")

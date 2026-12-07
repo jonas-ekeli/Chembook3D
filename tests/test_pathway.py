@@ -2,10 +2,15 @@
 FR-CAN-06, FR-3D-03/04. Test IDs from docs/spec/07 are named in each test. The fixture builds
 the Ru-CAAC example of docs/spec/02 §6."""
 
+import shutil
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
+from chembook3d.app import create_app
+from chembook3d.investigation import LOCK_NAME, OWNER_NAME
 from tests.test_gaussian_parser import TS
 from tests.test_import import calculations, commit, fixture, import_ts, named, upload
 
@@ -60,9 +65,8 @@ class Example:
     nodes: dict[str, str] = field(default_factory=dict)
 
 
-@pytest.fixture
-def example(open_client) -> Example:
-    client = open_client
+def build_example(client) -> Example:
+    """The ~80 calls that make the example, on a client with an investigation open."""
     steps = [post(client, "/steps", {"name": name})["id"] for name in STEP_NAMES]
     ex = Example(steps)
 
@@ -109,6 +113,50 @@ def example(open_client) -> Example:
             patch(client, f"/nodes/{s6['id']}", {"branch_id": child["id"]})
             edge(client, previous, s6["id"])
     return ex
+
+
+_TEMPLATE: dict[str, tuple[Example, Path]] = {}  # per worker process; one entry once built
+
+
+def example_template(tmp_path_factory) -> tuple[Example, Path]:
+    """The example built once per worker process into a closed investigation folder; `example`
+    gives each test its own copy of it (the ids survive the copy: nothing stored is absolute).
+    Not a fixture of its own, so the modules that import only `example` get it too."""
+    if "built" not in _TEMPLATE:
+        base = tmp_path_factory.mktemp("example_template")
+        with pytest.MonkeyPatch.context() as patched:
+            # Not the user's recent list, and not the test's own config folder either.
+            patched.setenv("CHEMBOOK3D_CONFIG_DIR", str(base / "config"))
+            with TestClient(create_app()) as client:
+                folder = base / "inv"
+                response = client.post(
+                    "/api/investigations", json={"folder": str(folder), "name": "Test"}
+                )
+                assert response.status_code == 200, response.text
+                built = build_example(client)
+                assert client.post("/api/investigations/close").status_code == 200
+        _TEMPLATE["built"] = (built, folder)
+    return _TEMPLATE["built"]
+
+
+def open_copy(client, template: Path, folder: Path) -> None:
+    """Replace the investigation `client` has open (an empty one at `folder`, as `open_client`
+    makes) with a copy of the closed `template` folder, opened in place."""
+    assert client.post("/api/investigations/close").status_code == 200
+    shutil.rmtree(folder)
+    # The lock and the owner sidecar belong to whoever has the folder open: a copy starts without.
+    shutil.copytree(template, folder, ignore=shutil.ignore_patterns(LOCK_NAME, OWNER_NAME))
+    response = client.post("/api/investigations/open", json={"folder": str(folder)})
+    assert response.status_code == 200, response.text
+
+
+@pytest.fixture
+def example(open_client, tmp_path, tmp_path_factory) -> Example:
+    """The example in the test's own investigation, a copy of the template opened in place of
+    the empty one `open_client` made (same folder, so tests that reopen `tmp_path / "inv"` work)."""
+    built, template = example_template(tmp_path_factory)
+    open_copy(open_client, template, tmp_path / "inv")
+    return Example(list(built.steps), dict(built.branches), dict(built.nodes))
 
 
 def branch(client, branch_id: str) -> dict:
