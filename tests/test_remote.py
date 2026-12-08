@@ -4566,9 +4566,11 @@ def test_saga_constrained_parent_is_held_beside_and_its_ts_child_continues_it(
     Saga constrained parent moves the geometry, so its constrained optimization and frequency
     job are kept on Y beside its geometry (BESIDE) and Y keeps it; the TS child from the
     parent's end continues the held optimization and becomes Y's geometry; the single point on
-    the verified TS imports onto Y."""
+    the verified TS imports onto Y. D309: Y's only other optimization is a held (constrained)
+    MACE refine and the TS ends within the tolerance of the parent's end, which the parent's
+    frequency job must not make a geometry Y holds: the TS still continues the parent."""
     water = preopt_fixture.WATER
-    guess, mace_end, held_end = (gaussian_text.moved(water, dz) for dz in (0.3, 0.16, 0.08))
+    guess, mace_end, held_end = (gaussian_text.moved(water, dz) for dz in (0.3, 0.16, 0.0007))
 
     async def exercise():
         async with httpx.AsyncClient(
@@ -4596,7 +4598,11 @@ def test_saga_constrained_parent_is_held_beside_and_its_ts_child_continues_it(
                 headers=ORIGIN,
             )
             y = response.json()["id"]
-            mace = _local_optimization(guess, mace_end, "MACE", "MACE-OMOL-0", transition=True)
+            mace = json.loads(
+                _local_optimization(guess, mace_end, "MACE", "MACE-OMOL-0", transition=True)
+            )
+            mace["constraints"] = {"frozen": [1]}  # D309: a held refine, no free optimization
+            mace = json.dumps(mace)
             await _import_onto(http, y, "Y_mace_ts.json", mace)
             assert await _oxygen_z(http, y) == 0.16
             (work / "geometries/guess.xyz").write_text(
