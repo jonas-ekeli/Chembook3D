@@ -154,6 +154,13 @@ distances, angles or dihedrals held. **Draw…** opens a 2D drawing
 editor (Ketcher), and **Draw from this structure…** starts it from the current structure.
 Editing a node that already has calculations makes a new, derived node.
 
+**Which calculation gives the node's geometry.** In the inspector's list of calculations, the
+one the node's 3D structure, geometry level and energies come from carries a **Node geometry**
+tag. An import picks it by itself (the best optimization). When it picked the wrong one, expand
+another calculation of the node that has the node's atoms and click **Use as node geometry**: its
+final structure becomes the node's, with no derived node, and the change is in the node's
+history. Click the same button in the other calculation to go back.
+
 **IRC.** **IRC…** on a transition-state node opens the IRC window. It keeps the TS's IRC apart
 from the node: **Import IRC…** adds the path in each direction, and **Import end-point job…** the
 optimization and frequency job at each end. The chart joins both directions through the TS.

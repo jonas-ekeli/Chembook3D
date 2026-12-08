@@ -6,6 +6,13 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- The node panel's list of calculations now marks the one the node's geometry comes from with a
+  "Node geometry" tag, and inside any other calculation with the node's atoms a button "Use as
+  node geometry" makes its final structure the node's, for when the automatic choice picked the
+  wrong one (D308, your ask). The node's geometry level and energies follow it, no derived node
+  is made, and the change is in the node's history. Claude has the same as the tool
+  `use_calculation_geometry`. The details are A224, awaiting your confirmation.
+
 - Claude can now ask to start a TS optimization on Saga from a structure it chose, when there is
   no finished constrained parent or scan (D303, your ask). The dialog shows where the structure
   came from and the bonds that should change, with their lengths; the job counts as one of the

@@ -306,6 +306,26 @@ def edit_in_place(session: Session, node: Node, geometry: list[list[Any]]) -> No
     session.flush()
 
 
+def use_calculation_geometry(session: Session, node: Node, calculation: Calculation) -> bool:
+    """D308: the calculation's final structure becomes the node's geometry, so the node's
+    geometry level and energies follow it. Not an ID-4/ID-5 edit: the structure is one of the
+    node's own calculations (as in D305), so no derived node. Refused for a calculation on
+    another node, with no structure, or with other atoms. False when the node already has it."""
+    if calculation.node_id != node.id:
+        raise NodeError("That calculation is not on this node")
+    rows = calculation.geometry
+    if not rows:
+        raise NodeError("That calculation has no structure to use")
+    if not node.geometry or [r[0] for r in rows] != [r[0] for r in node.geometry]:
+        raise NodeError("That calculation's atoms are not the node's atoms")
+    if node.geometry == rows:
+        return False
+    history.record(session, "node", node.id, "update", "geometry", node.geometry, rows)
+    node.geometry = rows
+    session.flush()
+    return True
+
+
 def reordering(old: list[list[Any]] | None, new: list[list[Any]]) -> list[int] | None:
     """D243: for each atom of `new` (0-based) the atom of `old` it is, when `new` is `old`'s
     atoms in another order (same element, coordinates within SAME_ATOM); otherwise None."""

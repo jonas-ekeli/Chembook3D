@@ -207,7 +207,8 @@ TOOLS: list[ToolSpec] = [
         "/api/nodes/{node_id}/calculations",
         "The calculations imported on a node: type, program, level of theory, termination, "
         "energies (hartree), thermochemistry, frequencies, the recomputed G_qh correction, "
-        "warnings and source file.",
+        "warnings and source file; node_geometry marks the one the node's geometry comes from "
+        "(D308).",
     ),
     T(
         "get_calculation",
@@ -2345,6 +2346,19 @@ TOOLS: list[ToolSpec] = [
         "count, `runs` (levels both optimized at: two runs, A194), the geometry the kept "
         "node shows, and the calculations, edges and records that move. Changes nothing; "
         "merge_nodes asks the user to confirm the merge.",
+    ),
+    T(
+        "use_calculation_geometry",
+        "write",
+        "POST",
+        "/api/nodes/{node_id}/geometry-from/{calculation_id}",
+        "Make one of the node's calculations the one its geometry comes from (D308): its "
+        "final structure becomes the node's geometry, and the node's geometry level and "
+        "energies follow it (a different level for G, H and E). Use it only when the automatic "
+        "choice is wrong (list_calculations marks the current one with node_geometry; "
+        "can_be_node_geometry says which others can be), and say which and why: it changes "
+        "which level the node's energies use. Same atoms in the same order only; no derived "
+        "node, the change is in the node's history. Pick the earlier one again to go back.",
     ),
     T(
         "get_node_geometries",

@@ -1655,6 +1655,10 @@ export type Calculation = {
   /** D168: a later free optimization on the node started where this one ended (absent in a
    * read-only copy made before it). */
   pre_optimization?: boolean
+  /** D308: the node's geometry is shown from this calculation, and whether another's final
+   * structure (same atoms) can be made the node's geometry (absent in a read-only copy). */
+  node_geometry?: boolean
+  can_be_node_geometry?: boolean
   warnings: Finding[]
   source_file: SourceFile | null
   result: CalculationResult | null
@@ -3186,6 +3190,9 @@ export const api = {
   /** D139: `newNode` saves as a new node derived from this one even without calculations. */
   setGeometry: (id: string, xyz: string, newNode = false) =>
     request<{ node: Node; derived: boolean }>('PUT', `/nodes/${id}/geometry`, newNode ? { xyz, new_node: true } : { xyz }),
+  /** D308: the calculation's final structure becomes the node's geometry (in the history). */
+  useCalculationGeometry: (nodeId: string, calculationId: string) =>
+    request<Node>('POST', `/nodes/${nodeId}/geometry-from/${calculationId}`),
   builderParts: () => request<BuilderParts>('GET', '/builder/parts'),
   builderDescribe: (
     structure: BuilderStructure,
