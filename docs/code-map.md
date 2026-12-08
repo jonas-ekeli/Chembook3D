@@ -101,7 +101,7 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 - D253: `levels.Sources` is the one rule for which geometry a single point or frequency job is at (`at`, `node_source`, `source`; `add` for a file's own optimizations, `leave_out` for an undo, `geometries` for W-GEOM). `imports.plan`, `imports.commit`, `energies.calculation_key`, `levels.optimization_at`/`node_geometry_optimization`, `warnings.calculation_warnings` and `import_undo._single_points_on` all use it.
 - `levels.optimization_at`: the optimization on a node that ended on a geometry. `levels.node_geometry_optimization`: the one the node's geometry came from.
 - An optimization starting where the node's optimization at another level ended continues it (`imports.continued_optimization`, PRE-OPT): the node takes its result, no derived node. D305: also from a geometry the node holds beside its own (`continues_from["beside"]`, looked up with `levels.pre_optimization_at` at that start); `_beside` then ranks the file's level against `levels.node_geometry_optimization`.
-- A single point's geometry level is the optimization ending on its geometry. D204: `levels.geometry_sources`; on a node without optimizations, its frequency jobs, W-FREQ-NONSTAT marking one whose check failed.
+- A single point's geometry level is the optimization ending on its geometry. D204: `levels.geometry_sources`; on a node without optimizations, its frequency jobs, W-FREQ-NONSTAT marking one whose check failed. D309: `levels._unheld_frequencies` leaves out one at the end of a held optimization (its `geometry_source` link, else a geometry match).
 
 ### Geometries at several levels (D246)
 
