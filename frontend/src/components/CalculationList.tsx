@@ -370,6 +370,7 @@ function Details({
       {minimum && onFixMode && !!calculation.result?.imaginary_count && (
         <FixImaginaryMode calculation={calculation} onStarted={onFixMode} />
       )}
+      {calculation.can_be_node_geometry && <UseAsNodeGeometry calculation={calculation} onChanged={onChanged} />}
       <RemoveCalculation calculation={calculation} onRemoved={onChanged} />
     </div>
   )
@@ -419,6 +420,39 @@ function FixImaginaryMode({ calculation, onStarted }: { calculation: Calculation
           title={`Displace the structure both ways along the ${Math.abs(lowest).toFixed(0)}i cm⁻¹ mode, optimize each with frequencies at this level and keep the lower one without an imaginary mode (D261)`}
         >
           {started ? 'Fix started' : 'Fix imaginary mode'}
+        </button>
+      </div>
+      {error && <p role="alert">{error}</p>}
+    </>
+  )
+}
+
+/** D308: make this calculation's final structure the node's geometry, for when the automatic
+ * choice (D100, D246, D305) picked another. */
+function UseAsNodeGeometry({ calculation, onChanged }: { calculation: Calculation; onChanged: () => void }) {
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  return (
+    <>
+      <div className="buttons">
+        <button
+          disabled={busy}
+          title="Make this calculation's final structure the node's geometry. Pick another calculation the same way to change it back; the History records the change."
+          onClick={() => {
+            setBusy(true)
+            api
+              .useCalculationGeometry(calculation.node_id, calculation.id)
+              .then(
+                () => {
+                  setError(null)
+                  onChanged()
+                },
+                (err: unknown) => setError(errorText(err)),
+              )
+              .finally(() => setBusy(false))
+          }}
+        >
+          Use as node geometry
         </button>
       </div>
       {error && <p role="alert">{error}</p>}
@@ -569,6 +603,14 @@ export function CalculationList({
             <span className="calc-level">
               {c.composite_label}
               {c.level_edited && <span className="badge">edited</span>}
+              {c.node_geometry && (
+                <span
+                  className="badge"
+                  title="The node's 3D structure and geometry level come from this calculation (D308)"
+                >
+                  Node geometry
+                </span>
+              )}
               {c.pre_optimization && (
                 <span
                   className="badge"

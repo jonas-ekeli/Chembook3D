@@ -1,5 +1,8 @@
 import { expect, test } from '@playwright/test'
-import { openDemo, canvasNode } from './helpers.ts'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { E2E_DIR, openDemo, canvasNode, newInvestigation } from './helpers.ts'
+import { WATER } from './local-jobs-helpers.ts'
 
 // T-UI-56, D179 (UI3): the node panel leads with what the node is and its numbers. A sticky
 // header holds the TS tag and the name on one line, two actions and a ⋯ menu for the rare ones,
@@ -95,4 +98,45 @@ test('the stat strip flags a TS whose frequency job has no imaginary frequency',
   // A minimum again: no warning.
   await inspector.getByLabel('Role').selectOption('minimum')
   await expect(imaginary).toHaveText('0')
+})
+
+// T-UI-124, D308: the calculation the node's geometry comes from carries a "Node geometry" tag;
+// Use as node geometry on another one with the node's atoms moves the node and the tag.
+test('the calculation the node geometry comes from is tagged and can be picked', async ({ page }) => {
+  await newInvestigation(page, 'Pick the node geometry')
+  // A guess pre-optimized with HF, then optimized with B3LYP (tests/gaussian_text.py)
+  const guess = WATER.replace('0.117300', '0.167300')
+  const made = await page.request.post('/api/nodes', { data: { label: 'water', xyz: guess, charge: 0, multiplicity: 1 } })
+  const id = (await made.json()).id
+  for (const name of ['W_pre.log', 'W_dft.log']) {
+    const buffer = readFileSync(join(E2E_DIR, 'geometry', name))
+    const plan = await page.request.post('/api/imports', { params: { filename: name, node_id: id }, data: buffer })
+    expect(plan.ok()).toBeTruthy()
+    const token = (await plan.json()).token
+    expect((await page.request.post(`/api/imports/${token}/commit`, { data: { target_node_id: id } })).ok()).toBeTruthy()
+  }
+  await page.reload()
+
+  await canvasNode(page, 'water').click()
+  const inspector = page.getByLabel('Node inspector')
+  const list = inspector.getByRole('list', { name: 'Calculations' })
+  const optimizations = list.getByRole('listitem').filter({ has: page.getByText('Optimization', { exact: true }) })
+  const hf = optimizations.filter({ hasText: 'HF/STO-3G' })
+  const dft = optimizations.filter({ hasText: 'B3LYP' })
+  const tag = list.getByText('Node geometry', { exact: true })
+  await expect(tag).toHaveCount(1)
+  await expect(dft.getByText('Node geometry', { exact: true })).toBeVisible()
+  await expect(tag).toHaveAttribute('title', /3D structure and geometry level come from this calculation/)
+
+  await dft.getByRole('button').first().click()
+  await expect(dft.getByRole('button', { name: 'Use as node geometry' })).toHaveCount(0)
+  await hf.getByRole('button').first().click()
+  await hf.getByRole('button', { name: 'Use as node geometry' }).click()
+  await expect(hf.getByText('Node geometry', { exact: true })).toBeVisible()
+  await expect(tag).toHaveCount(1)
+  await expect(hf.getByRole('button', { name: 'Use as node geometry' })).toHaveCount(0)
+  await dft.getByRole('button').first().click()
+  await expect(dft.getByRole('button', { name: 'Use as node geometry' })).toBeVisible()
+  const history = await (await page.request.get('/api/history', { params: { record_id: id } })).json()
+  expect(history[0]).toMatchObject({ field: 'geometry', action: 'update' })
 })

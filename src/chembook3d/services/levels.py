@@ -459,6 +459,45 @@ def node_geometry_optimization(
     return Sources(node, _itself).node_source(node.geometry, tolerance)
 
 
+def node_geometry_calculation(
+    node: Node | None, tolerance: float | None = None
+) -> Calculation | None:
+    """D308: the calculation the node's geometry is shown from, the one the "Node geometry"
+    tag stands on: the latest that ended on it, preferring a free optimization (D100, the
+    one that gives the geometry level), then any optimization (a held one, D165), then any
+    other calculation with that geometry (a frequency job, a single point). None when no
+    calculation has it (coordinates typed in or imported as a structure)."""
+    if node is None or not node.geometry:
+        return None
+    if tolerance is None:
+        tolerance = thermo_settings.tolerance(object_session(node))
+    found = optimization_at(node, node.geometry, tolerance) or pre_optimization_at(
+        node, node.geometry, tolerance
+    )
+    if found is not None:
+        return found
+    others = [
+        c
+        for c in node.calculations
+        if c.geometry and geometry.matches(c.geometry, node.geometry, tolerance)
+    ]
+    others.sort(key=lambda c: (c.created_at, c.step_index or 0))
+    return others[-1] if others else None
+
+
+def can_give_node_geometry(calculation: Calculation, tolerance: float | None = None) -> bool:
+    """D308: the calculation has a final structure of the node's own atoms (same elements in
+    the same order) that is not the node's geometry already, so the user can make it so."""
+    node = calculation.node
+    if node is None or not calculation.geometry or not node.geometry:
+        return False
+    if geometry.elements(calculation.geometry) != geometry.elements(node.geometry):
+        return False
+    if tolerance is None:
+        tolerance = thermo_settings.tolerance(object_session(node))
+    return not geometry.matches(calculation.geometry, node.geometry, tolerance)
+
+
 def geometry_at_level(
     node: Node, geometry_level_id: str | None, tolerance: float | None = None
 ) -> list[Any] | None:

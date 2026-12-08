@@ -822,6 +822,16 @@ CUSTOM_FILES = {
 }
 
 
+# D308: water's HF/STO-3G pre-optimization (from WATER moved 0.05 in z, its start geometry) and
+# the B3LYP optimization with frequencies continuing it, which gives the node its geometry.
+GEOMETRY_FILES = {
+    "W_pre.log": lambda: output(
+        step("#P HF/STO-3G Opt", [moved(WATER, 0.05), moved(WATER, 0.02)], -75.0, converged=True)
+    ),
+    "W_dft.log": lambda: opt_freq(moved(WATER, 0.02), WATER),
+}
+
+
 # D131: a TS with its IRC both ways (the reverse by the default integrator) and the job on
 # the forward end point.
 IRC_FILES = {
@@ -833,8 +843,12 @@ IRC_FILES = {
 
 
 if __name__ == "__main__":
-    # `python -m tests.gaussian_text [--checkpoint | --irc] <folder>`
-    files = {"--checkpoint": CHECKPOINT_FILES, "--irc": IRC_FILES}.get(sys.argv[1], CUSTOM_FILES)
+    # `python -m tests.gaussian_text [--checkpoint | --irc | --geometry] <folder>`
+    files = {
+        "--checkpoint": CHECKPOINT_FILES,
+        "--irc": IRC_FILES,
+        "--geometry": GEOMETRY_FILES,
+    }.get(sys.argv[1], CUSTOM_FILES)
     folder = Path(sys.argv[-1])
     folder.mkdir(parents=True, exist_ok=True)
     for name, make in files.items():

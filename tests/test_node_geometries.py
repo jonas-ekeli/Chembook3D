@@ -4,11 +4,13 @@ A free species optimized with DFT should also hold a MACE or xTB geometry, with 
 points on it, so relative energies at those composite levels balance with one free species."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from chembook3d.api import builds
 from chembook3d.services import builder, levels
+from chembook3d.services.nodes import NodeError, use_calculation_geometry
 from tests import gaussian_text as g
 from tests.test_import import calculations, commit, node, upload
 from tests.test_local_jobs import (  # noqa: F401
@@ -388,3 +390,58 @@ def test_a_start_structure_must_be_the_node_s_molecule(open_client):
     assert response.status_code == 200, response.text
     assert response.json()["start"] == {"from": "structure", "label": "a build"}
     assert wait_for(open_client, response.json()["id"], finished)["status"] == "converged"
+
+
+def test_the_user_picks_the_calculation_the_node_geometry_comes_from(open_client):
+    """T-ID-20 (D308): the calculation the node's geometry is shown from is marked; another one
+    with the node's atoms can be made the node's geometry, in the history and back again."""
+    species = dft_node(open_client)
+    onto(open_client, upload(open_client, "S_xtb.json", low_result(), species))
+    node_id = species
+
+    def marked() -> list[tuple[str, bool]]:
+        return [
+            (c["composite_label"], c["can_be_node_geometry"])
+            for c in calculations(open_client, node_id)
+            if c["node_geometry"]
+        ]
+
+    def calc(type_: str, level: str) -> dict:
+        return next(
+            c
+            for c in calculations(open_client, node_id)
+            if c["type"] == type_ and level in c["composite_label"]
+        )
+
+    # the DFT optimization wins over the frequency job at the same structure
+    assert marked() == [(DFT, False)]
+    # only the xTB geometry is another one (the frequency job is at the node's already)
+    assert [c["can_be_node_geometry"] for c in calculations(open_client, node_id)].count(True) == 1
+    freq, xtb = calc("frequency", "B3LYP"), calc("optimization", "xTB")
+
+    def use(calculation_id: str, node_: str = node_id):
+        return open_client.post(f"/api/nodes/{node_}/geometry-from/{calculation_id}")
+
+    assert use(xtb["id"]).status_code == 200
+    assert geometry_is(open_client, node_id, LOW_END)
+    assert marked() == [("xTB GFN2-xTB", False)]
+    own = open_client.get(f"/api/nodes/{node_id}/geometries").json()[0]
+    assert own["node_geometry"] and own["level_label"] == "xTB GFN2-xTB"  # the level follows
+    entry = next(  # the newest first
+        e
+        for e in open_client.get("/api/history", params={"record_id": node_id}).json()
+        if e["field"] == "geometry" and e["action"] == "update"
+    )
+    assert entry["old_value"] == rows(DFT_END) and entry["new_value"] == rows(LOW_END)
+
+    assert use(xtb["id"]).status_code == 200  # already the node's geometry: nothing more
+    assert use(freq["id"]).status_code == 200  # picking the DFT job goes back
+    assert geometry_is(open_client, node_id, DFT_END)
+    assert marked() == [(DFT, False)]
+
+    other = dft_node(open_client)  # a calculation of another node
+    assert use(calc("optimization", "xTB")["id"], other).status_code == 422
+    assert use("missing").status_code == 404
+    different = SimpleNamespace(node_id="n", geometry=[["O", 0, 0, 0]])
+    with pytest.raises(NodeError, match="atoms"):
+        use_calculation_geometry(None, SimpleNamespace(id="n", geometry=rows(DFT_END)), different)

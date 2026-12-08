@@ -179,8 +179,15 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 - `services/calculation_removal.py`: `plan` follows `geometry_source_id` (D255) from the calculation to everything sitting on it and finds the files nothing else comes from; `apply` deletes them, writes one `remove_calculations` entry on the node and returns the copies to remove after the commit.
 - Routes in `api/calculation_removal.py`: `GET /api/calculations/{id}/removal` (preview) and `DELETE /api/calculations/{id}`; the MCP confirm action `remove_calculation` (`api/live.py`).
 - D286: `calculation_removal._find_earlier` reads the removed calculations' imports with `import_undo.records_of`; when one replaced the node's coordinates and no calculation that stays is at them, `Removal.earlier` (`earlier_coordinates` in the preview) goes back in `apply` unless `keep_coordinates` (`RemovalIn`, the confirm action's body, the dialog's check box in `RemoveCalculation`).
-- `CalculationList.tsx` `RemoveCalculation` (Remove… in the record), `HistoryList.tsx` `describeRemoval`.
+- `CalculationList.tsx` `RemoveCalculation` (Remove… in the record; beside it D308's `UseAsNodeGeometry`), `HistoryList.tsx` `describeRemoval`.
 - D260 Replace: `imports._replace` (the plan's `replace`, `ImportOptions.replace`), applied first in `imports.commit` with `calculation_removal.plan_many`; `CommitResult.removed_copies` go after the commit (`routes.remove_after_commit`, `local_jobs._remove_after_commit`). A local job's `replace` makes `_import_result` store `replace_offer` and wait (`awaiting_choice`); `POST /api/local/jobs/{id}/replace` and the confirm action `replace_with_local_result`; `ImportDialog`'s Same level choice, `RefineDialog`'s offer box, `LocalJobsDialog`'s `ReplaceConfirm`.
+
+## The node's geometry calculation (D308)
+
+- `levels.node_geometry_calculation` finds the calculation the node's geometry is shown from (free optimization, then any optimization, then any calculation, the latest at the node's geometry within the tolerance); `levels.can_give_node_geometry` says another one has the node's atoms and a different structure.
+- `CalculationOut.node_geometry` and `can_be_node_geometry` (`_calculation_out` in `api/routes.py`, so Claude's `list_calculations` and the read-only copy carry them); `POST /api/nodes/{node_id}/geometry-from/{calculation_id}` (`nodes.use_calculation_geometry`: one history entry of the node's coordinates, no derived node, 422 for another node's calculation, no structure or other atoms); the write tool `use_calculation_geometry` (`mcp_tools.py`).
+- `CalculationList.tsx`: the "Node geometry" badge on the row and `UseAsNodeGeometry` in an expanded calculation (`api.useCalculationGeometry`). Nothing is stored: the choice is the node's coordinates, so later imports judge from them (D100, D246, D305).
+- Tests: `tests/test_node_geometries.py` (T-ID-20), `frontend/e2e/node-panel.spec.ts` (T-UI-124; its files come from `tests/gaussian_text.py --geometry`, written by `global-setup.ts`).
 
 ## Merging two nodes (D262, A181, A182, A183)
 
