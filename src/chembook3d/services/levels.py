@@ -178,27 +178,39 @@ def _unheld_frequency(calculation: Calculation) -> bool:
 
 def _unheld_frequencies(node: Node, leave_out: Container[str] = ()) -> list[Calculation]:
     """D204, D309: the node's frequency jobs that give a geometry level when it has no free
-    optimization, oldest first. A frequency job at the end of a held optimization of the node
-    (a Saga constrained parent, D305b) is not one: it is that optimization's, at the parent's
-    end, not a geometry the node holds. The link is D255's `geometry_source`; a record without
-    one is told by its geometry matching a held optimization's end."""
-    node_held = [c for c in node.calculations if c.type in OPTIMIZATION_TYPES and c.constraints]
+    optimization, oldest first. A frequency job at the end of a held optimization kept beside
+    the node's geometry (a Saga constrained parent, D305b) is not one: it is that
+    optimization's, at the parent's end, not a geometry the node holds. One at a held
+    optimization that ended on the node's own geometry still is (D204). The link is D255's
+    `geometry_source`; a record without one is told by its geometry matching a held
+    optimization's end."""
+    held = [c for c in node.calculations if c.type in OPTIMIZATION_TYPES and c.constraints]
     tolerance: float | None = None
     found = []
     for c in node.calculations:
         if not _unheld_frequency(c) or c.id in leave_out:
             continue
-        linked = linked_source(c)
-        if linked is not None:
-            if linked.constraints and linked.type in OPTIMIZATION_TYPES:
-                continue
-        elif node_held:
+        if held:
             if tolerance is None:
                 tolerance = thermo_settings.tolerance(object_session(node))
-            if any(geometry.matches(h.geometry, c.geometry, tolerance) for h in node_held):
+            if _at_held_beside(c, held, node, tolerance):
                 continue
         found.append(c)
     return sorted(found, key=lambda c: (c.created_at, c.step_index or 0))
+
+
+def _at_held_beside(
+    frequency: Calculation, held: list[Calculation], node: Node, tolerance: float
+) -> bool:
+    """D309: the frequency job is at a held optimization whose end is not the node's geometry."""
+    linked = linked_source(frequency)
+    if linked is not None:
+        at = [linked] if linked.type in OPTIMIZATION_TYPES and linked.constraints else []
+    else:
+        at = [h for h in held if geometry.matches(h.geometry, frequency.geometry, tolerance)]
+    return any(
+        not (node.geometry and geometry.matches(h.geometry, node.geometry, tolerance)) for h in at
+    )
 
 
 def geometry_sources(node: Node) -> list[Calculation]:
