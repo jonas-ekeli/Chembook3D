@@ -352,8 +352,10 @@ supervisor or co-author. It opens in a current browser by double-click, offline,
 install, and nothing in it can be changed. It shows the canvas, notes, calculations, 3D
 structures, and energies at every level. The energy profile and table show the pathways shown in
 the profile open under **Profile and table**, relative to that profile's own reference node, or
-one pathway per branch if none is shown. It leaves out
-the folders and file paths on your computer, the output files themselves and the change history.
+one pathway per branch if none is shown. Each calculation
+names the file it came from, with its device or server and original path; untick **Include where
+each file came from** in the dialog to leave them out. The copy leaves out the investigation
+folder, the output files themselves and the change history.
 
 After updating Chembook3D, build the interface again (`uv run python scripts/build_frontend.py`),
 since the viewer inside the file is built with it.

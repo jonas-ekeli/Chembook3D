@@ -3402,10 +3402,17 @@ export const api = {
     referenceId: string | null,
     view: SharedViewState,
     profileReferenceId: string | null = null,
+    includeOrigins = true, // D310
   ): Promise<{ blob: Blob; name: string }> => {
     const { blob, headers } = await requestBlob(
       '/snapshot',
-      { paths, reference_id: referenceId, view, profile_reference_id: profileReferenceId },
+      {
+        paths,
+        reference_id: referenceId,
+        view,
+        profile_reference_id: profileReferenceId,
+        include_origins: includeOrigins,
+      },
       true,
     )
     const header = headers.get('Content-Disposition') ?? ''
