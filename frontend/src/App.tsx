@@ -597,6 +597,13 @@ function App() {
     setNotice(syncProblem)
   }
 
+  /** D91: the live link follows a switch made on the server, so it can show the investigation a
+   * request opened before that request answers, which moves `identityVersion` on. The answer
+   * still stands when its investigation is the one shown (it carries what only it knows, such as
+   * the pull's sync state), and not when another one was opened meanwhile. */
+  const answerStands = (version: number, inv: Investigation) =>
+    version === identityVersion.current || identity.current === inv.folder
+
   // On start, the investigation the backend has open, if any. Declared after `opened` and
   // `closed`, which it calls.
   useEffect(() => {
@@ -784,7 +791,7 @@ function App() {
     setUpgrade(null)
     const version = identityVersion.current
     api.openInvestigation(folder, force, upgradeConfirmed).then(
-      (inv) => version === identityVersion.current && opened(inv),
+      (inv) => answerStands(version, inv) && opened(inv),
       openFailed(folder),
     )
   }
@@ -808,8 +815,9 @@ function App() {
     return api.createPlayground(folder, name, force, upgradeConfirmed, alone).then(
       (inv) => {
         setPlaygroundFor(null)
-        if (version !== identityVersion.current) return
-        opened(inv, true)
+        if (!answerStands(version, inv)) return
+        // Shown anew, unless the live link showed it already.
+        opened(inv, version === identityVersion.current)
         if (inv.notice) setNotice(inv.notice)
         then?.(inv)
       },
@@ -835,7 +843,7 @@ function App() {
       (inv) => {
         // The live link may have shown the original already (it follows the switch); the
         // review is shown either way.
-        if (version === identityVersion.current) opened(inv, true)
+        if (answerStands(version, inv)) opened(inv, version === identityVersion.current)
         setMerging({ folder, review: inv.review })
       },
       (err: unknown) => openFailed(folder, (f, u) => startMerge(folder, f, u))(err),
@@ -909,7 +917,7 @@ function App() {
     setError(null)
     const version = identityVersion.current
     api.cloneInvestigation(url, folder).then(
-      (inv) => version === identityVersion.current && opened(inv),
+      (inv) => answerStands(version, inv) && opened(inv),
       openFailed(folder),
     )
   }
@@ -956,12 +964,9 @@ function App() {
     buildAfterCreate.current = false
     api.createInvestigation(folder, name).then(
       (inv) => {
-        if (version !== identityVersion.current) {
-          // The live update may open the new investigation before this answer arrives; its
-          // build dialog (D263a) is still wanted then.
-          if (build && identity.current === inv.folder) setBuilding(true)
-          return
-        }
+        // The live update may open the new investigation before this answer arrives; its
+        // build dialog (D263a) is still wanted then.
+        if (!answerStands(version, inv)) return
         opened(inv)
         if (build) setBuilding(true)
       },

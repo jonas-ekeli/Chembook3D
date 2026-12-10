@@ -161,11 +161,11 @@ def make_playground(body: PlaygroundIn, request: Request):
         raise HTTPException(422, str(exc)) from exc
     except OSError as exc:  # a full disk, a folder the user may not write to
         raise HTTPException(422, f"The playground could not be made: {exc}") from exc
-    out = _set_open(request, investigation, switch)
+    state: autonomy.Autonomy = request.app.state.live.autonomy
     if body.alone is not None:
-        # D235i: on in the playground, with no backup (its base and its original are the copy);
-        # every panel terminal restarts, as when the switch changes.
-        state: autonomy.Autonomy = request.app.state.live.autonomy
+        # D235i: on in the playground, with no backup (its base and its original are the copy).
+        # Turned on before the playground becomes the open investigation: the page's live link
+        # can show it (and its Claude panel read the switch) before this request answers.
         alone = body.alone
         state.turn_on(
             investigation.folder,
@@ -174,7 +174,14 @@ def make_playground(body: PlaygroundIn, request: Request):
             backup=False,
             saga_jobs=alone.saga_jobs,
         )
-        _panel(request.app).close_all()
+    try:
+        out = _set_open(request, investigation, switch)
+    except HTTPException:
+        if body.alone is not None and state.on_for(investigation.folder):
+            state.turn_off()  # superseded: the playground was never shown
+        raise
+    if body.alone is not None:
+        _panel(request.app).close_all()  # every panel terminal restarts, as when the switch changes
     return PlaygroundMadeOut(**out.model_dump(), notice=_notice(made, busy))
 
 
