@@ -5,12 +5,12 @@ import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 /**
- * Budgets in bytes, each about 15% above the size measured when it was set (November 2026:
- * main chunk 1,176,372, snapshot.html 1,493,777). To raise one on purpose, build, set it to
+ * Budgets in bytes, each about 15% above the size measured when it was set (main chunk
+ * 1,353,658 in December 2026, D311; snapshot.html 1,493,777 in November 2026). To raise one on purpose, build, set it to
  * the new size plus 15%, update the measured size above, and say why in the pull request.
  */
 const BUDGETS = {
-  main: 1_360_000,
+  main: 1_557_000,
   snapshot: 1_718_000,
 }
 

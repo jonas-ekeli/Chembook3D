@@ -6,6 +6,14 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Merging a playground now carries its Saga jobs over to the original (D311, your ask): every
+  job of a node that is in the original after the merge moves there with its records, running
+  or ended, so the original's watcher follows it and Claude can make the TS child, single point
+  or retry there. The merge window lists each job and whether it moves as you tick, and warns
+  for a running job that stays because its node is not merged. Work on its own stays off: the
+  result says how many jobs are now followed, so you turn it on to continue them. Undo merge
+  moves them back. Pull, rebuild and restart; no Saga helper reinstall. Part 1 of 2.
+
 - The node panel's list of calculations now marks the one the node's geometry comes from with a
   "Node geometry" tag, and inside any other calculation with the node's atoms a button "Use as
   node geometry" makes its final structure the node's, for when the automatic choice picked the

@@ -479,11 +479,21 @@ def merge_playground(body: MergeIn, request: Request):
     try:
         investigation = _investigation(request)
         found = _open_original_playground(investigation, body.folder)
-        return playground_merge.merge(investigation, found, body.ticked)
+        result = playground_merge.merge(investigation, found, body.ticked)
     except playground_merge.MergeBlocked as exc:
         raise HTTPException(409, {"blockers": exc.result["blockers"], "message": str(exc)}) from exc
     except InvestigationError as exc:
         raise _merge_errors(exc) from exc
+    saga = result.get("saga_jobs") or {}
+    state: autonomy.Autonomy = request.app.state.live.autonomy
+    if saga.get("notice") and state.on_for(investigation.folder):
+        # Q147 assumes Work on its own is off; where it is on here already, the watcher follows
+        # the carried jobs from now on (D311)
+        going = sum(1 for job in saga["carried"] if job["unfinished"])
+        if going:
+            jobs = "1 Saga job is" if going == 1 else f"{going} Saga jobs are"
+            saga["notice"] = f"{jobs} now followed here, with Work on its own on."
+    return result
 
 
 # ---------- undoing a merge (D235j, FR-INV-07) ----------

@@ -339,7 +339,7 @@ export function MergePlaygroundDialog({
   const ticked = [...ticks.ticked]
   // D311: a Saga job moves to the original with its node; one that stays is no longer followed.
   const sagaJobs = review.saga_jobs ?? []
-  const sagaStays = sagaJobs.filter((j) => !sagaMoves(j, ticked, preview?.brought))
+  const sagaStaysRunning = sagaJobs.filter((j) => j.unfinished && !sagaMoves(j, ticked, preview?.brought))
 
   const update = (next: ReturnType<typeof setTick>) => {
     setTicks(next.ticks)
@@ -439,21 +439,19 @@ export function MergePlaygroundDialog({
           <ul className="merge-list" aria-label="Saga jobs">
             {sagaJobs.map((j) => (
               <li key={j.attempt}>
-                {j.name} on {j.node_label} ({j.state}):{' '}
+                {j.name} on {j.node_label ?? j.node_id} ({j.state}):{' '}
                 {sagaMoves(j, ticked, preview?.brought) ? `moves to ${review.original_name}` : 'stays'}
               </li>
             ))}
           </ul>
-          {sagaStays.length > 0 && (
+          {sagaStaysRunning.length > 0 && (
             <ul className="warnings">
-              {sagaStays
-                .filter((j) => j.unfinished)
-                .map((j) => (
-                  <li key={j.attempt}>
-                    {j.name} on {j.node_label}: still {j.state} on Saga; it stays with the playground and is no longer
-                    followed after the merge. Tick its node to bring it along, or wait for it to end.
-                  </li>
-                ))}
+              {sagaStaysRunning.map((j) => (
+                <li key={j.attempt}>
+                  {j.name} on {j.node_label ?? j.node_id}: still {j.state} on Saga; it stays with the playground and is
+                  no longer followed after the merge. Tick its node to bring it along, or wait for it to end.
+                </li>
+              ))}
             </ul>
           )}
         </>
