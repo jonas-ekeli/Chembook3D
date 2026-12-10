@@ -337,7 +337,7 @@ def test_discard_refuses_anything_but_an_unopened_playground(page, tmp_path, tra
         owner.release()
 
     # D311d: refused while a Saga job of it is submitted, queued or running, naming each; the
-    # preview says so. Once each has ended or been stopped, it goes on.
+    # preview says so. Once each has been stopped or given up on, it goes on.
     running = _saga_job(folder, "n1", "INT1", "running")[0]
     queued = _saga_job(folder, "n2", None, "queued")[0]
     os.utime(hpc_jobs._record_path(queued), (2e9, 2e9))  # prepared later: listed second
@@ -351,7 +351,10 @@ def test_discard_refuses_anything_but_an_unopened_playground(page, tmp_path, tra
     answer = page.post("/api/playgrounds/discard", json={"folder": str(folder)}, headers=ORIGIN)
     assert answer.status_code == 422 and answer.json()["detail"] == refused
     assert folder.is_dir() and trashed == []
-    for attempt, change in ((running, {"state": "ended"}), (queued, {"stopped": "now"})):
+    # stopped, or submitted longer ago than the watcher waits for an end (its job can be
+    # neither looked at nor stopped in a merged playground)
+    stale = "2026-01-01T00:00:00+00:00"
+    for attempt, change in ((running, {"stopped": "now"}), (queued, {"submitted": stale})):
         saga_watch.update(json.loads(saga_watch._path(attempt).read_text("utf-8")), **change)
     preview = page.get("/api/playgrounds/discard-preview", params={"folder": str(folder)}).json()
     assert preview["saga_running"] == [] and preview["refused"] is None

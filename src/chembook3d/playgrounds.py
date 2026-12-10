@@ -329,7 +329,8 @@ def saga_running(folder: Path, name: str) -> tuple[list[dict[str, Any]], str | N
 
     uuid = _uuid(folder)
     jobs = saga_carry.unfinished(folder, uuid) if uuid else []
-    return jobs, saga_carry.unfinished_text(name, jobs)
+    merged = _read(Path(folder) / DB_NAME, "SELECT playground_merged_at FROM investigation_info")
+    return jobs, saga_carry.unfinished_text(name, jobs, merged=bool(merged and merged[0][0]))
 
 
 def refuse_saga_running(folder: Path) -> None:

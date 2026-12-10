@@ -42,6 +42,7 @@ import re
 import tempfile
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -403,29 +404,48 @@ def carry_detached(found: dict, folder: Path | str) -> int:
     return _run({**found, "to": place(folder, uuid)}, DETACH, _move, detached=True)
 
 
+def _still_going(attempt: str, now: datetime) -> bool:
+    """Not stopped by the person (Stop has run scancel; only the watcher's next look records
+    the end) and submitted less than `saga_watch.STALE` ago: the watcher gives a job up after
+    that, and a merged playground's job left behind is never looked at, nor can it be stopped
+    there (read-only), so this bounds how long it keeps Discard refused."""
+    entry = _read(saga_watch._path(attempt)) or {}
+    if entry.get("stopped"):
+        return False
+    submitted = saga_watch._when(entry.get("submitted"))
+    return submitted is None or (now - submitted).total_seconds() <= saga_watch.STALE
+
+
 def unfinished(folder: Path | str, uuid: str) -> list[dict]:
     """Q146: the investigation's Saga jobs still submitted, queued or running, as `attempts`
-    lists them, but for one the person stopped: Stop has run scancel on it, and only the
-    watcher's next look (never, for a merged playground's job left behind) records the end."""
+    lists them, but for one the person stopped or the watcher would have given up on."""
+    now = saga_watch._now()
     return [
         job
         for job in attempts(folder, uuid)
-        if job["unfinished"] and not (_read(saga_watch._path(job["attempt"])) or {}).get("stopped")
+        if job["unfinished"] and _still_going(job["attempt"], now)
     ]
 
 
-def unfinished_text(name: str, jobs: list[dict]) -> str | None:
-    """Q146: why Discard is refused, naming each job; None when nothing runs."""
+def unfinished_text(name: str, jobs: list[dict], merged: bool = False) -> str | None:
+    """Q146: why Discard is refused, naming each job; None when nothing runs. A merged
+    playground is read-only, so its jobs can be neither followed nor stopped there."""
     if not jobs:
         return None
     listed = ", ".join(
         f"{job['name']} of {job['node_label'] or job['node_id']} ({job['state']})" for job in jobs
     )
     jobs_are, them = ("A Saga job is", "it") if len(jobs) == 1 else ("Saga jobs are", "them")
-    return (
-        f"{jobs_are} still running in {name}: {listed}. "
-        f"Wait for {them} to end, or Stop {them} first."
-    )
+    days = f"{saga_watch.STALE / 86400:g}"
+    if merged:
+        how = (
+            f"The merge left {them} here, where {them} can no longer be followed or stopped: "
+            f"undo the merge to follow or Stop {them}, or Discard once {them} "
+            f"{'is' if len(jobs) == 1 else 'are'} {days} days old."
+        )
+    else:
+        how = f"Wait for {them} to end, or Stop {them} first."
+    return f"{jobs_are} still running in {name}: {listed}. {how}"
 
 
 # ---------- a carry cut short ----------
