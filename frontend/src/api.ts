@@ -178,6 +178,10 @@ export type PlaygroundDiscardPreview = {
   size: number
   /** Bytes discarding frees: files hard-linked with the original's free nothing. */
   frees: number
+  /** D311d: its Saga jobs still submitted, queued or running; Discard waits for them. */
+  saga_running?: PlaygroundSagaJob[]
+  /** Why Discard is refused now, naming those jobs. */
+  refused?: string | null
 }
 
 /** D236: what Make its own investigation… starts from. */
@@ -191,6 +195,8 @@ export type PlaygroundDetachPreview = {
   /** The default place: the folder the original is in. */
   place: string
   merged: boolean
+  /** D311c: the Saga jobs that move with it. */
+  saga_jobs?: number
 }
 
 export type CalculationType =

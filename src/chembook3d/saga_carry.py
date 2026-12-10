@@ -24,6 +24,12 @@ Q143: every attempt (parent, TS child, single point, scan, retries; ended and im
 whose node is in the original after the merge moves, with its node's requests, so their
 start counts go on. Q144: the others stay with the playground. The operator's test jobs
 (`saga_minimum`, `saga_ts`) belong to no node and stay too.
+
+Q145 (D311c): Make its own investigation… takes every Saga record of the playground along (all
+its Saga attempts, test jobs too, and its node requests), right after the folder's last rename,
+so a record never names a folder that is not a whole investigation; its uuid stays. Records an
+earlier merge carried to the original name the original and stay. Q146 (D311d): Discard is
+refused while one of the playground's Saga jobs is unfinished (`unfinished`).
 """
 
 from __future__ import annotations
@@ -199,13 +205,18 @@ def merge_places(found, folder: Path, uuid: str | None) -> tuple[dict, dict]:
     return place(found.folder, found.uuid), place(folder, uuid)
 
 
-def _valid(found: dict) -> bool:
+def _valid(found: dict, detached: bool = False) -> bool:
+    """A plan of a merge or its undo: between two investigations. `detached` (Q145): one
+    investigation, its uuid kept, from its folder in its original's playgrounds/ to another."""
     try:
         ends = (found["from"], found["to"])
+        same = ends[0]["investigation_id"] == ends[1]["investigation_id"]
         return (
             all(isinstance(p["folder"], str) and p["folder"] for p in ends)
             and all(isinstance(p["investigation_id"], str) and p["investigation_id"] for p in ends)
-            and ends[0]["investigation_id"] != ends[1]["investigation_id"]
+            and same == detached
+            and (not detached or _playground_folder(ends[0]["folder"]))
+            and (not detached or not _same(ends[0]["folder"], ends[1]["folder"]))
             and all(isinstance(a, str) and HEX32.fullmatch(a) for a in found["attempts"])
             and all(isinstance(r, str) and HEX32.fullmatch(r) for r in found["requests"])
         )
@@ -293,8 +304,8 @@ def _files(found: dict) -> list[tuple[str, Path, bool]]:
     return files
 
 
-def _run(found: dict, entry: Any, step) -> int:
-    if not _valid(found):
+def _run(found: dict, entry: Any, step, detached: bool = False) -> int:
+    if not _valid(found, detached):
         raise ValueError("Not a plan of Saga jobs to move")
     moved = 0
     with _lock:
@@ -338,15 +349,149 @@ def count_back(found: dict, entry: Any) -> int:
     return count
 
 
+# ---------- Make its own investigation… (Q145) and Discard (Q146) ----------
+
+DETACH = "detach"  # `carried_from.entry` of a record moved with its playground
+
+
+def _playground_folder(folder: str) -> bool:
+    """A folder in an original's playgrounds/, the only place a detach moves records from."""
+    from chembook3d import playgrounds
+
+    return Path(folder).parent.name == playgrounds.PLAYGROUNDS_DIR
+
+
+def everything(folder: Path | str, uuid: str) -> dict:
+    """Q145: every Saga record of the playground in `folder`: all its Saga attempts (node jobs
+    in any state and the operator's test jobs, each with its watch entry) and its node
+    requests. Taken before the folder moves; the detach's history entry keeps it, without a
+    `to`, which is wherever the investigation is opened."""
+    from chembook3d.api import hpc_jobs
+    from chembook3d.remote import servers
+
+    here = place(folder, uuid)
+    directory = servers.folder() / "prepared-jobs"
+    found = []
+    for path in sorted(directory.glob("*.json")) if directory.is_dir() else []:
+        record = _read(path)
+        if (
+            record is None
+            or record.get("investigation_id") != uuid
+            or record.get("pilot") not in hpc_jobs._SAGA_PILOTS
+            or not _at(record, here)
+        ):
+            continue
+        with contextlib.suppress(ValueError):
+            found.append(f"{int(path.stem, 16):032x}")
+    return {
+        "from": here,
+        "attempts": found,
+        "requests": sorted(r["request_id"] for r in requests(folder, uuid)),
+    }
+
+
+def carry_detached(found: dict, folder: Path | str) -> int:
+    """Q145: the playground's records (`everything`) moved to the investigation it became, in
+    `folder` now: its uuid kept, `carried_from` naming the playground's folder and DETACH.
+    Only a record still naming the playground's folder moves, so the records an earlier merge
+    carried to the original (they name the original) stay, and a repeat moves nothing.
+    Returns the attempts moved now."""
+    try:
+        uuid = found["from"]["investigation_id"]
+    except (KeyError, TypeError) as exc:
+        raise ValueError("Not a plan of Saga jobs to move") from exc
+    return _run({**found, "to": place(folder, uuid)}, DETACH, _move, detached=True)
+
+
+def unfinished(folder: Path | str, uuid: str) -> list[dict]:
+    """Q146: the investigation's Saga jobs still submitted, queued or running, as `attempts`
+    lists them, but for one the person stopped: Stop has run scancel on it, and only the
+    watcher's next look (never, for a merged playground's job left behind) records the end."""
+    return [
+        job
+        for job in attempts(folder, uuid)
+        if job["unfinished"] and not (_read(saga_watch._path(job["attempt"])) or {}).get("stopped")
+    ]
+
+
+def unfinished_text(name: str, jobs: list[dict]) -> str | None:
+    """Q146: why Discard is refused, naming each job; None when nothing runs."""
+    if not jobs:
+        return None
+    listed = ", ".join(
+        f"{job['name']} of {job['node_label'] or job['node_id']} ({job['state']})" for job in jobs
+    )
+    jobs_are, them = ("A Saga job is", "it") if len(jobs) == 1 else ("Saga jobs are", "them")
+    return (
+        f"{jobs_are} still running in {name}: {listed}. "
+        f"Wait for {them} to end, or Stop {them} first."
+    )
+
+
 # ---------- a carry cut short ----------
 
 
 def finish(folder: Path, sessions) -> int:
-    """At each open of an original (`investigation.open_investigation`): finish what a merge
-    (or its undo) did not finish moving, e.g. when the app stopped between the merge's commit
-    and the move. Cheap: nothing without a playgrounds/ folder, else one history query by the
-    playgrounds' uuids (an indexed column) and one read per record named. Returns the
-    attempts moved."""
+    """At each open (`investigation.open_investigation`): finish a move cut short, by the
+    detach that made this investigation (`_finish_detach`) or by a merge of one of its
+    playgrounds, or that merge's undo (`_finish_merges`). Returns the attempts moved."""
+    moved = _finish_detach(folder, sessions) + _finish_merges(folder, sessions)
+    if moved:
+        log.info("moved %d Saga job(s) a move cut short left behind, to %s", moved, folder)
+    return moved
+
+
+def _finish_detach(folder: Path, sessions) -> int:
+    """Q145: Make its own investigation… cut short between the folder's last rename and the
+    records' move (the app stopped): they still name the playground's folder, which is gone.
+    Cheap: one history query by this investigation's uuid (an indexed column) for its detach
+    entry, which keeps the records' list, then one read per record named. Never from a folder
+    that still exists: a copy of an investigation's folder shares its uuid, and the records
+    are then the other folder's."""
+    from sqlalchemy import func, select
+
+    from chembook3d.models import HistoryEntry, InvestigationInfo
+
+    with sessions() as session:
+        info = session.get(InvestigationInfo, 1)
+        uuid = info.uuid if info else None
+        if not uuid:
+            return 0
+        plans = (
+            session.execute(
+                select(func.json_extract(HistoryEntry.new_value, "$.saga_jobs")).where(
+                    HistoryEntry.record_id == uuid,
+                    HistoryEntry.record_type == "playground",
+                    HistoryEntry.action == DETACH,
+                )
+            )
+            .scalars()
+            .all()
+        )
+    moved = 0
+    for raw in plans:
+        try:
+            found = json.loads(raw) if raw else None
+            source = found["from"]
+        except (TypeError, ValueError, KeyError):
+            continue
+        if (
+            not isinstance(source, dict)
+            or source.get("investigation_id") != uuid
+            or not isinstance(source.get("folder"), str)
+            or not source["folder"]
+            or Path(source["folder"]).exists()
+        ):
+            continue
+        with contextlib.suppress(ValueError):
+            moved += carry_detached(found, folder)
+    return moved
+
+
+def _finish_merges(folder: Path, sessions) -> int:
+    """What a merge (or its undo) did not finish moving, e.g. when the app stopped between the
+    merge's commit and the move. Cheap: nothing without a playgrounds/ folder, else one history
+    query by the playgrounds' uuids (an indexed column) and one read per record named."""
     from sqlalchemy import func, select
 
     from chembook3d import playgrounds
@@ -405,6 +550,4 @@ def finish(folder: Path, sessions) -> int:
             moved += carry_back(found, row.id)
         else:
             moved += carry(found, row.id)
-    if moved:
-        log.info("moved %d Saga job(s) a merge or its undo left in %s", moved, folder)
     return moved

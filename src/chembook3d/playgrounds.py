@@ -317,11 +317,34 @@ def check(folder: Path) -> tuple[str, str]:
     return found
 
 
+def _uuid(folder: Path) -> str | None:
+    got = _read(Path(folder) / DB_NAME, "SELECT uuid FROM investigation_info WHERE id = 1")
+    return got[0][0] if got and got[0][0] else None
+
+
+def saga_running(folder: Path, name: str) -> tuple[list[dict[str, Any]], str | None]:
+    """D311d (Q146): the playground's Saga jobs still submitted, queued or running (a merged
+    one's left behind too), and why Discard is refused while there are any."""
+    from chembook3d import saga_carry  # it reads the services' records
+
+    uuid = _uuid(folder)
+    jobs = saga_carry.unfinished(folder, uuid) if uuid else []
+    return jobs, saga_carry.unfinished_text(name, jobs)
+
+
+def refuse_saga_running(folder: Path) -> None:
+    """Discard is refused while a Saga job of the playground is unfinished (D311d)."""
+    _jobs, refused = saga_running(folder, check(folder)[0])
+    if refused:
+        raise PlaygroundError(refused)
+
+
 def discard_preview(folder: Path) -> dict[str, Any]:
     """What the Discard confirmation names (D235g): the playground, its original, its folder's
     size, and how much discarding it frees (files hard-linked with the original's free nothing
-    while the original keeps them)."""
+    while the original keeps them). D311d: its unfinished Saga jobs, which refuse Discard."""
     found = check(folder)
+    saga_jobs, refused = saga_running(folder, found[0])
     size = frees = files = 0
     for root, _dirs, names in os.walk(folder):
         for name in names:
@@ -340,15 +363,18 @@ def discard_preview(folder: Path) -> dict[str, Any]:
         "files": files,
         "size": size,
         "frees": frees,
+        "saga_running": saga_jobs,
+        "refused": refused,
     }
 
 
 def discard(folder: Path) -> None:
     """Send a playground's folder to the recycle bin (D235g, Q68). Only a playground in its
-    original's playgrounds/ folder, and only while no app has it open; the original is not
-    touched. Where the recycle bin cannot take it, nothing is deleted (A168)."""
+    original's playgrounds/ folder, only while no app has it open and none of its Saga jobs is
+    unfinished (D311d); the original is not touched. Where the recycle bin cannot take it,
+    nothing is deleted (A168)."""
     folder = Path(folder)
-    check(folder)
+    refuse_saga_running(folder)
     acquire_ownership(folder).release()  # refused while another app has it open
     try:
         stand_in = os.environ.get(TRASH_ENV)
@@ -380,9 +406,13 @@ def _plain_name(name: str) -> str:
 
 def detach_preview(folder: Path) -> dict[str, Any]:
     """What Make its own investigation… starts from (A171): the name the app bar shows now,
-    "Original (Playground)", and the folder the original is in."""
+    "Original (Playground)", and the folder the original is in. D311c: how many Saga jobs move
+    with it."""
+    from chembook3d import saga_carry  # it reads the services' records
+
     folder = Path(folder)
     name, original_name = check(folder)
+    uuid = _uuid(folder)
     info = _read(folder / DB_NAME, "SELECT playground_merged_at FROM investigation_info")
     original = folder.resolve().parent.parent
     return {
@@ -392,6 +422,7 @@ def detach_preview(folder: Path) -> dict[str, Any]:
         "new_name": _plain_name(f"{original_name} ({name})"),
         "place": str(original.parent),
         "merged": bool(info and info[0][0]),
+        "saga_jobs": len(saga_carry.everything(folder, uuid)["attempts"]) if uuid else 0,
     }
 
 
@@ -453,10 +484,13 @@ def _copy_across(folder: Path, work: Path) -> None:
         raise
 
 
-def _unlink(db_path: Path, name: str, playground_name: str, original_name: str) -> None:
+def _unlink(
+    db_path: Path, name: str, playground_name: str, original_name: str, saga_jobs: dict | None
+) -> None:
     """The investigation's own record no longer a playground's: its name saved, the playground
-    fields cleared (so a merged one opens writable, Q73), and one history entry. D306d: the
-    playground's standing rules for Saga are not carried over."""
+    fields cleared (so a merged one opens writable, Q73), and one history entry, which keeps
+    the Saga records that move with it (D311c) for a move cut short. D306d: the playground's
+    standing rules for Saga are not carried over."""
     from chembook3d import standing_rules
 
     with closing(sqlite3.connect(db_path)) as db:
@@ -474,7 +508,10 @@ def _unlink(db_path: Path, name: str, playground_name: str, original_name: str) 
             (
                 _stored(utcnow()),
                 (own[0] if own else None) or new_id(),
-                json.dumps({"name": playground_name, "original_name": original_name}),
+                json.dumps(
+                    {"name": playground_name, "original_name": original_name}
+                    | ({"saga_jobs": saga_jobs} if saga_jobs else {})
+                ),
             ),
         )
         db.commit()
@@ -507,8 +544,9 @@ def detach(folder: Path, target: Path, name: str) -> Detached:
     the recycle bin, Q72), its link and frozen base dropped, saved under `name`. Moved under a
     hidden name first and renamed once whole, so a half-moved one is never an investigation in
     the chosen place. The original is not opened or written; a merge done earlier stays there and
-    can still be undone. Refused while another app has it open or a local job runs in it."""
-    from chembook3d import local_jobs  # imports the services, which import this module
+    can still be undone. Refused while another app has it open or a local job runs in it.
+    D311c (Q145): its Saga jobs move with it, unfinished or not."""
+    from chembook3d import local_jobs, saga_carry  # they import the services, which import this
 
     folder = Path(folder).resolve()
     playground_name, original_name = check(folder)
@@ -522,6 +560,10 @@ def detach(folder: Path, target: Path, name: str) -> Detached:
             "A local job is still running in the playground; its results would be lost. Wait "
             "for it to finish or cancel it first."
         )
+    uuid = _uuid(folder)
+    saga_jobs = saga_carry.everything(folder, uuid) if uuid else None
+    if saga_jobs and not (saga_jobs["attempts"] or saga_jobs["requests"]):
+        saga_jobs = None
     work = target.parent / f"{DETACHING}{new_id()}"
     copied = False
     try:
@@ -532,7 +574,7 @@ def detach(folder: Path, target: Path, name: str) -> Detached:
         _copy_across(folder, work)
         copied = True
     try:
-        _unlink(work / DB_NAME, name, playground_name, original_name)
+        _unlink(work / DB_NAME, name, playground_name, original_name, saga_jobs)
     except BaseException as exc:
         if copied:
             shutil.rmtree(work, ignore_errors=True)
@@ -550,6 +592,13 @@ def detach(folder: Path, target: Path, name: str) -> Detached:
         raise PlaygroundError(
             f"The investigation was made but could not be renamed ({exc}); it is in {work}"
         ) from exc
+    if saga_jobs:
+        # D311c: only now, so a record never names a folder that is not a whole investigation;
+        # what fails here, its next open moves (`saga_carry.finish`)
+        try:
+            saga_carry.carry_detached(saga_jobs, target)
+        except Exception:  # noqa: BLE001 - it is its own investigation already
+            log.exception("could not move the Saga jobs of %s to %s yet", folder, target)
     try:
         shutil.rmtree(target / BASE_DIR)
     except OSError as exc:  # a leftover file only: nothing reads it outside a playground

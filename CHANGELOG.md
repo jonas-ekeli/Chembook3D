@@ -12,7 +12,9 @@ artifacts and publishes nothing.
   or retry there. The merge window lists each job and whether it moves as you tick, and warns
   for a running job that stays because its node is not merged. Work on its own stays off: the
   result says how many jobs are now followed, so you turn it on to continue them. Undo merge
-  moves them back. Pull, rebuild and restart; no Saga helper reinstall. Part 1 of 2.
+  moves them back. Make its own investigation… takes the playground's Saga jobs along to its new
+  folder, and Discard waits while one of them is still submitted, queued or running, naming each.
+  Pull, rebuild and restart; no Saga helper reinstall.
 
 - The node panel's list of calculations now marks the one the node's geometry comes from with a
   "Node geometry" tag, and inside any other calculation with the node's atoms a button "Use as

@@ -136,7 +136,7 @@ export function DiscardPlaygroundDialog({
       actions={
         <>
           <button onClick={onCancel}>Cancel</button>
-          <button className="danger" disabled={!preview || busy} onClick={discard}>
+          <button className="danger" disabled={!preview || busy || !!preview.refused} onClick={discard}>
             {busy ? 'Discarding…' : 'Discard'}
           </button>
         </>
@@ -156,6 +156,7 @@ export function DiscardPlaygroundDialog({
               `; ${byteSize(preview.frees)} freed, since the rest are the original's files under a second name`}
             . You can restore it from the recycle bin.
           </p>
+          {preview.refused && <p role="alert">{preview.refused}</p>}
         </>
       ) : (
         !error && <p className="muted">Looking at the playground…</p>
@@ -229,6 +230,9 @@ export function DetachPlaygroundDialog({
         {preview.merged && '; it was merged already, and opens for changes again'}. The original is not changed. This
         cannot be undone from the app.
       </p>
+      {(preview.saga_jobs ?? 0) > 0 && (
+        <p>{preview.saga_jobs === 1 ? '1 Saga job moves' : `${preview.saga_jobs} Saga jobs move`} with it.</p>
+      )}
       {error && <p role="alert">{error}</p>}
     </FolderPicker>
   )
