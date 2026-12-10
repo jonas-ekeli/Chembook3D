@@ -3,18 +3,24 @@ added, changed and removed against its base and the original as it is, the previ
 rolled-back session, the merge itself with its backup and history, and the merged playground
 opening read-only (Q64): T-OPS-13 to T-OPS-15."""
 
+import hashlib
 import json
 import os
+import secrets
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 from urllib.parse import quote
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from chembook3d import saga_carry, saga_watch
+from chembook3d.api import hpc_jobs
 from chembook3d.app import create_app
 from chembook3d.investigation import BACKUP_DIR, DB_NAME, acquire_ownership
+from chembook3d.remote import servers
 from tests.conftest import WATER
 
 APP = "http://127.0.0.1:8765"
@@ -23,6 +29,8 @@ CLAUDE = {"x-chembook-client": "claude"}
 FIXTURES = Path(__file__).parent / "fixtures" / "gaussian"
 SINGLE_POINT = FIXTURES / "aminationTS-full-unfrz-c1_sp_tzpop.log"
 HCN = FIXTURES / "HCN_singlet.out"
+SAGA = ["saga.example", 22, "me"]  # the saved server's target
+OLD = 1_700_000_000  # a record's time, kept when the record moves (D311)
 
 
 @pytest.fixture
@@ -82,6 +90,43 @@ def _original(client, tmp_path) -> tuple[Path, dict[str, str]]:
     return folder, ids
 
 
+def _saga_job(folder: Path, node_id: str, label: str, state: str | None) -> tuple[str, str]:
+    """D311: a Saga node attempt of the investigation in `folder` as this computer keeps it: its
+    node request, its prepared record and, once submitted, the watcher's entry in `state`.
+    (attempt, request id)."""
+    servers.save([servers.Server("saga", "Saga", *SAGA)])
+    uuid = _rows(folder, "SELECT uuid FROM investigation_info")[0]["uuid"]
+    attempt, request_id = secrets.token_hex(16), secrets.token_hex(16)
+    opened = {"server_id": "saga", "target": SAGA, "investigation_id": uuid,
+              "folder": str(folder), "node_id": node_id, "node_label": label, "charge": 0,
+              "multiplicity": 1}  # fmt: skip
+    hpc_jobs._store_node_request(request_id, opened)
+    text = "%CHK=guess\n#P opt freq\n\nguess\n\n0 1\nO 0 0 0\n"
+    record = {**opened, "pilot": hpc_jobs._SAGA_NODE, "kind": "parent", "key_id": "1" * 64,
+              "request_id": request_id, "input_name": "guess.inp", "input": text,
+              "revision": hashlib.sha256(text.encode()).hexdigest(),
+              "directory": f"/cluster/projects/nn1/me/w/node-{attempt}/submission"}  # fmt: skip
+    hpc_jobs._store_record(attempt, record)
+    os.utime(hpc_jobs._record_path(attempt), (OLD, OLD))
+    os.utime(hpc_jobs._node_request_path(request_id), (OLD, OLD))
+    if state is not None:
+        saga_watch.follow(attempt, record, "72412")
+        entry = json.loads(saga_watch._path(attempt).read_text("utf-8"))
+        saga_watch.update(entry, state=state)
+    return attempt, request_id
+
+
+def _saga_at(attempt: str, request_id: str) -> tuple[str, str, str]:
+    """The investigation (uuid) a job's record, watch entry and request name."""
+    record = json.loads(hpc_jobs._record_path(attempt).read_text("utf-8"))
+    request = json.loads(hpc_jobs._node_request_path(request_id).read_text("utf-8"))
+    try:
+        watched = json.loads(saga_watch._path(attempt).read_text("utf-8"))["investigation_id"]
+    except FileNotFoundError:
+        watched = None
+    return record["investigation_id"], watched, request["investigation_id"]
+
+
 def _rows(folder: Path, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
     with closing(sqlite3.connect(folder / DB_NAME)) as db:
         db.row_factory = sqlite3.Row
@@ -101,6 +146,7 @@ def _set_up(page, tmp_path):
 
     # In the playground: Claude adds a node, an edge to it and an imported calculation.
     ids["new"] = _node(page, "NEW", CLAUDE)
+    ids["left"] = _node(page, "LEFT")  # D311: left out of a merge with a Saga job on it
     # on a new branch: the node is written before its branch, so the foreign keys are checked
     # at the end of the merge, not at each write
     ids["new_branch"] = _ok(page.post("/api/branches", json={"name": "B"}))["id"]
@@ -185,10 +231,31 @@ def test_the_review_classifies_every_change(page, tmp_path):
 def test_preview_changes_nothing_and_merge_applies_only_the_ticked(page, tmp_path):
     # T-OPS-14
     original, playground, ids = _set_up(page, tmp_path)
+    # D311: the playground's Saga jobs, followed on a node the merge adds, running on a node
+    # left out, prepared on a node the original has, ended on a node the playground removed
+    jobs = {
+        "new": _saga_job(playground, ids["new"], "NEW", "running"),
+        "left": _saga_job(playground, ids["left"], "LEFT", "running"),
+        "INT1": _saga_job(playground, ids["INT1"], "INT1-P", None),
+        "TS1": _saga_job(playground, ids["TS1"], "TS1", "ended"),
+    }
+    play_uuid = _rows(playground, "SELECT uuid FROM investigation_info")[0]["uuid"]
+    prepared = json.loads(hpc_jobs._record_path(jobs["new"][0]).read_text("utf-8"))
     started = page.post(
         "/api/playgrounds/merge/start", json={"folder": str(playground)}, headers=ORIGIN
     ).json()
     changes = _changes(started["review"])
+    listed = {j["attempt"]: j for j in started["review"]["saga_jobs"]}
+    assert [
+        (listed[a]["change_id"], listed[a]["moves_unless_ticked"], listed[a]["state"])
+        for a, _request in jobs.values()
+    ] == [
+        (f"node:{ids['new']}", False, "running"),
+        (f"node:{ids['left']}", False, "running"),
+        (None, False, "prepared"),
+        (f"node:{ids['TS1']}", True, "ended"),
+    ]
+    assert listed[jobs["new"][0]]["name"] == "parent" and listed[jobs["new"][0]]["unfinished"]
     nodes_before = page.get("/api/nodes").json()
     history_before = page.get("/api/history").json()
 
@@ -239,13 +306,74 @@ def test_preview_changes_nothing_and_merge_applies_only_the_ticked(page, tmp_pat
     assert refused.status_code == 409 and refused.json()["detail"]["blockers"]
     assert page.get("/api/nodes").json() == nodes_before
 
-    ticked = [cid for cid, c in changes.items() if c["ticked"]]
+    # D311: the preview says which Saga jobs move (Q143) and which stay, warning of the
+    # unfinished one left behind (Q144); it moves none
+    ticked = [cid for cid, c in changes.items() if c["ticked"] and cid != f"node:{ids['left']}"]
+    shown = _ok(
+        page.post(
+            "/api/playgrounds/merge/preview",
+            json={"folder": str(playground), "ticked": ticked},
+            headers=ORIGIN,
+        )
+    )
+    carried = {jobs[k][0] for k in ("new", "INT1", "TS1")}
+    assert {j["attempt"] for j in shown["saga_jobs"]["carried"]} == carried
+    assert [j["attempt"] for j in shown["saga_jobs"]["left"]] == [jobs["left"][0]]
+    notice = "1 Saga job is now followed here; turn Work on its own on to continue it."
+    assert shown["saga_jobs"]["notice"] == notice
+    stays = (
+        "The parent of LEFT is still running on Saga and stays with the playground, whose jobs "
+        "are no longer followed after the merge."
+    )
+    assert stays in shown["warnings"]
+    assert {_saga_at(*job)[::2] for job in jobs.values()} == {(play_uuid, play_uuid)}
+    assert len(saga_watch.entries(playground)) == 3
+
     done = page.post(
         "/api/playgrounds/merge", json={"folder": str(playground), "ticked": ticked}, headers=ORIGIN
     )
     assert done.status_code == 200, done.text
     result = done.json()
     assert result["blockers"] == [] and result["history_id"]
+    assert {j["attempt"] for j in result["saga_jobs"]["carried"]} == carried
+    assert result["saga_jobs"]["notice"] == notice and stays in result["warnings"]
+    # The jobs whose node the original has now are its own: found by the watcher, prepared
+    # for it, their request continued there; only folder and investigation moved, times kept.
+    here = page.app.state.investigation
+    uuid = here.info().uuid
+    assert {e["attempt"] for e in saga_watch.entries(here.folder)} == {
+        jobs["new"][0],
+        jobs["TS1"][0],
+    }
+    for key in ("new", "INT1", "TS1"):
+        attempt, request_id = jobs[key]
+        record, _ = hpc_jobs._record("saga", attempt, here.folder, uuid, require_identity=True)
+        assert record["carried_from"] == {
+            "folder": str(playground),
+            "investigation_id": play_uuid,
+            "entry": result["history_id"],
+        }
+        assert hpc_jobs._record_path(attempt).stat().st_mtime == OLD
+        assert hpc_jobs._node_request_path(request_id).stat().st_mtime == OLD
+        assert _saga_at(attempt, request_id)[::2] == (uuid, uuid)
+    record = json.loads(hpc_jobs._record_path(jobs["new"][0]).read_text("utf-8"))
+    moved = ("folder", "investigation_id", "carried_from")
+    assert {k: v for k, v in record.items() if k not in moved} == {
+        k: v for k, v in prepared.items() if k not in moved
+    }
+    attempt, request_id = jobs["new"]
+    opened = {"server_id": "saga", "target": SAGA, "investigation_id": uuid,
+              "node_id": ids["new"], "charge": 0, "multiplicity": 1}  # fmt: skip
+    assert hpc_jobs._request_with_room(opened, "parent") == request_id
+    seed = hpc_jobs.SeedIn(source="node NEW", reason="carried")
+    asked = hpc_jobs.PrepareNodeIn(
+        node_id=ids["new"], geometry="g.xyz", request_id=request_id, seed=seed
+    )
+    assert hpc_jobs._open_node_request(asked, opened) == request_id
+    # The job on the node left out stays with the playground.
+    assert _saga_at(*jobs["left"]) == (play_uuid,) * 3
+    with pytest.raises(HTTPException, match="Open the investigation that prepared this job"):
+        hpc_jobs._record("saga", jobs["left"][0], here.folder, uuid, require_identity=True)
     assert (original / BACKUP_DIR / result["backup"]).is_file()
     assert result["backup"].startswith("investigation.sqlite.merge-")
 
@@ -321,6 +449,10 @@ def test_preview_changes_nothing_and_merge_applies_only_the_ticked(page, tmp_pat
     old_value = json.loads(entry["old_value"])
     assert [ids["new"]] in old_value["inserted"]["nodes"]
     assert source in old_value["linked_files"]
+    # D311: the move is kept with the merge; done again (as the next open does) it moves none
+    assert set(old_value["saga_jobs"]["attempts"]) == carried
+    assert saga_carry.carry(old_value["saga_jobs"], result["history_id"]) == 0
+    assert saga_carry.finish(here.folder, here.sessions) == 0
 
     # The playground is merged: read-only, and not merged twice.
     again = page.post(

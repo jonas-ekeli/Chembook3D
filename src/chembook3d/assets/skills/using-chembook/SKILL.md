@@ -218,6 +218,11 @@ changed and removed since it was made, grouped by node, with a tick box each.
 - **Merge** first saves a copy of the original in its `backups` folder, then writes the ticked
   changes in one go. They appear in the original's history as they were made in the playground
   (by you, Claude or an import), after one "merged from playground" entry.
+- **Saga jobs**: the jobs of nodes that are in the original after the merge move there with all
+  their records (submitted, running, ended). Jobs of nodes that were not merged stay with the
+  playground, and the review warns if one of them is still running. **Work on its own** stays off
+  in the original; turn it on there to follow the moved jobs. Standing rules stay with each
+  investigation and are not moved.
 
 A playground merges once. Afterwards it still opens, read-only, so you can look at it; make a
 new playground from the original to go on.
@@ -227,7 +232,8 @@ new playground from the original to go on.
 In the original's **History**, the "Merged from playground" line has **Undo merge**. It first
 lists what the undo does: what the merge added is removed, what it removed comes back, and the
 fields it changed go back to their values before. A field changed again after the merge is kept
-as it is, and the list says so. **Undo merge** saves a copy of the original in `backups` first.
+as it is, and the list says so. Saga jobs the merge moved go back to the playground, and the list
+says how many. **Undo merge** saves a copy of the original in `backups` first.
 
 The undo is refused, with a list of what is in the way, while later work builds on the merge:
 for example an edge, a calculation or a note added to a node the merge brought, or a merged node

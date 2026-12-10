@@ -848,7 +848,8 @@ function App() {
     const { added, changed, removed } = result.counts
     setNotice(
       `Merged ${name}: ${added} added, ${changed} changed, ${removed} removed.` +
-        (result.backup ? ` A copy from before is in backups as ${result.backup}.` : ''),
+        (result.backup ? ` A copy from before is in backups as ${result.backup}.` : '') +
+        (result.saga_jobs?.notice ? ` ${result.saga_jobs.notice}` : ''),
     )
   }
 
@@ -859,6 +860,9 @@ function App() {
     setNotice(
       `Undid the merge of ${result.name}.` +
         (result.playground_back ? ` ${result.name} can be changed and merged again.` : '') +
+        ((result.saga_back ?? 0) > 0
+          ? ` ${result.saga_back} Saga job${result.saga_back === 1 ? '' : 's'} moved back to ${result.name}.`
+          : '') +
         (result.backup ? ` A copy from before is in backups as ${result.backup}.` : ''),
     )
   }

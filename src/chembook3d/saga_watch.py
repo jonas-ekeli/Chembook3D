@@ -76,12 +76,30 @@ def _path(attempt: str) -> Path:
     return _folder() / f"{int(attempt, 16):032x}.json"
 
 
-def _write(path: Path, entry: dict, exclusive: bool = False) -> bool:
-    """Publish `entry` whole. `exclusive`: only when there is none yet (False if there is)."""
+# D311: which investigation an entry belongs to is written only by `follow` and by
+# `saga_carry` (a merged playground's jobs carried over to its original, and back)
+IDENTITY = ("folder", "investigation_id", "carried_from")
+
+
+def _write(path: Path, entry: dict, exclusive: bool = False, keep_identity: bool = False) -> bool:
+    """Publish `entry` whole. `exclusive`: only when there is none yet (False if there is).
+    `keep_identity`: with the investigation the entry on disk names now, so a look that read
+    the entry before a carry (D311) never puts it back where it was."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with _lock:
         if exclusive and path.exists():
             return False
+        if keep_identity:
+            try:
+                now = json.loads(path.read_text("utf-8"))
+            except (OSError, ValueError):
+                now = None
+            if isinstance(now, dict):
+                for key in IDENTITY:
+                    if key in now:
+                        entry[key] = now[key]
+                    else:
+                        entry.pop(key, None)
         fd, name = tempfile.mkstemp(dir=path.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
@@ -145,7 +163,7 @@ def entries(folder: Path | str) -> list[dict]:
 
 def update(entry: dict, **changes: Any) -> dict:
     entry = {**entry, **changes}
-    _write(_path(entry["attempt"]), entry)
+    _write(_path(entry["attempt"]), entry, keep_identity=True)
     return entry
 
 

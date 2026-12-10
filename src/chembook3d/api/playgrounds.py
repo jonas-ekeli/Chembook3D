@@ -328,12 +328,36 @@ class MergePlaygroundOut(BaseModel):
     created_at: UtcDatetime | None = None
 
 
+class SagaJobOut(BaseModel):
+    """D311: one Saga node attempt of the playground, and what its move hangs on."""
+
+    attempt: str
+    name: str  # "parent", "TS child retry", "single point", "relaxed scan"
+    node_id: str
+    node_label: str | None = None
+    state: str  # prepared | submitted | queued | running | ended | imported
+    unfinished: bool  # submitted, queued or running
+    # None: its node is in the original, so it moves (Q143). Else the review change it hangs
+    # on: it moves when that is ticked or brought, or with moves_unless_ticked (a node the
+    # merge would remove) when it is not. A node no change adds has an id no change has: the
+    # job stays whatever is ticked (Q144).
+    change_id: str | None = None
+    moves_unless_ticked: bool = False
+
+
+class MergeSagaOut(BaseModel):
+    carried: list[SagaJobOut]  # moved to the original (the preview: would move)
+    left: list[SagaJobOut]  # stay with the playground
+    notice: str | None = None  # Q147; the preview's is what the merge would say
+
+
 class MergeReviewOut(BaseModel):
     playground: MergePlaygroundOut
     original_name: str
     changed_since: int  # the original's history entries since the playground was made
     sections: list[MergeSectionOut]
     warnings: list[str] = []  # D264b: proposed edges still open; never a blocker
+    saga_jobs: list[SagaJobOut] = []  # D311: every Saga attempt of the playground, oldest first
 
 
 class MergeStartOut(InvestigationOut):
@@ -347,6 +371,7 @@ class MergeResultOut(BaseModel):
     blockers: list[str]
     backup: str | None = None  # the original's copy in backups/, once merged
     history_id: int | None = None  # the merge's entry in the original's history
+    saga_jobs: MergeSagaOut | None = None  # D311: the Saga jobs that move and stay
 
 
 def _merge_errors(exc: InvestigationError) -> HTTPException:
@@ -454,11 +479,21 @@ def merge_playground(body: MergeIn, request: Request):
     try:
         investigation = _investigation(request)
         found = _open_original_playground(investigation, body.folder)
-        return playground_merge.merge(investigation, found, body.ticked)
+        result = playground_merge.merge(investigation, found, body.ticked)
     except playground_merge.MergeBlocked as exc:
         raise HTTPException(409, {"blockers": exc.result["blockers"], "message": str(exc)}) from exc
     except InvestigationError as exc:
         raise _merge_errors(exc) from exc
+    saga = result.get("saga_jobs") or {}
+    state: autonomy.Autonomy = request.app.state.live.autonomy
+    if saga.get("notice") and state.on_for(investigation.folder):
+        # Q147 assumes Work on its own is off; where it is on here already, the watcher follows
+        # the carried jobs from now on (D311)
+        going = sum(1 for job in saga["carried"] if job["unfinished"])
+        if going:
+            jobs = "1 Saga job is" if going == 1 else f"{going} Saga jobs are"
+            saga["notice"] = f"{jobs} now followed here, with Work on its own on."
+    return result
 
 
 # ---------- undoing a merge (D235j, FR-INV-07) ----------
@@ -485,6 +520,7 @@ class MergeUndoOut(BaseModel):
     backup: str | None = None  # the original's copy in backups/, once undone
     playground_back: bool  # the playground is there and can be merged again
     history_id: int | None = None  # the undo's entry in the original's history
+    saga_back: int = 0  # D311: Saga attempts moved back to the playground (preview: would move)
 
 
 def _undo_errors(exc: InvestigationError) -> HTTPException:

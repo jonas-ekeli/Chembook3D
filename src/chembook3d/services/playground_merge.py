@@ -30,6 +30,7 @@ merged, keeping their source and pointing to it.
 
 import base64
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -48,7 +49,7 @@ from sqlalchemy import Connection, Table, delete, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from chembook3d import autonomy, playgrounds
+from chembook3d import autonomy, playgrounds, saga_carry
 from chembook3d.investigation import (
     BACKUP_DIR,
     DB_NAME,
@@ -62,6 +63,8 @@ from chembook3d.investigation import (
 from chembook3d.models import Base, HistoryEntry, utcnow
 from chembook3d.services import energies, history, levels, proposals
 from chembook3d.services.notes import images_in
+
+log = logging.getLogger(__name__)
 
 Key = tuple
 Rows = dict[str, dict[Key, dict[str, Any]]]  # table → primary key → row
@@ -966,7 +969,8 @@ def review(investigation: Investigation, folder: Path) -> dict[str, Any]:
             )
         finally:
             session.rollback()
-    return _review(merged, found, investigation, since or 0)
+    jobs = _saga_jobs(merged, saga_carry.attempts(found.folder, found.uuid))
+    return {**_review(merged, found, investigation, since or 0), "saga_jobs": jobs}
 
 
 def proposal_warnings(merged: Plan) -> list[str]:
@@ -975,6 +979,50 @@ def proposal_warnings(merged: Plan) -> list[str]:
     rows = merged.play.get("transitions", {}).values()
     found = proposals.warning(proposals.counts([r for r in rows if r.get("review") == "open"]))
     return [found] if found else []
+
+
+def _saga_jobs(merged: Plan, jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """D311: the playground's Saga attempts with the change their move hangs on: none while
+    their node is in the original (it moves), the change that removes it (it moves unless that
+    is ticked), or the change that adds it (it moves when that is ticked or brought). A node
+    no change adds keeps an id no change has: its jobs stay whatever is ticked (Q144)."""
+    out = []
+    for job in jobs:
+        change_id = f"node:{job['node_id']}"
+        change = merged.changes.get(change_id)
+        if change is not None and change.op == "delete":
+            out.append({**job, "change_id": change_id, "moves_unless_ticked": True})
+        elif (job["node_id"],) in merged.orig["nodes"]:
+            out.append({**job, "change_id": None, "moves_unless_ticked": False})
+        else:
+            out.append({**job, "change_id": change_id, "moves_unless_ticked": False})
+    return out
+
+
+def _saga_notice(carried: list[dict[str, Any]]) -> str | None:
+    """Q147: Work on its own stays off after the merge; the result says what moved."""
+    if not carried:
+        return None
+    going = sum(1 for job in carried if job["unfinished"])
+    if going:
+        jobs = "1 Saga job is" if going == 1 else f"{going} Saga jobs are"
+        return (
+            f"{jobs} now followed here; turn Work on its own on to continue "
+            + ("it" if going == 1 else "them")
+            + "."
+        )
+    n = len(carried)
+    return f"{n} Saga job record{'s' if n != 1 else ''} moved here from the playground."
+
+
+def _saga_left_warning(job: dict[str, Any]) -> str:
+    """Q144: an unfinished job that stays with the playground, no longer followed."""
+    state = "running" if job["state"] == "running" else "waiting"
+    node = job["node_label"] or job["node_id"]
+    return (
+        f"The {job['name']} of {node} is still {state} on Saga and stays with the playground, "
+        "whose jobs are no longer followed after the merge."
+    )
 
 
 def _review(merged: Plan, found: Playground, investigation: Investigation, since: int) -> dict:
@@ -1304,11 +1352,13 @@ def _relative(found: Playground) -> str:
 
 
 def _apply(
-    session: Session, merged: Plan, found: Playground, chosen: list[Change]
-) -> tuple[list[str], list[str], int]:
+    session: Session, merged: Plan, found: Playground, chosen: list[Change], saga: dict[str, Any]
+) -> tuple[list[str], list[str], int, dict[str, Any] | None]:
     """Write the chosen changes in the session's transaction: the merge's entry first, then the
     records, then the copied entries. The blockers the foreign key check finds, the source files
-    whose folders must be linked, and the merge entry's id."""
+    whose folders must be linked, the merge entry's id, and the plan of the Saga jobs that move
+    (D311), kept in the entry for the undo and for a move cut short. `saga`: where they move
+    from and to, the playground's attempts and its node requests."""
     counts = _counts(chosen)
     entry = history.record(
         session,
@@ -1329,7 +1379,7 @@ def _apply(
         try:
             writer.apply(change)
         except IntegrityError as exc:  # a unique name or a CHECK; the caller rolls back
-            return [f"{change.label} could not be written: {exc.orig}"], [], entry.id
+            return [f"{change.label} could not be written: {exc.orig}"], [], entry.id, None
     _copy_history(session, merged, chosen, entry.id)
     blockers = _broken(session, labels, already)
     after = read_rows(session.connection())
@@ -1339,9 +1389,17 @@ def _apply(
         "changes": [{"id": c.id, "label": c.label, "kind": c.kind} for c in chosen],
         "counts": counts,
     }
-    entry.old_value = {**_undo_data(merged.orig, after), "linked_files": list(writer.sources)}
+    # Q143: the jobs whose node the original has once the merge is done move to it
+    nodes = {key[0] for key in after["nodes"]}
+    carry = saga_carry.plan(
+        saga["from"], saga["to"], _saga_jobs(merged, saga["jobs"]), saga["requests"], nodes
+    )
+    undo = {**_undo_data(merged.orig, after), "linked_files": list(writer.sources)}
+    if carry["attempts"] or carry["requests"]:
+        undo["saga_jobs"] = saga_carry.stored(carry)
+    entry.old_value = undo
     session.flush()
-    return blockers, writer.sources, entry.id
+    return blockers, writer.sources, entry.id, carry
 
 
 def _link_sources(found: Playground, source_ids: list[str]) -> list[Path]:
@@ -1390,6 +1448,24 @@ def _mark_merged(found: Playground) -> None:
         ) from exc
 
 
+def _carry(carry: dict[str, Any] | None, entry_id: int, result: dict[str, Any]) -> None:
+    """D311: after the commit, the Saga jobs of the plan move to the original. The merge is
+    done whatever happens here: what could not move now moves when the original is next opened
+    (`saga_carry.finish`, from `investigation.open_investigation`)."""
+    if carry is None or not (carry["attempts"] or carry["requests"]):
+        return
+    try:
+        saga_carry.carry(carry, entry_id)
+    except Exception:  # noqa: BLE001 - the merge has committed; the open finishes the move
+        log.exception("could not move the Saga jobs of merge %s yet", entry_id)
+        n = len(carry["attempts"])
+        jobs = {0: "The playground's Saga node requests", 1: "1 Saga job"}.get(n, f"{n} Saga jobs")
+        moved = "it is" if n == 1 else "they are"
+        result["warnings"].append(
+            f"{jobs} could not be moved yet; {moved} moved when the original is next opened."
+        )
+
+
 def merge(
     investigation: Investigation, folder: Path, ticked: list[str], dry_run: bool = False
 ) -> dict[str, Any]:
@@ -1400,9 +1476,23 @@ def merge(
     playground's lease is held throughout, so no app opens it meanwhile."""
     found = playground(folder)
     check_original(investigation, found)
+    info = investigation.info()
+    try:
+        source, target = saga_carry.merge_places(
+            found, investigation.folder, info.uuid if info else None
+        )
+    except ValueError as exc:
+        raise MergeError(str(exc)) from exc
     with acquire_ownership(found.folder):
         play, entries = _read_database(found.folder / DB_NAME, since=found.fork)
         base = _read_base(found.folder)
+        # D311: read while the playground's lease is held, so no job is prepared there meanwhile
+        saga = {
+            "from": source,
+            "to": target,
+            "jobs": saga_carry.attempts(found.folder, found.uuid),
+            "requests": saga_carry.requests(found.folder, found.uuid),
+        }
         session = investigation.sessions()
         backup = None
         made: list[Path] = []
@@ -1426,8 +1516,16 @@ def merge(
             if not dry_run:
                 # D235h: the original is backed up before anything is written to it.
                 backup = autonomy.backup_database(investigation.folder, label="merge")
-            blockers, sources, entry_id = _apply(session, merged, found, chosen)
+            blockers, sources, entry_id, carry = _apply(session, merged, found, chosen, saga)
             result["blockers"] = blockers
+            if carry is not None:
+                result["saga_jobs"] = {
+                    "carried": carry["carried"],
+                    "left": carry["left"],
+                    "notice": _saga_notice(carry["carried"]),
+                }
+                left = [j for j in carry["left"] if j["unfinished"]]
+                result["warnings"] += [_saga_left_warning(j) for j in left]
             if dry_run:
                 return result
             if blockers:
@@ -1445,7 +1543,10 @@ def merge(
             if dry_run:
                 session.rollback()
             session.close()
-        _mark_merged(found)
+        try:
+            _mark_merged(found)
+        finally:
+            _carry(carry, entry_id, result)
     result["backup"] = backup
     result["history_id"] = entry_id
     return result
