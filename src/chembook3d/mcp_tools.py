@@ -207,7 +207,8 @@ TOOLS: list[ToolSpec] = [
         "/api/nodes/{node_id}/calculations",
         "The calculations imported on a node: type, program, level of theory, termination, "
         "energies (hartree), thermochemistry, frequencies, the recomputed G_qh correction, "
-        "warnings and source file.",
+        "warnings and source file; node_geometry marks the one the node's geometry comes from "
+        "(D308).",
     ),
     T(
         "get_calculation",
@@ -454,7 +455,11 @@ TOOLS: list[ToolSpec] = [
         "/api/energies/view",
         "Every node's and group's energy at one composite level and type (hartree, absolute), "
         "ΔX on every edge, and with a reference each node's ΔX from it balanced by the free "
-        "species along the route. Missing values come with the reason.",
+        "species along the route. Missing values come with the reason. A level 'single point // "
+        "geometry' (e.g. QZ // DZ: the single point's energy with the thermal correction of the "
+        "geometry's frequencies) is an entry of get_energy_options, named by its label. "
+        "Results of one structure split over two nodes (e.g. X and X-dft) are joined with "
+        "merge_nodes (D262).",
     ),
     T(
         "get_energy_profile",
@@ -841,7 +846,15 @@ TOOLS: list[ToolSpec] = [
         "ends (climbs to its end, falls after a drop, falls from its start) and prepares "
         "nothing. The review shows the curve, the drops and the top. Counts as one of the "
         "request's 2 TS children; when it ends it is verified as other children are, with a "
-        "scanned bond as the frozen bond, an angle or dihedral by its change along the mode.",
+        "scanned bond as the frozen bond, an angle or dihedral by its change along the mode. "
+        "From a scan that still runs (while_running, D303d) only with the person's approval: "
+        "the app asks them in its window, also while you work on your own; on approval the "
+        "helper snapshots the running output, the scan keeps running, and the top comes from "
+        "the snapshot by the same rules; the dialog also offers to stop the scan and salvage "
+        "it (D303e), and the person picks. Read the running curve first with "
+        "read_saga_node_progress. For a scan stopped to salvage, snapshot 'latest' reads its "
+        "salvage snapshot without asking again; for one that timed out past its top, its "
+        "time-limit copy (A220).",
         help={
             "scan_attempt": "Attempt ID from prepare_saga_node_scan.",
             "drops": "Steps you see as a sudden drop the helper did not find, each {point: the "
@@ -849,7 +862,30 @@ TOOLS: list[ToolSpec] = [
             "structures}; the energy must fall in that step.",
             "bonds": "As for prepare_ts_from_preoptimization (D272d): further bonds the step "
             "forms or breaks, checked on the imaginary mode when the child ends.",
+            "while_running": "true for a scan that is still running and has visibly passed "
+            "its top (D303d): asks the person to approve this one exception.",
+            "reason": "With while_running: why the top should not wait for the scan to end, "
+            "one or two sentences the person reads in the dialog.",
+            "choice": "With while_running, only a suggestion: 'keep_running' or 'stop' (stop "
+            "and salvage the scan); the person picks in the dialog.",
+            "snapshot": "For a scan stopped to salvage (D303e): 'latest' or the name of one of "
+            "its salvage snapshots; for a scan stopped at its wall time (A220): 'latest', its "
+            "time-limit copy. Read in place of the copied-back output.",
         },
+    ),
+    T(
+        "read_saga_node_progress",
+        "read",
+        "GET",
+        "/api/hpc-jobs/{server_id}/attempts/{attempt}/progress",
+        "Read the output so far of one of your own running Saga node jobs (D303c), parsed as "
+        "a Gaussian output: each step's route and whether it ended, and for a scan its "
+        "converged points with their SCF energies, for an optimization its structures and "
+        "last energy, with the job's Slurm state. The helper finds the file itself from the "
+        "job's wrapper log, under the scratch root the operator enrolled on Saga; it works only "
+        "after they ran `saga_prepare.py enroll-scratch PATH` there (there is no tool for "
+        "that). Reads in 1 MiB parts, up to 64 MiB. Reads only; do not call it in a loop.",
+        help={"attempt": "Attempt ID of the running node job (a scan, parent or TS child)."},
     ),
     T(
         "prepare_saga_scan_next",
@@ -870,6 +906,8 @@ TOOLS: list[ToolSpec] = [
             "steps": "1 to 10 steps for the new scan, within the limits of the first.",
             "drops": "As for prepare_saga_scan_top: sudden drops in the finished scan that the "
             "helper did not find, each {point, reason}.",
+            "snapshot": "For a scan stopped to salvage (D303e): 'latest' or the name of one of "
+            "its salvage snapshots, read in place of the copied-back output.",
         },
     ),
     T(
@@ -945,11 +983,18 @@ TOOLS: list[ToolSpec] = [
         "/api/hpc-jobs/{server_id}/attempts/{attempt}/failure",
         "Say what ended a Saga node job (D272c), from its wrapper log and copied-back output "
         "on Saga: completed, wall_time (stopped at its time limit), wall_time_no_output (the "
-        "same, with no output copied home), cancelled, unconverged (the optimization step "
+        "same, with no output copied home and none in its run directory; without the "
+        "scratch root enrolled the helper cannot copy it, A220), cancelled (stopped by the "
+        "person: stop the node), "
+        "salvaged (stopped to salvage at the person's approval, D303e: never retried, but the "
+        "node goes on from its salvage snapshot), unconverged (the optimization step "
         "stopped at its step limit), scf_failure, crash, unknown, running, or uncertain (no "
         "Slurm receipt). `retry` says whether its one retry is allowed: only after a wall-time "
         "stop or an unconverged optimization (a single point after a wall-time stop), never "
-        "for a retry. Status reads only.",
+        "for a retry. `copy`: the time-limit copy the helper took of a timed-out job's output "
+        "from its run directory (A220); `top`: a scan's top in it, from which the scan top "
+        "follows instead of a retry. `follow_up` says what may follow. Status reads only, "
+        "but for that one copy.",
         help={"attempt": "Attempt ID of the Saga node parent, TS child or single point."},
     ),
     T(
@@ -968,6 +1013,16 @@ TOOLS: list[ToolSpec] = [
         "quota. While the person ticked Saga node jobs and a budget is set, submit_prepared_job "
         "of a Saga node attempt goes without the dialog. `budget` is null when none is set. "
         "Read only; only the operator sets or renews it, on Saga.",
+    ),
+    T(
+        "list_saga_standing_rules",
+        "read",
+        "GET",
+        "/api/saga-rules",
+        "List the person's standing rules in this investigation (D306): each approves a "
+        "running scan's top past a clear top without the dialog, with its choice (stop or "
+        "keep_running), end time, uses and state. Read only; only the person sets or ends one, "
+        "in the app.",
     ),
     T(
         "retry_saga_node_job",
@@ -1001,9 +1056,12 @@ TOOLS: list[ToolSpec] = [
         "are named (D273), and one named without a change must pass the floor. A minimum "
         "is verified with no imaginary frequency; with "
         "one, displaced_xyz is the geometry moved along it for one more minimum. The verdict, "
-        "with the output's SHA-256, replaces the one recorded on the imported calculations.",
+        "with the output's SHA-256, replaces the one recorded on the imported calculations. A "
+        "single point (A221) is verified when every step ended normally, the SCF converged, "
+        "and its geometry, charge and multiplicity are the node's with a finite negative "
+        "energy; spin contamination only warns. A failed one is told to the person, not rerun.",
         help={
-            "attempt": "Attempt ID of the TS child or unconstrained parent.",
+            "attempt": "Attempt ID of the TS child, unconstrained parent or single point.",
             "bonds": "Further bonds the step forms or breaks: [{atoms: [i, j], change: "
             "'forms' or 'breaks'}]. They only add checks; the frozen bonds are always checked.",
         },
@@ -1044,7 +1102,9 @@ TOOLS: list[ToolSpec] = [
         "'running', how it ended, or 'imported', with the Slurm job ID and any verdict. Before "
         "you prepare a job for a node, look here: submit a prepared one with "
         "submit_prepared_job rather than preparing it again, which uses one more of the node "
-        "request's starts. Reads this computer's records only; get_prepared_job asks Saga.",
+        "request's starts. Reads this computer's records only; get_prepared_job asks Saga. "
+        "Without node_id, imported attempts are left out (compact=false lists them).",
+        defaults={"compact": True},
         help={"node_id": "Only this node's attempts; left out, every node's."},
     ),
     T(
@@ -1058,8 +1118,11 @@ TOOLS: list[ToolSpec] = [
         "with a normally terminated output copied home. The new calculations' notes record "
         "the node request, seed, parent attempt, mode and Slurm IDs. preview true answers "
         "with the ordinary import plan and writes nothing; commit with the same choices. An "
-        "attempt imports once. A TS child or unconstrained minimum is checked as it imports "
-        "(D272d-e): `verification` says whether it is verified and why, and what to do next. "
+        "attempt imports once. A partial import is refused (D304): if an optimization, TS "
+        "optimization or frequency step would not be written, nothing is; `steps_left_out` "
+        "lists any other step not written. A TS child or unconstrained minimum is checked as "
+        "it imports (D272d-e): `verification` says whether it is verified and why, and what "
+        "to do next. "
         "While you work on your own the app imports finished Saga jobs itself.",
         help={
             **{k: IMPORT_HELP[k] for k in ("duplicate_action", "step")},
@@ -1956,9 +2019,14 @@ TOOLS: list[ToolSpec] = [
         "D79) as a new file in the investigation's `exports` folder, in the view the "
         "investigation remembers; answers with the file's path there. With profile_id its "
         "drawer shows that saved profile's ticked pathways, otherwise one pathway per "
-        "branch. It holds every structure and energy, so tell the user where it is and let "
-        "them decide who gets it.",
-        help={"profile_id": "Id of a saved energy profile, from list_energy_profiles."},
+        "branch. It holds every structure and energy, and it names each imported file's device "
+        "and original path unless include_origins is false, so tell the user where it is and "
+        "let them decide who gets it.",
+        help={
+            "profile_id": "Id of a saved energy profile, from list_energy_profiles.",
+            "include_origins": "Name each imported file's device and original path (default "
+            "true); false leaves them out.",
+        },
     ),
     # ---------- calculations in Claude Code cloud sessions (D93) ----------
     T(
@@ -2065,7 +2133,9 @@ TOOLS: list[ToolSpec] = [
         "local-jobs/), newest first: node, method, status (starting, queued behind another "
         "local job, running, cancelling, converged, not_converged, failed, cancelled, or "
         "stopped when the process ended without a result), the optimizer's progress and "
-        "whether the result was imported.",
+        "whether the result was imported. By default only jobs under way or not yet imported, "
+        "without optimizer histories; compact=false for every job in full.",
+        defaults={"compact": True},
     ),
     T(
         "get_local_job",
@@ -2281,6 +2351,19 @@ TOOLS: list[ToolSpec] = [
         "count, `runs` (levels both optimized at: two runs, A194), the geometry the kept "
         "node shows, and the calculations, edges and records that move. Changes nothing; "
         "merge_nodes asks the user to confirm the merge.",
+    ),
+    T(
+        "use_calculation_geometry",
+        "write",
+        "POST",
+        "/api/nodes/{node_id}/geometry-from/{calculation_id}",
+        "Make one of the node's calculations the one its geometry comes from (D308): its "
+        "final structure becomes the node's geometry, and the node's geometry level and "
+        "energies follow it (a different level for G, H and E). Use it only when the automatic "
+        "choice is wrong (list_calculations marks the current one with node_geometry; "
+        "can_be_node_geometry says which others can be), and say which and why: it changes "
+        "which level the node's energies use. Same atoms in the same order only; no derived "
+        "node, the change is in the node's history. Pick the earlier one again to go back.",
     ),
     T(
         "get_node_geometries",
@@ -2545,6 +2628,30 @@ CONFIRM_DESCRIPTIONS = {
     "shows the node, its charge and multiplicity, the frozen coordinates, the enrolled job "
     "description and the node request's limits; its TS child also shows the parent's Slurm "
     "job, the selected mode and the checkpoint digest.",
+    "saga_exception": "Ask the person to allow one exception to the Saga node-job order "
+    "(D303), for one job; never granted while you work on your own. A standing rule the "
+    "person set (D306) may approve 'scan_top_running' past a clear top instead, without the "
+    "dialog; you cannot set rules, but may suggest one to the person. exception "
+    "'scan_top_running': the TS child from the top of a relaxed scan that is still running "
+    "(attempt: the scan's attempt ID); the helper snapshots its output, the scan keeps "
+    "running (choice 'keep_running'), and the top comes from the snapshot by the same rules "
+    "as prepare_saga_scan_top (drops and bonds as there). The dialog shows the rule it sets "
+    "aside, your reason and what the job will do. Give the reason: it is recorded with the "
+    "job and leads its review and notes. The answer is the prepared TS child for "
+    "submit_prepared_job, as prepare_saga_scan_top's. prepare_saga_scan_top with "
+    "while_running true asks this same question. For a running scan the dialog offers the "
+    "person both ways, keep it running or stop it to salvage (D303d-e); your choice is only a "
+    "suggestion and the person picks. exception 'stop_salvage' (attempt: any running node job "
+    "of yours; no choice, drops or bonds): the helper snapshots its output, stops it and "
+    "snapshots again if it grew; it ends stopped to salvage, is never retried, but its node "
+    "goes on (for a scan: prepare_saga_scan_top or prepare_saga_scan_next with snapshot "
+    "'latest'). exception 'ts_from_structure' (node_id in place of attempt; D303b): a TS "
+    "child from a structure you chose outside the parent and scan path (a node's geometry, "
+    "an imported structure, a frame of an output): write it first as a new XYZ with "
+    "write_server_file, then pass xyz, xyz_text, source, seed and ts_bonds (1 to 4 bonds); "
+    "the helper prepares all steps of the enrolled TS job description from that file, and "
+    "the verdict checks the named bonds as frozen ones. It is one of the node request's 2 TS "
+    "children; the answer is the prepared TS child for submit_prepared_job.",
     "delete_node": "Delete a node (or free species) with its calculations, notes and every "
     "edge touching it.",
     "delete_group": "Delete a group with its contents: its members, their calculations and "
@@ -2701,6 +2808,20 @@ def input_schema(spec: ToolSpec) -> dict[str, Any]:
                 "instead of putting back those it had before (D286).",
                 "default": False,
             }
+        if spec.name == "saga_exception":
+            # D303b: ts_from_structure names the node instead of a job
+            properties["attempt"] = {
+                "type": "string",
+                "description": "The job's attempt ID, for scan_top_running and stop_salvage.",
+            }
+            properties["node_id"] = {
+                "type": "string",
+                "description": "Only for ts_from_structure: the transition-state node the TS "
+                "child is for.",
+            }
+            required.remove("attempt")
+            properties.update(exception_properties())
+            required.append("exception")
         properties["reason"] = {
             "type": "string",
             "description": "One sentence for the user on why, shown in the app's dialog.",
@@ -2728,6 +2849,43 @@ def input_schema(spec: ToolSpec) -> dict[str, Any]:
             properties[name] = _describe(prop, name, spec)
         required += [n for n in body.get("required", []) if n not in spec.exclude]
     return {"type": "object", "properties": properties, "required": required}
+
+
+def exception_properties() -> dict[str, Any]:
+    """D303: what a saga_exception request takes beside the server and attempt, from the
+    exception route's own body."""
+    spec = BY_NAME["saga_exception"]
+    components = openapi().get("components", {}).get("schemas", {})
+    operation = openapi()["paths"][spec.path][spec.method.lower()]
+    body = _inline(operation["requestBody"]["content"]["application/json"]["schema"], components)
+    texts = {
+        "exception": "'scan_top_running': the TS child from the top of a scan still running; "
+        "'stop_salvage': stop a running node job of yours to use what it has done (D303e); "
+        "'ts_from_structure': a TS child of node_id from a structure you chose (D303b).",
+        "choice": "Only with 'scan_top_running', a suggestion the person may override: "
+        "'keep_running' (the scan goes on, the top from a snapshot) or 'stop' (stopped to "
+        "salvage, the top from its salvage snapshot).",
+        "drops": "As for prepare_saga_scan_top.",
+        "bonds": "As for prepare_saga_scan_top: further bonds of the step checked on the TS "
+        "child's imaginary mode (scan_top_running, ts_from_structure).",
+        "request_id": "Only for ts_from_structure, as for prepare_saga_node_parent: the node "
+        "request to continue; left out, the node's request with room for a TS child.",
+        "xyz": "Only for ts_from_structure: file name of the XYZ you wrote in the pilot's "
+        "geometries directory with write_server_file, e.g. 'ts-guess.xyz'.",
+        "xyz_text": "Only for ts_from_structure: that file's text exactly as you wrote it; the "
+        "dialog shows its named bonds, and the helper uses the file only if its SHA-256 matches.",
+        "source": "Only for ts_from_structure: where the structure came from, at most 200 "
+        "characters (a node's geometry, an imported structure, or a frame of an output, named).",
+        "seed": "Only for ts_from_structure, as for prepare_saga_node_parent (D271f).",
+        "ts_bonds": "Only for ts_from_structure: 1 to 4 bonds that form or break in the TS, each "
+        "[i, j] by atom numbers of the XYZ from 1; recorded as the job's frozen bonds for the "
+        "verdict (one imaginary mode meeting the D269 floor on at least one), never "
+        "constrained in the input.",
+    }
+    return {
+        name: {**prop, "description": texts[name]} if name in texts else prop
+        for name, prop in body.get("properties", {}).items()
+    }
 
 
 def body_fields(spec: ToolSpec) -> set[str] | None:

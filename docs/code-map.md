@@ -40,6 +40,8 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 - Merge (D235h, FR-INV-06): `src/chembook3d/services/playground_merge.py`. `playground` (refusals: not a playground, merged already, original missing or another investigation), `review` and `merge` (`dry_run` for the preview). The three versions are read whole with Core (`read_rows`): the base from a migrated copy in a temporary folder, the playground under `acquire_ownership`, the original through its session. `KINDS` lists the units (one per top-level record, owned rows as pseudo-fields; `custom_*` matched by name; thermochemistry; one positions change per canvas); `_classify` (base compared with each side as its own removals left it, `_Index.value(gone)`), `_requirements` (`requires` from foreign keys and JSON ids; removals bring their cascaded removals and are `blocked` by what the original added since), `_sections`. `_Writer` applies with `PRAGMA defer_foreign_keys`, remapping equal levels and bringing source files (folders hard-linked after the foreign key check) and note pictures; `_apply` writes the "playground"/"merge" history entry first (undo data from a before/after diff of every table), copies the playground's entries with `history.merge_entry_id` (migration 0033), then `_mark_merged`. Backup: `autonomy.backup_database(folder, label="merge")`. Routes in `api/playgrounds.py`: `POST /api/playgrounds/merge/start` (an identity-discovery route; opens the original as Open does), `GET /api/playgrounds/merge/review`, `POST /api/playgrounds/merge/preview` (quiet) and `POST /api/playgrounds/merge`. Read-only (Q64): `Investigation.read_only` (set in `open_investigation`, with `PRAGMA query_only` on every connection), `InvestigationOut.read_only`, `live.READ_ONLY_TAKES` and `ChangeTracker` refuse the rest with 409, `view-state` saves nothing, `set_autonomy` refuses turning on. Frontend: `MergePlaygroundDialog` in `components/Playgrounds.tsx` (Merge… in the band and on a playground's start-page row, `App.tsx` `startMerge`/`merged`), the tick rules in `frontend/src/mergeTicks.ts` (`setTick`, `pick`, `unpicked`). Tests: `tests/test_playground_merge.py` (T-OPS-13..15), `frontend/tests/merge-ticks.test.mjs`, `e2e/playgrounds.spec.ts` (T-UI-102).
 - Undo of a merge (D235j, FR-INV-07, A170): `src/chembook3d/services/playground_merge_undo.py`. `undo(investigation, entry_id, dry_run)` reads the merge entry's `old_value` (`_undo_data` in `playground_merge.py`: `inserted`, `inserted_rows`, `updated`, `updated_to`, `deleted`, `linked_files`; entries without `inserted_rows`/`updated_to` are judged by the history since, `_Later`), plans it (`plan`: removals blocked by later changes or uses, `_uses`; columns changed again kept; owned rows as one field, `_owned_rows`; bring-backs checked for clashes, `_fits`), writes it with `PRAGMA defer_foreign_keys` and checks it (`_broken`, `_untouched`: nothing else removed or changed), backs up first (`backup_database(label="undo-merge")`), adds one `undo_merge` entry, removes linked `files/<id>/` folders nothing uses, and clears the playground's `playground_merged_at` (`_clear_merged`). `undo_kinds` gives `HistoryOut.undo` "merge" (`routes._history_list`). Routes in `api/playgrounds.py`: `GET` (preview) and `POST /api/playgrounds/merge/{entry_id}/undo` (the app's page only). Frontend: `UndoMergeDialog` in `components/Playgrounds.tsx`, opened from Undo merge on the history line (`HistoryList.tsx` `describeMerge`, `App.tsx` `mergeUndone`). Tests: `tests/test_playground_merge_undo.py` (T-OPS-16, T-OPS-17), `e2e/playgrounds.spec.ts` (T-UI-103).
 - Made its own investigation (D236, FR-INV-09, A171): `playgrounds.py` `detach_preview` (the dialog's defaults), `detach_target` (refusals for the folder picked) and `detach` (refused while open elsewhere or `local_jobs.busy`; `_rename` to `.detaching-…` next to the target, or `_copy_across` when the rename is across disks, `_other_disk`; `_unlink` clears the playground fields, saves the name and adds the "playground"/"detach" history entry; then renamed to the target, `playground/` removed, and after a copy `_remove_old` sends the old folder to the recycle bin). Routes in `api/playgrounds.py`: `GET /api/playgrounds/detach-preview` and `POST /api/playgrounds/detach` (the app's page only; closes the playground first when open, turning Work on its own off, and opens it again when the move is refused; identity-discovery routes). Frontend: `DetachPlaygroundDialog` in `components/Playgrounds.tsx` (the `FolderPicker` in create mode, with `initialPath`, `nameLabel`, `busy` and its explanation as children), Make its own investigation… in `PlaygroundBand` and `StartPage.tsx` `PlaygroundRowItem`, `App.tsx` `detached`; `HistoryList.tsx` `describeMerge` names the "detach" entry. Tests: `tests/test_playground_detach.py` (T-OPS-18), `e2e/playgrounds.spec.ts` (T-UI-104).
+- Saga jobs on merge and undo (D311): `src/chembook3d/saga_carry.py` moves a playground's Saga job records to its original on merge and back on undo. The merge dialog's "Saga jobs" part (`components/Playgrounds.tsx`, `MergePlaygroundDialog`) lists `review.saga_jobs` with moves or stays, decided live by `sagaMoves` in `mergeTicks.ts` from the ticks and the preview's `brought`, warns for an unfinished job that stays, and shows `result.saga_jobs.notice` in App's merge notice; `UndoMergeDialog` says how many jobs (`saga_back`) move back. Test: `frontend/tests/merge-ticks.test.mjs`.
+- Saga jobs on detach and discard (D311c, D311d): `playgrounds.detach` takes `saga_carry.everything` before the move, keeps it in the "detach" history entry (`saga_jobs`) and moves the records with `carry_detached` right after the last rename; `saga_carry.finish` (`_finish_detach`) finishes a move cut short at the next open, never from a folder that still exists. `detach_preview.saga_jobs` counts them for `DetachPlaygroundDialog`. `discard`/`discard_preview` refuse while `saga_carry.unfinished` lists a job (`refuse_saga_running`; preview `saga_running`, `refused`), and `DiscardPlaygroundDialog` shows why with Discard off. Tests: `tests/test_playground_detach.py`, `tests/test_playgrounds.py`.
 - Claude (D235i): `api/claude.py` `set_autonomy` passes `backup=False` in a playground (`autonomy.Autonomy.turn_on`); the panel launch passes `claude_panel.Playground` to `prepare`, which adds `PLAYGROUND_GUIDE` to the panel's CLAUDE.md.
 - `routes._investigation_out` adds `playground` (`PlaygroundOut`); `Investigation.name` is "Name (Playground name)" in a playground; `routes._remember` keeps a playground off the recent list and its original on it (`settings.keep_recent`); `/sync/link` refuses a playground. `sync.IGNORED` and `sync._owned`'s local exclusions have `playgrounds/`.
 - Frontend: `components/Playgrounds.tsx` (`NewPlaygroundDialog`, `PlaygroundBand` with Open original and Discard…, `DiscardPlaygroundDialog`), the rows and their menus in `StartPage.tsx` (`PlaygroundRowItem`), `App.tsx` `makePlayground` (lock and upgrade prompts answered through `LockPrompt.again`; `alone` for Claude) and `discarded`, Sync and Cloud jobs hidden when `investigation.playground` is set. "Make a playground first" is `ClaudePanel.tsx`'s `AutonomyDialog` `onPlaygroundFirst`, passed down through `SidePanel`. `util.ts` `relativeTime`, `nextPlaygroundName`, `byteSize`.
@@ -88,6 +90,8 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
   - `cml.py` reads ioChem-BD's CML of a Gaussian output as `gaussian.py` reads the log (D186): one step per `cc:job`, route through `gaussian.parse_route`, basis via `gaussian._element_basis`; only the first and final structures, no correlated totals. Fixtures in `tests/fixtures/iochem/`, CC BY 4.0.
 - `services/imports.py` detects which one a file is, stages it, plans which steps attach to which node (preview) and commits. A CREST ensemble imports as a group (`_plan_ensemble`, `_commit_ensemble`).
 - Copies of imported files go to `files/<source-file-id>/<name>`; the stored path uses `/`.
+- A step whose (file checksum, step number) is already on the target node or a node derived from it is not written again: `_held_steps`, `StepPlan.already`, warning `ALREADY` (D304); the step shows as "preview".
+- Steps that only prepare a later optimization of the file (SCF guess, single point, stability check, frequency job at its start geometry) stay in the preview: `imports.setup_steps`, `StepPlan.prepares`, warning `SETUP` (D307); a Saga node import lists them in `steps_left_out` (`hpc_jobs._whole_file`). Repair `setup_steps` removes those an older version attached and, for a Saga parent cut short before D305, imports its left-out constrained optimization and frequency job beside the node (`repairs._finish_saga_parent`).
 - `services/levels.py`: levels of theory and the named custom basis sets and dispersions.
 - `services/basis_sets.py` reads a saved basis set back into shells and ECP terms and writes it as a Gaussian `.gbs` file (D94; routes `/api/custom-bases`, dialog `components/BasisSets.tsx`).
 - `services/warnings.py` computes W-* warnings; `units.py` holds the energy conversion factors.
@@ -98,8 +102,8 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 
 - D253: `levels.Sources` is the one rule for which geometry a single point or frequency job is at (`at`, `node_source`, `source`; `add` for a file's own optimizations, `leave_out` for an undo, `geometries` for W-GEOM). `imports.plan`, `imports.commit`, `energies.calculation_key`, `levels.optimization_at`/`node_geometry_optimization`, `warnings.calculation_warnings` and `import_undo._single_points_on` all use it.
 - `levels.optimization_at`: the optimization on a node that ended on a geometry. `levels.node_geometry_optimization`: the one the node's geometry came from.
-- An optimization starting where the node's optimization at another level ended continues it (`imports.continued_optimization`, PRE-OPT): the node takes its result, no derived node.
-- A single point's geometry level is the optimization ending on its geometry. D204: `levels.geometry_sources`; on a node without optimizations, its frequency jobs, W-FREQ-NONSTAT marking one whose check failed.
+- An optimization starting where the node's optimization at another level ended continues it (`imports.continued_optimization`, PRE-OPT): the node takes its result, no derived node. D305: also from a geometry the node holds beside its own (`continues_from["beside"]`, looked up with `levels.pre_optimization_at` at that start); `_beside` then ranks the file's level against `levels.node_geometry_optimization`.
+- A single point's geometry level is the optimization ending on its geometry. D204: `levels.geometry_sources`; on a node without optimizations, its frequency jobs, W-FREQ-NONSTAT marking one whose check failed. D309: `levels._unheld_frequencies` leaves out one at the end of a held optimization (its `geometry_source` link, else a geometry match).
 
 ### Geometries at several levels (D246)
 
@@ -177,8 +181,15 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 - `services/calculation_removal.py`: `plan` follows `geometry_source_id` (D255) from the calculation to everything sitting on it and finds the files nothing else comes from; `apply` deletes them, writes one `remove_calculations` entry on the node and returns the copies to remove after the commit.
 - Routes in `api/calculation_removal.py`: `GET /api/calculations/{id}/removal` (preview) and `DELETE /api/calculations/{id}`; the MCP confirm action `remove_calculation` (`api/live.py`).
 - D286: `calculation_removal._find_earlier` reads the removed calculations' imports with `import_undo.records_of`; when one replaced the node's coordinates and no calculation that stays is at them, `Removal.earlier` (`earlier_coordinates` in the preview) goes back in `apply` unless `keep_coordinates` (`RemovalIn`, the confirm action's body, the dialog's check box in `RemoveCalculation`).
-- `CalculationList.tsx` `RemoveCalculation` (Remove… in the record), `HistoryList.tsx` `describeRemoval`.
+- `CalculationList.tsx` `RemoveCalculation` (Remove… in the record; beside it D308's `UseAsNodeGeometry`), `HistoryList.tsx` `describeRemoval`.
 - D260 Replace: `imports._replace` (the plan's `replace`, `ImportOptions.replace`), applied first in `imports.commit` with `calculation_removal.plan_many`; `CommitResult.removed_copies` go after the commit (`routes.remove_after_commit`, `local_jobs._remove_after_commit`). A local job's `replace` makes `_import_result` store `replace_offer` and wait (`awaiting_choice`); `POST /api/local/jobs/{id}/replace` and the confirm action `replace_with_local_result`; `ImportDialog`'s Same level choice, `RefineDialog`'s offer box, `LocalJobsDialog`'s `ReplaceConfirm`.
+
+## The node's geometry calculation (D308)
+
+- `levels.node_geometry_calculation` finds the calculation the node's geometry is shown from (free optimization, then any optimization, then any calculation, the latest at the node's geometry within the tolerance); `levels.can_give_node_geometry` says another one has the node's atoms and a different structure.
+- `CalculationOut.node_geometry` and `can_be_node_geometry` (`_calculation_out` in `api/routes.py`, so Claude's `list_calculations` and the read-only copy carry them); `POST /api/nodes/{node_id}/geometry-from/{calculation_id}` (`nodes.use_calculation_geometry`: one history entry of the node's coordinates, no derived node, 422 for another node's calculation, no structure or other atoms); the write tool `use_calculation_geometry` (`mcp_tools.py`).
+- `CalculationList.tsx`: the "Node geometry" badge on the row and `UseAsNodeGeometry` in an expanded calculation (`api.useCalculationGeometry`). Nothing is stored: the choice is the node's coordinates, so later imports judge from them (D100, D246, D305).
+- Tests: `tests/test_node_geometries.py` (T-ID-20), `frontend/e2e/node-panel.spec.ts` (T-UI-124; its files come from `tests/gaussian_text.py --geometry`, written by `global-setup.ts`).
 
 ## Merging two nodes (D262, A181, A182, A183)
 
@@ -364,6 +375,7 @@ Routes for all of these are in `api/pathway.py`.
 - Routes in `api/energies.py`.
 - D257: `services/energy_memo.py` keeps each node's answers between requests (`Memo`, one per open investigation, made by `investigation._keep_energies` and handed to every session as `session.info["energy_memo"]`). Temporary triggers on each connection call `chembook_touch` on writes (`NODE_TABLES`, `CALCULATION_TABLES`; `UNUSED_TABLES` and `UNUSED_NODE_COLUMNS` touch nothing; any other table touches every node); `_on_commit`/`_on_checkin` turn them into revisions, `_on_begin` notes the count a session began at, and `Memo.entry` gives a node's `Entry` or nothing when the session wrote or began before the change landed. `NodeEnergies._kept` wraps `value`, `available`, `thermo_of`, `job_temperature` and `has_counterpoise`; `by_key` is sorted (`_sort`) only when an answer is not kept, and `Energies._read_rest` reads the calculations of every node lacking it in one query.
 - A node's energies come only from calculations for its own charge and multiplicity (D155, `NodeEnergies.other_state`); two states at one level give n/a, never the latest.
+- A single point on a node's own DFT geometry (D305) is the composite level "single point // geometry level" in `get_energy_options`; `get_energy_view` at it gives the single point's E and its energy plus the geometry level's thermal correction for H, G and G_qh (T-EN-64, `tests/test_energy_qz_dz.py`). A route still split into X and "X-dft" shows each node at its own levels only; `merge_nodes` (D262) joins them.
 
 ### Thermochemistry settings (D159, D95, D183)
 
@@ -685,7 +697,7 @@ Routes for all of these are in `api/pathway.py`.
 - `components/RefineDialog.tsx` (node menu and the panel's ⋯ menu): the ONIOM core editor with its 3D view in `components/RefineCore.tsx`; constraints read by `readConstraints`, and D165's earlier ones by `heldBefore` in `localJobs.ts`.
 - `components/LocalJobsDialog.tsx` (canvas toolbar, palette; Show mode animates the final TS check's mode, D217).
 - `localJobs.ts` (`tsCheckText`, `progressText`; `useLocalJobs`: reads every 3 s while a job runs, else every minute, and imports finished results).
-- Tests: `tests/test_local_jobs.py`, `tests/test_local_oniom.py`, `tests/test_local_ts.py`, `tests/test_local_gxtb.py`, `tests/test_local_mace.py` (stub method with the test's Python via `CHEMBOOK3D_LOCAL_PYTHON` and `CHEMBOOK3D_LOCAL_STUB`; the real tools with `CHEMBOOK3D_REAL_TOOLS=1`, CI job "Local tools"), `e2e/local-jobs.spec.ts`.
+- Tests: `tests/test_local_jobs.py`, `tests/test_local_oniom.py`, `tests/test_local_ts.py`, `tests/test_local_gxtb.py`, `tests/test_local_mace.py` (stub method with the test's Python via `CHEMBOOK3D_LOCAL_PYTHON` and `CHEMBOOK3D_LOCAL_STUB`; the real tools with `CHEMBOOK3D_REAL_TOOLS=1`, CI job "Local tools"), `e2e/local-jobs.spec.ts` (the stub waits `CHEMBOOK3D_LOCAL_STUB_DELAY` = 0.15 s per energy; a test that must see its job running sends `stub_delay_s` with the start request, honoured for test methods only).
 
 ## Cloud calculation jobs (D93, A40)
 
@@ -805,6 +817,69 @@ Routes for all of these are in `api/pathway.py`.
   the keeper's `_bare_xyz` writes a bare XYZ name in `geometries`; `_prepare_saga`'s refusals
   name `prepare_saga_node_parent`. Tests: `tests/test_saga_node_helper.py`,
   `tests/test_saga_node_transport.py` and the node scenarios in `tests/test_remote.py`.
+- Exceptions to the Saga node-job order (D303, FR-SSH-42, part 1): in `remote/saga_prepare.py`
+  the operator command `enroll-scratch` (`enroll_scratch`) stores the wrapper's scratch root in
+  `.scratch-root.json` (`read_scratch` loads it, `checked_scratch` validates a path,
+  `scratch_root` returns it for the helper). `work_space` reads the run folder from the wrapper
+  log's `Work space:` line, `own_attempt` checks that the log belongs to the attempt's job and
+  `run_output` returns the `.out` under the root (regular file, no links). `node_progress` reads
+  at most 1 MiB of it and needs no signature. `snapshot_node_output` (signed) copies it to a new
+  `salvage/<stem>-<n>.out` with a JSON record (64 MiB, 5 per attempt; purposes `scan_top`,
+  `salvage` and `time_limit`, the last for a wall-time stop, A220); `read_snapshot` loads a
+  snapshot and `converged_part` cuts it at the last converged point; `prepare_node_scan_top`
+  then works from the snapshot, and `exception_shape` checks the `exception` record that goes
+  into the receipt. `saga_access.node_progress` and `check_snapshot` check the operations
+  (keeper PROTOCOL 16). In `api/hpc_jobs.py` the confirmation action `saga_exception` (`own` is
+  None, so nothing approves it automatically) is served by `saga_exception` at `POST
+  /api/hpc-jobs/{server_id}/attempts/{attempt}/exception`; `describe_exception` and
+  `_exception_text` write what the dialog and the review show, `_snapshot` takes the snapshot
+  and `_prepare_top` prepares the scan top from it. `prepare_saga_scan_top` in `mcp_tools.py`
+  takes `while_running` and `reason`. `read_saga_node_progress` (route `GET
+  .../attempts/{attempt}/progress`, MCP tool of the same name) runs `tail_progress` and
+  `output_progress` on the output; `saga_watch._progress` adds a line from the last MiB to the
+  watcher's note. Tests: `tests/test_saga_exceptions.py` and the running-scan scenario in
+  `tests/test_remote.py`.
+
+- Stop and salvage of Saga node jobs (D303d stop, e, FR-SSH-43, part 2), in `remote/saga_prepare.py`:
+  `salvage_node` (its own signed op, not `cancel_node`) takes `salvage_snapshot`, runs `scancel`
+  (30 s), waits with `settled_size` for the output to stop growing and takes a second snapshot
+  if it grew; `same_snapshot` compares a request with the stored one. `saga_access` has
+  `check_salvage` (the signed stop and its result) and `check_snapshot_read` (which snapshots a
+  scan top or continuation may read). In `api/hpc_jobs`: `exception_choices` (the two ways for a
+  running scan), `_salvage`, `salvage_follow_up`, `salvage_text` and `salvage_record` (the
+  write-once record in `saga-node-salvage/`). `Action.choices` and `Confirmation.choices`
+  (`api/live`) carry the choices to `ClaudeRequestDialog.tsx`, which preselects nothing and keeps
+  Confirm disabled until a pick; `saga_watch.mark_salvaged` tells a salvaged job from the
+  person's Stop. The keeper's protocol is 17. Tests: `tests/test_saga_salvage.py`, the salvage
+  scenarios in `tests/test_remote.py`, `tests/test_saga_exceptions.py`, `tests/test_saga_watch.py`,
+  `tests/test_claude_panel.py` and the e2e test in `frontend/e2e/claude.spec.ts`.
+- TS from a chosen structure (D303b, FR-SSH-44, part 3): in `remote/saga_prepare.py`,
+  `prepare_node_ts_structure` prepares all steps of the TS job description from an XYZ in
+  `geometries/` used only if its SHA-256 is the approved one; `structure_fields` checks the
+  request's fields, `SOURCE_LIMIT` is the 200 characters of `source`, and the `opens` argument of
+  `check_request_open` lets this kind open a request while counting as a TS child. In
+  `remote/saga_access.py`, `NODE_STRUCTURE_FIELDS` and `check_structure_preview` (the keeper's
+  check, protocol 18). In `api/hpc_jobs`: `saga_ts_from_structure` (the route, reached only
+  through the confirmation), `_structure_summary` (the dialog text), `_prepare_structure`,
+  `_named_bonds` (the named bonds with lengths), `_structure_bytes` (the XYZ as Claude wrote it)
+  and `_named_text`. In `api/live`, `Action.route`, `path_for` and `params_for` pick the route by
+  exception kind. Tests: `tests/test_saga_ts_structure.py`, the structure scenario in
+  `tests/test_remote.py` and the guide test in `tests/test_claude_panel.py`.
+- Standing rules for one exception (D306, FR-SSH-47, A223): the page's part is `components/StandingRules.tsx` (Standing rules, a `details` under the head of the Saga tab in `ServerPanel.tsx`, shown for server `saga`, logged in or not: form, list with uses, End rule; `e2e/saga-rules.spec.ts`, T-UI-123); `standing_rules.py` keeps each
+  investigation's rules in `standing-rules/<uuid>.json` in the config folder with its folder
+  (`create`, `end`, `rules`, `claim` under one lock, `held`, `release`, `record_use`, `notice`,
+  `forget`, which `playgrounds._unlink` calls on detach) and reads the clear top itself
+  (`converged_part`, `scan_points` with the app's Gaussian parser, `clear_top`). Routes in
+  `api/standing_rules.py`: `GET /api/saga-rules` (the MCP tool `list_saga_standing_rules`),
+  `POST /api/saga-rules/create` and `POST /api/saga-rules/{id}/end` (page only, `_person_only`;
+  NOT_OFFERED). `api/live.py` `_standing_rule` takes a use in `ask` for a `scan_top_running`
+  request and runs it without the dialog (`Confirmation.standing_rule`), giving the use back
+  when it did not end done; `api/hpc_jobs.py` `saga_exception` sends it to `_top_on_rule`
+  (`_read_running`, the snapshot, the digest check, `_prepare_top` with `expect_top` and the
+  `stop` hook, `NOT_CLEAR`); `wire_exception` and `_approved_by` name the rule for the helper
+  and the review. `mcp_server.Bridge._ask` words the answer; `api/claude.py` `rule_notice` and
+  `ClaudePanel.tsx` show the panel's line; `api.ts` `sagaRules`, `createSagaRule`,
+  `endSagaRule`. Tests: `tests/test_saga_standing_rules.py`.
 - The input builder of Saga node jobs (D279, FR-SSH-34), in `remote/saga_prepare.py`: the
   operator command `enroll-builder` (`enroll_builder`, printed by `builder_text`) pins a script
   in `.submit-node.json` (`builder`, `generator_sha256`) after `trusted_executable`, the
@@ -852,7 +927,16 @@ Routes for all of these are in `api/pathway.py`.
   output (`_saga_finished_output`, checked with `preopt_modes.completed_copyback`), stages the
   output with `imports.Staging` and commits it onto the request's node as an ordinary import,
   writing `_provenance` into the new calculations' notes; `saga-node-imports/<attempt>.json` in
-  the config folder stops a second import while its calculations exist.
+  the config folder stops a second import while its calculations exist. `_whole_file` refuses
+  an import whose optimization, TS optimization or frequency step would not be written (a
+  "preview" step) and lists the other steps left out as `steps_left_out`, with the plan's
+  `warnings` (D304, FR-SSH-40). D305: a constrained parent is imported with `ImportOptions.constrained_beside`, so `_plan_steps` keeps its
+  constrained optimization and frequency job on the node beside its geometry (`held_step`,
+  `Plan.held_beside`; `imports._at_held` and `commit` store the frequency job as at it);
+  `_parent_end_rows` passes that calculation as `ImportOptions.continues_scan` for its TS
+  child, which `imports.continued_scan` continues as for a scan. Tests: T-SSH-59 in
+  `tests/test_remote.py` and `tests/test_node_geometries.py` (`preopt_fixture`'s `start`/`end`
+  move the geometry).
 
 - Following the agent's Saga jobs (D272g, FR-SSH-27): `saga_watch.py`. `hpc_jobs._action` calls
   `saga_watch.follow` for each node attempt the helper reports submitted, which writes
@@ -863,7 +947,16 @@ Routes for all of these are in `api/pathway.py`.
   completed output with `hpc_jobs.import_node_result`, the body of `import_saga_node_result`.
   Its keeper calls run with `client.QUIET`, which marks them `watch` so `Keeper.quietly` leaves
   the idle time as it was (keeper `PROTOCOL` 9). `keep_going.wait_for_jobs` reads
-  `saga_watch.jobs`; `api/claude.py` `stop_check` answers "wait" while only Saga jobs run, and
+  `saga_watch.jobs`; A222: what Claude is told is short: `saga_watch.ended_text` is one line per
+  ended job (what changed and the next tool; the rules are in the guide), `keep_going.
+  finished_reason` joins those lines with one pointer to the guide's "You are working on your
+  own", `GOAL_CHECK` and `waiting_reason` are one sentence each, and `list_local_jobs` and
+  `list_saga_node_attempts` take `compact` (an MCP default, `api/local.py` `list_jobs`,
+  `hpc_jobs.list_saga_node_attempts`); the cap of `mcp_server.MAX_ANSWER` is unchanged.
+  `saga_watch.jobs`, which gives a job's state alone as `status` and a running job's line from
+  its output (D303c) beside it as `progress` (`keep_going.Job.detail`), so a running job with a
+  progress line still counts as under way; `api/claude.py` `stop_check` answers "wait" while
+  only Saga jobs run, and
   `keep_going.hook_main` asks again; `saga_watch.summary` is `saga` in `/api/claude/autonomy`,
   shown by `sagaWatchText` (`util.ts`) in `ClaudePanel.tsx`. A key typed in the panel's
   terminal (`_typed`, counted in `live.panel_typed`) ends a wait (`live.saga_waits`). D287: the
@@ -877,7 +970,10 @@ Routes for all of these are in `api/pathway.py`.
   the mode from `preopt_modes._frequency_evidence`, the displaced geometry from `_displaced`;
   D302d: `frozen` lists the held coordinates and the verdict reports every frozen bond, at
   least one meeting the D269 floor; each bond's `rule` is `D269` or, for a further bond with a direction, `direction` with
-  `DIRECTION_SHARE`, D273).
+  `DIRECTION_SHARE`, D273). A single point (FR-SSH-46, A221) is judged by `_verify_sp`: normal
+  termination, `ParsedStep.scf_failed`, the node's geometry (`_node_basis` in `api/hpc_jobs.py`
+  reads it and the tolerance), charge and multiplicity, a negative energy; spin contamination
+  only warns. It is stored and shown like the others.
   `import_node_result` in `api/hpc_jobs.py` runs it as it imports (a TS child's ChkBasis steps
   take the parent's basis set, `_parent_basis`, A199) and writes the verdict
   (`_shown` drops the frequency geometry) to the notes and the import marker (`_write_marker`);
@@ -892,7 +988,7 @@ Routes for all of these are in `api/pathway.py`.
   first step reads `Geom=Check`; then `checkpoint_name` is set and `submit_node` stages the
   verified checkpoint, D274); `START_LIMITS` holds the
   per-request starts. `saga_access.check_sp_preview` is the keeper's check. Tests:
-  `tests/test_saga_verify.py`, the SP tests in `tests/test_saga_node_helper.py` and
+  `tests/test_saga_verify.py` (T-SSH-64), the SP tests in `tests/test_saga_node_helper.py` and
   `test_saga_node_ts_is_verified_then_its_single_point_prepared` in `tests/test_remote.py`.
 - What ended a Saga node job and its one retry (D272c, FR-SSH-29): in the helper,
   `classify_failure` (`log_ending`, `output_steps`, `optimization_step`) and `node_failure`
@@ -905,6 +1001,16 @@ Routes for all of these are in `api/pathway.py`.
   the notes. `saga_watch.check_one` stores the class as `failure`, which `ended_text` tells
   Claude. Tests: `tests/test_saga_retry.py` and
   `test_saga_node_job_that_did_not_converge_is_retried_once` in `tests/test_remote.py`.
+- A wall-time stop with no output copied back (A220, FR-SSH-45): inside `node_failure`,
+  `time_limit_copy` takes the run directory's `.out` once with `snapshot_node_output` (purpose
+  `TIME_LIMIT`, unsigned, no exception) and `time_limit_found` finds it again; the class is then
+  `wall_time` with `copy`, and `time_limit_top` gives a scan's `top`, which stops the retry.
+  `own_checkpoint` names a TS child whose retry needs its own checkpoint; `prepare_node_retry`
+  reads the copy's last point; `ended_snapshot` lets `prepare_node_scan_top` read the copy.
+  `saga_access._time_limit_ok` checks `copy` and `top` (keeper PROTOCOL 19); in
+  `api/hpc_jobs`, `_failure_follow_up`, `_time_limit_copy` (the scan top's `snapshot`) and
+  `_exception_text`; `saga_watch.ended_text` names the copy. Tests: the A220 tests in
+  `tests/test_saga_salvage.py` and `tests/test_saga_retry.py`.
 - A relaxed scan of a Saga node request (D277, FR-SSH-31): `prepare_saga_node_scan` in
   `mcp_tools.py` calls `prepare_saga_node_scan` (`/prepare-scan`, `PrepareScanIn`, `ScanIn`) in
   `api/hpc_jobs.py`, which shares `_prepare_node_job` with the parent route; the record is kind
@@ -1140,6 +1246,7 @@ Routes for all of these are in `api/pathway.py`.
   - `e2e/global-setup.ts` builds the demo once into `E2E_DIR/demo-template` (`scripts/make_demo.py`), once more with `--mismatch` into `E2E_DIR/demo-mismatch-template` (`openDemo(page, DEMO_MISMATCH_TEMPLATE)`), and writes the synthetic Gaussian files.
   - `e2e/helpers.ts` holds what the specs share. `openDemo` opens the test's own copy of the demo (`demoFolder`: copied from the template on first use, without the lock and owner files, under `E2E_DIR/demo-copies/`), so a test may change the demo freely and needs no clean-up; the same test opening it again gets the same copy. Also `browseTo` and `openFolder` (the folder dialog, waiting for the listing), `newInvestigation`, `startPage`, `investigationCommand`, `canvasNode`, `pressInView` and `bringIntoView` (fit the canvas before clicking, see #188), `dragBy`, `deferred` and `pageSettled`.
   - No fixed waits: hold an answer back with `deferred` and a route, wait for the response (`page.waitForResponse`, then `response.finished()`) or the request that follows it, and use `pageSettled` before asserting that something did not happen. App settings are shared by all tests: a test that changes one puts it back in a `finally`.
+  - CI runs the UI tests in two shards per OS (`npm run test:e2e -- --shard=N/2`, which splits by spec file). Keep the halves about equal: `local-jobs.spec.ts` is in two files (`e2e/refine-local.spec.ts` holds the later tests, its name sorting it into shard 2; `e2e/local-jobs-helpers.ts` their shared `WATER`). Each shard runs `global-setup.ts` itself, so a spec must not rely on state an earlier spec left. The jobs "UI tests (ubuntu-latest)" and "UI tests (windows-latest)" in `ci.yml` only gate on all shards, as the repository's ruleset requires those names.
 - `frontend/tests/`: Node unit tests (`npm run test:unit`, Node 24+), such as `frontend/tests/api-identity.test.mjs`.
 - The identity specs (`energy-request.spec.ts`, `investigation-identity.spec.ts`): see "Notebook identity and ownership".
 - `e2e/accessibility.spec.ts`: axe-core (`@axe-core/playwright`) on the start page and an open canvas; no critical or serious violation.

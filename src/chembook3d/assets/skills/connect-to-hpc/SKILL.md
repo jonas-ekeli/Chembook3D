@@ -94,3 +94,59 @@ or existing folders below it. The tab lists what Claude wrote. Claude never repl
 a copy such as `TS1_v2.gjf` and shows you the difference, and if you want files deleted it gives
 you an `rm` command to copy and run yourself. Names starting with a dot are refused, and a file
 is at most 1 MB.
+
+### Letting Claude read a running job
+
+Claude may ask, with a reason, for a TS child from the top of a relaxed scan that is still
+running. A dialog, "Allow an exception to the Saga job order?", shows the rule it would set aside
+and what the job will do; nothing happens until you confirm it. **Work on its own** never
+approves it. The scan keeps running: the helper copies its output into a snapshot file in the
+attempt's folder, and the top comes from that.
+
+To let the helper read a running job's output, you enroll the folder where the Saga wrapper runs
+jobs, once, in your own Saga shell (Claude cannot):
+
+```sh
+python3 ~/.local/lib/chembook3d/saga_prepare.py enroll-scratch PATH
+```
+
+`PATH` is the folder that holds the run directories. To find it, open the wrapper log of a
+running job and look for its `Work space:` line: `PATH` is that path without its last part,
+`<job ID>-<job name>`. It must be an existing folder that you own. `enroll-scratch` alone shows
+what is enrolled.
+The enrolled folder also lets a job that ran out of wall time without its output copied back
+keep that output: the helper copies it from the run directory into the attempt's folder, and the
+job is retried once from its last point, or a scan past its top goes on to its TS child.
+The helper's SHA-256 changed with this feature, so install the helper again
+([how](https://github.com/jonas-ekeli/Chembook3D/blob/main/docs/user-guide.md#install-or-update-the-saga-helper)), then log out of Saga and restart the app.
+
+### Stopping a Saga job to use what it has done
+
+Claude may ask to stop one of its running Saga jobs so it can use what the job has done
+("stopped to salvage"). A dialog says why, and nothing happens until you confirm it. For a
+running scan the dialog offers two ways: keep the scan running, take a snapshot of its output
+and pay for both jobs, or stop the scan and use the salvaged output. Claude may suggest one, but
+nothing is preselected, and **Confirm** stays disabled until you pick. A salvaged job is not
+retried, but the node continues. Your own **Stop** from the panel still stops the node.
+
+Claude may also ask to start a TS optimization on Saga from a structure it chose, such as a
+node's geometry, an imported structure or a frame of an output, when there is no finished
+constrained parent or scan. The dialog shows where the structure came from and the bonds that
+should change, with their lengths; nothing starts until you confirm. The job counts as one of the
+node's two TS children and is checked in the same way when it ends: one imaginary mode that
+moves one of the named bonds. **Work on its own** never approves it.
+
+### Standing rules
+
+If you will be away, you can set a standing rule in the Saga tab of the side panel (open **Standing rules** under its
+title; it works before you log in), so Claude
+can take the top of a running scan without waiting for you. A rule covers only a scan that has
+clearly passed its top: the highest converged point followed by two converged points that each
+fall. The app checks this itself from the scan's own output, not from Claude. You pick whether
+the scan is then stopped and salvaged (the default) or kept running, and how long the rule lasts
+(24 hours unless you change it, at most 7 days) and how many uses it allows (2 unless you change
+it, at most 10); it ends at whichever comes first, or when you end it. A rule belongs to one
+investigation or playground: a new playground starts with none, and a playground made into its
+own investigation keeps none. Each use is recorded like an approved exception, naming the rule,
+and the Claude panel shows a short line. Claude can see your rules and suggest one, but only you
+set or end them, in the app. Every other exception still asks you each time.

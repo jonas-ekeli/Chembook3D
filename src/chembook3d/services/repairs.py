@@ -9,6 +9,7 @@ a merged calculation keeps its node's numbering, not its file's (D262c)."""
 
 import logging
 import re
+import shutil
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,7 @@ from chembook3d.parsers.common import (
     THERMO_MODEL_KEYS,
 )
 from chembook3d.services import (
+    calculation_removal,
     energies,
     energy_profiles,
     geometry,
@@ -466,6 +468,107 @@ def geometry_links(session: Session, folder: Path) -> dict[str, int]:
     return counts
 
 
+def setup_steps(session: Session, folder: Path) -> dict[str, int]:
+    """D307: steps that only prepared a later optimization of their file (an SCF guess, a
+    single point or stability check at its start geometry) and were attached to a node as
+    single points at the pre-optimization's level, because the file was imported onto a node
+    holding that geometry, are removed as a calculation is removed (D259, a history entry on
+    the node), keeping the node's coordinates. A step at the geometry the file ended on stays
+    (an optimization that did not move). The copied file stays on disk."""
+    tolerance = thermo_settings.tolerance(session)
+    query = (
+        select(Calculation)
+        .where(
+            Calculation.type.not_in(levels.OPTIMIZATION_TYPES),
+            Calculation.irc_part.is_(None),
+            Calculation.step_index < Calculation.step_count,  # a later step of its file follows
+        )
+        .options(selectinload(Calculation.source_file))
+    )
+    going: dict[str, list[Calculation]] = {}
+    files: dict[str, tuple[dict[int, int], list[Any] | None]] = {}
+    for calculation in session.scalars(query):
+        source = calculation.source_file
+        if source is None or not calculation.geometry:
+            continue
+        if source.id not in files:
+            files[source.id] = ({}, None)
+            try:
+                text = (folder / source.stored_path).read_bytes().decode("utf-8", errors="replace")
+                steps = getattr(imports.read_file(text, source.original_name), "steps", None)
+            except (OSError, imports.ImportFailed):
+                steps = None
+            if steps:
+                with_geometry = [s for s in steps if s.final_geometry]
+                files[source.id] = (
+                    imports.setup_steps(steps, tolerance),
+                    imports._rows(with_geometry[-1].final_geometry) if with_geometry else None,
+                )
+        setup, result = files[source.id]
+        if calculation.step_index not in setup:
+            continue
+        if result and geometry.matches(calculation.geometry, result, tolerance):
+            continue  # at the geometry the file ended on: an optimization that did not move
+        going.setdefault(calculation.node_id, []).append(calculation)
+    removed = added = 0
+    for calculations in going.values():
+        added += _finish_saga_parent(session, folder, calculations, tolerance)
+        removal = calculation_removal.plan_many(session, calculations)
+        removed += len(removal.all)
+        calculation_removal.apply(session, removal, keep_coordinates=True)
+    return {"removed": removed, "added": added, "nodes": len(going)}
+
+
+def _finish_saga_parent(
+    session: Session, folder: Path, calculations: list[Calculation], tolerance: float
+) -> int:
+    """D307e: a Saga parent imported before D304 and D305 kept only its setup steps: its
+    constrained pre-optimization ended elsewhere and was left out with its frequency job. Its
+    stored file is imported onto the node again as a Saga parent is now, the constrained
+    optimization kept beside the node's geometry (D305) and the setup steps left out. Only
+    when every optimization and frequency step of the file that no calculation holds would go
+    onto the node; no derived node is made. Returns the calculations added."""
+    added = 0
+    node = calculations[0].node
+    for source in {c.source_file_id: c.source_file for c in calculations}.values():
+        if source is None or not source.origin_path.startswith("saga:"):
+            continue
+        held = set(
+            session.scalars(
+                select(Calculation.step_index).where(Calculation.source_file_id == source.id)
+            )
+        )
+        try:
+            data = (folder / source.stored_path).read_bytes()
+            staged = imports.Staging().add(
+                data, source.original_name, source.origin_path, device=source.origin_device
+            )
+        except (OSError, imports.ImportFailed):
+            continue
+        try:
+            missing = [
+                s.index
+                for s in staged.parsed.steps
+                if s.index not in held
+                and s.job_type in (*levels.OPTIMIZATION_TYPES, CalculationType.FREQUENCY)
+            ]
+            if not missing:
+                continue
+            options = imports.ImportOptions(
+                target_node_id=node.id, create_derived=False, constrained_beside=True
+            )
+            found = imports.plan(session, staged, options)
+            going_on = {p.index for p in found.steps if p.assignment == "node"}
+            if found.blockers or not set(missing) <= going_on or going_on - set(missing):
+                continue
+            added += len(imports.commit(session, folder, staged, options).calculation_ids)
+        except imports.ImportBlocked:
+            continue
+        finally:
+            shutil.rmtree(staged.folder, ignore_errors=True)
+    return added
+
+
 REPAIRS: dict[str, Callable[[Session, Path], Any]] = {
     # D252: first, so the repairs after it match geometries with the investigation's tolerance.
     "geometry_tolerance": geometry_tolerance,
@@ -480,6 +583,7 @@ REPAIRS: dict[str, Callable[[Session, Path], Any]] = {
     "start_geometries": start_geometries,
     "energy_profiles": drawer_profiles,
     "dispersion_without_model": dispersion_without_model,
+    "setup_steps": setup_steps,  # D307
     "geometry_links": geometry_links,  # D255: last, on the levels the repairs above leave
 }
 

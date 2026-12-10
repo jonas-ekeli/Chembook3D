@@ -53,10 +53,12 @@ class Job:
     id: str
     name: str
     status: str
+    detail: str | None = None  # a running Saga job's line from its output (D303c)
 
     def text(self) -> str:
-        where = {"local": "local job", "cloud": "cloud session", "saga": "Saga job"}[self.kind]
-        return f"“{self.name}” ({where}, {self.status.replace('_', ' ')})"
+        """A running job in a few words (A222): the name already says Saga, local or cloud."""
+        detail = f": {self.detail}" if self.detail else ""
+        return f"{self.name} ({self.status.replace('_', ' ')}{detail})"
 
 
 LOCAL_ACTIVE = ("starting", "queued", "running", "cancelling")
@@ -96,7 +98,8 @@ def claude_jobs(
             if kind != "saga" and _age(job) > MAX_AGE:
                 continue
             name = str(job.get("name") or job["id"])
-            out[(kind, job["id"])] = Job(kind, job["id"], name, str(job["status"]))
+            detail = job.get("progress") if kind == "saga" else None
+            out[(kind, job["id"])] = Job(kind, job["id"], name, str(job["status"]), detail)
     return out
 
 
@@ -105,45 +108,35 @@ def _minutes(seconds: float) -> str:
     return "1 minute" if minutes == 1 else f"{minutes} minutes"
 
 
+# A222: short, since the system prompt's "Work on its own" section already says what to do.
 GOAL_CHECK = (
-    "Work on its own is on, and the person is not watching: if this turn ends, the work stops "
-    "until they come back. If part of what they asked for is still open and you can do it "
-    "without them, go on with it now. If it is all done, or only they can unblock the rest, "
-    "end the turn: your last message already says so, so do not repeat it."
+    "Work on its own: if part of the request is still open and you can do it without the "
+    "person, go on; otherwise end the turn without repeating your summary."
 )
 
 
 def finished_reason(done: list[tuple[Job, str]], running: list[Job]) -> str:
-    """`status` of a Saga job is the whole of what Claude is told about it
-    (`saga_watch.ended_text`)."""
-    ended = "; ".join(
-        status if job.kind == "saga" else f"“{job.name}” ({status.replace('_', ' ')})"
+    """One line per job that ended (A222), only what changed: `status` of a Saga job is its
+    whole line (`saga_watch.ended_text`). What to do is in the guide, named once."""
+    lines = [
+        status if job.kind == "saga" else f"{job.name} ended ({status.replace('_', ' ')})"
         for job, status in done
-    )
-    hints = ["get_local_job for a local job", "get_cloud_job for a cloud session"]
-    if any(job.kind == "saga" for job, _ in done):
-        hints.append("the node's calculations or get_prepared_job for a Saga job")
-    text = (
-        "Work on its own is on. While this turn was ending, "
-        + ("these jobs you started ended: " if len(done) > 1 else "a job you started ended: ")
-        + ended
-        + ". Look at the result ("
-        + ", ".join(hints)
-        + ") and go on with what is left of the person's request."
-    )
+    ]
+    if any(job.kind == "local" for job, _ in done):
+        lines.append("(get_local_job)")
+    if any(job.kind == "cloud" for job, _ in done):
+        lines.append("(get_cloud_job)")
     if running:
-        text += " Still running: " + "; ".join(job.text() for job in running) + "."
-    return text
+        lines.append("Still running: " + "; ".join(job.text() for job in running) + ".")
+    return "\n".join(lines) + "\nGo on (guide: 'You are working on your own')."
 
 
 def waiting_reason(running: list[Job], waited: float) -> str:
     return (
-        "Work on its own is on. Still running after this check waited "
-        f"{_minutes(waited)} with you: "
+        f"Still running after {_minutes(waited)}: "
         + "; ".join(job.text() for job in running)
-        + ". If there is other work in the request that does not need these results, do it now. "
-        "Otherwise end the turn with one short line: the app waits again and wakes you when a "
-        "job ends."
+        + ". Do other work that does not need them, else end the turn with one line: the app "
+        "wakes you when a job ends."
     )
 
 

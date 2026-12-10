@@ -303,12 +303,17 @@ class ImportOptions:
     at_calculation_id: str | None = None
     # D277b, A203: a held scan on the target node and the rows of its converged points, one of
     # which the file's free optimization starts from (a Saga TS child from the scan's top); the
-    # app reads them from the scan's own file. Never offered to Claude's import tools.
+    # app reads them from the scan's own file. D305: or a constrained optimization held on the
+    # node beside its geometry (a Saga constrained parent's) and its one end geometry, which a
+    # TS child of that parent starts from. Never offered to Claude's import tools.
     continues_scan: dict[str, Any] | None = None
     # D277, A203: a Saga relaxed scan of the target node that ends away from the node's
     # geometry is added to the node beside it, and the node keeps its geometry. Set by the app
     # for the Saga import only.
     scan_beside: bool = False
+    # D305: the same for a Saga constrained parent: its constrained optimization (a TS guess)
+    # and the frequency job at its end are kept on the node beside its geometry.
+    constrained_beside: bool = False
     # D193: the canvas a new node (or an ensemble's group) goes on: the one open in the app,
     # None for the main canvas. A derived node goes on its parent's.
     canvas_id: str | None = None
@@ -353,6 +358,11 @@ class StepPlan:
     assignment: str  # node | derived | preview
     missing: list[str]
     basis_given: str | None = None  # D104: given at import, the file names none
+    # D304: assigned "preview" because this file's step is on the node already
+    already: bool = False
+    # D307: the later optimization step of this file that this step prepares (an SCF guess,
+    # a single point or a stability check at its start geometry); then listed only
+    prepares: int | None = None
 
 
 @dataclass
@@ -409,6 +419,9 @@ class Plan:
     # node's atoms, the file's (0-based); every step is read through it and each calculation
     # keeps it (D262c).
     atom_map: list[int] | None = None
+    # D277, D305: a Saga scan or constrained optimization kept on the node beside its geometry,
+    # {step}; a single point or frequency job after it at its end is stored as at it (D255).
+    held_beside: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -622,6 +635,21 @@ def _already_imported(session: Session, checksum: str) -> list[dict[str, Any]]:
     return found
 
 
+def _held_steps(session: Session, target: Node, checksum: str) -> set[int]:
+    """D304: the step numbers of the file with this checksum already on `target` or on a node
+    derived from it."""
+    node_ids = [
+        target.id,
+        *session.scalars(select(Node.id).where(Node.derived_from_id == target.id)),
+    ]
+    query = (
+        select(Calculation.step_index)
+        .join(SourceFile, Calculation.source_file_id == SourceFile.id)
+        .where(SourceFile.checksum == checksum, Calculation.node_id.in_(node_ids))
+    )
+    return {i for i in session.scalars(query) if i is not None}
+
+
 ROLE_NAMES = {Role.MINIMUM: "a minimum", Role.TRANSITION_STATE: "a transition state"}
 
 
@@ -690,15 +718,24 @@ def continued_optimization(
     followed by a DFT optimization). Its result becomes the node's geometry. A constrained
     optimization or scan continues nothing (D157), but a free optimization continues a
     constrained pre-optimization at any level, such as an xTB optimization with restrained
-    distances (D165)."""
+    distances (D165). D305: one that starts from a geometry the node holds beside its own
+    (D246: where its optimization at another level ended, such as a MACE optimization from the
+    node's g-xTB geometry) continues the optimization that ended there the same way."""
+    held = [target.geometry, *levels.Sources(target, lambda c: c).geometries()]
     for step in steps:
         if step.job_type not in OPTIMIZATION_TYPES or not step.geometries or step.constrained:
             continue
-        if not geometry.matches(_rows(step.geometries[0]), target.geometry, tolerance):
+        first = _rows(step.geometries[0])
+        at = next(
+            (n for n, rows in enumerate(held) if rows and geometry.matches(first, rows, tolerance)),
+            None,
+        )
+        if at is None:
             continue
         if not geometry.matches(_rows(step.final_geometry), chosen_rows, tolerance):
             continue
-        previous = levels.pre_optimization_at(target, target.geometry, tolerance)
+        # D305: the earlier optimization is the one that ended where this one starts.
+        previous = levels.pre_optimization_at(target, held[at], tolerance)
         # A held optimization ends on no stationary point, so a free one from its end
         # continues it at any level; a free one at the same level is a restart (A109).
         if previous is not None and (
@@ -710,6 +747,7 @@ def continued_optimization(
                 "calculation_id": previous.id,
                 "level_label": levels.label(previous.level)
                 + (" with constraints" if previous.constraints else ""),
+                "beside": at > 0,  # D305: from a geometry beside the node's own
             }
     return None
 
@@ -725,12 +763,14 @@ def continued_scan(
     held scan on the node (`scan`: that scan's calculation and the rows of its converged
     points, which the caller read from the scan's own file), the TS child from the scan's top,
     continues that scan as a held pre-optimization (D165): its result becomes the node's
-    geometry."""
+    geometry. D305: the same for a Saga constrained parent's optimization held on the node
+    beside its geometry (`frames`: its end), which the TS child of that parent starts from."""
     from chembook3d.services import trajectory
 
     held = next((c for c in target.calculations if c.id == scan["calculation_id"]), None)
-    if held is None or not trajectory.is_held_scan(held):
+    if held is None or not held.constraints or held.type not in OPTIMIZATION_TYPES:
         return None
+    what = " (a relaxed scan)" if trajectory.is_held_scan(held) else ""
     for step in steps:
         if step.job_type not in OPTIMIZATION_TYPES or not step.geometries or step.constrained:
             continue
@@ -742,7 +782,7 @@ def continued_scan(
                 "step": step.index,
                 "calculation_id": held.id,
                 "level_label": (levels.label(held.level) or "an unknown level")
-                + " with constraints (a relaxed scan)",
+                + f" with constraints{what}",
             }
     return None
 
@@ -786,6 +826,9 @@ def _beside(
         previous = session.get(Calculation, continues_from["calculation_id"])
         if previous is None or previous.constraints:
             return None
+        if continues_from.get("beside"):
+            # D305: ranked against the optimization the node's geometry came from (D246 b).
+            previous = levels.node_geometry_optimization(target, tolerance) or previous
         default = levels.method_rank(identity) < levels.method_rank(
             levels.fields_of(previous.level)
         )
@@ -801,6 +844,34 @@ def _beside(
         "chosen": default if options.beside is None else options.beside,
         "alternative": alternative,
     }
+
+
+def _step(steps: list[ParsedStep], index: int) -> ParsedStep:
+    return next(s for s in steps if s.index == index)
+
+
+def setup_steps(steps: list[ParsedStep], tolerance: float) -> dict[int, int]:
+    """D307 (05 §3.1): a step that is no optimization or scan, followed in the same file by an
+    optimization or scan that starts from the geometry it ended on, only prepares that job: an
+    SCF guess (HF, then the method itself), a stability check, a Hessian. Such steps are listed
+    in the preview only, also when their geometry is one the node holds (an import onto the
+    node whose MACE or xTB geometry the job started from); `_plan_steps` drops a step whose
+    geometry the node takes from this file (a chosen step, or an optimization that did not
+    move). Returns, per such step, the step it prepares."""
+    found: dict[int, int] = {}
+    for n, step in enumerate(steps):
+        rows = _rows(step.final_geometry)
+        if not rows or step.job_type in OPTIMIZATION_TYPES or step.scan or step.irc:
+            continue
+        for later in steps[n + 1 :]:
+            if (
+                (later.job_type in OPTIMIZATION_TYPES or later.scan)
+                and later.geometries
+                and geometry.matches(_rows(later.geometries[0]), rows, tolerance)
+            ):
+                found[step.index] = later.index
+                break
+    return found
 
 
 def _last_free_optimization(
@@ -1169,31 +1240,54 @@ def _plan_steps(
             {
                 "code": "PRE-OPT",
                 "message": (
-                    f"Step {continues_from['step']} starts from the geometry of "
-                    f"'{target.label}', optimized at {continues_from['level_label']}. That "
+                    f"Step {continues_from['step']} starts from "
+                    + (
+                        f"a geometry '{target.label}' holds beside its own (D305)"
+                        if continues_from.get("beside")
+                        else f"the geometry of '{target.label}'"
+                    )
+                    + f", optimized at {continues_from['level_label']}. That "
                     "optimization is kept as a pre-optimization, and the node's geometry "
                     f"becomes the result of step {continues_from['step']}."
                 ),
             }
         )
-    held_beside = bool(
-        options.scan_beside
-        and elsewhere
+    held_step: ParsedStep | None = None
+    if (
+        elsewhere
         and continues_from is None
         and chosen is not None
-        and chosen.scan == "relaxed"
         and not (beside is not None and beside["chosen"])
         and not (replace is not None and replace["chosen"])
-    )
-    if held_beside:
-        # D277, A203: a Saga relaxed scan of this node is kept on it, beside its geometry
+    ):
+        if options.scan_beside and chosen.scan == "relaxed":
+            held_step = chosen
+        elif options.constrained_beside:
+            held_step = next(
+                (
+                    s
+                    for s in reversed(steps)
+                    if s.job_type in OPTIMIZATION_TYPES
+                    and s.constrained
+                    and geometry.matches(_rows(s.final_geometry), chosen_rows, tolerance)
+                ),
+                None,
+            )
+    held_beside = held_step is not None
+    if held_step is not None:
+        # D277, A203: a Saga relaxed scan of this node is kept on it, beside its geometry;
+        # D305: so is a Saga constrained parent's optimization, with its frequency job.
         others.append(chosen_rows)
         warnings.append(
             {
                 "code": "BESIDE",
                 "message": (
-                    f"The relaxed scan of step {chosen.index} is added to '{target.label}' "
+                    f"The relaxed scan of step {held_step.index} is added to '{target.label}' "
                     "beside its geometry, which the node keeps (D277, A203)."
+                    if held_step.scan == "relaxed"
+                    else f"The constrained optimization of step {held_step.index} is a TS "
+                    f"guess, kept on '{target.label}' beside its geometry, which the node "
+                    "keeps (D305)."
                 ),
             }
         )
@@ -1220,10 +1314,20 @@ def _plan_steps(
             }
         )
 
+    setup = {
+        index: prepared
+        for index, prepared in setup_steps(steps, tolerance).items()
+        if not (  # the geometry chosen for the node from this file (by default its last) stays
+            chosen_rows
+            and geometry.matches(_rows(_step(steps, index).final_geometry), chosen_rows, tolerance)
+        )
+    }
     step_plans: list[StepPlan] = []
     for step in steps:
         rows = _rows(step.final_geometry)
-        if rows and (
+        if step.index in setup:
+            assignment = "preview"  # D307: it prepares a later optimization of this file
+        elif rows and (
             geometry.matches(rows, node_rows, tolerance)
             or any(geometry.matches(rows, other, tolerance) for other in others)
         ):
@@ -1263,12 +1367,62 @@ def _plan_steps(
                 assignment=assignment,
                 missing=_still_missing(step, resolved[step.index]),
                 basis_given=resolved[step.index].basis_given,
+                prepares=setup.get(step.index),
             )
         )
+    kept_out = [
+        p
+        for p in step_plans
+        if p.prepares is not None
+        and target is not None
+        and (rows := _rows(_step(steps, p.index).final_geometry))
+        and (
+            geometry.matches(rows, node_rows, tolerance)
+            or any(geometry.matches(rows, other, tolerance) for other in others)
+        )
+    ]
+    if kept_out:
+        # D307: only where the step would otherwise have gone onto the node (its start geometry
+        # is one the node holds); on a new node such steps were never written.
+        named = ", ".join(str(p.index) for p in kept_out)
+        prepared = ", ".join(sorted({str(p.prepares) for p in kept_out}))
+        warnings.append(
+            {
+                "code": "SETUP",
+                "message": (
+                    f"Step{'s' if len(kept_out) > 1 else ''} {named} only prepare"
+                    f"{'' if len(kept_out) > 1 else 's'} the optimization in step {prepared} "
+                    "(SCF guess, single point or stability check at its start geometry). "
+                    f"They are listed here, not added to '{target.label}' (D307)."
+                ),
+            }
+        )
+
+    # D304: a step of this very file (checksum and step number) that is on the target node, or
+    # on a node derived from it, is not written again; the rest of the file is.
+    held = _held_steps(session, target, staged.checksum) if target is not None else set()
+    for step_plan in step_plans:
+        if step_plan.assignment != "preview" and step_plan.index in held:
+            step_plan.assignment, step_plan.already = "preview", True
+            warnings.append(
+                {
+                    "code": "ALREADY",
+                    "message": (
+                        f"Step {step_plan.index} is already on '{target.label}' from this "
+                        "file; it is not imported again (D304)."
+                    ),
+                }
+            )
 
     written = [s for s, p in zip(steps, step_plans, strict=True) if p.assignment != "preview"]
     if not written and not blockers:
-        blockers.append("Nothing would be imported: no step matches the node's geometry")
+        if any(p.already for p in step_plans):
+            blockers.append(
+                f"The steps of this file are all on '{target.label}' already (D304); "
+                "nothing new would be imported"
+            )
+        else:
+            blockers.append("Nothing would be imported: no step matches the node's geometry")
 
     names = _names(session, written, resolved, store_names, blockers)
     for step in written:
@@ -1299,6 +1453,11 @@ def _plan_steps(
                     sources.add(rows, (identity, step_plan.level_label))
                 continue
             source = sources.source(step.job_type, rows, node_rows, tolerance)
+            if _at_held(step, held_step, tolerance):
+                # D305: at the held optimization kept beside the node's geometry, never at the
+                # node's geometry level.
+                held = resolved[held_step.index]
+                source = (held.identity, _level_label(held.fields, held_step))
             if step.job_type == CalculationType.SINGLE_POINT:
                 if source is None and sources.entries:
                     warnings.append(
@@ -1444,6 +1603,19 @@ def _plan_steps(
         beside=beside,
         replace=replace,
         atom_map=atom_map,
+        held_beside={"step": held_step.index} if held_step is not None else None,
+    )
+
+
+def _at_held(step: ParsedStep, held: ParsedStep | None, tolerance: float) -> bool:
+    """D305: a single point or frequency job after the scan or constrained optimization kept
+    beside the node's geometry (D277), at its end: stored as at it (D255), so its values are
+    at that level with W-CONSTRAINED, never at the node's geometry level."""
+    return (
+        held is not None
+        and step.index > held.index
+        and step.job_type in levels.LINKED_TYPES
+        and geometry.matches(_rows(step.final_geometry), _rows(held.final_geometry), tolerance)
     )
 
 
@@ -2193,6 +2365,7 @@ def commit(
                 owner if owner is target else None, lambda c: c
             )
             chosen_source = _chosen_source(owner, options, sources, tolerance)
+            held: Calculation | None = None  # D305: the one kept beside the node's geometry
             for step_plan in plan_.steps:
                 if step_plan.assignment != destination:
                     continue
@@ -2203,6 +2376,8 @@ def commit(
                     at = chosen_source(rows) or sources.source(
                         step.job_type, rows, owner.geometry, tolerance
                     )
+                    if held is not None and geometry.matches(rows, held.geometry, tolerance):
+                        at = held
                 calculation = _create_calculation(
                     session, owner, step, step_plan, staged, source, at.level if at else None
                 )
@@ -2211,6 +2386,8 @@ def commit(
                 calculation_ids.append(calculation.id)
                 if calculation.type in OPTIMIZATION_TYPES and not calculation.constraints:
                     sources.add(calculation.geometry, calculation)  # D157
+                if plan_.held_beside and step.index == plan_.held_beside["step"]:
+                    held = calculation
                 if step.optimization_converged is False:
                     _add_tag(session, owner, OPTIMIZATION_INCOMPLETE)
         session.flush()

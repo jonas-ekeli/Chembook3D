@@ -145,6 +145,7 @@ class ParsedStep:
     # ONIOM extrapolated energy) was not read: what is missing, for W-PARSE; it has no energy.
     energy_missing: str | None = None
     optimization_converged: bool | None = None  # None when the step is not an optimization
+    scf_failed: bool = False  # D272f: Gaussian reported an SCF convergence failure
     termination: str = "abnormal"  # normal | abnormal (05 §3.1: missing means abnormal)
     # GEN/GENECP basis read from the input: {element: definition text}, and its header.
     basis_definition: dict[str, str] | None = None

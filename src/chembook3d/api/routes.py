@@ -373,6 +373,10 @@ class CalculationOut(BaseModel):
     constraints: list[str] = []  # D157: a scan, frozen coordinates or atoms
     # D168: a later free optimization on the node started where this one ended.
     pre_optimization: bool = False
+    # D308: the node's geometry is shown from this calculation (the "Node geometry" tag), and
+    # whether another one's final structure (same atoms) can be made the node's geometry.
+    node_geometry: bool = False
+    can_be_node_geometry: bool = False
     warnings: list[WarningOut]
     source_file: SourceFileOut | None
     result: ResultOut | None
@@ -1113,6 +1117,19 @@ def set_geometry(node_id: str, body: GeometryIn, session: DbSession, request: Re
     return GeometryOut(node=_node_out(session, result.node), derived=result.derived)
 
 
+@router.post("/nodes/{node_id}/geometry-from/{calculation_id}", response_model=NodeOut)
+def use_calculation_geometry(node_id: str, calculation_id: str, session: DbSession):
+    """D308: the calculation's final structure becomes the node's geometry, for when the
+    automatic choice (D100, D246, D305) picked the wrong one. In the history; no derived node."""
+    node = _get_node(session, node_id)
+    calculation = _get_calculation(session, calculation_id)
+    try:
+        node_service.use_calculation_geometry(session, node, calculation)
+    except node_service.NodeError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return _node_out(session, node)
+
+
 @router.get("/nodes/{node_id}/xyz")
 def download_xyz(node_id: str, session: DbSession):
     node = _get_node(session, node_id)
@@ -1497,6 +1514,7 @@ def _calculation_out(request: Request, calculation: Calculation) -> CalculationO
     # D255: a frequency job shows the geometry level it is read at too, as energies key it
     linked = levels.linked_source(calculation) if calculation.type in levels.LINKED_TYPES else None
     shown = linked.level if linked is not None else calculation.geometry_level
+    is_node_geometry = levels.node_geometry_calculation(calculation.node) is calculation
     return CalculationOut(
         id=calculation.id,
         node_id=calculation.node_id,
@@ -1519,6 +1537,8 @@ def _calculation_out(request: Request, calculation: Calculation) -> CalculationO
         parse_warnings=list(calculation.parse_warnings),
         constraints=list(calculation.constraints or []),
         pre_optimization=levels.continued_by(calculation) is not None,
+        node_geometry=is_node_geometry,
+        can_be_node_geometry=levels.can_give_node_geometry(calculation),
         warnings=[
             WarningOut(**w.as_dict())
             for w in warning_service.calculation_warnings(calculation, calculation.node)

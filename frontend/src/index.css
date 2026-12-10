@@ -4682,6 +4682,15 @@ table.selectivity-table {
 .claude-unattended li span {
   flex: 1;
 }
+/* D306f: a standing rule approved a Saga scan top without the dialog */
+.claude-rule-notice {
+  margin: 0;
+  padding: 0.3rem 0.75rem;
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border-bottom: 1px solid var(--warn-border);
+  font-size: 13px;
+}
 .claude-head .check {
   font-size: 13px;
   white-space: nowrap;
@@ -5054,6 +5063,56 @@ table.scan-path-held input.drive-value {
   align-items: center;
   gap: 0.25rem 0.75rem;
   color: var(--warn);
+}
+.saga-rules {
+  padding: 0.25rem 0.75rem;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  max-height: 24rem;
+  overflow-y: auto;
+}
+.saga-rules summary {
+  cursor: pointer;
+  color: var(--text);
+}
+.saga-rule-form fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.saga-rule-numbers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem 0.75rem;
+  margin-top: 0.25rem;
+}
+.saga-rule-numbers .field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+.saga-rule-numbers input {
+  width: 6rem;
+}
+.saga-rule-list,
+.saga-rule-uses {
+  margin: 0.25rem 0;
+  padding: 0;
+  list-style: none;
+}
+.saga-rule-list > li {
+  padding: 0.25rem 0;
+  border-top: 1px solid var(--border);
+}
+.saga-rule-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+}
+.saga-rule-uses {
+  padding-left: 1rem;
 }
 .written-list {
   margin: 0.25rem 0;

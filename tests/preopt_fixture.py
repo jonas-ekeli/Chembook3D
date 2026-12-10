@@ -5,21 +5,22 @@ import os
 from pathlib import Path
 
 if __package__:
-    from .gaussian_text import frequency_block, output, step
+    from .gaussian_text import frequency_block, moved, output, step
 else:  # The fake submitter is also invoked as a script in the submission directory.
-    from gaussian_text import frequency_block, output, step
+    from gaussian_text import frequency_block, moved, output, step
 
 WATER = [("O", 8, 0.0, 0.0, 0.0), ("H", 1, 0.76, 0.59, 0.0), ("H", 1, -0.76, 0.59, 0.0)]
 
 
-def water_fchk(job_id: str) -> bytes:
-    """Gaussian formatted-checkpoint scalar and array records for the synthetic parent."""
-    numbers = [atom[1] for atom in WATER]
-    bohr = [v / 0.529177210903 for atom in WATER for v in atom[2:]]
+def water_fchk(job_id: str, atoms=WATER) -> bytes:
+    """Gaussian formatted-checkpoint scalar and array records for the synthetic parent; D305:
+    at `atoms`, where its optimization ended."""
+    numbers = [atom[1] for atom in atoms]
+    bohr = [v / 0.529177210903 for atom in atoms for v in atom[2:]]
     lines = [
         f"Synthetic water parent {job_id}",
         f"{'Freq':10s}{'RB3LYP':30s}{'STO-3G':30s}",
-        f"{'Number of atoms':40s}   I     {len(WATER):12d}",
+        f"{'Number of atoms':40s}   I     {len(atoms):12d}",
         f"{'Charge':40s}   I     {0:12d}",
         f"{'Multiplicity':40s}   I     {1:12d}",
         f"{'Atomic numbers':40s}   I   N={len(numbers):12d}",
@@ -39,10 +40,13 @@ def write_completed_preopt(
     *,
     relevant: bool = True,
     compound: bool = False,
+    start=WATER,
+    end=WATER,
 ) -> None:
     """Write the same frequencies for bond-directed and unrelated imaginary motion; with
     `compound`, as one `Opt Freq` step from coordinates whose frequency runs as Gaussian's
-    internal second job step (D279d)."""
+    internal second job step (D279d). D305: the five steps start at `start` and the
+    constrained optimization ends at `end`."""
     i, j = (n - 1 for n in pair)
     delta = tuple(b - a for a, b in zip(WATER[i][2:], WATER[j][2:], strict=True))
     motion = delta if relevant else (0.0, 0.0, 0.75)
@@ -66,8 +70,8 @@ def write_completed_preopt(
                  internal=True),
         )  # fmt: skip
     else:
-        text = output(*_five_steps(common, block, modredundant))
-    _write_files(directory, stem, job_id, text)
+        text = output(*_five_steps(common, block, modredundant, start, end))
+    _write_files(directory, stem, job_id, text, end)
 
 
 def write_node_preopt(directory: Path, stem: str, job_id: str, lines, columns) -> None:
@@ -95,20 +99,23 @@ def along(pair, size=0.5):
     ]
 
 
-def _five_steps(common, block, modredundant):
+def _five_steps(common, block, modredundant, start=WATER, end=WATER):
+    """Jonas's five steps; D305: an optimization from `start` that ends at `end` (one water
+    geometry when they are the same)."""
+    path = [start] if end is start else [start, end]
     return (
-        step("#p HF/Gen SP", [WATER]),
-        step(common + " SP", [WATER]),
-        step(common + " Stable=(Opt,RRHF)", [WATER]),
-        step(common + " Opt=(Tight,ModRedundant)", [WATER], converged=True, body=modredundant),
-        step(common + " Freq", [WATER], after=block),
+        step("#p HF/Gen SP", [start]),
+        step(common + " SP", [start]),
+        step(common + " Stable=(Opt,RRHF)", [start]),
+        step(common + " Opt=(Tight,ModRedundant)", path, converged=True, body=modredundant),
+        step(common + " Freq", [end], after=block),
     )
 
 
-def _write_files(directory: Path, stem: str, job_id: str, text: str) -> None:
+def _write_files(directory: Path, stem: str, job_id: str, text: str, atoms=WATER) -> None:
     (directory / (stem + ".out")).write_text(text, encoding="ascii")
     checkpoint = stem + ".fchk.gz"
-    (directory / checkpoint).write_bytes(gzip.compress(water_fchk(job_id), mtime=0))
+    (directory / checkpoint).write_bytes(gzip.compress(water_fchk(job_id, atoms), mtime=0))
     log = directory / (stem + ".log")
     log.write_text(
         f"Starting job {job_id} on pilot-node on Saga at Tue Nov 24 09:00:00 CET 2026\n"
@@ -146,28 +153,34 @@ def _modes_block(frequencies, pair, relevant=True, rows=None) -> list[str]:
 
 
 def ts_child_text(pair, *, frequencies=(-425.0, 1600.0, 3600.0), relevant=True,
-                  converged=True, constrained=False, rows=None) -> str:  # fmt: skip
+                  converged=True, constrained=False, rows=None, start=WATER) -> str:  # fmt: skip
     """D272d: a TS child's output (steps 4 and 5 of the project TS input) at the water
-    geometry: an unconstrained TS optimization, then frequencies with their displacements."""
+    geometry: an unconstrained TS optimization, then frequencies with their displacements.
+    D305: the optimization starts at `start` (the parent's end) and ends at the water
+    geometry."""
     common = "#p B3LYP/ChkBasis Geom=Check Guess=Read"
     body = [" The following ModRedundant input section has been read:",
             f" B {pair[0]} {pair[1]} F", ""] if constrained else []  # fmt: skip
     route = common + " Opt=(RecalcFC=30,MaxCycles=150,TS,NoEigenTest,Tight"
     route += ",ModRedundant)" if constrained else ")"
+    path = [WATER] if start is WATER else [start, WATER]
     return output(
-        step(route, [WATER], converged=converged, body=body),
+        step(route, path, converged=converged, body=body),
         step(common + " Freq", [WATER], after=_modes_block(frequencies, pair, relevant, rows)),
     )
 
 
-def minimum_text(frequencies=(1600.0, 3600.0, 3700.0)) -> str:
-    """D272e: an unconstrained five-step project minimum at the water geometry."""
+def minimum_text(frequencies=(1600.0, 3600.0, 3700.0), start=WATER) -> str:
+    """D272e: an unconstrained five-step project minimum at the water geometry. D305: its
+    first three steps are at `start`, where its optimization starts and from which it moves
+    to the water geometry."""
     common = "#p B3LYP/ChkBasis Geom=Check Guess=Read"
+    path = [WATER] if start is WATER else [start, WATER]
     return output(
-        step("#p HF/Gen SP", [WATER]),
-        step(common + " SP", [WATER]),
-        step(common + " Stable=(Opt,RRHF)", [WATER]),
-        step(common + " Opt=(Tight)", [WATER], converged=True),
+        step("#p HF/Gen SP", [start]),
+        step(common + " SP", [start]),
+        step(common + " Stable=(Opt,RRHF)", [start]),
+        step(common + " Opt=(Tight)", path, converged=True),
         step(common + " Freq", [WATER], after=_modes_block(frequencies, [1, 2])),
     )
 
@@ -190,3 +203,19 @@ def write_finished(directory: Path, stem: str, job_id: str, text: str) -> None:
     )
     for name in (stem + ".out", checkpoint, log.name):
         os.utime(directory / name, (1795510800, 1795510800))
+
+
+def moving_ts_text(pair, *, shift=0.3, frequencies=(-425.0, 1600.0, 3600.0)) -> str:
+    """D304: a five-step TS job whose steps 1-3 sit at the water geometry and whose
+    optimization and frequencies end `shift` Å away from it."""
+    common = "#p B3LYP/ChkBasis Geom=Check Guess=Read"
+    end = moved(WATER, shift)
+    return output(
+        step("#p HF/Gen SP", [WATER]),
+        step(common + " SP", [WATER]),
+        step(common + " Stable=(Opt,RRHF)", [WATER]),
+        step(
+            common + " Opt=(RecalcFC=30,MaxCycles=150,TS,NoEigenTest,Tight)", [end], converged=True
+        ),
+        step(common + " Freq", [end], after=_modes_block(frequencies, pair)),
+    )

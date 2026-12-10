@@ -13,9 +13,8 @@ import threading
 import webbrowser
 from pathlib import Path
 
-import uvicorn
-
-from chembook3d.app import create_app, static_dir
+# The web app (fastapi, the routes, the database) is imported in main() only when the server
+# starts: the Claude panel's hooks run this module on every turn and need none of it.
 
 HOST = "127.0.0.1"  # loopback only (NFR-SEC-01)
 KEEP_ALIVE = 60  # seconds an idle connection stays open
@@ -112,6 +111,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--launched", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--notice", action="append", default=[], help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+
+    import uvicorn
+
+    from chembook3d.app import create_app, static_dir
 
     url = f"http://{HOST}:{args.port}/"
     if args.launched:

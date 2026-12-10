@@ -131,6 +131,30 @@ export type MergeReview = {
   sections: { key: string; title: string; changes: MergeChange[] }[]
   /** D264b: what to look at first, never a blocker (proposed edges still open). */
   warnings?: string[]
+  /** D311: every Saga job of the playground, oldest first. */
+  saga_jobs?: PlaygroundSagaJob[]
+}
+
+/** D311: one Saga attempt of a playground, as the merge review lists it. */
+export type PlaygroundSagaJob = {
+  attempt: string
+  name: string
+  node_id: string
+  node_label: string | null
+  /** prepared | submitted | queued | running | ended | imported */
+  state: string
+  /** submitted, queued or running */
+  unfinished: boolean
+  /** null: its node is in the original already; else the review change that adds (or, with moves_unless_ticked, removes) the node. */
+  change_id: string | null
+  moves_unless_ticked?: boolean
+}
+
+/** D311: the Saga jobs a merge moves to the original and those that stay with the playground. */
+export type MergeSaga = {
+  carried: PlaygroundSagaJob[]
+  left: PlaygroundSagaJob[]
+  notice: string | null
 }
 
 export type MergeResult = {
@@ -141,6 +165,7 @@ export type MergeResult = {
   /** The original's backup, in its backups folder (after a merge). */
   backup: string | null
   history_id: number | null
+  saga_jobs?: MergeSaga | null
 }
 
 /** D235g: what Discard's confirmation names. */
@@ -153,6 +178,10 @@ export type PlaygroundDiscardPreview = {
   size: number
   /** Bytes discarding frees: files hard-linked with the original's free nothing. */
   frees: number
+  /** D311d: its Saga jobs still submitted, queued or running; Discard waits for them. */
+  saga_running?: PlaygroundSagaJob[]
+  /** Why Discard is refused now, naming those jobs. */
+  refused?: string | null
 }
 
 /** D236: what Make its own investigation… starts from. */
@@ -166,6 +195,8 @@ export type PlaygroundDetachPreview = {
   /** The default place: the folder the original is in. */
   place: string
   merged: boolean
+  /** D311c: the Saga jobs that move with it. */
+  saga_jobs?: number
 }
 
 export type CalculationType =
@@ -1440,6 +1471,8 @@ export type MergeUndo = {
   /** The playground is still there and can be merged again. */
   playground_back: boolean
   history_id: number | null
+  /** D311: Saga jobs moved (or, in the preview, to be moved) back to the playground. */
+  saga_back?: number
 }
 
 /** D262h: what undoing a merge of two nodes brings back, or what blocks it. */
@@ -1655,6 +1688,10 @@ export type Calculation = {
   /** D168: a later free optimization on the node started where this one ended (absent in a
    * read-only copy made before it). */
   pre_optimization?: boolean
+  /** D308: the node's geometry is shown from this calculation, and whether another's final
+   * structure (same atoms) can be made the node's geometry (absent in a read-only copy). */
+  node_geometry?: boolean
+  can_be_node_geometry?: boolean
   warnings: Finding[]
   source_file: SourceFile | null
   result: CalculationResult | null
@@ -2634,6 +2671,50 @@ export type ClaudeAutonomy = {
   backup: string | null
   /** D272g: the Saga jobs of Claude's the app follows, while it is on. */
   saga?: SagaWatch | null
+  /** D306f: one line on the latest use of a standing rule for Saga, in the last day. */
+  rule_notice?: string | null
+}
+
+/** D306b: what a standing rule does with the running scan: stop and salvage it, or keep it running. */
+export type SagaRuleChoice = 'stop' | 'keep_running'
+
+/** D306f: one use of a standing rule. */
+export type SagaRuleUse = {
+  use: number
+  at: string
+  state: 'reserved' | 'used'
+  server_id: string
+  attempt: string
+  node_id?: string
+  node_label?: string | null
+  done?: string
+  prepared?: string | null
+  snapshot?: string
+}
+
+/** D306: a standing rule that approves a running Saga scan's top past a clear top. */
+export type SagaRule = {
+  id: string
+  kind: 'scan_top_clear'
+  choice: SagaRuleChoice
+  created_at: string
+  created_by: string
+  expires_at: string
+  uses_allowed: number
+  uses: SagaRuleUse[]
+  ended_at: string | null
+  ended_by: string | null
+  state: 'active' | 'ended' | 'expired' | 'used_up'
+  uses_left: number
+}
+
+export type SagaRuleLimits = {
+  choices: SagaRuleChoice[]
+  default_choice: SagaRuleChoice
+  default_hours: number
+  max_hours: number
+  default_uses: number
+  max_uses: number
 }
 
 /** D272g: the app looks at each followed Saga job every 30 minutes while the login is live. */
@@ -2784,7 +2865,13 @@ export type ClaudeRequest = {
   status: 'pending' | 'running' | 'done' | 'refused' | 'expired' | 'failed'
   seconds_left: number
   error: string | null
+  /** D303d (Q133 c): named ways the user picks one of in the dialog; Claude may suggest one. */
+  choices?: ClaudeRequestChoice[] | null
+  suggested?: string | null
+  choice?: string | null
 }
+
+export type ClaudeRequestChoice = { value: string; label: string; consequence: string }
 
 /** D226: something Claude asks the open page to do, as the user would there. */
 export type PageCommand = { id: string; action: string; params: Record<string, unknown> }
@@ -3031,6 +3118,13 @@ export const api = {
       'POST',
       `/hpc-jobs/${encodeURIComponent(serverId)}/attempts/${encodeURIComponent(attempt)}/stop`,
     ),
+  /** D306: the open investigation's standing rules for Saga, newest first, and their limits. */
+  sagaRules: () => request<{ rules: SagaRule[]; limits: SagaRuleLimits }>('GET', '/saga-rules'),
+  /** D306: the person sets a rule (this page only; one active rule at a time). */
+  createSagaRule: (body: { choice?: SagaRuleChoice; hours?: number; uses?: number }) =>
+    request<SagaRule>('POST', '/saga-rules/create', { kind: 'scan_top_clear', ...body }),
+  /** D306e: the person ends a rule at any time. */
+  endSagaRule: (ruleId: string) => request<SagaRule>('POST', `/saga-rules/${encodeURIComponent(ruleId)}/end`),
   /** A long poll: answers when something changed elsewhere, the requests changed, or after `wait` s. */
   live: (since: number | null, confirmVersion: number | null, wait: number, signal?: AbortSignal) => {
     const query = new URLSearchParams({ client: CLIENT_ID, wait: String(wait) })
@@ -3051,8 +3145,9 @@ export const api = {
   reportSelection: (selection: SelectionReport) => request<void>('PUT', '/selection', selection),
   viewState: () => request<ViewState>('GET', '/view-state'),
   saveViewState: (state: ViewState) => request<void>('PUT', '/view-state', state),
-  answerClaude: (id: string, confirm: boolean) =>
-    request<ClaudeRequest>('POST', `/confirmations/${id}/answer`, { confirm }),
+  /** `choice`: the user's pick, when the request offers choices (D303d). */
+  answerClaude: (id: string, confirm: boolean, choice?: string | null) =>
+    request<ClaudeRequest>('POST', `/confirmations/${id}/answer`, choice ? { confirm, choice } : { confirm }),
   // D226: this tab takes what Claude asked the page to do, and says how it went.
   claimPageCommand: (id: string) => request<void>('POST', `/page/commands/${id}/claim`),
   reportPageCommand: (id: string, report: { result?: Record<string, unknown>; error?: string }) =>
@@ -3128,6 +3223,9 @@ export const api = {
   /** D139: `newNode` saves as a new node derived from this one even without calculations. */
   setGeometry: (id: string, xyz: string, newNode = false) =>
     request<{ node: Node; derived: boolean }>('PUT', `/nodes/${id}/geometry`, newNode ? { xyz, new_node: true } : { xyz }),
+  /** D308: the calculation's final structure becomes the node's geometry (in the history). */
+  useCalculationGeometry: (nodeId: string, calculationId: string) =>
+    request<Node>('POST', `/nodes/${nodeId}/geometry-from/${calculationId}`),
   builderParts: () => request<BuilderParts>('GET', '/builder/parts'),
   builderDescribe: (
     structure: BuilderStructure,
@@ -3337,10 +3435,17 @@ export const api = {
     referenceId: string | null,
     view: SharedViewState,
     profileReferenceId: string | null = null,
+    includeOrigins = true, // D310
   ): Promise<{ blob: Blob; name: string }> => {
     const { blob, headers } = await requestBlob(
       '/snapshot',
-      { paths, reference_id: referenceId, view, profile_reference_id: profileReferenceId },
+      {
+        paths,
+        reference_id: referenceId,
+        view,
+        profile_reference_id: profileReferenceId,
+        include_origins: includeOrigins,
+      },
       true,
     )
     const header = headers.get('Content-Disposition') ?? ''

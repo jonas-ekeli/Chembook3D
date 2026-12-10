@@ -7,7 +7,7 @@ import pytest
 from chembook3d import claude_panel, settings
 from chembook3d.mcp_tools import BY_NAME, PANEL_ALLOWED, READ_ONLY_TOOLS, input_schema
 from tests.conftest import WATER
-from tests.test_mcp import ORIGIN, _app_bridge, _json
+from tests.test_mcp import ORIGIN, _app_bridge, _json, short_confirmations
 from tests.test_overlay import xyz_text
 from tests.test_sterics import PROBE, PROBE_ATOMS
 
@@ -37,12 +37,14 @@ def test_the_profile_tools_and_which_of_them_ask():
     assert "set_thermochemistry" in claude_panel.AUTONOMY_GUIDE
 
 
-def test_claude_saves_profiles_of_real_pathways_and_the_tabs_hear(tmp_path):
+def test_claude_saves_profiles_of_real_pathways_and_the_tabs_hear(tmp_path, monkeypatch):
     # T-MCP-34: what Claude gives as a pathway is checked as one (the page's own saves are
     # not); a profile's pathways through a deleted node stay; the tabs' poll says that a saved
     # profile changed, for Claude's writes only; and deleting one always asks.
+    short_confirmations(monkeypatch)
+
     async def run():
-        bridge, page = _app_bridge(confirm_timeout=1)
+        bridge, page = _app_bridge(confirm_timeout=0.4)
         await page.post("/api/investigations", json={"folder": str(tmp_path / "i"), "name": "T"})
         a, b, c = [
             _json(await bridge.call("create_node", {"label": label, "xyz": WATER}))["id"]

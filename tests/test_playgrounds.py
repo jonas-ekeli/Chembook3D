@@ -2,6 +2,7 @@
 playgrounds/ folder, with the same record ids, a frozen base and hard-linked files (T-OPS-08,
 T-OPS-09), discarded to the recycle bin (T-OPS-11), and Claude's part (T-OPS-12)."""
 
+import json
 import os
 import sqlite3
 import subprocess
@@ -11,11 +12,13 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from chembook3d import claude_panel, playgrounds, sync
+from chembook3d import claude_panel, playgrounds, saga_watch, sync
 from chembook3d import settings as app_settings
+from chembook3d.api import hpc_jobs
 from chembook3d.app import create_app
 from chembook3d.investigation import BACKUP_DIR, DB_NAME, LOCK_NAME, acquire_ownership
 from tests.conftest import WATER
+from tests.test_playground_merge import _saga_job
 
 APP = "http://127.0.0.1:8765"
 ORIGIN = {"origin": APP}  # the app's own page
@@ -332,6 +335,29 @@ def test_discard_refuses_anything_but_an_unopened_playground(page, tmp_path, tra
         assert answer.status_code == 409 and folder.is_dir() and trashed == []
     finally:
         owner.release()
+
+    # D311d: refused while a Saga job of it is submitted, queued or running, naming each; the
+    # preview says so. Once each has been stopped or given up on, it goes on.
+    running = _saga_job(folder, "n1", "INT1", "running")[0]
+    queued = _saga_job(folder, "n2", None, "queued")[0]
+    os.utime(hpc_jobs._record_path(queued), (2e9, 2e9))  # prepared later: listed second
+    preview = page.get("/api/playgrounds/discard-preview", params={"folder": str(folder)}).json()
+    assert [j["attempt"] for j in preview["saga_running"]] == [running, queued]
+    refused = (
+        "Saga jobs are still running in Playground 1: parent of INT1 (running), parent of n2 "
+        "(queued). Wait for them to end, or Stop them first."
+    )
+    assert preview["refused"] == refused
+    answer = page.post("/api/playgrounds/discard", json={"folder": str(folder)}, headers=ORIGIN)
+    assert answer.status_code == 422 and answer.json()["detail"] == refused
+    assert folder.is_dir() and trashed == []
+    # stopped, or submitted longer ago than the watcher waits for an end (its job can be
+    # neither looked at nor stopped in a merged playground)
+    stale = "2026-01-01T00:00:00+00:00"
+    for attempt, change in ((running, {"stopped": "now"}), (queued, {"submitted": stale})):
+        saga_watch.update(json.loads(saga_watch._path(attempt).read_text("utf-8")), **change)
+    preview = page.get("/api/playgrounds/discard-preview", params={"folder": str(folder)}).json()
+    assert preview["saga_running"] == [] and preview["refused"] is None
 
     # Where the recycle bin cannot take it, nothing is deleted (A168)
     def no_bin(_path):

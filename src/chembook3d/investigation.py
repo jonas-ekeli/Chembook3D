@@ -600,6 +600,7 @@ def open_investigation(
         _remove_orphaned_copies(folder, engine)
         sessions = _session_factory(engine, ownership)
         _run_repairs(folder, sessions, backed_up=migrated is not None)
+        _finish_saga_carries(folder, sessions)
         _keep_energies(engine, sessions)
         read_only = _merged(sessions)
         if read_only:
@@ -654,6 +655,17 @@ def _query_only(engine: Engine) -> None:
         cursor.close()
 
     engine.dispose()
+
+
+def _finish_saga_carries(folder: Path, sessions: sessionmaker[Session]) -> None:
+    """D311: Saga jobs a playground's merge (or its undo) did not finish moving, moved now. It
+    never keeps the investigation from opening; what fails is tried again at the next open."""
+    try:
+        from chembook3d import saga_carry  # it reads the services' records
+
+        saga_carry.finish(folder, sessions)
+    except Exception:
+        log.exception("could not finish moving the Saga jobs of %s; tried at next open", folder)
 
 
 def _run_repairs(folder: Path, sessions: sessionmaker[Session], backed_up: bool = False) -> None:

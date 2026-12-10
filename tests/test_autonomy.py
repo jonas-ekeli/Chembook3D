@@ -26,7 +26,7 @@ from tests.test_local_jobs import (  # noqa: F401 - the fixtures
     stub_tools,
     wait_for,
 )
-from tests.test_mcp import _app_bridge, _json
+from tests.test_mcp import _app_bridge, _json, short_confirmations
 
 CLAUDE = {"X-Chembook-Client": "claude"}
 ON = {"on": True, "job_limit": 3600, "cloud": False}
@@ -128,13 +128,15 @@ def test_a_sessions_permissions_follow_the_switch(local, fake_claude, tmp_path):
         _exit_code(ws)
 
 
-def test_claude_deletes_only_what_it_made_without_asking(tmp_path):
+def test_claude_deletes_only_what_it_made_without_asking(tmp_path, monkeypatch):
     """T-MCP-28: while it works on its own, a record Claude made goes at once; one the user
     made, changed or tied something of theirs to still waits for the answer; and so does
     everything while the switch is off."""
 
+    short_confirmations(monkeypatch)  # six asks go unanswered
+
     async def run():
-        bridge, page = _app_bridge(confirm_timeout=5)
+        bridge, page = _app_bridge(confirm_timeout=0.4)
         await page.post("/api/investigations", json={"folder": str(tmp_path / "i"), "name": "T"})
         origin = {"Origin": "http://127.0.0.1:8765"}
 

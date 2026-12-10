@@ -196,6 +196,13 @@ function Calculations({ calculations }: { calculations: SharedCalculation[] }) {
                     </span>
                   </Fact>
                 )}
+                {/* D310, A225: an empty value is left out; copies made before have none */}
+                {c.source_file?.origin_device && <Fact label="Device or server">{c.source_file.origin_device}</Fact>}
+                {c.source_file?.origin_path && (
+                  <Fact label="Original path">
+                    <code>{c.source_file.origin_path}</code>
+                  </Fact>
+                )}
               </dl>
               {c.notes && <p className="notes-text">{c.notes}</p>}
             </div>

@@ -16,6 +16,7 @@ import uvicorn
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from chembook3d.api import live
 from chembook3d.api.live import ACTIONS
 from chembook3d.app import create_app
 from chembook3d.mcp_server import Bridge, build_server, check_url
@@ -77,6 +78,10 @@ NOT_OFFERED = re.compile(
     r"|transitions/(accept-high|[^/]+/(accept|reject|fix))"
     # D272b: the person's Stop of an unattended Saga job is the panel's own
     r"|hpc-jobs/[^/]+/attempts/[^/]+/stop"
+    # D303b: reached only through saga_exception's confirmation (ts_from_structure)
+    r"|hpc-jobs/[^/]+/nodes/[^/]+/ts-from-structure"
+    # D306c: the person sets and ends a standing rule on the page only; Claude may list them
+    r"|saga-rules/(create|[^/]+/end)"
     r"|presence(/.*)?|shutdown)$"  # D107: tabs coming and going, and the Shut down button
 )
 
@@ -120,6 +125,12 @@ def test_only_an_app_on_this_computer():
     for url in ("http://192.168.1.4:8765", "https://example.org", "file:///tmp/x"):
         with pytest.raises(ValueError):
             check_url(url)
+
+
+def short_confirmations(monkeypatch, seconds: float = 0.4) -> None:
+    """The app keeps a confirmation at least MIN_CONFIRM_TIMEOUT (5 s) however little Claude asks
+    for; a test that leaves one unanswered lowers that floor, not its own coverage."""
+    monkeypatch.setattr(live, "MIN_CONFIRM_TIMEOUT", seconds)
 
 
 def _app_bridge(**kwargs) -> tuple[Bridge, httpx.AsyncClient]:
@@ -233,9 +244,11 @@ def test_a_delete_waits_for_the_users_answer(tmp_path):
     anyio.run(run)
 
 
-def test_an_unanswered_delete_changes_nothing(tmp_path):
+def test_an_unanswered_delete_changes_nothing(tmp_path, monkeypatch):
+    short_confirmations(monkeypatch)
+
     async def run():
-        bridge, page = _app_bridge(confirm_timeout=5)
+        bridge, page = _app_bridge(confirm_timeout=0.4)
         await page.post("/api/investigations", json={"folder": str(tmp_path / "i"), "name": "T"})
         made = _json(await bridge.call("create_node", {"label": "A"}))
         result = await bridge.call("delete_node", {"node_id": made["id"]})

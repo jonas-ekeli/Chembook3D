@@ -154,6 +154,13 @@ distances, angles or dihedrals held. **Draw…** opens a 2D drawing
 editor (Ketcher), and **Draw from this structure…** starts it from the current structure.
 Editing a node that already has calculations makes a new, derived node.
 
+**Which calculation gives the node's geometry.** In the inspector's list of calculations, the
+one the node's 3D structure, geometry level and energies come from carries a **Node geometry**
+tag. An import picks it by itself (the best optimization). When it picked the wrong one, expand
+another calculation of the node that has the node's atoms and click **Use as node geometry**: its
+final structure becomes the node's, with no derived node, and the change is in the node's
+history. Click the same button in the other calculation to go back.
+
 **IRC.** **IRC…** on a transition-state node opens the IRC window. It keeps the TS's IRC apart
 from the node: **Import IRC…** adds the path in each direction, and **Import end-point job…** the
 optimization and frequency job at each end. The chart joins both directions through the TS.
@@ -264,7 +271,13 @@ canvas and the view.
 - **Discard…**, in the band or in the playground's **⋯** menu on the start screen, sends its
   folder to the recycle bin after showing its folder and size (its files shared with the
   original free no room). The original is not changed. If the recycle bin cannot take it, as on
-  some network drives, nothing is deleted.
+  some network drives, nothing is deleted. It waits while a Saga job of the playground is still
+  submitted, queued or running, and names each: let them end, or Stop them first. A merged
+  playground cannot follow or stop the jobs its merge left there: undo the merge, or discard it
+  once they are seven days old.
+- **Make its own investigation…**, in the band or the **⋯** menu, moves the playground's folder
+  out of its original to a folder you choose, where it opens as an investigation of its own; its
+  Saga jobs, running or not, move with it, except those a merge already moved to the original.
 
 ### Let Claude work in a playground
 
@@ -291,6 +304,11 @@ changed and removed since it was made, grouped by node, with a tick box each.
 - **Merge** first saves a copy of the original in its `backups` folder, then writes the ticked
   changes in one go. They appear in the original's history as they were made in the playground
   (by you, Claude or an import), after one "merged from playground" entry.
+- **Saga jobs**: the jobs of nodes that are in the original after the merge move there with all
+  their records (submitted, running, ended). Jobs of nodes that were not merged stay with the
+  playground, and the review warns if one of them is still running. **Work on its own** stays off
+  in the original; turn it on there to follow the moved jobs. Standing rules stay with each
+  investigation and are not moved.
 
 A playground merges once. Afterwards it still opens, read-only, so you can look at it; make a
 new playground from the original to go on.
@@ -300,7 +318,8 @@ new playground from the original to go on.
 In the original's **History**, the "Merged from playground" line has **Undo merge**. It first
 lists what the undo does: what the merge added is removed, what it removed comes back, and the
 fields it changed go back to their values before. A field changed again after the merge is kept
-as it is, and the list says so. **Undo merge** saves a copy of the original in `backups` first.
+as it is, and the list says so. Saga jobs the merge moved go back to the playground, and the list
+says how many. **Undo merge** saves a copy of the original in `backups` first.
 
 The undo is refused, with a list of what is in the way, while later work builds on the merge:
 for example an edge, a calculation or a note added to a node the merge brought, or a merged node
@@ -345,8 +364,10 @@ supervisor or co-author. It opens in a current browser by double-click, offline,
 install, and nothing in it can be changed. It shows the canvas, notes, calculations, 3D
 structures, and energies at every level. The energy profile and table show the pathways shown in
 the profile open under **Profile and table**, relative to that profile's own reference node, or
-one pathway per branch if none is shown. It leaves out
-the folders and file paths on your computer, the output files themselves and the change history.
+one pathway per branch if none is shown. Each calculation
+names the file it came from, with its device or server and original path; untick **Include where
+each file came from** in the dialog to leave them out. The copy leaves out the investigation
+folder, the output files themselves and the change history.
 
 After updating Chembook3D, build the interface again (`uv run python scripts/build_frontend.py`),
 since the viewer inside the file is built with it.
@@ -565,6 +586,62 @@ optimization's route; every step after the first reads the attempt's checkpoint.
 the attempt's folder. Only you can enroll a builder, in your own Saga shell; Claude cannot, and
 each job's review shows the builder's name and SHA-256. If you edit the script, enroll it again.
 What the script itself runs is your responsibility.
+
+### Letting Claude read a running job
+
+Claude may ask, with a reason, for a TS child from the top of a relaxed scan that is still
+running. A dialog, "Allow an exception to the Saga job order?", shows the rule it would set aside
+and what the job will do; nothing happens until you confirm it. **Work on its own** never
+approves it. The scan keeps running: the helper copies its output into a snapshot file in the
+attempt's folder, and the top comes from that.
+
+To let the helper read a running job's output, you enroll the folder where the Saga wrapper runs
+jobs, once, in your own Saga shell (Claude cannot):
+
+```sh
+python3 ~/.local/lib/chembook3d/saga_prepare.py enroll-scratch PATH
+```
+
+`PATH` is the folder that holds the run directories. To find it, open the wrapper log of a
+running job and look for its `Work space:` line: `PATH` is that path without its last part,
+`<job ID>-<job name>`. It must be an existing folder that you own. `enroll-scratch` alone shows
+what is enrolled.
+The enrolled folder also lets a job that ran out of wall time without its output copied back
+keep that output: the helper copies it from the run directory into the attempt's folder, and the
+job is retried once from its last point, or a scan past its top goes on to its TS child.
+The helper's SHA-256 changed with this feature, so install the helper again
+([how](#install-or-update-the-saga-helper)), then log out of Saga and restart the app.
+
+### Stopping a Saga job to use what it has done
+
+Claude may ask to stop one of its running Saga jobs so it can use what the job has done
+("stopped to salvage"). A dialog says why, and nothing happens until you confirm it. For a
+running scan the dialog offers two ways: keep the scan running, take a snapshot of its output
+and pay for both jobs, or stop the scan and use the salvaged output. Claude may suggest one, but
+nothing is preselected, and **Confirm** stays disabled until you pick. A salvaged job is not
+retried, but the node continues. Your own **Stop** from the panel still stops the node.
+
+Claude may also ask to start a TS optimization on Saga from a structure it chose, such as a
+node's geometry, an imported structure or a frame of an output, when there is no finished
+constrained parent or scan. The dialog shows where the structure came from and the bonds that
+should change, with their lengths; nothing starts until you confirm. The job counts as one of the
+node's two TS children and is checked in the same way when it ends: one imaginary mode that
+moves one of the named bonds. **Work on its own** never approves it.
+
+### Standing rules
+
+If you will be away, you can set a standing rule in the Saga tab of the side panel (open **Standing rules** under its
+title; it works before you log in), so Claude
+can take the top of a running scan without waiting for you. A rule covers only a scan that has
+clearly passed its top: the highest converged point followed by two converged points that each
+fall. The app checks this itself from the scan's own output, not from Claude. You pick whether
+the scan is then stopped and salvaged (the default) or kept running, and how long the rule lasts
+(24 hours unless you change it, at most 7 days) and how many uses it allows (2 unless you change
+it, at most 10); it ends at whichever comes first, or when you end it. A rule belongs to one
+investigation or playground: a new playground starts with none, and a playground made into its
+own investigation keeps none. Each use is recorded like an approved exception, naming the rule,
+and the Claude panel shows a short line. Claude can see your rules and suggest one, but only you
+set or end them, in the app. Every other exception still asks you each time.
 
 ### Job settings and budget for Claude's Saga jobs
 

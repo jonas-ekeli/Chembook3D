@@ -19,7 +19,7 @@ from chembook3d.services.equilibrium import (
     shares,
 )
 from tests.test_energies import add_energies, level_key
-from tests.test_mcp import _app_bridge, _json
+from tests.test_mcp import _app_bridge, _json, short_confirmations
 from tests.test_pathway import edge, get, history, node, patch, post
 from tests.test_species import delete, put, xyz
 
@@ -384,11 +384,13 @@ def test_curtin_hammett_against_the_next_step(open_client):
     )
 
 
-def test_claudes_tools(tmp_path):
+def test_claudes_tools(tmp_path, monkeypatch):
     # T-MCP-25: create, read the result, change and list through the MCP tools; the delete
     # waits for the user.
+    short_confirmations(monkeypatch)
+
     async def run():
-        bridge, page = _app_bridge(confirm_timeout=5)
+        bridge, page = _app_bridge(confirm_timeout=0.4)
         await page.post("/api/investigations", json={"folder": str(tmp_path / "i"), "name": "T"})
         a = _json(await bridge.call("create_node", {"label": "A", "xyz": xyz(*ATOMS)}))
         b = _json(await bridge.call("create_node", {"label": "B", "xyz": xyz(*ATOMS)}))

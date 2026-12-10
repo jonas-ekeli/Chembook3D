@@ -176,6 +176,43 @@ def _unheld_frequency(calculation: Calculation) -> bool:
     )
 
 
+def _unheld_frequencies(node: Node, leave_out: Container[str] = ()) -> list[Calculation]:
+    """D204, D309: the node's frequency jobs that give a geometry level when it has no free
+    optimization, oldest first. A frequency job at the end of a held optimization kept beside
+    the node's geometry (a Saga constrained parent, D305b) is not one: it is that
+    optimization's, at the parent's end, not a geometry the node holds. One at a held
+    optimization that ended on the node's own geometry still is (D204). The link is D255's
+    `geometry_source`; a record without one is told by its geometry matching a held
+    optimization's end."""
+    held = [c for c in node.calculations if c.type in OPTIMIZATION_TYPES and c.constraints]
+    tolerance: float | None = None
+    found = []
+    for c in node.calculations:
+        if not _unheld_frequency(c) or c.id in leave_out:
+            continue
+        if held:
+            if tolerance is None:
+                tolerance = thermo_settings.tolerance(object_session(node))
+            if _at_held_beside(c, held, node, tolerance):
+                continue
+        found.append(c)
+    return sorted(found, key=lambda c: (c.created_at, c.step_index or 0))
+
+
+def _at_held_beside(
+    frequency: Calculation, held: list[Calculation], node: Node, tolerance: float
+) -> bool:
+    """D309: the frequency job is at a held optimization whose end is not the node's geometry."""
+    linked = linked_source(frequency)
+    if linked is not None:
+        at = [linked] if linked.type in OPTIMIZATION_TYPES and linked.constraints else []
+    else:
+        at = [h for h in held if geometry.matches(h.geometry, frequency.geometry, tolerance)]
+    return any(
+        not (node.geometry and geometry.matches(h.geometry, node.geometry, tolerance)) for h in at
+    )
+
+
 def geometry_sources(node: Node) -> list[Calculation]:
     """D100: the calculations a geometry level comes from, oldest first: the node's
     optimizations (D157: never a held one). D204: a node with none, whose optimization was run
@@ -184,8 +221,7 @@ def geometry_sources(node: Node) -> list[Calculation]:
     found = optimizations(node)
     if found:
         return found
-    found = [c for c in node.calculations if _unheld_frequency(c)]
-    return sorted(found, key=lambda c: (c.created_at, c.step_index or 0))
+    return _unheld_frequencies(node)
 
 
 class Sources(Generic[T]):
@@ -208,11 +244,7 @@ class Sources(Generic[T]):
         if node is None:
             return
         self._free = [(c.geometry, value(c)) for c in optimizations(node) if c.id not in leave_out]
-        found = sorted(
-            (c for c in node.calculations if _unheld_frequency(c) and c.id not in leave_out),
-            key=lambda c: (c.created_at, c.step_index or 0),
-        )
-        self._frequencies = [(c.geometry, value(c)) for c in found]
+        self._frequencies = [(c.geometry, value(c)) for c in _unheld_frequencies(node, leave_out)]
 
     def add(self, rows: Any, value: T) -> None:
         """A free optimization written (or planned) after the node's own."""
@@ -425,6 +457,45 @@ def node_geometry_optimization(
     if tolerance is None:
         tolerance = thermo_settings.tolerance(object_session(node))
     return Sources(node, _itself).node_source(node.geometry, tolerance)
+
+
+def node_geometry_calculation(
+    node: Node | None, tolerance: float | None = None
+) -> Calculation | None:
+    """D308: the calculation the node's geometry is shown from, the one the "Node geometry"
+    tag stands on: the latest that ended on it, preferring a free optimization (D100, the
+    one that gives the geometry level), then any optimization (a held one, D165), then any
+    other calculation with that geometry (a frequency job, a single point). None when no
+    calculation has it (coordinates typed in or imported as a structure)."""
+    if node is None or not node.geometry:
+        return None
+    if tolerance is None:
+        tolerance = thermo_settings.tolerance(object_session(node))
+    found = optimization_at(node, node.geometry, tolerance) or pre_optimization_at(
+        node, node.geometry, tolerance
+    )
+    if found is not None:
+        return found
+    others = [
+        c
+        for c in node.calculations
+        if c.geometry and geometry.matches(c.geometry, node.geometry, tolerance)
+    ]
+    others.sort(key=lambda c: (c.created_at, c.step_index or 0))
+    return others[-1] if others else None
+
+
+def can_give_node_geometry(calculation: Calculation, tolerance: float | None = None) -> bool:
+    """D308: the calculation has a final structure of the node's own atoms (same elements in
+    the same order) that is not the node's geometry already, so the user can make it so."""
+    node = calculation.node
+    if node is None or not calculation.geometry or not node.geometry:
+        return False
+    if geometry.elements(calculation.geometry) != geometry.elements(node.geometry):
+        return False
+    if tolerance is None:
+        tolerance = thermo_settings.tolerance(object_session(node))
+    return not geometry.matches(calculation.geometry, node.geometry, tolerance)
 
 
 def geometry_at_level(

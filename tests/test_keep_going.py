@@ -47,7 +47,7 @@ def test_only_claudes_jobs_under_way_are_waited_for():
     cloud = [_job("f", "running"), _job("g", "waiting_for_answer"), _job("h", "finished")]
     found = keep_going.claude_jobs(here, cloud)
     assert set(found) == {("local", "a"), ("local", "b"), ("cloud", "f")}
-    assert found[("cloud", "f")].text() == "“F” (cloud session, running)"
+    assert found[("cloud", "f")].text() == "F (running)"
 
 
 def test_the_wait_ends_when_a_job_ends_or_the_time_is_up():
@@ -116,7 +116,7 @@ def test_the_app_waits_for_claudes_job_then_wakes_it(local, monkeypatch):  # noq
     """T-PANEL-09: with the switch on, a stop while Claude's job runs waits until it ends and
     says so; one that waits past the limit says what still runs."""
     monkeypatch.setattr(keep_going, "LOCAL_EVERY", 0.1)
-    monkeypatch.setenv("CHEMBOOK3D_LOCAL_STUB_DELAY", "3")
+    monkeypatch.setenv("CHEMBOOK3D_LOCAL_STUB_DELAY", "0.4")
     local.put("/api/claude/autonomy", json=ON, headers=ORIGIN)
     node = local.post("/api/nodes", json={"label": "w", "xyz": WATER}, headers=CLAUDE).json()["id"]
 
@@ -130,7 +130,7 @@ def test_the_app_waits_for_claudes_job_then_wakes_it(local, monkeypatch):  # noq
     job = start()
     answer = local.post(CHECK, json={"session_id": "s"}, headers=HOOK).json()
     assert answer["decision"] == "block", answer
-    assert f"a job you started ended: “{job['id']}”" in answer["reason"]
+    assert f"{job['id']} ended (converged)" in answer["reason"]
     assert "get_local_job" in answer["reason"]
     assert local.get(f"/api/local/jobs/{job['id']}").json()["active"] is False
 
@@ -138,14 +138,14 @@ def test_the_app_waits_for_claudes_job_then_wakes_it(local, monkeypatch):  # noq
     job = start()
     answer = local.post(CHECK, json={"session_id": "s"}, headers=HOOK).json()
     assert answer["decision"] == "block"
-    assert answer["reason"].startswith("Work on its own is on. Still running")
-    assert f"“{job['id']}” (local job," in answer["reason"]
+    assert answer["reason"].startswith("Still running after")
+    assert f"{job['id']} (" in answer["reason"]
     wait_for(local, job["id"], finished)
 
 
 @pytest.mark.usefixtures("stub_tools")
 def test_the_persons_own_job_is_not_waited_for(local, monkeypatch):  # noqa: F811
-    monkeypatch.setenv("CHEMBOOK3D_LOCAL_STUB_DELAY", "2")
+    monkeypatch.setenv("CHEMBOOK3D_LOCAL_STUB_DELAY", "0.4")
     local.put("/api/claude/autonomy", json=ON, headers=ORIGIN)
     node = local.post("/api/nodes", json={"label": "w", "xyz": WATER}).json()["id"]
     job = local.post("/api/local/jobs", json={"node_id": node, "method": "stub"}).json()

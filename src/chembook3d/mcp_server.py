@@ -405,6 +405,9 @@ class Bridge:
         try:
             if spec.kind == "confirm":
                 return await self._ask(spec, arguments)
+            if name == "prepare_saga_scan_top" and arguments.get("while_running"):
+                # D303a: a top from a running scan is the person's to approve, in the app
+                return await self._ask(BY_NAME["saga_exception"], running_top(arguments))
             return await self._call(spec, arguments)
         except AppNotRunning:
             return _text(
@@ -482,9 +485,14 @@ class Bridge:
                 return _text(f"The app lost the request: {_detail(response)}", error=True)
             found = response.json()
         summary = asked["summary"]
+        standing = found.get("standing_rule")
+        if standing and found["status"] == "failed":  # D306: no dialog, and nothing done
+            return _text(found["error"], True)
         if found["status"] == "done":
             result = found.get("result")
             text = f"The user confirmed; done: {summary}."
+            if found.get("choice"):  # D303d: the way the person picked
+                text = f"The user confirmed, choosing '{found['choice']}'; done: {summary}."
             if found.get("unasked") and asked["action"] == "submit_prepared_job":
                 text = (  # D272b
                     "Submitted without asking, within the standing budget on Saga (the person "
@@ -492,6 +500,12 @@ class Bridge:
                 )
             elif found.get("unasked"):  # D223
                 text = f"Done without asking, as you made it yourself: {summary}."
+            elif standing:  # D306: the person's standing rule approved it, not the dialog
+                text = (
+                    f"Approved on the person's standing rule {standing['id']} (use "
+                    f"{standing['use']} of {standing['uses_allowed']}, '{standing['choice']}'), "
+                    f"without the dialog; done: {summary}."
+                )
             if result:
                 text += "\n" + json.dumps(result, ensure_ascii=False, indent=1)
             return _text(text)
@@ -506,6 +520,22 @@ class Bridge:
             "the Chembook3D tab; ask the user whether it is open.",
             error=True,
         )
+
+
+def running_top(arguments: dict[str, Any]) -> dict[str, Any]:
+    """prepare_saga_scan_top with while_running, as the saga_exception request it is (D303d)."""
+    asked = {
+        "server_id": arguments.get("server_id"),
+        "attempt": arguments.get("scan_attempt"),
+        "exception": "scan_top_running",
+        # D303d: only a suggestion; the person picks in the dialog
+        "choice": arguments.get("choice") or "keep_running",
+        "reason": arguments.get("reason", ""),
+    }
+    for name in ("drops", "bonds"):
+        if arguments.get(name):
+            asked[name] = arguments[name]
+    return asked
 
 
 def _path_params(path: str) -> list[str]:

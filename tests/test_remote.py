@@ -20,6 +20,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from chembook3d import keep_going
 from chembook3d import settings as app_settings
 from chembook3d.app import create_app
 from chembook3d.mcp_server import Bridge
@@ -3255,8 +3256,7 @@ def test_saga_watcher_follows_the_agents_node_jobs(at_work, saga, monkeypatch, t
             check = "/api/claude/stop-check"
             answer = (await http.post(check, json={"session_id": "s"}, headers=hook)).json()
             assert answer["decision"] == "block", answer
-            assert "“Saga parent of node TS1” (Slurm job 72412) completed" in answer["reason"]
-            assert "imported its output into the node" in answer["reason"]
+            assert "Saga parent of node TS1 (Slurm 72412) ended: imported" in answer["reason"]
             assert saga_watch.unreported(folder) == []  # told once
 
             # A job that was cancelled is reported, with its evidence, and never resubmitted.
@@ -3285,7 +3285,7 @@ def test_saga_watcher_follows_the_agents_node_jobs(at_work, saga, monkeypatch, t
             [looked] = await saga_watch.check(app, force=True)
             assert looked["ending"] == "cancelled" and looked["imported"] is None
             text = saga_watch.ended_text(looked)
-            assert "was cancelled" in text and "CANCELLED AT" in text and "do not resubmit" in text
+            assert "was cancelled" in text and "CANCELLED AT" in text and "never resubmit" in text
             assert saga_watch.summary(folder)["following"] == 0
             calls = (stage / "scheduler-calls.txt").read_text().splitlines()
             assert len(calls) == 1  # status reads only: nothing submitted again
@@ -3414,8 +3414,8 @@ def test_saga_relaxed_scan_is_prepared_reviewed_and_imported(at_work, saga, monk
             assert looked["ending"] == "completed", looked
             assert looked["verification"] is None
             text = saga_watch.ended_text(looked)
-            assert "“Saga relaxed scan of node TS1” (Slurm job 72412) completed" in text
-            assert "TS guess with no verdict (D277)" in text
+            assert "Saga relaxed scan of node TS1 (Slurm 72412) ended: imported" in text
+            assert "TS guess, no verdict (D277)" in text
             calculations = await _calculations(http, ts1)
             assert {c["id"] for c in calculations} == {
                 parent_id,
@@ -3437,6 +3437,10 @@ def test_saga_relaxed_scan_is_prepared_reviewed_and_imported(at_work, saga, monk
                 "scan_attempt",
                 "drops",
                 "bonds",
+                "while_running",  # D303d: through the person's approval
+                "reason",
+                "choice",  # D303d: a suggestion; the person picks
+                "snapshot",  # D303e: a scan stopped to salvage
             }
             answer = await call(
                 top.name,
@@ -3509,6 +3513,613 @@ def test_saga_relaxed_scan_is_prepared_reviewed_and_imported(at_work, saga, monk
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
+def test_saga_scan_top_from_a_running_scan_needs_the_persons_approval(
+    at_work, saga, monkeypatch, tmp_path
+):
+    """D303a, c, d, f: Claude reads a running scan's output under the enrolled scratch root;
+    a TS child from its top goes only through the person's Confirm, never by "Work on its own"
+    nor by a direct call; on approval the helper snapshots the output and the scan keeps
+    running; the exception leads the review and the notes, and the node's history has it."""
+    from chembook3d import saga_watch
+    from chembook3d.api import hpc_jobs
+    from chembook3d.api.live import AGENT, CLIENT_HEADER
+
+    monkeypatch.setattr(saga_prepare, "slurm", lambda command: "RUNNING\n")
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=at_work.app), base_url=APP
+        ) as http:
+            bridge = Bridge(APP, http=http)
+
+            async def call(name, **params):
+                return await bridge.call(name, {"server_id": "saga", **params})
+
+            async def result(name, **params):
+                answer = await call(name, **params)
+                assert not answer.is_error, answer.content
+                return json.loads(answer.content[0].text)
+
+            work = _enroll_saga(saga, install_helper=True)
+            enable_saga_node(saga, SAGA_WORK, monkeypatch)
+            response = await http.post(
+                "/api/nodes", json={"label": "TS1", "charge": 0, "multiplicity": 1}, headers=ORIGIN
+            )
+            ts1 = response.json()["id"]
+            (work / "geometries/guess.xyz").write_text(
+                "3\nwater guess\nO 0 0 0\nH 0 0.757 0.587\nH 0 -0.757 0.587\n"
+            )
+            seed = {"source": "the parent's last point", "reason": "no mode passed D269"}
+            scan = await result(
+                "prepare_saga_node_scan",
+                node_id=ts1,
+                geometry="guess.xyz",
+                scan={"atoms": [1, 2], "steps": 4, "step": 0.05},
+                hold=[],
+                seed=seed,
+            )
+            status, _ = await _review_saga_node(http, bridge, scan, True, [])
+            assert status == "done"
+            # the scan runs: its output is in the run directory under the scratch root
+            scratch = tmp_path.resolve() / "scratch"
+            run = scratch / "72412-guess"
+            run.mkdir(parents=True)
+            energies = [-76.40, -76.39, -76.38, -76.385, -76.39]
+            running = gaussian_text.relaxed_scan(
+                [1, 2], 0.05, energies, converged=4, terminate=False
+            )
+            (run / "guess.out").write_text(running, encoding="ascii")
+            stage = saga.root / scan["directory"].lstrip("/") / "submission"
+            (stage / "guess.log").write_text(
+                "Starting job 72412 on pilot-node on Saga at Tue Nov 24 09:00:00 CET 2026\n"
+                f"JobName: guess\nWork space: {run}\nRunning Gaussian\n",
+                encoding="ascii",
+            )
+            # D303c: without the operator's enroll-scratch, nothing is read
+            answer = await call("read_saga_node_progress", attempt=scan["attempt"])
+            assert answer.is_error and "enroll-scratch PATH" in answer.content[0].text
+            on = {"on": True, "job_limit": 3600, "cloud": False, "saga_jobs": True}
+            assert (await http.put("/api/claude/autonomy", json=on, headers=ORIGIN)).is_success
+            folder = str(at_work.app.state.investigation.folder)
+            [looked] = await saga_watch.check(at_work.app, force=True)
+            assert looked["state"] == "running" and looked["progress"] is None
+            saga_prepare.enroll_scratch(str(scratch))
+            progress = await result("read_saga_node_progress", attempt=scan["attempt"])
+            assert progress["job_id"] == "72412" and progress["slurm_state"] == "RUNNING"
+            assert progress["size"] == progress["read"] == len(running)
+            assert "relaxed scan, 4 converged point(s) so far" in progress["progress"]
+            assert "point 3 -76.380000 Eh" in progress["progress"], progress["progress"]
+            # D272g, A216: the watcher adds a line from the output's last MiB
+            [looked] = await saga_watch.check(at_work.app, force=True)
+            assert looked["state"] == "running"
+            assert "scan point 5 of 5" in looked["progress"], looked["progress"]
+            [listed] = [j for j in saga_watch.jobs(folder) if j["id"] == scan["attempt"]]
+            assert listed["status"] == "running"
+            assert listed["progress"].startswith("scan point 5 of 5")
+            assert ("saga", scan["attempt"]) in keep_going.claude_jobs([], [], [listed])
+
+            salvage = saga.root / scan["directory"].lstrip("/").removesuffix("/submission")
+            salvage = salvage / "salvage"
+            # D303a: neither a direct call nor the plain route does anything
+            exception = f"/api/hpc-jobs/saga/attempts/{scan['attempt']}/exception"
+            agent = {**ORIGIN, CLIENT_HEADER: AGENT}
+            for headers in (ORIGIN, agent):
+                response = await http.post(
+                    exception, json={"exception": "scan_top_running"}, headers=headers
+                )
+                assert response.status_code == 403, response.text
+            top = f"/api/hpc-jobs/saga/attempts/{scan['attempt']}/prepare-top"
+            response = await http.post(
+                top, json={"while_running": True, "reason": "x"}, headers=agent
+            )
+            assert response.status_code == 403 and "saga_exception" in response.text
+            assert not salvage.exists()
+            # Work on its own with Saga jobs ticked and a budget set: still the dialog
+            saga_prepare.set_budget(4, 4000)
+            reason = "The scan passed its top at point 3 two points ago."
+            task = asyncio.create_task(
+                call(
+                    "prepare_saga_scan_top",
+                    scan_attempt=scan["attempt"],
+                    while_running=True,
+                    reason=reason,
+                )
+            )
+            try:
+                with anyio.fail_after(10):
+                    while not (pending := (await http.get("/api/live")).json()["confirmations"]):
+                        assert not task.done(), (await task).content
+                        await asyncio.sleep(0.02)
+                [dialog] = pending
+                assert dialog["action"] == "saga_exception" and dialog["reason"] == reason
+                rule = "Rule set aside: A TS child from a scan's top needs the finished"
+                assert rule in dialog["summary"]
+                assert "Pick one of two ways. Keep it running" in dialog["summary"]
+                assert "Or stop it" in dialog["summary"]
+                # D303d (Q133 c): both ways offered, and Claude's own is only a suggestion
+                assert [c["value"] for c in dialog["choices"]] == ["keep_running", "stop"]
+                assert dialog["suggested"] == "keep_running" and dialog["choice"] is None
+                assert not salvage.exists()
+                answer_url = f"/api/confirmations/{dialog['id']}/answer"
+                for no_pick in ({"confirm": True}, {"confirm": True, "choice": "other"}):
+                    response = await http.post(answer_url, json=no_pick, headers=ORIGIN)
+                    assert response.status_code == 422, response.text
+                response = await http.post(
+                    answer_url, json={"confirm": True, "choice": "keep_running"}, headers=ORIGIN
+                )
+                assert response.json()["status"] == "done", response.text
+                answer = await task
+            finally:
+                task.cancel()
+            assert not answer.is_error, answer.content
+            assert answer.content[0].text.startswith(
+                "The user confirmed, choosing 'keep_running'; done:"
+            )
+            child = json.loads(answer.content[0].text.split("\n", 1)[1])
+            assert child["top"] == {"point": 3, "energy": -76.38}
+            assert child["exception"]["reason"] == reason
+            assert child["exception"]["confirmation"] == dialog["id"]
+            assert child["snapshot"]["name"] == "guess-1.out"
+            assert (salvage / "guess-1.out").read_text() == running
+            assert (run / "guess.out").read_text() == running  # the scan keeps running
+            # D303f: the record, the review and the notes start with the exception
+            info = at_work.app.state.investigation.info()
+            record, _ = hpc_jobs._record(
+                "saga", child["attempt"], at_work.app.state.investigation.folder, info.uuid
+            )
+            assert record["exception"] == child["exception"]
+            lead = "Exception approved by the person (D303) at "
+            assert hpc_jobs._summary(record).startswith(lead)
+            assert "Read from snapshot guess-1.out of the running scan (Slurm job 72412" in (
+                hpc_jobs._summary(record)
+            )
+            assert hpc_jobs._provenance(child["attempt"], "72413", record).startswith(lead)
+            on["on"] = False
+            assert (await http.put("/api/claude/autonomy", json=on, headers=ORIGIN)).is_success
+            status, _ = await _review_saga_node(http, bridge, child, False, [lead, reason])
+            assert status == "refused"
+            history = (await http.get("/api/history", params={"record_id": ts1})).json()
+            [entry] = [e for e in history if e["action"] == "saga_exception"]
+            assert entry["new_value"]["prepared"] == child["attempt"]
+            assert entry["new_value"]["snapshot"]["name"] == "guess-1.out"
+
+    anyio.run(exercise)
+
+
+def _salvage_scancel(tmp_path, monkeypatch, output: Path) -> Path:
+    """A scancel on PATH that records its call and makes the output grow, as a stopped job
+    flushes it (D303e)."""
+    calls = tmp_path / "scancel-calls"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "scancel").write_text(
+        f'#!/bin/sh\necho "$*" >> {calls}\nprintf " Flushed after the stop.\\n" >> {output}\n'
+    )
+    (bin_dir / "scancel").chmod(0o700)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    monkeypatch.setattr(saga_prepare, "SALVAGE_POLL", 0.01)
+    return calls
+
+
+async def _pending_dialog(http, task):
+    with anyio.fail_after(10):
+        while not (pending := (await http.get("/api/live")).json()["confirmations"]):
+            assert not task.done(), (await task).content
+            await asyncio.sleep(0.02)
+    [dialog] = pending
+    return dialog
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
+def test_saga_running_scan_stopped_to_salvage_for_its_top_at_the_persons_pick(
+    at_work, saga, monkeypatch, tmp_path
+):
+    """D303d-e (Q133 c): for a running scan the dialog offers both ways and the person picks;
+    Claude's suggestion cannot decide it. On "stop" the helper snapshots, stops and snapshots
+    again, and the top comes from the salvage snapshot in the same approval; the scan ends
+    stopped to salvage, never retried, and the node goes on: a second top from the salvage
+    snapshot needs no second approval."""
+    from chembook3d import saga_watch
+    from chembook3d.api import hpc_jobs
+
+    monkeypatch.setattr(saga_prepare, "slurm", lambda command: "RUNNING\n")
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=at_work.app), base_url=APP
+        ) as http:
+            bridge = Bridge(APP, http=http)
+
+            async def call(name, **params):
+                return await bridge.call(name, {"server_id": "saga", **params})
+
+            async def result(name, **params):
+                answer = await call(name, **params)
+                assert not answer.is_error, answer.content
+                return json.loads(answer.content[0].text)
+
+            work = _enroll_saga(saga, install_helper=True)
+            enable_saga_node(saga, SAGA_WORK, monkeypatch)
+            response = await http.post(
+                "/api/nodes", json={"label": "TS1", "charge": 0, "multiplicity": 1}, headers=ORIGIN
+            )
+            ts1 = response.json()["id"]
+            (work / "geometries/guess.xyz").write_text(
+                "3\nwater guess\nO 0 0 0\nH 0 0.757 0.587\nH 0 -0.757 0.587\n"
+            )
+            seed = {"source": "the parent's last point", "reason": "no mode passed D269"}
+            scan = await result(
+                "prepare_saga_node_scan",
+                node_id=ts1,
+                geometry="guess.xyz",
+                scan={"atoms": [1, 2], "steps": 4, "step": 0.05},
+                hold=[],
+                seed=seed,
+            )
+            status, _ = await _review_saga_node(http, bridge, scan, True, [])
+            assert status == "done"
+            scratch = tmp_path.resolve() / "scratch"
+            run = scratch / "72412-guess"
+            run.mkdir(parents=True)
+            energies = [-76.40, -76.39, -76.38, -76.385, -76.39]
+            running = gaussian_text.relaxed_scan(
+                [1, 2], 0.05, energies, converged=4, terminate=False
+            )
+            (run / "guess.out").write_text(running, encoding="ascii")
+            stage = saga.root / scan["directory"].lstrip("/") / "submission"
+            started = (
+                "Starting job 72412 on pilot-node on Saga at Tue Nov 24 09:00:00 CET 2026\n"
+                f"JobName: guess\nWork space: {run}\nRunning Gaussian\n"
+            )
+            (stage / "guess.log").write_text(started, encoding="ascii")
+            saga_prepare.enroll_scratch(str(scratch))
+            calls = _salvage_scancel(tmp_path, monkeypatch, run / "guess.out")
+            on = {"on": True, "job_limit": 3600, "cloud": False, "saga_jobs": True}
+            assert (await http.put("/api/claude/autonomy", json=on, headers=ORIGIN)).is_success
+            saga_prepare.set_budget(4, 4000)
+            [looked] = await saga_watch.check(at_work.app, force=True)
+            assert looked["state"] == "running"
+
+            # an ordinary call cannot read a snapshot of a scan that was not stopped to salvage
+            answer = await call(
+                "prepare_saga_scan_top", scan_attempt=scan["attempt"], snapshot="latest"
+            )
+            assert answer.is_error and "stopped to salvage" in answer.content[0].text
+
+            reason = "The scan passed its top at point 3; its last points are not needed."
+            task = asyncio.create_task(
+                call(
+                    "prepare_saga_scan_top",
+                    scan_attempt=scan["attempt"],
+                    while_running=True,
+                    choice="keep_running",  # Claude's suggestion; the person picks "stop"
+                    reason=reason,
+                )
+            )
+            try:
+                dialog = await _pending_dialog(http, task)
+                assert dialog["suggested"] == "keep_running"
+                labels = [c["label"] for c in dialog["choices"]]
+                assert labels == ["Keep the scan running", "Stop the scan and salvage it"]
+                assert not calls.exists()
+                response = await http.post(
+                    f"/api/confirmations/{dialog['id']}/answer",
+                    json={"confirm": True, "choice": "stop"},
+                    headers=ORIGIN,
+                )
+                assert response.json()["status"] == "done", response.text
+                assert response.json()["choice"] == "stop"
+                answer = await task
+            finally:
+                task.cancel()
+            assert not answer.is_error, answer.content
+            assert answer.content[0].text.startswith("The user confirmed, choosing 'stop'")
+            child = json.loads(answer.content[0].text.split("\n", 1)[1])
+            assert calls.read_text() == "72412\n"
+            assert [s["name"] for s in child["salvaged"]["snapshots"]] == [
+                "guess-1.out",
+                "guess-2.out",
+            ]
+            assert child["snapshot"]["name"] == "guess-2.out"
+            assert child["snapshot"]["purpose"] == "salvage"
+            assert child["top"] == {"point": 3, "energy": -76.38}
+            assert child["exception"]["rule"] == "scan_top_running"
+            info = at_work.app.state.investigation.info()
+            folder = at_work.app.state.investigation.folder
+            record, _ = hpc_jobs._record("saga", child["attempt"], folder, info.uuid)
+            summary = hpc_jobs._summary(record)
+            assert summary.startswith("Exception approved by the person (D303)")
+            assert "Read from salvage snapshot guess-2.out of the scan stopped to salvage" in (
+                summary
+            )
+            history = (await http.get("/api/history", params={"record_id": ts1})).json()
+            [entry] = [e for e in history if e["action"] == "saga_exception"]
+            assert entry["new_value"]["choice"] == "stop"
+            assert entry["new_value"]["prepared"] == child["attempt"]
+
+            # the scan ends: stopped to salvage, never retried, and the node goes on
+            (stage / "guess.log").write_text(
+                started + "slurmstepd: *** JOB 72412 ON c1-2 CANCELLED AT noon ***\n",
+                encoding="ascii",
+            )
+            [looked] = [
+                e
+                for e in await saga_watch.check(at_work.app, force=True)
+                if e["attempt"] == scan["attempt"]
+            ]
+            assert looked["failure"]["class"] == "salvaged" and looked["failure"]["retry"] is False
+            text = saga_watch.ended_text(looked)
+            assert "stopped to salvage" in text
+            assert "Node goes on" in text and "stop this node" not in text
+            assert "prepare_saga_scan_next" in text
+            found = await result("get_saga_node_failure", attempt=scan["attempt"])
+            assert found["class"] == "salvaged" and "node goes on" in found["follow_up"]
+            answer = await call("retry_saga_node_job", attempt=scan["attempt"])
+            assert answer.is_error
+
+            # Q134 c spirit: later reads of the salvaged scan are ordinary calls
+            answer = await call(
+                "prepare_saga_scan_next",
+                scan_attempt=scan["attempt"],
+                direction="continue",
+                steps=2,
+                snapshot="latest",
+            )
+            assert answer.is_error and "has a top at point 3" in answer.content[0].text
+            second = await result(
+                "prepare_saga_scan_top", scan_attempt=scan["attempt"], snapshot="guess-1.out"
+            )
+            assert second["top"] == {"point": 3, "energy": -76.38}
+            assert "exception" not in second and second["snapshot"]["name"] == "guess-1.out"
+            record, _ = hpc_jobs._record("saga", second["attempt"], folder, info.uuid)
+            summary = hpc_jobs._summary(record)
+            assert summary.startswith(f"Attempt {scan['attempt']} (Slurm job 72412) was stopped")
+            assert reason in summary
+
+    anyio.run(exercise)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
+def test_saga_parent_stopped_to_salvage_only_with_the_persons_approval(
+    at_work, saga, monkeypatch, tmp_path
+):
+    """D303e: Claude asks to stop one of its running node jobs (here a parent) to salvage it;
+    neither a direct call nor "Work on its own" does it, the dialog offers no choice, and on
+    the person's Confirm the job is salvaged: never retried, but the node goes on."""
+    from chembook3d import saga_watch
+    from chembook3d.api.live import AGENT, CLIENT_HEADER
+
+    monkeypatch.setattr(saga_prepare, "slurm", lambda command: "RUNNING\n")
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=at_work.app), base_url=APP
+        ) as http:
+            bridge = Bridge(APP, http=http)
+
+            async def call(name, **params):
+                return await bridge.call(name, {"server_id": "saga", **params})
+
+            work = _enroll_saga(saga, install_helper=True)
+            enable_saga_node(saga, SAGA_WORK, monkeypatch)
+            response = await http.post(
+                "/api/nodes",
+                json={"label": "TS1", "charge": 0, "multiplicity": 1, "role": "minimum"},
+                headers=ORIGIN,
+            )
+            ts1 = response.json()["id"]
+            (work / "geometries/guess.xyz").write_text(
+                "3\nwater guess\nO 0 0 0\nH 0.76 0.59 0\nH -0.76 0.59 0\n"
+            )
+            seed = {"source": "built with build_ts_guess", "reason": "no frame fits"}
+            answer = await call(
+                "prepare_saga_node_parent", node_id=ts1, geometry="guess.xyz", seed=seed
+            )
+            parent = json.loads(answer.content[0].text)
+            status, _ = await _review_saga_node(http, bridge, parent, True, ["Unconstrained"])
+            assert status == "done"
+            scratch = tmp_path.resolve() / "scratch"
+            run = scratch / "72412-guess"
+            run.mkdir(parents=True)
+            (run / "guess.out").write_text(" Entering Link 1 = guess\n", encoding="ascii")
+            stage = saga.root / parent["directory"].lstrip("/") / "submission"
+            (stage / "guess.log").write_text(
+                "Starting job 72412 on pilot-node on Saga at Tue Nov 24 09:00:00 CET 2026\n"
+                f"JobName: guess\nWork space: {run}\nRunning Gaussian\n",
+                encoding="ascii",
+            )
+            saga_prepare.enroll_scratch(str(scratch))
+            calls = _salvage_scancel(tmp_path, monkeypatch, run / "guess.out")
+            on = {"on": True, "job_limit": 3600, "cloud": False, "saga_jobs": True}
+            assert (await http.put("/api/claude/autonomy", json=on, headers=ORIGIN)).is_success
+            saga_prepare.set_budget(4, 4000)
+
+            exception = f"/api/hpc-jobs/saga/attempts/{parent['attempt']}/exception"
+            for headers in (ORIGIN, {**ORIGIN, CLIENT_HEADER: AGENT}):
+                response = await http.post(
+                    exception, json={"exception": "stop_salvage"}, headers=headers
+                )
+                assert response.status_code == 403, response.text
+            # a stop to salvage takes no choice, drops or bonds
+            answer = await call(
+                "saga_exception",
+                attempt=parent["attempt"],
+                exception="stop_salvage",
+                choice="stop",
+                reason="r",
+            )
+            assert answer.is_error and "takes only Claude's reason" in answer.content[0].text
+            assert not calls.exists()
+
+            reason = "Its first optimization steps are enough to choose the TS structure."
+            task = asyncio.create_task(
+                call(
+                    "saga_exception",
+                    attempt=parent["attempt"],
+                    exception="stop_salvage",
+                    reason=reason,
+                )
+            )
+            try:
+                dialog = await _pending_dialog(http, task)  # Work on its own: still the dialog
+                assert dialog["choices"] is None and dialog["reason"] == reason
+                assert "is stopped to salvage what it has done" in dialog["summary"]
+                assert "only once that copy is made, stops the job" in dialog["summary"]
+                answer_url = f"/api/confirmations/{dialog['id']}/answer"
+                response = await http.post(
+                    answer_url, json={"confirm": True, "choice": "stop"}, headers=ORIGIN
+                )
+                assert response.status_code == 422  # no choice is offered
+                response = await http.post(answer_url, json={"confirm": True}, headers=ORIGIN)
+                assert response.json()["status"] == "done", response.text
+                answer = await task
+            finally:
+                task.cancel()
+            assert not answer.is_error, answer.content
+            done = json.loads(answer.content[0].text.split("\n", 1)[1])
+            assert done["salvaged"]["exception"]["reason"] == reason
+            assert len(done["salvaged"]["snapshots"]) == 2 and calls.read_text() == "72412\n"
+            assert "node goes on" in done["follow_up"]
+            folder = str(at_work.app.state.investigation.folder)
+            [entry] = [e for e in saga_watch.entries(folder) if e["attempt"] == parent["attempt"]]
+            assert entry["salvaged"]["reason"] == reason and entry["stopped"] is None
+            text = saga_watch.ended_text({**entry, "state": "ended", "ending": "cancelled"})
+            assert "stopped to salvage" in text
+            assert "ts_from_structure" in text
+            history = (await http.get("/api/history", params={"record_id": ts1})).json()
+            [entry] = [e for e in history if e["action"] == "saga_exception"]
+            assert entry["new_value"]["rule"] == "stop_salvage"
+            # stopped once: a second approval is refused by the helper
+            task = asyncio.create_task(
+                call(
+                    "saga_exception",
+                    attempt=parent["attempt"],
+                    exception="stop_salvage",
+                    reason=reason,
+                )
+            )
+            try:
+                dialog = await _pending_dialog(http, task)
+                response = await http.post(
+                    f"/api/confirmations/{dialog['id']}/answer",
+                    json={"confirm": True},
+                    headers=ORIGIN,
+                )
+                assert response.json()["status"] == "failed"
+                assert "stopped already" in response.json()["error"]
+            finally:
+                task.cancel()
+
+    anyio.run(exercise)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
+def test_saga_ts_from_a_chosen_structure_only_with_the_persons_approval(at_work, saga, monkeypatch):
+    """D303b: Claude asks for a TS child of a transition-state node from a structure it wrote
+    in geometries/; neither a direct call nor "Work on its own" prepares it, the dialog shows
+    the rule, the structure, its source and the named bonds, and on the person's Confirm the
+    helper prepares all steps of the TS job description from that file, unconstrained, with
+    the bonds as its frozen ones for the verdict; the exception leads the review and notes."""
+    from chembook3d.api import hpc_jobs
+    from chembook3d.api.live import AGENT, CLIENT_HEADER
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=at_work.app), base_url=APP
+        ) as http:
+            bridge = Bridge(APP, http=http)
+
+            async def call(name, **params):
+                return await bridge.call(name, {"server_id": "saga", **params})
+
+            work = _enroll_saga(saga, install_helper=True)
+            enable_saga_node(saga, SAGA_WORK, monkeypatch)
+            response = await http.post(
+                "/api/nodes",
+                json={"label": "TS1", "charge": 0, "multiplicity": 1, "role": "transition_state"},
+                headers=ORIGIN,
+            )
+            ts1 = response.json()["id"]
+            text = "3\nTS1's geometry, H3 moved\nO 0 0 0\nH 0.76 0.59 0\nH -0.96 0.69 0\n"
+            (work / "geometries/ts-guess.xyz").write_text(text, encoding="ascii")
+            asked = {
+                "node_id": ts1,
+                "exception": "ts_from_structure",
+                "xyz": "ts-guess.xyz",
+                "xyz_text": text,
+                "source": "node TS1's geometry with hydrogen 3 moved toward the oxygen",
+                "seed": {"source": "node TS1", "reason": "no parent mode passed D269"},
+                "ts_bonds": [[1, 3]],
+            }
+            # D303a: a direct call does nothing, from the page or as Claude
+            route = f"/api/hpc-jobs/saga/nodes/{ts1}/ts-from-structure"
+            body = {k: v for k, v in asked.items() if k != "node_id"}
+            for headers in (ORIGIN, {**ORIGIN, CLIENT_HEADER: AGENT}):
+                response = await http.post(route, json=body, headers=headers)
+                assert response.status_code == 403, response.text
+            # the dialog is refused before it shows for bonds outside the rules
+            for bad in ([], [[1, 4]], [[1, 2], [2, 1]], [[1, 2], [1, 3], [2, 3], [2, 1], [3, 1]]):
+                answer = await call("saga_exception", **{**asked, "ts_bonds": bad}, reason="r")
+                assert answer.is_error, bad
+            assert (await http.get("/api/live")).json()["confirmations"] == []
+            # Work on its own with Saga jobs ticked and a budget set: still the dialog
+            on = {"on": True, "job_limit": 3600, "cloud": False, "saga_jobs": True}
+            assert (await http.put("/api/claude/autonomy", json=on, headers=ORIGIN)).is_success
+            saga_prepare.set_budget(4, 4000)
+            reason = "No mode of a constrained parent passed D269; the node's geometry is closer."
+            task = asyncio.create_task(call("saga_exception", **asked, reason=reason))
+            try:
+                dialog = await _pending_dialog(http, task)
+                assert dialog["action"] == "saga_exception" and dialog["reason"] == reason
+                assert dialog["choices"] is None
+                summary = dialog["summary"]
+                assert "Rule set aside: A TS child needs a finished constrained parent" in summary
+                assert "ts-guess.xyz in the pilot's geometries/ on Saga (3 atoms" in summary
+                assert "which Claude chose from: node TS1's geometry" in summary
+                assert "atoms 1 (O) and 3 (H), 1.182 Å" in summary, summary
+                assert "one of the node request's 2 TS children (D271c)" in summary
+                assert not [p for p in work.glob("node-*")]
+                response = await http.post(
+                    f"/api/confirmations/{dialog['id']}/answer", json={"confirm": True},
+                    headers=ORIGIN,
+                )  # fmt: skip
+                assert response.json()["status"] == "done", response.text
+                answer = await task
+            finally:
+                task.cancel()
+            assert not answer.is_error, answer.content
+            child = json.loads(answer.content[0].text.split("\n", 1)[1])
+            assert child["kind"] == "child" and child["freeze"] == [[1, 3]]
+            assert child["exception"]["confirmation"] == dialog["id"]
+            assert child["structure"]["sha256"] == hashlib.sha256(text.encode()).hexdigest()
+            assert child["named_bonds"][0]["length"] == 1.182
+            assert "ModRedundant" not in child["input"]
+            assert len(saga_prepare.linked_steps(child["input"])) == 5
+            # D303f: the record, the receipt, the review and the notes start with it
+            info = at_work.app.state.investigation.info()
+            record, _ = hpc_jobs._record(
+                "saga", child["attempt"], at_work.app.state.investigation.folder, info.uuid
+            )
+            assert record["exception"] == child["exception"] and record["freeze"] == [[1, 3]]
+            assert record["structure"] == child["structure"]
+            lead = "Exception approved by the person (D303) at "
+            assert hpc_jobs._summary(record).startswith(lead)
+            assert hpc_jobs._provenance(child["attempt"], "72413", record).startswith(lead)
+            on["on"] = False
+            assert (await http.put("/api/claude/autonomy", json=on, headers=ORIGIN)).is_success
+            status, _ = await _review_saga_node(
+                http, bridge, child, False, [lead, reason, "from a structure Claude chose"]
+            )
+            assert status == "refused"
+            history = (await http.get("/api/history", params={"record_id": ts1})).json()
+            [entry] = [e for e in history if e["action"] == "saga_exception"]
+            assert entry["new_value"]["prepared"] == child["attempt"]
+            assert entry["new_value"]["xyz"] == "ts-guess.xyz"
+
+    anyio.run(exercise)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
 def test_saga_scan_is_reversed_and_its_stopped_reversal_retried(at_work, saga, monkeypatch):
     """D277b-c, T-SSH-49: a scan that falls after a sudden drop is reversed from the first
     point after it; the reversal, stopped at its wall time, is retried once with the steps it
@@ -3522,6 +4133,7 @@ def test_saga_scan_is_reversed_and_its_stopped_reversal_retried(at_work, saga, m
         "direction",
         "steps",
         "drops",
+        "snapshot",  # D303e: a scan stopped to salvage
     }
 
     async def exercise():
@@ -3802,11 +4414,266 @@ def test_saga_node_ts_is_verified_then_its_single_point_prepared(at_work, saga, 
             )
             preopt_fixture.write_finished(sp_stage, "guess-ts-sp", receipt["job_id"], sp_text)
             done = await result("import_saga_node_result", attempt=sp["attempt"])
-            assert done["verification"] is None
+            assert done["verification"]["verified"], done["verification"]
+            assert done["verification"]["reason"] == "Single point on TS1: verified"
+            assert "single point" not in done["verification"]["follow_up"].lower()
             assert done["provenance"].startswith("Saga single point (D272f).")
             assert f"on the verified TS of attempt {child['attempt']}" in done["provenance"]
             assert "Its job description has a stability step." in done["provenance"]
             assert "A TS guess" not in done["provenance"]
+
+    anyio.run(exercise)
+
+
+def _local_optimization(start, end, program, level, transition=False) -> str:
+    """D305: a local optimization's result.json (the worker's format) from `start` to `end`."""
+    return json.dumps(
+        {
+            "format": "chembook3d-local-result",
+            "program": program,
+            "method": level.lower(),
+            "level": level,
+            "charge": 0,
+            "multiplicity": 1,
+            "state": "converged",
+            "transition": transition,
+            "elements": [a[0] for a in start],
+            "frames": [[a[2:] for a in start], [a[2:] for a in end]],
+            "energies": [-5.0, -5.01],
+            "energy": -5.01,
+        }
+    )
+
+
+async def _import_onto(http, node_id, name, text) -> dict:
+    params = {"filename": name, "node_id": node_id}
+    response = await http.post("/api/imports", params=params, content=text.encode())
+    assert response.is_success, response.text
+    plan = response.json()
+    url = f"/api/imports/{plan['token']}/commit"
+    response = await http.post(url, json={"target_node_id": node_id}, headers=ORIGIN)
+    assert response.is_success, response.text
+    return plan
+
+
+async def _oxygen_z(http, node_id) -> float:
+    """The z of the node's oxygen: `gaussian_text.moved` shifts it, so it names the geometry."""
+    xyz = (await http.get(f"/api/nodes/{node_id}")).json()["xyz"]
+    return round(float(xyz.splitlines()[2].split()[3]), 4)
+
+
+def _sp_text(atoms) -> str:
+    common = "#p B3LYP/ChkBasis Geom=Check Guess=Read"
+    return gaussian_text.output(
+        gaussian_text.step("#p HF/Gen SP", [atoms]),
+        gaussian_text.step(common + " Stable=(Opt,RRHF)", [atoms]),
+    )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
+def test_saga_minimum_from_a_geometry_beside_the_node_becomes_its_geometry(
+    at_work, saga, monkeypatch
+):
+    """T-SSH-59 (D305 a, d): node X's geometry is a g-xTB optimization's end and a MACE
+    optimization from it is kept beside it (D246); the Saga minimum seeded from the MACE end
+    moves the geometry, so its optimization continues the MACE one (PRE-OPT), all five steps
+    land on X and X's geometry becomes the DFT result; its single point then imports onto X."""
+    water = preopt_fixture.WATER
+    guess, xtb_end, mace_end = (gaussian_text.moved(water, dz) for dz in (0.3, 0.2, 0.1))
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=at_work.app), base_url=APP
+        ) as http:
+            bridge = Bridge(APP, http=http)
+
+            async def result(name, **params):
+                answer = await bridge.call(name, {"server_id": "saga", **params})
+                assert not answer.is_error, answer.content
+                return json.loads(answer.content[0].text)
+
+            work = _enroll_saga(saga, install_helper=True)
+            enable_saga_node(saga, SAGA_WORK, monkeypatch, sp=True)
+            xyz = "3\nguess\n" + "".join(f"{a[0]} {a[2]} {a[3]} {a[4]}\n" for a in guess)
+            response = await http.post(
+                "/api/nodes",
+                json={"label": "X", "charge": 0, "multiplicity": 1, "role": "minimum", "xyz": xyz},
+                headers=ORIGIN,
+            )
+            x = response.json()["id"]
+            await _import_onto(
+                http, x, "X_gxtb.json", _local_optimization(guess, xtb_end, "xTB", "g-xTB")
+            )
+            mace = _local_optimization(xtb_end, mace_end, "MACE", "MACE-OMOL-0")
+            assert (await _import_onto(http, x, "X_mace.json", mace))["beside"]["chosen"]
+            assert await _oxygen_z(http, x) == 0.2
+            (work / "geometries/mace.xyz").write_text(
+                "3\nMACE end\n" + "".join(f"{a[0]} {a[2]} {a[3]} {a[4]}\n" for a in mace_end)
+            )
+            seed = {"source": "the MACE optimization beside X", "reason": "lowest guess"}
+            parent = await result(
+                "prepare_saga_node_parent", node_id=x, geometry="mace.xyz", seed=seed
+            )
+            status, _ = await _review_saga_node(http, bridge, parent, True, [])
+            assert status == "done"
+            stage = saga.root / parent["directory"].lstrip("/") / "submission"
+            preopt_fixture.write_finished(
+                stage, "mace", "72412", preopt_fixture.minimum_text(start=mace_end)
+            )
+            importing = "import_saga_node_result"
+            plan = await result(importing, attempt=parent["attempt"], preview=True)
+            # D307: steps 1-3 (SCF guess, single point, stability check at the MACE end) only
+            # prepare the optimization and are left out
+            assert [s["assignment"] for s in plan["steps"]] == ["preview"] * 3 + ["node"] * 2
+            assert [s["prepares"] for s in plan["steps"][:3]] == [4, 4, 4]
+            assert "SETUP" in [w["code"] for w in plan["warnings"]]
+            assert plan["continues_from"]["level_label"] == "MACE MACE-OMOL-0"
+            [pre_opt] = [w["message"] for w in plan["warnings"] if w["code"] == "PRE-OPT"]
+            assert "beside its own (D305)" in pre_opt
+            imported = await result(importing, attempt=parent["attempt"])
+            assert imported["node_id"] == x and imported["derived_node_id"] is None
+            assert len(imported["calculation_ids"]) == 2
+            assert [o["index"] for o in imported["steps_left_out"]] == [1, 2, 3]
+            assert all("D307" in o["reason"] for o in imported["steps_left_out"])
+            assert not [c for c in await _calculations(http, x) if c["type"] == "single_point"]
+            assert imported["verification"]["verified"], imported["verification"]
+            assert await _oxygen_z(http, x) == 0.0  # the DFT result
+            pre = {
+                c["composite_label"]: c["pre_optimization"]
+                for c in await _calculations(http, x)
+                if c["type"] == "optimization"
+            }
+            assert pre["xTB g-xTB"] and pre["MACE MACE-OMOL-0"]
+            assert [v for k, v in pre.items() if k.startswith("Gaussian B3LYP")] == [False]
+
+            sp = await result("prepare_saga_node_sp", attempt=parent["attempt"])
+            status, _ = await _review_saga_node(http, bridge, sp, True, [])
+            assert status == "done"
+            receipt = await result("get_prepared_job", attempt=sp["attempt"])
+            sp_stage = saga.root / receipt["follow_up"]["path"].lstrip("/")
+            preopt_fixture.write_finished(sp_stage, "mace-sp", receipt["job_id"], _sp_text(water))
+            done = await result(importing, attempt=sp["attempt"])
+            assert done["node_id"] == x and len(done["calculation_ids"]) == 2
+
+    anyio.run(exercise)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
+def test_saga_constrained_parent_is_held_beside_and_its_ts_child_continues_it(
+    at_work, saga, monkeypatch
+):
+    """T-SSH-59 (D305 b–d): TS node Y's geometry is a MACE TS-guess optimization's end; the
+    Saga constrained parent moves the geometry, so its constrained optimization and frequency
+    job are kept on Y beside its geometry (BESIDE) and Y keeps it; the TS child from the
+    parent's end continues the held optimization and becomes Y's geometry; the single point on
+    the verified TS imports onto Y. D309: Y's only other optimization is a held (constrained)
+    MACE refine and the TS ends within the tolerance of the parent's end, which the parent's
+    frequency job must not make a geometry Y holds: the TS still continues the parent."""
+    water = preopt_fixture.WATER
+    guess, mace_end, held_end = (gaussian_text.moved(water, dz) for dz in (0.3, 0.16, 0.0007))
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=at_work.app), base_url=APP
+        ) as http:
+            bridge = Bridge(APP, http=http)
+
+            async def result(name, **params):
+                answer = await bridge.call(name, {"server_id": "saga", **params})
+                assert not answer.is_error, answer.content
+                return json.loads(answer.content[0].text)
+
+            work = _enroll_saga(saga, install_helper=True)
+            enable_saga_node(saga, SAGA_WORK, monkeypatch, sp=True)
+            xyz = "3\nguess\n" + "".join(f"{a[0]} {a[2]} {a[3]} {a[4]}\n" for a in guess)
+            response = await http.post(
+                "/api/nodes",
+                json={
+                    "label": "Y",
+                    "charge": 0,
+                    "multiplicity": 1,
+                    "role": "transition_state",
+                    "xyz": xyz,
+                },
+                headers=ORIGIN,
+            )
+            y = response.json()["id"]
+            mace = json.loads(
+                _local_optimization(guess, mace_end, "MACE", "MACE-OMOL-0", transition=True)
+            )
+            mace["constraints"] = {"frozen": [1]}  # D309: a held refine, no free optimization
+            mace = json.dumps(mace)
+            await _import_onto(http, y, "Y_mace_ts.json", mace)
+            assert await _oxygen_z(http, y) == 0.16
+            (work / "geometries/guess.xyz").write_text(
+                "3\nMACE TS guess\n" + "".join(f"{a[0]} {a[2]} {a[3]} {a[4]}\n" for a in mace_end)
+            )
+            parent = await result(
+                "prepare_saga_node_parent",
+                node_id=y,
+                geometry="guess.xyz",
+                freeze=[[1, 2]],
+                seed={"source": "the MACE TS guess of Y", "reason": "its geometry"},
+            )
+            status, _ = await _review_saga_node(http, bridge, parent, True, ["B(1,2)"])
+            assert status == "done"
+            stage = saga.root / parent["directory"].lstrip("/") / "submission"
+            write_completed_preopt(stage, "guess", "72412", [1, 2], start=mace_end, end=held_end)
+
+            importing = "import_saga_node_result"
+            plan = await result(importing, attempt=parent["attempt"], preview=True)
+            # D307: steps 1-3 only prepare the constrained optimization
+            assert [s["assignment"] for s in plan["steps"]] == ["preview"] * 3 + ["node"] * 2
+            assert plan["continues_from"] is None and not plan["derived_offered"]
+            [beside] = [w["message"] for w in plan["warnings"] if w["code"] == "BESIDE"]
+            assert beside == (
+                "The constrained optimization of step 4 is a TS guess, kept on 'Y' beside its "
+                "geometry, which the node keeps (D305)."
+            )
+            assert "FREQ-LEVEL" not in [w["code"] for w in plan["warnings"]]
+            imported = await result(importing, attempt=parent["attempt"])
+            assert imported["node_id"] == y and len(imported["calculation_ids"]) == 2
+            assert await _oxygen_z(http, y) == 0.16  # Y keeps its geometry
+            by_id = {c["id"]: c for c in await _calculations(http, y)}
+            held, frequency = (by_id[i] for i in imported["calculation_ids"])
+            assert held["type"] == "optimization" and held["constraints"]
+            assert frequency["geometry_source_id"] == held["id"]  # D305 b, D255
+
+            modes = await result("inspect_preoptimization_modes", parent_attempt=parent["attempt"])
+            child = await result(
+                "prepare_ts_from_preoptimization",
+                parent_attempt=parent["attempt"],
+                mode_index=1,
+                output_sha256=modes["output_sha256"],
+                cores=40,
+                hours=24,
+            )
+            status, _ = await _review_saga_node(http, bridge, child, True, [])
+            assert status == "done"
+            staged = saga.root / child["directory"].lstrip("/") / "submission"
+            text = preopt_fixture.ts_child_text([1, 2], start=held_end)
+            preopt_fixture.write_finished(staged, "guess-ts", "72413", text)
+            plan = await result(importing, attempt=child["attempt"], preview=True)
+            assert plan["continues_from"]["calculation_id"] == held["id"]
+            assert plan["continues_from"]["level_label"].endswith(" with constraints")
+            done = await result(importing, attempt=child["attempt"])
+            assert done["node_id"] == y and done["derived_node_id"] is None
+            assert len(done["calculation_ids"]) == 2
+            assert done["verification"]["verified"], done["verification"]
+            assert await _oxygen_z(http, y) == 0.0  # the TS is Y's geometry
+            by_id = {c["id"]: c for c in await _calculations(http, y)}
+            assert by_id[held["id"]]["pre_optimization"]
+
+            sp = await result("prepare_saga_node_sp", attempt=child["attempt"])
+            status, _ = await _review_saga_node(http, bridge, sp, True, [])
+            assert status == "done"
+            receipt = await result("get_prepared_job", attempt=sp["attempt"])
+            sp_stage = saga.root / receipt["follow_up"]["path"].lstrip("/")
+            preopt_fixture.write_finished(
+                sp_stage, "guess-ts-sp", receipt["job_id"], _sp_text(water)
+            )
+            done = await result(importing, attempt=sp["attempt"])
+            assert done["node_id"] == y and len(done["calculation_ids"]) == 2
 
     anyio.run(exercise)
 
@@ -3869,7 +4736,7 @@ def test_saga_node_job_that_did_not_converge_is_retried_once(at_work, saga, monk
             assert looked["ending"] == "abnormal", looked
             assert looked["failure"]["class"] == "unconverged", looked["failure"]
             text = saga_watch.ended_text(looked)
-            assert "classes it as unconverged" in text and "retry_saga_node_job" in text
+            assert "class unconverged" in text and "retry_saga_node_job" in text
 
             found = await result("get_saga_node_failure", attempt=parent["attempt"])
             assert found["class"] == "unconverged" and found["retry"] is True
@@ -4015,7 +4882,7 @@ def test_saga_node_jobs_go_unattended_within_the_budget_and_the_person_stops_the
             ]
             assert looked["failure"]["class"] == "cancelled", looked
             assert looked["failure"]["retry"] is False
-            assert "stopped by the person from the panel" in saga_watch.ended_text(looked)
+            assert "stopped by the person" in saga_watch.ended_text(looked)
             answer = await bridge.call("retry_saga_node_job", params)
             assert answer.is_error and "cancelled" in answer.content[0].text
 
@@ -4025,5 +4892,86 @@ def test_saga_node_jobs_go_unattended_within_the_budget_and_the_person_stops_the
             plain = {"on": True, "job_limit": 3600, "cloud": False}
             response = await http.put("/api/claude/autonomy", json=plain, headers=ORIGIN)
             assert response.json()["saga_jobs"] is False
+
+    anyio.run(exercise)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the Saga helper uses Linux descriptors")
+def test_saga_node_import_never_writes_part_of_a_file(at_work, saga, monkeypatch):
+    """D304, T-SSH-58: steps 1-3 of the job match the node's seed geometry but its optimization
+    and frequencies end elsewhere: the preview and the import are refused, and nothing, not
+    even the marker, is written."""
+    from chembook3d.api import hpc_jobs
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=at_work.app), base_url=APP
+        ) as http:
+            bridge = Bridge(APP, http=http)
+
+            async def result(name, **params):
+                answer = await bridge.call(name, {"server_id": "saga", **params})
+                assert not answer.is_error, answer.content
+                return json.loads(answer.content[0].text)
+
+            work = _enroll_saga(saga, install_helper=True)
+            enable_saga_node(saga, SAGA_WORK, monkeypatch, sp=True)
+            response = await http.post(
+                "/api/nodes",
+                json={"label": "TS1", "charge": 0, "multiplicity": 1, "role": "transition_state"},
+                headers=ORIGIN,
+            )
+            ts1 = response.json()["id"]
+            (work / "geometries/guess.xyz").write_text(
+                "3\nwater guess\nO 0 0 0\nH 0.76 0.59 0\nH -0.76 0.59 0\n"
+            )
+            parent = await result(
+                "prepare_saga_node_parent",
+                node_id=ts1,
+                geometry="guess.xyz",
+                freeze=[[1, 2]],
+                seed={"source": "built with build_ts_guess", "reason": "no frame fits"},
+            )
+            status, _ = await _review_saga_node(http, bridge, parent, True, ["B(1,2)"])
+            assert status == "done"
+            stage = saga.root / parent["directory"].lstrip("/") / "submission"
+            write_completed_preopt(stage, "guess", "72412", [1, 2])
+            modes = await result("inspect_preoptimization_modes", parent_attempt=parent["attempt"])
+            child = await result(
+                "prepare_ts_from_preoptimization",
+                parent_attempt=parent["attempt"],
+                mode_index=1,
+                output_sha256=modes["output_sha256"],
+                cores=40,
+                hours=24,
+                bonds=[{"atoms": [1, 2], "change": "breaks"}],
+            )
+            status, _ = await _review_saga_node(http, bridge, child, True, ["atoms 1 and 2 breaks"])
+            assert status == "done"
+            staged = saga.root / child["directory"].lstrip("/") / "submission"
+            preopt_fixture.write_finished(
+                staged, "guess-ts", "72413", preopt_fixture.moving_ts_text([1, 2])
+            )
+            parent_import = await result("import_saga_node_result", attempt=parent["attempt"])
+            with at_work.app.state.investigation.sessions.begin() as db:
+                for calculation_id in parent_import["calculation_ids"]:
+                    level = db.get(LevelOfTheory, db.get(Calculation, calculation_id).level_id)
+                    level.basis = "6-31G(D)"
+            before = len(await _calculations(http, ts1))
+
+            preview = await result(
+                "import_saga_node_result", attempt=child["attempt"], preview=True
+            )
+            assert any("never writes part of a file (D304)" in b for b in preview["blockers"])
+            assert any("differs from the node" in b for b in preview["blockers"])
+            answer = await bridge.call(
+                "import_saga_node_result", {"server_id": "saga", "attempt": child["attempt"]}
+            )
+            assert answer.is_error
+            text = answer.content[0].text
+            assert "step 4 (ts_optimization)" in text and "step 5 (frequency)" in text, text
+            assert "Nothing was written" in text
+            assert len(await _calculations(http, ts1)) == before
+            assert hpc_jobs._marker(child["attempt"]) is None
 
     anyio.run(exercise)

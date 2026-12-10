@@ -36,6 +36,7 @@ STALE = 7 * 24 * 3600.0  # a job not seen to end this long after its submission 
 FOLDER = "saga-watch"
 ACTIVE = ("submitted", "queued", "running")  # followed; "ended" is not
 LOG_HEAD = 512 * 1024  # bytes of a long wrapper log read from each end
+PROGRESS_TAIL = 1024 * 1024  # bytes of a running output read at each look, at most (A216)
 AGENT = "claude"
 
 _lock = threading.Lock()  # one app writes the entries; the lock keeps reads whole
@@ -75,12 +76,30 @@ def _path(attempt: str) -> Path:
     return _folder() / f"{int(attempt, 16):032x}.json"
 
 
-def _write(path: Path, entry: dict, exclusive: bool = False) -> bool:
-    """Publish `entry` whole. `exclusive`: only when there is none yet (False if there is)."""
+# D311: which investigation an entry belongs to is written only by `follow` and by
+# `saga_carry` (a merged playground's jobs carried over to its original, and back)
+IDENTITY = ("folder", "investigation_id", "carried_from")
+
+
+def _write(path: Path, entry: dict, exclusive: bool = False, keep_identity: bool = False) -> bool:
+    """Publish `entry` whole. `exclusive`: only when there is none yet (False if there is).
+    `keep_identity`: with the investigation the entry on disk names now, so a look that read
+    the entry before a carry (D311) never puts it back where it was."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with _lock:
         if exclusive and path.exists():
             return False
+        if keep_identity:
+            try:
+                now = json.loads(path.read_text("utf-8"))
+            except (OSError, ValueError):
+                now = None
+            if isinstance(now, dict):
+                for key in IDENTITY:
+                    if key in now:
+                        entry[key] = now[key]
+                    else:
+                        entry.pop(key, None)
         fd, name = tempfile.mkstemp(dir=path.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
@@ -110,6 +129,7 @@ def follow(attempt: str, record: dict, job_id: str, *, unattended: bool = False)
             "retry_of": record.get("retry_of"),  # D272c
             "unattended": unattended,  # D272b: listed in the panel with a Stop
             "stopped": None,  # D272b: when the person stopped it
+            "salvaged": None,  # D303e: when and why it was stopped to salvage
             "input_name": record["input_name"],
             "submitted": _stamp(_now()),
             "checked": None,
@@ -143,7 +163,7 @@ def entries(folder: Path | str) -> list[dict]:
 
 def update(entry: dict, **changes: Any) -> dict:
     entry = {**entry, **changes}
-    _write(_path(entry["attempt"]), entry)
+    _write(_path(entry["attempt"]), entry, keep_identity=True)
     return entry
 
 
@@ -164,6 +184,17 @@ def mark_stopped(attempt: str, job_id: str) -> None:
         return
     if entry.get("job_id") == job_id:
         update(entry, stopped=_stamp(_now()))
+
+
+def mark_salvaged(attempt: str, job_id: str, exception: dict) -> None:
+    """D303e: the job was stopped to salvage at the person's approval; the watcher still sees
+    it end, and says the node goes on."""
+    try:
+        entry = json.loads(_path(attempt).read_text("utf-8"))
+    except (OSError, ValueError):
+        return
+    if entry.get("job_id") == job_id:
+        update(entry, salvaged={"at": _stamp(_now()), "reason": exception["reason"]})
 
 
 # D272b: the standing budget as the app last read it from Saga, by server
@@ -189,64 +220,74 @@ def name(entry: dict) -> str:
 
 
 def _verdict_text(entry: dict) -> str:
-    """D272d–f: the app's check of what it imported, and what it leaves to do."""
+    """D272d–f: the app's check of what it imported, and what it leaves to do (A222: short;
+    the guide says what each next step means)."""
     verdict = entry.get("verification")
     if verdict:
-        return f". The app's check: {verdict['reason']}. Next: {verdict['follow_up']}"
+        return f"; check: {verdict['reason']}. Next: {verdict['follow_up']}"
     if entry.get("kind") == "sp":
-        return "; its notes say how the SCF started (D272f)"
+        return "; SCF start in its notes (D272f)"
     if entry.get("kind") == "scan":
-        return (
-            "; as a relaxed scan it is a TS guess with no verdict (D277): read its curve, then "
-            "prepare_saga_scan_top prepares the TS child from its top, or "
-            "prepare_saga_scan_next continues or reverses a scan with none"
-        )
-    return "; as a constrained parent it is a TS guess, not checked as a TS or minimum"
+        return "; TS guess, no verdict (D277); next prepare_saga_scan_top or prepare_saga_scan_next"
+    return "; constrained parent: a TS guess, unchecked"
 
 
 def ended_text(entry: dict) -> str:
-    """What Claude is told about a followed job that ended (D272g)."""
-    job = f"“{name(entry)}” (Slurm job {entry['job_id']})"
+    """One line about a followed job that ended (D272g, A222): what changed and the next tool;
+    the rules (retries, salvage, a stop) are in the guide."""
+    job = f"{name(entry)} (Slurm {entry['job_id']})"
     ending = entry.get("ending")
     if ending == "completed" and entry.get("imported"):
         ids = ", ".join(entry["imported"]["calculation_ids"])
-        return (
-            f"{job} completed, and the app imported its output into the node (calculations "
-            f"{ids}){_verdict_text(entry)}"
-        )
+        return f"{job} ended: imported (calculations {ids}){_verdict_text(entry)}"
     if ending == "completed":
         return (
-            f"{job} completed, but the app could not import it: {entry.get('import_error')} "
-            "Import it with import_saga_node_result, with the choices that message asks for"
+            f"{job} completed, import failed: {entry.get('import_error')} "
+            "Use import_saga_node_result with the choices it asks for"
+        )
+    failure = entry.get("failure")
+    salvaged = entry.get("salvaged")
+    if salvaged or (failure and failure.get("class") == "salvaged"):
+        when = f" at {salvaged['at']}" if salvaged else ""
+        why = f" ({salvaged['reason']})" if salvaged else ""
+        if entry.get("kind") == "scan":
+            follows = "prepare_saga_scan_top or prepare_saga_scan_next, snapshot 'latest'"
+        else:
+            follows = "saga_exception 'ts_from_structure' (D303b)"
+        return (
+            f"{job} stopped to salvage{when}{why}; not retried (D303e), never resubmit. "
+            f"Node goes on: {follows}"
         )
     if entry.get("stopped"):
         return (
-            f"{job} was stopped by the person from the panel at {entry['stopped']}. It is not "
-            "retried (D272b): do not resubmit it; report it and stop this node"
+            f"{job} stopped by the person at {entry['stopped']}; not retried (D272b), "
+            "never resubmit. Stop this node"
         )
     what = {
-        "timed_out": "stopped at its wall-time limit",
+        "timed_out": "hit its wall-time limit",
         "cancelled": "was cancelled",
-        "abnormal": "ended without a normally terminated output copied home",
-    }.get(str(ending), "ended in a way the app could not tell")
+        "abnormal": "ended without a normally terminated output",
+    }.get(str(ending), "ended, cause unknown")
     evidence = f" (wrapper log: {entry['evidence']})" if entry.get("evidence") else ""
-    failure = entry.get("failure")
+    if failure and failure.get("top"):  # A220: its output came back by the time-limit copy
+        return (
+            f"{job} {what}; the helper copied its output from the run directory "
+            f"({failure['copy']['name']}). It timed out past its top (point "
+            f"{failure['top']['point']}): take the scan top from the time-limit copy "
+            "(prepare_saga_scan_top, snapshot 'latest'); do not retry it"
+        )
     if failure and failure.get("retry"):
         return (
-            f"{job} {what}{evidence}. The helper classes it as "
-            f"{failure['class'].replace('_', ' ')} ({failure['evidence']}), which is retried "
-            "once (D272c): prepare the retry with retry_saga_node_job on this attempt"
+            f"{job} {what}{evidence}; class {failure['class'].replace('_', ' ')} "
+            f"({failure['evidence']}). Retry once: retry_saga_node_job on this attempt"
         )
     if failure:
         return (
-            f"{job} {what}{evidence}. The helper classes it as "
-            f"{failure['class'].replace('_', ' ')} ({failure['evidence']}), which is not "
-            "retried (D272c): report it to the person and stop this node; do not resubmit it"
+            f"{job} {what}{evidence}; class {failure['class'].replace('_', ' ')} "
+            f"({failure['evidence']}), not retried (D272c), never resubmit. "
+            "Report it and stop this node"
         )
-    return (
-        f"{job} {what}{evidence}. Read its wrapper log with check_server_job before deciding "
-        "anything; do not resubmit it"
-    )
+    return f"{job} {what}{evidence}. Read it with check_server_job; never resubmit"
 
 
 def jobs(folder: Path | str) -> list[dict]:
@@ -254,8 +295,13 @@ def jobs(folder: Path | str) -> list[dict]:
     yet told to Claude by what it is told."""
     out = []
     for entry in entries(folder):
+        progress = None
         if entry["state"] in ACTIVE:
+            # the state alone, which `keep_going` tells running jobs by; a running job's line
+            # from its output (D303c) goes beside it, never into it
             status = entry["state"]
+            if entry["state"] == "running":
+                progress = entry.get("progress")
         elif not entry.get("reported"):
             status = ended_text(entry)
         else:
@@ -265,6 +311,7 @@ def jobs(folder: Path | str) -> list[dict]:
                 "id": entry["attempt"],
                 "name": name(entry),
                 "status": status,
+                "progress": progress,
                 "started_by": AGENT,
                 "job_id": entry["job_id"],
             }
@@ -349,6 +396,23 @@ async def _wrapper_log(server_id: str, directory: str, stem: str) -> tuple[str, 
     return data.decode("utf-8", errors="replace"), head["path"]
 
 
+async def _progress(entry: dict, record: dict) -> str | None:
+    """D303c, A216: a short line on a running job from at most the last 1 MiB of its output,
+    which the helper reads once the operator enrolled the scratch root; None when it cannot
+    (none enrolled, no output yet, the login gone). A failed read never stops the look."""
+    from chembook3d.api import hpc_jobs
+
+    try:
+        found = await hpc_jobs.node_progress(
+            entry["server_id"], entry["attempt"], record, -PROGRESS_TAIL, PROGRESS_TAIL
+        )
+        if found.get("job_id") != entry["job_id"]:
+            return None
+        return hpc_jobs.tail_progress(found["data"])
+    except Exception:  # noqa: BLE001 - whatever goes wrong, the watcher carries on
+        return None
+
+
 async def _import(investigation, entry: dict) -> dict:
     from fastapi import HTTPException
 
@@ -427,7 +491,7 @@ async def check_one(investigation, entry: dict, now: datetime | None = None) -> 
     else:
         report = saga_job.parse(log[0], entry["job_id"], log[1])
         if report.state == "started":
-            changes = {"state": "running"}
+            changes = {"state": "running", "progress": await _progress(entry, record)}
         elif report.state in {"completed", "ended"}:
             if report.wrapper_termination == "normal" and report.copy_announced:
                 changes = {"state": "ended", "ending": "completed", "evidence": report.evidence}

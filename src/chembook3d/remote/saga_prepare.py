@@ -9,6 +9,7 @@ import io
 import json
 import math
 import os
+import posixpath
 import re
 import secrets
 import selectors
@@ -1996,7 +1997,7 @@ def prepared_node(control, attempt):
     """The receipt of a finished preparation: its reviewed fields and input digest."""
     try:
         record = json.loads(
-            private_read(node_paths(control, attempt)["done"], 8192),
+            private_read(node_paths(control, attempt)["done"], 65536),  # D303f: and its exception
             object_pairs_hook=distinct_fields,
         )
     except FileNotFoundError:
@@ -2082,11 +2083,13 @@ def commit_node(control, paths, record, values=None, builder=None):
             os.fsync(directory)
 
 
-def check_request_open(control, request, charge, multiplicity, kind):
+def check_request_open(control, request, charge, multiplicity, kind, opens=None):
+    """The request's electronic state and its starts of this kind (D271c). A TS child needs
+    its request open, except one from a chosen structure (D303b), which may open it (`opens`)."""
     with policy_lock(control, ".submit-node.lock"):
         _, state = node_request_state(control, request)
     if state is None:
-        if kind == "child":
+        if not (kind != "child" if opens is None else opens):
             raise ValueError("Unknown node request.")
         return
     if (state["charge"], state["multiplicity"]) != (charge, multiplicity):
@@ -2771,7 +2774,10 @@ def with_input(root, record):
 
 
 def node_failure(control, root, record):
-    """D272c: the class of an ended node job, its evidence and whether it may be retried."""
+    """D272c: the class of an ended node job, its evidence and whether it may be retried; a
+    person's Stop is `cancelled`, a stop to salvage `salvaged` (D303e). A wall-time stop with
+    no output copied back gets its time-limit copy here (A220): then `copy` names it, and a
+    scan past its top in it has `top` and is not retried."""
     record = with_input(root, record)
     outcome = saved_outcome(*(node_paths(control, record["attempt"])[k]
                               for k in ("receipt", "submit_claim")))  # fmt: skip
@@ -2779,6 +2785,14 @@ def node_failure(control, root, record):
         return {"class": "uncertain", "evidence": "No Slurm receipt is recorded.",
                 "retry": False}  # fmt: skip
     stop = stopped_by_person(control, record["attempt"])
+    if stop is not None and stop.get("job_id") == outcome["job_id"] and stop.get("salvage"):
+        # D303e: stopped to salvage at the person's approval: never retried (D272c), but the
+        # node goes on from what it salvaged
+        return {"class": "salvaged", "evidence": "Stopped to salvage in Chembook at the "
+                "person's approval at " + str(stop["at"]) + " (scancel " + outcome["job_id"]
+                + "), salvage snapshot " + str(stop.get("snapshot")) + ". Reason: "
+                + str(stop["salvage"].get("reason")), "retry": False,
+                "job_id": outcome["job_id"]}  # fmt: skip
     if stop is not None and stop.get("job_id") == outcome["job_id"]:
         return {"class": "cancelled", "evidence": "Stopped in Chembook at " + str(stop["at"])
                 + " (scancel " + outcome["job_id"] + ").", "retry": False,
@@ -2790,9 +2804,41 @@ def node_failure(control, root, record):
     except UnicodeDecodeError:
         raise ValueError("The wrapper log or output is not text.") from None
     found, evidence = classify_failure(log, outcome["job_id"], output, record)
+    extra = {}
+    if found == "wall_time_no_output":  # A220: the run directory's output, copied once
+        copy, why_not = time_limit_copy(control, root, record)
+        if copy is None:
+            evidence += " " + why_not
+        else:
+            found, extra["copy"] = "wall_time", copy[0]
+            evidence += (
+                " The wrapper copied no output back; the helper copied the run directory's "
+                "output to " + SNAPSHOT_DIR + "/" + copy[0]["name"] + " (A220)."
+            )  # fmt: skip
     allowed = found in RETRYABLE[record["kind"]] and not record.get("retry_of")
+    if "copy" in extra and record["kind"] == "scan":
+        top = time_limit_top(root, control, record, copy)
+        if top is not None:  # A220: past its top, the scan top comes from the copy
+            extra["top"], allowed = top, False
+            evidence += (
+                " It timed out past its top (point " + str(top["point"]) + "); take the scan "
+                "top from the time-limit copy."
+            )  # fmt: skip
+    elif "copy" in extra and own_checkpoint(record):
+        allowed = False
+        evidence += " Its retry needs its own checkpoint, which did not come back."
     return {"class": found, "evidence": evidence, "retry": allowed,
-            "job_id": outcome["job_id"]}  # fmt: skip
+            "job_id": outcome["job_id"], **extra}  # fmt: skip
+
+
+def own_checkpoint(record):
+    """A TS child whose retry restarts from its own copied-back checkpoint (D272c), not from
+    coordinates (a scan's top, a chosen structure, or a whole input on its parent's geometry)."""
+    return (
+        record["kind"] == "child"
+        and not (record.get("scan_attempt") or record.get("structure"))
+        and bool(record.get("checkpoint_name"))
+    )
 
 
 def retry_fields(request):
@@ -2862,6 +2908,11 @@ def prepare_node_retry(request, policy, enabled, control):
         )
     source = with_input(root, source)
     failure = node_failure(control, root, source)
+    if "top" in failure:
+        raise ValueError(
+            "Not retried: the scan timed out past its top (point " + str(failure["top"]["point"])
+            + "); prepare the scan top from its time-limit copy (A220)."
+        )  # fmt: skip
     if not failure["retry"]:
         raise ValueError(
             "Not retried: the job ended as " + failure["class"].replace("_", " ") + " ("
@@ -2870,6 +2921,11 @@ def prepare_node_retry(request, policy, enabled, control):
         )  # fmt: skip
     files = attempt_results(root, source)
     output = None if files[".out"] is None else files[".out"].decode("utf-8")
+    if output is None and "copy" in failure:  # A220: from its time-limit copy
+        try:
+            output = read_snapshot(root, control, source, failure["copy"]["name"])[1].decode()
+        except UnicodeDecodeError:
+            raise ValueError("The time-limit copy is not text.") from None
     point = None if output is None or kind == "scan" else last_point(output, source)
     record = {k: v for k, v in source.items() if k not in ("attempt", "revision", "input")}
     record.update(
@@ -2882,9 +2938,8 @@ def prepare_node_retry(request, policy, enabled, control):
     # A TS child from a scan's top (D277b) starts from coordinates as a parent does, with the
     # TS job description's five steps and no freeze.
     # D279d: as does a TS child whose whole input ran on its parent's last geometry.
-    regenerated = kind == "parent" or (
-        kind == "child" and (bool(source.get("scan_attempt")) or not source["checkpoint_name"])
-    )
+    # D303b: as does a TS child from a chosen structure, from its own copy of that XYZ.
+    regenerated = kind == "parent" or (kind == "child" and not own_checkpoint(source))
     values = kind_resources(read_resources(control), kind)
     builder = None  # a retry that reuses the job's input keeps the builder's name it had
     if kind == "scan":
@@ -2958,6 +3013,10 @@ def prepare_node_retry(request, policy, enabled, control):
         if os.path.lexists(folder):
             raise ValueError("Existing or incomplete attempt. Inspect " + str(folder))
         folder.mkdir(mode=0o700)
+    if "copy" in failure and record["retry_from"].startswith(
+        ("the optimization step's last point", "the scan's last converged point")
+    ):
+        record["retry_from"] += ", read from its time-limit copy " + failure["copy"]["name"]
     data = text.encode("utf-8")
     if len(data) > LIMIT:
         raise ValueError("The retried input is too large.")
@@ -3364,8 +3423,17 @@ SHAPES = {
 def top_fields(request):
     fields = {"operation", "request", "attempt", "scan_attempt", "charge", "multiplicity",
               "output_sha256", "drops"}  # fmt: skip
-    if set(request) != fields:
+    extra = set(request) - fields
+    if not fields <= set(request) or extra not in (set(), {"snapshot", "exception"},
+                                                   {"snapshot"}):  # fmt: skip
         raise ValueError("Unexpected fields for prepare_node_scan_top.")
+    if "exception" in extra:  # D303d: from a snapshot of the running scan, approved
+        exception_shape(request["exception"], ("scan_top_running",))
+    if extra:  # D303e: alone, from the salvage snapshot of a scan stopped to salvage
+        if not isinstance(request["snapshot"], str) or not (
+            request["snapshot"] == "latest" or SNAPSHOT_NAME.fullmatch(request["snapshot"])
+        ):
+            raise ValueError("Name a snapshot of the scan, or 'latest'.")
     drops = request["drops"]
     if (
         any(
@@ -3405,11 +3473,18 @@ def scan_output(root, control, scan):
     return outcome["job_id"], files[".out"]
 
 
-def read_scan(root, control, scan, named):
-    """The scan's job ID, output digest, converged points and shape, from its own output."""
-    job_id, data = scan_output(root, control, scan)
+def read_scan(root, control, scan, named, snapshot=None):
+    """The scan's job ID, output digest, converged points and shape, from its own output; or,
+    D303d, from a snapshot of it running (`snapshot`: its record and bytes), up to its last
+    converged point."""
+    if snapshot is None:
+        job_id, data = scan_output(root, control, scan)
+        read = data
+    else:
+        job_id, data = snapshot[0]["job_id"], snapshot[1]
+        read = converged_part(data)
     try:
-        text = data.decode("utf-8")
+        text = read.decode("utf-8")
     except UnicodeDecodeError:
         raise ValueError("The scan's output is not text.") from None
     points = scan_points(text, with_input(root, scan))
@@ -3418,6 +3493,15 @@ def read_scan(root, control, scan, named):
     shape = scan_shape([p[1] for p in points], scan_steps(points), named)
     shape["points"] = [{"point": p[0], "energy": p[1]} for p in points]
     return job_id, digest(data), points, shape
+
+
+def same_snapshot(request, stored):
+    """A repeated preparation names the snapshot it read, or 'latest', or none as before."""
+    if ("snapshot" in request) != ("snapshot" in stored):
+        return False
+    if "snapshot" not in request:
+        return True
+    return request["snapshot"] in ("latest", stored["snapshot"]["name"])
 
 
 def xyz_text(atoms, title):
@@ -3460,18 +3544,25 @@ def prepare_node_scan_top(request, policy, enabled, control):
         "generator_sha256": enabled["generator_sha256"],
         "input_name": stem + ".inp",
     }
+    if "exception" in request:  # D303f, A216: the receipt holds the exception
+        record["exception"] = request["exception"]
     paths = node_paths(control, request["attempt"])
     folder = root / ("node-" + request["attempt"])
-    computed = ("revision", "xyz_sha256", "scan_job_id", "top", "shape")
+    computed = ("revision", "xyz_sha256", "scan_job_id", "top", "shape", "snapshot")
     if os.path.lexists(paths["done"]):
         stored = prepared_node(control, request["attempt"])
-        if as_asked(stored, computed) != record:
+        if as_asked(stored, computed) != record or not same_snapshot(request, stored):
             raise ValueError("This node attempt was prepared with different arguments.")
         return node_preview(folder, stored)
     check_request_open(control, record["request"], record["charge"], record["multiplicity"],
                        "child")  # fmt: skip
     named = {d["point"]: d["reason"].strip() for d in request["drops"]}
-    job_id, output, points, shape = read_scan(root, control, scan, named)
+    snapshot = None
+    if "exception" in request:
+        snapshot = read_snapshot(root, control, scan, request["snapshot"])
+    elif "snapshot" in request:  # D303e, A220: a salvage snapshot or a time-limit copy
+        snapshot = ended_snapshot(root, control, scan, request["snapshot"])
+    job_id, output, points, shape = read_scan(root, control, scan, named, snapshot)
     if output != request["output_sha256"]:
         raise ValueError("The scan's output changed since it was read. Read it again.")
     again = [str(step["to"]) for step in shape["steps"] if step["drop"]]
@@ -3513,6 +3604,8 @@ def prepare_node_scan_top(request, policy, enabled, control):
         top={"point": top[0], "energy": top[1]},
         shape=shape,
     )
+    if snapshot is not None:  # A216: the review names the file it read and its time
+        record["snapshot"] = snapshot[0]
     commit_node(control, paths, record, values, builder_name(command))
     return node_preview(folder, record)
 
@@ -3531,7 +3624,8 @@ DIRECTIONS = {  # the shape each needs (D277b) and the suffix of its XYZ
 def next_fields(request):
     fields = {"operation", "request", "attempt", "scan_attempt", "direction", "steps", "charge",
               "multiplicity", "output_sha256", "drops"}  # fmt: skip
-    if set(request) != fields:
+    extra = set(request) - fields
+    if not fields <= set(request) or extra not in (set(), {"snapshot"}):  # D303e
         raise ValueError("Unexpected fields for prepare_node_scan_next.")
     if request["direction"] not in DIRECTIONS or type(request["steps"]) is not int:
         raise ValueError("Give the direction, continue or reverse, and the number of steps.")
@@ -3615,16 +3709,19 @@ def prepare_node_scan_next(request, policy, enabled, control):
     paths = node_paths(control, request["attempt"])
     folder = root / ("node-" + request["attempt"])
     computed = ("revision", "xyz_sha256", "coordinate", "constraints", "scan_job_id",
-                "from_point", "shape")  # fmt: skip
+                "from_point", "shape", "snapshot")  # fmt: skip
     if os.path.lexists(paths["done"]):
         stored = prepared_node(control, request["attempt"])
-        if as_asked(stored, computed) != record:
+        if as_asked(stored, computed) != record or not same_snapshot(request, stored):
             raise ValueError("This node attempt was prepared with different arguments.")
         return node_preview(folder, stored)
     check_request_open(control, record["request"], record["charge"], record["multiplicity"],
                        "scan")  # fmt: skip
     named = {d["point"]: d["reason"].strip() for d in request["drops"]}
-    job_id, output, points, shape = read_scan(root, control, scan, named)
+    snapshot = None
+    if "snapshot" in request:  # D303e: from the salvage snapshot of a scan stopped to salvage
+        snapshot = salvage_snapshot(root, control, scan, request["snapshot"])
+    job_id, output, points, shape = read_scan(root, control, scan, named, snapshot)
     if output != request["output_sha256"]:
         raise ValueError("The scan's output changed since it was read. Read it again.")
     if shape["top"] is not None:
@@ -3653,6 +3750,8 @@ def prepare_node_scan_next(request, policy, enabled, control):
         from_point={"point": point[0], "energy": point[1]},
         shape=shape,
     )
+    if snapshot is not None:  # A216: the review names the file it read and its time
+        record["snapshot"] = snapshot[0]
     commit_node(control, paths, record, values, builder)
     return node_preview(folder, record)
 
@@ -3949,20 +4048,25 @@ def cancel_node(control, root, record, policy):
         raise ValueError("This attempt has no Slurm receipt to stop.")
     stopped = control / ("node-" + record["attempt"] + ".stopped")
     atomic_write(stopped, json.dumps({"job_id": outcome["job_id"], "at": now_stamp()}).encode())
+    detail = scancel(outcome["job_id"], SUBMIT_TIMEOUT)
+    return {"attempt": record["attempt"], "revision": record["revision"],
+            "job_id": outcome["job_id"], "state": "stopped", "detail": detail}  # fmt: skip
+
+
+def scancel(job_id, timeout):
+    """scancel on one Slurm job ID; what it said, or why it did not run."""
     try:
         done = subprocess.run(
-            ["scancel", outcome["job_id"]],
-            timeout=SUBMIT_TIMEOUT,
+            ["scancel", job_id],
+            timeout=timeout,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,
         )
         detail = (done.stderr or done.stdout)[:OUTPUT_LIMIT].decode("utf-8", errors="replace")
-        detail = detail.strip() or ("scancel exited with " + str(done.returncode))
+        return detail.strip() or ("scancel exited with " + str(done.returncode))
     except (OSError, subprocess.TimeoutExpired) as exc:
-        detail = "scancel did not run: " + str(exc)
-    return {"attempt": record["attempt"], "revision": record["revision"],
-            "job_id": outcome["job_id"], "state": "stopped", "detail": detail}  # fmt: skip
+        return "scancel did not run: " + str(exc)
 
 
 def stopped_by_person(control, attempt):
@@ -3970,6 +4074,638 @@ def stopped_by_person(control, attempt):
         return json.loads(private_read(control / ("node-" + attempt + ".stopped")))
     except FileNotFoundError:
         return None
+
+
+# ---------- D303c-d, A216: a running node job's output, read and snapshotted ----------
+# The operator enrolls the wrapper's scratch root once (enroll-scratch). The helper then finds
+# a running job's `.out` itself, from the attempt's own wrapper log, and reads it under that
+# root only: regular files, no symbolic links, no listing, at most 1 MiB per read. A snapshot
+# is a new file in the attempt's own folder, never a change to an existing one.
+
+SCRATCH_FILE = ".scratch-root.json"  # private to the operator, beside the node enrollment
+SNAPSHOT_DIR = "salvage"
+SNAPSHOT_LIMIT = 64 * 1024 * 1024  # bytes per snapshot (A216)
+SNAPSHOTS = 5  # snapshots per attempt, at most (A216)
+# what a snapshot is taken for: a scan's top while it runs (D303d), a salvage stop (D303e), or
+# a job that stopped at its wall time with no output copied back (A220); a salvage snapshot is
+# taken only by salvage_node and a time-limit copy only by node_failure, never asked for alone
+TIME_LIMIT = "time_limit"
+SNAPSHOT_PURPOSES = ("scan_top", "salvage", TIME_LIMIT)
+# D303d: a scan's top from a snapshot of it running; D303e: stop a node job to salvage it
+EXCEPTION_RULES = ("scan_top_running", "stop_salvage")
+SALVAGE_SETTLE = 8.0  # seconds, at most, that a salvage stop waits for the output to settle
+SALVAGE_POLL = 1.0  # seconds between its looks at the output's size
+SALVAGE_CANCEL = 30  # seconds scancel may take in a salvage stop, well inside the keeper's wait
+UTC_STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+SLURM_STATE = re.compile(r"[A-Z][A-Z_]{0,31}")
+SNAPSHOT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,90}-[1-5]\.out")
+
+
+def utc_stamp():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def scratch_command():
+    return "python3 ~/.local/lib/chembook3d/saga_prepare.py enroll-scratch PATH"
+
+
+def read_scratch(control):
+    """The enrolled scratch root's record, or None when the operator enrolled none."""
+    try:
+        found = json.loads(private_read(control / SCRATCH_FILE), object_pairs_hook=distinct_fields)
+    except FileNotFoundError:
+        return None
+    if (
+        not isinstance(found, dict)
+        or set(found) != {"scratch_root", "at"}
+        or not isinstance(found["scratch_root"], str)
+        or not found["scratch_root"].startswith("/")
+        or not isinstance(found["at"], str)
+    ):
+        raise ValueError("The scratch root enrollment is invalid. Run enroll-scratch again.")
+    return found
+
+
+def checked_scratch(path):
+    """An existing directory the operator owns and can read, named by its own real path."""
+    candidate = Path(path).expanduser()
+    if not candidate.is_absolute():
+        raise ValueError("Name the scratch root by its absolute path.")
+    try:
+        real = candidate.resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise ValueError("The scratch root " + str(candidate) + " does not exist.") from None
+    if real != candidate:
+        raise ValueError(
+            "Name the scratch root itself, not a link or a path through one: " + str(real)
+        )
+    attrs = os.lstat(str(real))
+    if not stat.S_ISDIR(attrs.st_mode):
+        raise ValueError("The scratch root must be a directory: " + str(real))
+    if attrs.st_uid != os.getuid():
+        raise ValueError("The scratch root must be owned by the operator: " + str(real))
+    if not os.access(str(real), os.R_OK | os.X_OK):
+        raise ValueError("The operator cannot read the scratch root: " + str(real))
+    return real
+
+
+def enroll_scratch(path=None):
+    """Operator command (D303c, A216): `enroll-scratch PATH` enrolls the wrapper's scratch
+    root, under which Claude and the watcher may read the output of Claude's own running node
+    jobs; `enroll-scratch` alone shows it (None when none is enrolled)."""
+    control = checked_control()
+    with policy_lock(control, ".submit-node.lock"):
+        enrollment_root(control)  # the work folder is enrolled first
+        if path is None:
+            return read_scratch(control)
+        found = {"scratch_root": str(checked_scratch(path)), "at": utc_stamp()}
+        atomic_write(control / SCRATCH_FILE, json.dumps(found).encode())
+        with open_directory(control, readable=True) as directory:
+            os.fsync(directory)
+    return found
+
+
+def scratch_root(control):
+    """The enrolled scratch root, checked again; refused clearly when none is enrolled."""
+    found = read_scratch(control)
+    if found is None:
+        raise ValueError(
+            "The operator has not enrolled the scratch root, so no running output can be read "
+            "(D303c). They run once on Saga: " + scratch_command()
+        )
+    try:
+        return checked_scratch(found["scratch_root"])
+    except (OSError, ValueError) as exc:
+        raise ValueError(
+            "The enrolled scratch root is no longer usable (" + str(exc) + "). The operator "
+            "enrolls it again with: " + scratch_command()
+        ) from None
+
+
+def work_space(log, job_id, stem):
+    """The run directory the wrapper log names for this job (its `Work space:` line), as
+    parsers/saga_job.py reads it: the log names the job once, its JobName is the attempt's
+    stem and the directory is absolute, normalized and named `<job ID>-<stem>`."""
+    text = log.replace("\r\n", "\n")
+    starts = list(STARTED.finditer(text))
+    if [m.group(1) for m in starts] != [job_id]:
+        raise ValueError("The wrapper log does not name this attempt's Slurm job once.")
+    lines = text[starts[0].end() :].splitlines()
+    names = [line[len("JobName: ") :] for line in lines if line.startswith("JobName: ")]
+    if not names:
+        raise ValueError("The job has not started yet: its wrapper log names no job name.")
+    if names[0] != stem:
+        raise ValueError("The wrapper log names another job than this attempt's.")
+    spaces = {line[len("Work space: ") :] for line in lines if line.startswith("Work space: ")}
+    if not spaces:
+        raise ValueError("The job has not started yet: its wrapper log names no run directory.")
+    if len(spaces) != 1:
+        raise ValueError("The wrapper log names more than one run directory.")
+    path = spaces.pop()
+    if (
+        not path.startswith("/")
+        or "\0" in path
+        or posixpath.normpath(path) != path
+        or posixpath.basename(path) != job_id + "-" + stem
+    ):
+        raise ValueError("The wrapper log's run directory is not this job's.")
+    return Path(path)
+
+
+def own_attempt(control, attempt):
+    """A node attempt of one of the agent's node requests on this work folder."""
+    record = prepared_node(control, attempt)
+    with policy_lock(control, ".submit-node.lock"):
+        _, state = node_request_state(control, record["request"])
+    if state is None or state["attempts"].get(attempt) != record["kind"]:
+        raise ValueError("This attempt is not part of its node request.")
+    return record
+
+
+@contextmanager
+def run_output(control, root, record):
+    """D303c: the running job's `.out`, pinned by descriptor: (fd, attrs, job ID, name). The
+    path comes from the attempt's own wrapper log and must lie under the enrolled scratch
+    root, with no symbolic link anywhere on it."""
+    scratch = scratch_root(control)
+    outcome = saved_outcome(*(node_paths(control, record["attempt"])[k]
+                              for k in ("receipt", "submit_claim")))  # fmt: skip
+    if outcome is None or outcome["state"] != "submitted":
+        raise ValueError("This attempt has no Slurm receipt.")
+    job_id = outcome["job_id"]
+    log = wrapper_log(root, record)
+    if log is None:
+        raise ValueError("The job has not started yet: its wrapper log is not there.")
+    stem = record["input_name"][:-4]
+    directory = work_space(log[0], job_id, stem)
+    if scratch not in directory.parents:
+        raise ValueError("The job's run directory is outside the enrolled scratch root.")
+    name = stem + ".out"
+    try:
+        with open_directory(directory) as folder:
+            fd = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=folder)
+    except FileNotFoundError:
+        raise ValueError(
+            "The job's running output is not there: it has not written one yet, or it ended "
+            "and its run directory is gone (its output is then in its submission folder)."
+        ) from None
+    except NotADirectoryError:
+        raise ValueError("The job's run directory has a symbolic link on its path.") from None
+    try:
+        attrs = os.fstat(fd)
+        if not stat.S_ISREG(attrs.st_mode):
+            raise ValueError("The job's running output is not a regular file.")
+        yield fd, attrs, job_id, name
+    finally:
+        os.close(fd)
+
+
+def slurm_state(job_id):
+    """The job's Slurm state now (squeue, then sacct); UNKNOWN when Slurm cannot say."""
+    for command in (["squeue", "-h", "-j", job_id, "-o", "%T"],
+                    ["sacct", "-j", job_id, "-X", "-n", "-P", "-o", "State"]):  # fmt: skip
+        out = slurm(command)
+        words = (out or "").split()
+        if words:
+            state = words[0].rstrip("+")
+            return state if SLURM_STATE.fullmatch(state) else "UNKNOWN"
+    return "UNKNOWN"
+
+
+def node_progress(control, root, record, offset, length):
+    """D303c: a byte range, at most 1 MiB, of one of the agent's own running node jobs'
+    output, with its size and the job's Slurm state. Reads only."""
+    if type(offset) is not int or type(length) is not int or not 0 <= length <= FILE_LIMIT:
+        raise ValueError("Expected an integer offset and a length between 0 and 1 MiB.")
+    with run_output(control, root, record) as (fd, attrs, job_id, name):
+        size = attrs.st_size
+        start = max(size + offset, 0) if offset < 0 else min(offset, size)
+        count = min(length, size - start)
+        data = b""
+        if count:
+            with open("/proc/self/fd/" + str(fd), "rb") as stream:
+                stream.seek(start)
+                data = stream.read(count)
+    return {
+        "attempt": record["attempt"],
+        "job_id": job_id,
+        "slurm_state": slurm_state(job_id),
+        "name": name,
+        "size": size,
+        "modified": int(attrs.st_mtime),
+        "offset": start,
+        "data": base64.b64encode(data).decode("ascii"),
+    }
+
+
+def exclusive_file(directory, name):
+    """A new file, created exclusively; None when the name is taken."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    try:
+        return os.open(name, flags, 0o600, dir_fd=directory)
+    except FileExistsError:
+        return None
+
+
+def snapshot_node_output(control, root, record, purpose):
+    """D303d, A216: copy the running job's `.out` into a new file of its attempt's folder,
+    `salvage/<stem>-<n>.out` (at most 64 MiB, at most 5 per attempt), and beside it a record of
+    its size, SHA-256, time (UTC), the job's Slurm state and ID, and what it was taken for."""
+    if purpose not in SNAPSHOT_PURPOSES:
+        raise ValueError("Unknown snapshot purpose.")
+    if purpose == "scan_top" and record.get("kind") != "scan":
+        raise ValueError("Only a relaxed scan's output is snapshotted for its top.")
+    stem = record["input_name"][:-4]
+    folder = root / ("node-" + record["attempt"])
+    with run_output(control, root, record) as (fd, attrs, job_id, source):
+        size = attrs.st_size
+        if not size:
+            raise ValueError("The job's running output is empty.")
+        if size > SNAPSHOT_LIMIT:
+            raise ValueError("The job's running output is larger than 64 MiB (A216).")
+        state = slurm_state(job_id)
+        with open_directory(folder) as directory:
+            try:
+                os.mkdir(SNAPSHOT_DIR, 0o700, dir_fd=directory)
+            except FileExistsError:
+                pass
+        with open_directory(folder / SNAPSHOT_DIR, readable=True) as directory:
+            name, sink = None, None
+            for number in range(1, SNAPSHOTS + 1):
+                candidate = stem + "-" + str(number) + ".out"
+                sink = exclusive_file(directory, candidate)
+                if sink is not None:
+                    name = candidate
+                    break
+            if name is None:
+                raise ValueError(
+                    "This attempt has " + str(SNAPSHOTS) + " snapshots already, the most it "
+                    "may have (A216)."
+                )
+            hasher, copied = hashlib.sha256(), 0
+            with os.fdopen(sink, "wb") as out, open("/proc/self/fd/" + str(fd), "rb") as stream:
+                while copied < size:
+                    chunk = stream.read(min(FILE_LIMIT, size - copied))
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    hasher.update(chunk)
+                    copied += len(chunk)
+                out.flush()
+                os.fsync(out.fileno())
+            found = {
+                "attempt": record["attempt"],
+                "name": name,
+                "source": source,
+                "size": copied,
+                "sha256": hasher.hexdigest(),
+                "at": utc_stamp(),
+                "slurm_state": state,
+                "job_id": job_id,
+                "purpose": purpose,
+            }
+            meta = exclusive_file(directory, name[:-4] + ".json")
+            if meta is None:
+                raise ValueError("The snapshot's record exists already. Inspect " + str(folder))
+            with os.fdopen(meta, "wb") as out:
+                out.write(json.dumps(found).encode())
+                out.flush()
+                os.fsync(out.fileno())
+            os.fsync(directory)
+    return found
+
+
+def snapshot_names(record):
+    stem = record["input_name"][:-4]
+    return [stem + "-" + str(n) + ".out" for n in range(1, SNAPSHOTS + 1)]
+
+
+def read_snapshot(root, control, scan, wanted):
+    """A snapshot of the scan's output by name, or the latest one: (its record, its bytes),
+    checked against its record and the scan's Slurm receipt."""
+    outcome = saved_outcome(*(node_paths(control, scan["attempt"])[k]
+                              for k in ("receipt", "submit_claim")))  # fmt: skip
+    if outcome is None or outcome["state"] != "submitted":
+        raise ValueError("Choose a submitted scan with a recorded Slurm receipt.")
+    names = snapshot_names(scan)
+    try:
+        with open_directory(root / ("node-" + scan["attempt"]) / SNAPSHOT_DIR) as directory:
+            base = Path("/proc/self/fd") / str(directory)
+            if wanted == "latest":
+                present = [n for n in names if os.path.lexists(str(base / (n[:-4] + ".json")))]
+                if not present:
+                    raise FileNotFoundError
+                wanted = present[-1]
+            elif wanted not in names:
+                raise ValueError("Name one of the scan's own snapshots.")
+            meta = json.loads(read_file(base / (wanted[:-4] + ".json"), 4096),
+                              object_pairs_hook=distinct_fields)  # fmt: skip
+            data = read_file(base / wanted, SNAPSHOT_LIMIT)
+    except FileNotFoundError:
+        raise ValueError("The scan has no such snapshot.") from None
+    if (
+        not isinstance(meta, dict)
+        or meta.get("attempt") != scan["attempt"]
+        or meta.get("name") != wanted
+        or meta.get("job_id") != outcome["job_id"]
+        or meta.get("purpose") not in SNAPSHOT_PURPOSES
+        or meta.get("size") != len(data)
+        or meta.get("sha256") != digest(data)
+    ):
+        raise ValueError("The snapshot does not match its record.")
+    return meta, data
+
+
+def converged_part(data):
+    """A running output up to the end of its last converged point's line: a table the job was
+    still writing is left out (D303d). Only converged points count, as for a finished scan."""
+    at = data.rfind(b"\n Optimization completed.")
+    if at < 0:
+        return data
+    end = data.find(b"\n", at + 1)
+    return data if end < 0 else data[: end + 1]
+
+
+def salvage_snapshot(root, control, scan, wanted):
+    """D303e: a salvage snapshot of a scan stopped to salvage, which a scan top or continuation
+    reads without a second approval: the helper reads a file it wrote itself."""
+    outcome = saved_outcome(*(node_paths(control, scan["attempt"])[k]
+                              for k in ("receipt", "submit_claim")))  # fmt: skip
+    stop = stopped_by_person(control, scan["attempt"])
+    if (
+        outcome is None
+        or stop is None
+        or not stop.get("salvage")
+        or stop.get("job_id") != outcome.get("job_id")
+    ):
+        raise ValueError(
+            "Only a scan stopped to salvage is read from its snapshot without the person's "
+            "approval (D303e)."
+        )
+    found = read_snapshot(root, control, scan, wanted)
+    if found[0]["purpose"] != "salvage":
+        raise ValueError("Name a salvage snapshot of the scan, or 'latest' (D303e).")
+    return found
+
+
+def ended_snapshot(root, control, scan, wanted):
+    """D303e: the salvage snapshot of a scan stopped to salvage; A220: or the time-limit copy
+    of a scan that stopped at its wall time. Either is a file the helper wrote itself after the
+    job ended, so a scan top reads it without the person's approval."""
+    stop = stopped_by_person(control, scan["attempt"])
+    if stop is not None and stop.get("salvage"):
+        return salvage_snapshot(root, control, scan, wanted)
+    found = time_limit_found(root, control, scan)
+    if found is None:
+        raise ValueError(
+            "Only a scan stopped to salvage, or one stopped at its wall time with a time-limit "
+            "copy, is read from a snapshot without the person's approval (D303e, A220)."
+        )
+    if wanted not in ("latest", found[0]["name"]):
+        raise ValueError("Name the scan's time-limit copy, or 'latest' (A220).")
+    return found
+
+
+# ---------- A220: a job stopped at its wall time, its output copied from the run directory ----
+# When the wrapper copied no output back, the helper copies the run directory's `.out` into the
+# attempt's own folder once, as the wrapper's copy-back would have: the same scratch root, the
+# path from the attempt's own wrapper log, the same snapshot files and caps (D303c-d). The job
+# has ended, so nothing is asked of the person; a person's Stop or a salvage keeps its class.
+
+
+def time_limit_found(root, control, record):
+    """The attempt's time-limit copy, (its record, its bytes), or None."""
+    try:
+        with open_directory(root / ("node-" + record["attempt"]) / SNAPSHOT_DIR) as directory:
+            base = Path("/proc/self/fd") / str(directory)
+            for name in snapshot_names(record):
+                try:
+                    meta = json.loads(read_file(base / (name[:-4] + ".json"), 4096),
+                                      object_pairs_hook=distinct_fields)  # fmt: skip
+                except FileNotFoundError:
+                    continue
+                if isinstance(meta, dict) and meta.get("purpose") == TIME_LIMIT:
+                    return read_snapshot(root, control, record, name)
+    except FileNotFoundError:
+        return None
+    return None
+
+
+def time_limit_copy(control, root, record):
+    """The attempt's time-limit copy, taken now when there is none: ((record, bytes), None),
+    or (None, why there is none)."""
+    with policy_lock(control, ".submit-node.lock"):
+        found = time_limit_found(root, control, record)
+        if found is not None:
+            return found, None
+        try:
+            if read_scratch(control) is None:
+                return None, (
+                    "No output came back; with the scratch root enrolled the helper copies a "
+                    "timed-out job's output from its run directory (A220): " + scratch_command()
+                )  # fmt: skip
+            taken = snapshot_node_output(control, root, record, TIME_LIMIT)
+            return read_snapshot(root, control, record, taken["name"]), None
+        except (OSError, ValueError) as exc:
+            return None, "No time-limit copy from its run directory: " + str(exc)
+
+
+def time_limit_top(root, control, scan, copy):
+    """A scan's top in its time-limit copy by the D277b shape rules a scan top uses (with no
+    named drops), or None."""
+    try:
+        _, _, _, shape = read_scan(root, control, scan, {}, copy)
+    except ValueError:
+        return None
+    again = any(step["drop"] for step in shape["steps"])
+    if shape["top"] is None or (scan.get("direction") == "reverse" and again):
+        return None
+    return dict(shape["points"][shape["top"] - 1])
+
+
+def output_size(control, root, record):
+    """The running output's size now; None when it cannot be read any more."""
+    try:
+        with run_output(control, root, record) as (_, attrs, _job, _name):
+            return attrs.st_size
+    except (OSError, ValueError):
+        return None
+
+
+def settled_size(control, root, record, size):
+    """The output's size once it stopped growing after a stop, looked at every SALVAGE_POLL
+    seconds for at most SALVAGE_SETTLE seconds (D303e); the last size seen."""
+    deadline = time.monotonic() + SALVAGE_SETTLE
+    steady = 0
+    while time.monotonic() < deadline and steady < 2:
+        time.sleep(SALVAGE_POLL)
+        now = output_size(control, root, record)
+        if now is None:
+            break
+        steady = steady + 1 if now == size else 0
+        size = now
+    return size
+
+
+def salvage_node(control, root, record, exception):
+    """D303e: stop one of the agent's running node jobs to use what it has done, as the person
+    approved it: snapshot its output (purpose salvage), write the stop marker with the
+    exception, scancel its Slurm job, then snapshot again if the output grew. When the first
+    snapshot fails the job is not stopped. The marker makes the job `salvaged`: never retried,
+    but the node goes on. Nothing on Saga is edited or deleted."""
+    paths = node_paths(control, record["attempt"])
+    outcome = saved_outcome(paths["receipt"], paths["submit_claim"])
+    if outcome is None or outcome["state"] != "submitted":
+        raise ValueError("This attempt has no Slurm receipt to stop.")
+    stopped = control / ("node-" + record["attempt"] + ".stopped")
+    if os.path.lexists(str(stopped)):
+        raise ValueError("This job was stopped already, so it is not stopped to salvage.")
+    try:
+        first = snapshot_node_output(control, root, record, "salvage")
+    except ValueError as exc:
+        raise ValueError(
+            "Not stopped: its output could not be salvaged first (" + str(exc) + ")"
+        ) from None
+    marker = {"job_id": outcome["job_id"], "at": now_stamp(), "salvage": exception,
+              "snapshot": first["name"]}  # fmt: skip
+    atomic_write(stopped, json.dumps(marker).encode())
+    detail = scancel(outcome["job_id"], SALVAGE_CANCEL)
+    snapshots, again = [first], None
+    if settled_size(control, root, record, first["size"]) > first["size"]:
+        try:
+            snapshots.append(snapshot_node_output(control, root, record, "salvage"))
+        except ValueError as exc:
+            again = "The output grew after the stop but was not snapshotted again: " + str(exc)
+    return {"attempt": record["attempt"], "revision": record["revision"],
+            "job_id": outcome["job_id"], "state": "salvaged", "detail": detail,
+            "snapshots": snapshots, "again": again}  # fmt: skip
+
+
+def exception_shape(exception, rules=EXCEPTION_RULES):
+    """A216: `exception: {rule, reason, confirmation, at}` of a job the person approved."""
+    if (
+        not isinstance(exception, dict)
+        or set(exception) != {"rule", "reason", "confirmation", "at"}
+        or exception["rule"] not in rules
+        or not isinstance(exception["reason"], str)
+        or not 0 < len(exception["reason"].strip()) <= 1000
+        or not isinstance(exception["confirmation"], str)
+        or not HEX32.fullmatch(exception["confirmation"])
+        or not isinstance(exception["at"], str)
+        or not UTC_STAMP.fullmatch(exception["at"])
+    ):
+        raise ValueError("Invalid exception record (rule, reason, confirmation, at).")
+
+
+# ---------- D303b: a TS from a structure the agent chose, as the person approved it ----------
+# A TS child needs a finished constrained parent (D271b, D302) or a finished scan (D277b); with
+# the person's approval it starts instead from an XYZ the agent wrote in geometries/, with all
+# steps of the enrolled TS job description, as from a scan's top. The bonds the agent names are
+# the job's frozen coordinates for the verdict (D272d, D302d) only: the input constrains nothing.
+
+SOURCE_LIMIT = 200  # characters of the agent's word on where the structure came from
+
+
+def structure_fields(request):
+    fields = {"operation", "request", "attempt", "geometry", "charge", "multiplicity", "bonds",
+              "source", "xyz_sha256", "exception"}  # fmt: skip
+    if set(request) != fields:
+        raise ValueError("Unexpected fields for prepare_node_ts_structure.")
+    exception_shape(request["exception"], ("ts_from_structure",))
+    source = request["source"]
+    if (
+        any(
+            not isinstance(request[k], str) or not HEX32.fullmatch(request[k])
+            for k in ("request", "attempt")
+        )
+        or not isinstance(request["geometry"], str)
+        or not XYZ_NAME.fullmatch(request["geometry"])
+        or not isinstance(request["xyz_sha256"], str)
+        or not HEX64.fullmatch(request["xyz_sha256"])
+        or type(request["charge"]) is not int
+        or not -20 <= request["charge"] <= 20
+        or type(request["multiplicity"]) is not int
+        or not 1 <= request["multiplicity"] <= 20
+        or not isinstance(source, str)
+        or not 0 < len(source.strip()) <= SOURCE_LIMIT
+        or any(ord(c) < 32 for c in source)
+    ):
+        raise ValueError(
+            "Invalid node request, attempt, geometry, charge, multiplicity, digest or source."
+        )
+    bonds = request["bonds"]
+    if not isinstance(bonds, list) or any(not isinstance(b, list) or len(b) != 2 for b in bonds):
+        raise ValueError("Name 1 to " + str(FREEZE_LIMIT) + " bonds, each by two atom numbers.")
+    freeze_shape(bonds)  # 1 to 4, distinct atoms, none named twice
+
+
+def prepare_node_ts_structure(request, policy, enabled, control):
+    """D303b: the TS child from a structure the agent chose, all steps of the enrolled TS job
+    description started from the XYZ it wrote in geometries/ (read here, by name, and only if
+    its digest is the one the person approved), checked as for a parent. The named bonds are
+    recorded as the job's `freeze`, for the verdict; no ModRedundant line is written. One of
+    the request's 2 TS children (D271c)."""
+    structure_fields(request)
+    root = Path(policy["work_root"])
+    check_root(root)
+    name = request["geometry"]
+    stem = name[:-4]
+    job = enabled["jobs"][NODE_KINDS["child"]]
+    record = {
+        "kind": "child",
+        "request": request["request"],
+        "attempt": request["attempt"],
+        "geometry": name,
+        "charge": request["charge"],
+        "multiplicity": request["multiplicity"],
+        "freeze": request["bonds"],  # D302d: the verdict reads them via saga_verify.frozen
+        "structure": {"xyz": name, "sha256": request["xyz_sha256"], "source": request["source"]},
+        "exception": request["exception"],  # D303f, A216
+        "job_file": job["name"],
+        "job_sha256": job["sha256"],
+        "generator_sha256": enabled["generator_sha256"],
+        "input_name": stem + ".inp",
+    }
+    paths = node_paths(control, request["attempt"])
+    folder = root / ("node-" + request["attempt"])
+    if os.path.lexists(paths["done"]):
+        stored = prepared_node(control, request["attempt"])
+        if as_asked(stored, ("revision", "xyz_sha256")) != record:
+            raise ValueError("This node attempt was prepared with different arguments.")
+        return node_preview(folder, stored)
+    # D271c: counted as a TS child; like a parent it may open the request (charge, spin)
+    check_request_open(control, record["request"], record["charge"], record["multiplicity"],
+                       "child", opens=True)  # fmt: skip
+    command = enrolled_tools(root, enabled, "child")
+    inbox = root / "geometries"
+    if inbox.is_symlink():
+        raise ValueError("The geometries directory must be inside the pilot.")
+    with open_directory(inbox) as directory:
+        chosen = read_file(Path("/proc/self/fd") / str(directory) / name, FILE_LIMIT)
+    if digest(chosen) != request["xyz_sha256"]:
+        raise ValueError(
+            "geometries/" + name + " is not the structure the person approved (its SHA-256 "
+            "differs). Ask again with the file as it is."
+        )
+    atoms = parse_xyz(chosen)
+    freeze_plan(request["bonds"], [a[1] for a in atoms])  # atoms within it, apart; lines unused
+    values = kind_resources(read_resources(control), "child")
+    env = builder_env("child", record["charge"], record["multiplicity"], values)
+    text, xyz = generate(folder, paths["claim"], command, name, atoms, env)
+    try:
+        check_node_input(text, atoms, stem, record["charge"], record["multiplicity"], ts=True)
+        if any("MODREDUNDANT" in " ".join(route_keys(step).get("OPT", []))
+               for step in linked_steps(text)):  # fmt: skip
+            raise ValueError("The TS input must constrain nothing (D303b).")
+    except ValueError as exc:
+        raise ValueError(str(exc) + " Inspect " + str(folder)) from None
+    data = text.encode("utf-8")
+    if len(data) > LIMIT:
+        raise ValueError("The TS input is too large.")
+    atomic_write(folder / record["input_name"], data)
+    record.update(revision=digest(data), xyz_sha256=digest(xyz))
+    commit_node(control, paths, record, values, builder_name(command))
+    return node_preview(folder, record)
 
 
 def node_preview(folder, record):
@@ -4008,15 +4744,28 @@ def node_operation(request, policy):
         return prepare_node_scan_top(request, policy, enabled, control)
     if operation == "prepare_node_scan_next":
         return prepare_node_scan_next(request, policy, enabled, control)
+    if operation == "prepare_node_ts_structure":  # D303b, as the person approved it
+        return prepare_node_ts_structure(request, policy, enabled, control)
     if operation == "node_budget":
         if set(request) != {"operation"}:
             raise ValueError("Unexpected fields for node_budget.")
         return node_budget(control, policy)
+    if operation == "node_progress":  # D303c: a read, of the agent's own running job
+        if set(request) != {"operation", "attempt", "offset", "length"}:
+            raise ValueError("Unexpected fields for node_progress.")
+        root = Path(policy["work_root"])
+        check_root(root)
+        record = own_attempt(control, request["attempt"])
+        return node_progress(control, root, record, request["offset"], request["length"])
     keys = {"operation", "attempt", "revision"}
     if operation == "submit_node":
         keys = keys.union(RESOURCES, {"signature"})
     elif operation == "cancel_node":
         keys = keys | {"signature"}
+    elif operation == "snapshot_node_output":  # D303d: signed, as the person approved it
+        keys = keys | {"purpose", "signature"}
+    elif operation == "salvage_node":  # D303e: signed, as the person approved it
+        keys = keys | {"exception", "signature"}
     elif operation not in ("node_status", "node_failure"):
         raise ValueError("Unsupported node operation.")
     if set(request) != keys:
@@ -4035,12 +4784,25 @@ def node_operation(request, policy):
         )
     ):
         raise ValueError("Request must match the prepared node attempt and resources.")
-    if operation in ("submit_node", "cancel_node"):
+    if operation in ("submit_node", "cancel_node", "snapshot_node_output", "salvage_node"):
         verify_signature(request, enabled["key"])
     root = Path(policy["work_root"])
     folder = root / ("node-" + attempt)
     if operation == "cancel_node":
         return cancel_node(control, root, record, policy)
+    if operation == "snapshot_node_output":
+        if request["purpose"] != "scan_top":  # a salvage snapshot comes with its stop only
+            raise ValueError("Unknown snapshot purpose.")
+        check_root(root)
+        own_attempt(control, attempt)
+        return snapshot_node_output(control, root, record, request["purpose"])
+    if operation == "salvage_node":
+        exception_shape(request["exception"])
+        if request["exception"]["rule"] == "scan_top_running" and record.get("kind") != "scan":
+            raise ValueError("Only a relaxed scan is stopped for its top.")
+        check_root(root)
+        own_attempt(control, attempt)
+        return salvage_node(control, root, record, request["exception"])
     if operation == "node_failure":
         check_root(root)
         return {"attempt": attempt, "revision": record["revision"],
@@ -4437,6 +5199,14 @@ def main():
             budget["core_hours"], "core-hours from", budget["renewed"],
         )  # fmt: skip
         return
+    if len(sys.argv) in (2, 3) and sys.argv[1] == "enroll-scratch":
+        found = enroll_scratch(*sys.argv[2:])
+        if found is None:
+            print("No scratch root is enrolled, so no running output can be read (D303c).")
+        else:
+            print(("Enrolled the scratch root " if len(sys.argv) == 3 else "Scratch root: ")
+                  + found["scratch_root"] + " (" + found["at"] + ")")  # fmt: skip
+        return
     if len(sys.argv) <= 6 and sys.argv[1:2] == ["set-resources"]:
         found = set_resources(*sys.argv[2:])
         print(resources_text(found))
@@ -4449,7 +5219,7 @@ def main():
             "| enroll-jobs MINIMUM.jd TS.jd [SP.jd] [--test FILE.xyz CHARGE MULTIPLICITY] "
             "| enroll-builder [PATH [--test FILE.xyz CHARGE MULTIPLICITY] | default] "
             "| set-budget [JOBS] [CORE_HOURS] | set-resources [[KIND] NODES CORES HOURS "
-            "| KIND default]]"
+            "| KIND default]] | enroll-scratch [PATH]"
         )
     request = parse_request(sys.stdin.buffer.read(JSON_LIMIT + 1))
     policy = json.loads(read_file(control_dir() / MARKER, 4096))
@@ -4479,6 +5249,9 @@ def main():
         "node_failure",
         "node_budget",
         "cancel_node",
+        "node_progress",
+        "snapshot_node_output",
+        "salvage_node",
     ):
         result = node_operation(request, policy)
     else:

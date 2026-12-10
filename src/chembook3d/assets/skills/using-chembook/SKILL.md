@@ -148,6 +148,13 @@ distances, angles or dihedrals held. **Draw…** opens a 2D drawing
 editor (Ketcher), and **Draw from this structure…** starts it from the current structure.
 Editing a node that already has calculations makes a new, derived node.
 
+**Which calculation gives the node's geometry.** In the inspector's list of calculations, the
+one the node's 3D structure, geometry level and energies come from carries a **Node geometry**
+tag. An import picks it by itself (the best optimization). When it picked the wrong one, expand
+another calculation of the node that has the node's atoms and click **Use as node geometry**: its
+final structure becomes the node's, with no derived node, and the change is in the node's
+history. Click the same button in the other calculation to go back.
+
 **IRC.** **IRC…** on a transition-state node opens the IRC window. It keeps the TS's IRC apart
 from the node: **Import IRC…** adds the path in each direction, and **Import end-point job…** the
 optimization and frequency job at each end. The chart joins both directions through the TS.
@@ -184,7 +191,13 @@ canvas and the view.
 - **Discard…**, in the band or in the playground's **⋯** menu on the start screen, sends its
   folder to the recycle bin after showing its folder and size (its files shared with the
   original free no room). The original is not changed. If the recycle bin cannot take it, as on
-  some network drives, nothing is deleted.
+  some network drives, nothing is deleted. It waits while a Saga job of the playground is still
+  submitted, queued or running, and names each: let them end, or Stop them first. A merged
+  playground cannot follow or stop the jobs its merge left there: undo the merge, or discard it
+  once they are seven days old.
+- **Make its own investigation…**, in the band or the **⋯** menu, moves the playground's folder
+  out of its original to a folder you choose, where it opens as an investigation of its own; its
+  Saga jobs, running or not, move with it, except those a merge already moved to the original.
 
 ### Let Claude work in a playground
 
@@ -211,6 +224,11 @@ changed and removed since it was made, grouped by node, with a tick box each.
 - **Merge** first saves a copy of the original in its `backups` folder, then writes the ticked
   changes in one go. They appear in the original's history as they were made in the playground
   (by you, Claude or an import), after one "merged from playground" entry.
+- **Saga jobs**: the jobs of nodes that are in the original after the merge move there with all
+  their records (submitted, running, ended). Jobs of nodes that were not merged stay with the
+  playground, and the review warns if one of them is still running. **Work on its own** stays off
+  in the original; turn it on there to follow the moved jobs. Standing rules stay with each
+  investigation and are not moved.
 
 A playground merges once. Afterwards it still opens, read-only, so you can look at it; make a
 new playground from the original to go on.
@@ -220,7 +238,8 @@ new playground from the original to go on.
 In the original's **History**, the "Merged from playground" line has **Undo merge**. It first
 lists what the undo does: what the merge added is removed, what it removed comes back, and the
 fields it changed go back to their values before. A field changed again after the merge is kept
-as it is, and the list says so. **Undo merge** saves a copy of the original in `backups` first.
+as it is, and the list says so. Saga jobs the merge moved go back to the playground, and the list
+says how many. **Undo merge** saves a copy of the original in `backups` first.
 
 The undo is refused, with a list of what is in the way, while later work builds on the merge:
 for example an edge, a calculation or a note added to a node the merge brought, or a merged node

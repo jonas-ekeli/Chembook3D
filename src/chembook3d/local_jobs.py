@@ -361,6 +361,7 @@ def create_job(
     fix_mode: dict[str, Any] | None = None,
     follow_mode: dict[str, Any] | None = None,
     scan_path: dict[str, Any] | None = None,
+    stub_delay_s: float | None = None,
 ) -> dict[str, Any]:
     """Start a job. `limit` (seconds, D223) refuses one whose estimate is longer: the longest
     job Claude may start while it works on its own. D258: `start` runs it from another
@@ -369,7 +370,10 @@ def create_job(
     the node's, and its result is imported by the usual rules (D246). D263c: `follow_mode`
     makes a job that follows a TS's imaginary mode both ways from `start` (its frequency
     calculation's structure, in that calculation's order), never imported. D297: `scan_path`
-    (with `scan`) makes the scan a path between two nodes, put on their edge when imported."""
+    (with `scan`) makes the scan a path between two nodes, put on their edge when imported.
+    `stub_delay_s` (tests only) overrides CHEMBOOK3D_LOCAL_STUB_DELAY for this job; it is
+    ignored unless the method is a test method, which are offered only with
+    CHEMBOOK3D_LOCAL_STUB=1."""
     if method not in methods():
         raise LocalJobError(f"Unknown method {method!r}; offered: {', '.join(methods())}")
     atoms = node_service.atoms_of(node)
@@ -488,8 +492,11 @@ def create_job(
             job["kind"] = FOLLOW_MODE  # D263c: both ends of the mode, information only
             job["follow_mode"] = follow_mode
             job.pop("replace", None)
-        if method in TEST_METHODS and os.environ.get("CHEMBOOK3D_LOCAL_STUB_DELAY"):
-            job["stub_delay_s"] = float(os.environ["CHEMBOOK3D_LOCAL_STUB_DELAY"])
+        if method in TEST_METHODS:
+            if stub_delay_s is not None:
+                job["stub_delay_s"] = stub_delay_s
+            elif os.environ.get("CHEMBOOK3D_LOCAL_STUB_DELAY"):
+                job["stub_delay_s"] = float(os.environ["CHEMBOOK3D_LOCAL_STUB_DELAY"])
         _write(path / JOB_JSON, job)
         shutil.copyfile(WORKER_SOURCE, path / WORKER)
     _spawn(path)

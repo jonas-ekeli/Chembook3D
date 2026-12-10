@@ -135,6 +135,46 @@ def test_refine_runs_detached_and_imports_onto_the_node(open_client, water, stub
     assert again.status_code == 422  # once only
     listed = open_client.get("/api/local/jobs").json()
     assert listed[0]["imported"]["present"] is True and not listed[0]["importable"]
+    assert listed[0]["progress"]["energies"]
+    # A222: Claude's compact list leaves imported jobs out and never carries the histories
+    compact = open_client.get("/api/local/jobs?compact=true").json()
+    assert compact["jobs"] == [] and compact["left_out"].startswith("1 imported")
+
+
+def test_a_test_job_can_set_its_own_stub_delay(open_client, water, stub_tools, monkeypatch):
+    """The UI tests' per-job override of CHEMBOOK3D_LOCAL_STUB_DELAY: honoured for a test
+    method, never for a real one, and out of the OpenAPI schema (so not offered to Claude)."""
+    monkeypatch.setenv("CHEMBOOK3D_LOCAL_STUB_DELAY", "0.01")
+    root = folder_of(open_client) / "local-jobs"
+
+    def delay(job_id):
+        return json.loads((root / job_id / "job.json").read_text()).get("stub_delay_s")
+
+    plain = open_client.post("/api/local/jobs", json={"node_id": water, "method": "stub"}).json()
+    assert delay(plain["id"]) == 0.01
+    wait_for(open_client, plain["id"], finished)
+    own = open_client.post(
+        "/api/local/jobs", json={"node_id": water, "method": "stub", "stub_delay_s": 0.5}
+    ).json()
+    assert delay(own["id"]) == 0.5
+    open_client.post(f"/api/local/jobs/{own['id']}/cancel")
+    too_long = {"node_id": water, "method": "stub", "stub_delay_s": 60}
+    assert open_client.post("/api/local/jobs", json=too_long).status_code == 422
+    schema = open_client.get("/openapi.json").json()["components"]["schemas"]["RefineIn"]
+    assert "stub_delay_s" not in schema["properties"]
+    # Without CHEMBOOK3D_LOCAL_STUB the test methods are not offered at all.
+    monkeypatch.delenv("CHEMBOOK3D_LOCAL_STUB")
+    refused = open_client.post(
+        "/api/local/jobs", json={"node_id": water, "method": "stub", "stub_delay_s": 0.5}
+    )
+    assert refused.status_code == 422
+    # A real method ignores it (the job is made directly: the tools are not installed here).
+    real = next(m for m in ("gfn2", "b97-3c") if m in local_jobs.methods())
+    ignored = open_client.post(
+        "/api/local/jobs", json={"node_id": water, "method": real, "stub_delay_s": 0.5}
+    ).json()
+    assert delay(ignored["id"]) is None
+    open_client.post(f"/api/local/jobs/{ignored['id']}/cancel")
 
 
 def test_cancel_stops_the_process(open_client, water, stub_tools, monkeypatch):

@@ -543,6 +543,11 @@ export function ClaudePanel({
           <button onClick={() => void switchAutonomy(false)}>Stop and turn off</button>
         </div>
       )}
+      {autonomy?.rule_notice && (
+        <p className="claude-rule-notice" role="status">
+          {autonomy.rule_notice}
+        </p>
+      )}
       {autonomy?.on && unattended.length > 0 && (
         <ul className="claude-unattended" aria-label="Saga jobs submitted without asking">
           {unattended.map((job) => (

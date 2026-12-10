@@ -69,8 +69,14 @@ def _download_destination(folder: Path, name: str) -> Path:
 # and Stop of unattended Saga node jobs (D272b); 11: relaxed scans of a Saga node request (D277);
 # 12: node jobs with the operator's job settings, checked against bounds (D278); 13: node
 # previews name the input builder (D279); 14: node previews checked by the layout rule (D279d);
-# 15: node parents freeze one to four coordinates, `freeze` in place of `freeze_distance` (D302)
-PROTOCOL = 15
+# 15: node parents freeze one to four coordinates, `freeze` in place of `freeze_distance` (D302);
+# 16: a running node job's output read (node_progress) and its signed snapshot, and a scan top
+# from that snapshot (D303c-d); 17: a signed stop to salvage (salvage_node), and a scan's top or
+# continuation from its salvage snapshot (D303e); 18: a TS child from a structure the agent
+# chose, as the person approved it (prepare_node_ts_structure, D303b); 19: a failure report
+# names the time-limit copy of a wall-time stop and a scan's top in it, and a scan top reads
+# that copy (A220)
+PROTOCOL = 19
 KEEPER_FILE = "keeper.json"
 KNOWN_HOSTS = "known_hosts"
 LOG_FILE = "keeper.log"
@@ -1054,7 +1060,8 @@ class Keeper:
         return reply
 
     async def _saga_node(self, op: str, msg: dict) -> dict:
-        """D271: a parent the agent prepares for one node request, and its signed submission."""
+        """D271: a parent the agent prepares for one node request, and its signed submission;
+        D303c-e: a read of a running job's output, its signed snapshot and its stop to salvage."""
         fields = {"op", "token", "server", "target", "request"}
         if op == "saga_node_job":
             fields.update(("key_id", "directory"))

@@ -218,6 +218,7 @@ class AutonomyOut(BaseModel):
     since: str | None = None
     backup: str | None = None  # the copy of the database made when it was turned on
     saga: SagaWatchOut | None = None  # D272g: the Saga jobs the app follows, while on
+    rule_notice: str | None = None  # D306f: the latest use of a standing rule, in the last day
 
 
 class AutonomyIn(BaseModel):
@@ -240,7 +241,18 @@ def _autonomy_out(request: Request) -> AutonomyOut:
         since=state.since if on else None,
         backup=state.backup if on else None,
         saga=SagaWatchOut(**saga_watch.summary(investigation.folder)) if on else None,
+        rule_notice=_rule_notice(investigation),
     )
+
+
+def _rule_notice(investigation) -> str | None:
+    """D306f: one line for the panel when a standing rule approved a scan top lately."""
+    from chembook3d import standing_rules
+
+    if investigation is None:
+        return None
+    info = investigation.info()
+    return standing_rules.notice(info.uuid if info else None, investigation.folder)
 
 
 @router.get("/autonomy")
@@ -460,16 +472,13 @@ async def wait_for_jobs(request: Request, minutes: float = 30) -> dict:
         "running": [job.text() for job in running],
     }
     if live.panel_typed != typed:
-        answer["next"] = "The person wrote in the panel: read what they wrote."
+        answer["next"] = "The person wrote in the panel."
     elif done:
-        answer["next"] = "Read the results of the jobs that ended and go on with the request."
+        answer["next"] = "Read the results and go on."
     elif running:
-        answer["next"] = (
-            "Still running. Do other work of the request that does not need them, wait again, "
-            "or end the turn with one line: the app wakes you when one ends."
-        )
+        answer["next"] = "Still running: do other work, wait again or end the turn."
     else:
-        answer["next"] = "No job you started is running: there is nothing to wait for."
+        answer["next"] = "Nothing you started is running."
     return answer
 
 

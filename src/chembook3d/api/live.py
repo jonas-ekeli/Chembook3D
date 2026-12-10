@@ -42,6 +42,7 @@ from chembook3d.models import (
     ConformerEquilibrium,
     EnergyProfile,
     GroupNode,
+    InvestigationInfo,
     Node,
     NodeNote,
     ReactionStep,
@@ -136,6 +137,14 @@ class Confirmation:
     error: str | None = None
     finished: float | None = None
     unasked: bool = False  # D223: Claude's own record, deleted without asking while it works alone
+    # D303d (Q133 c): named ways the person picks one of in the dialog; Claude may suggest one,
+    # and the pick goes into the action's params under `choice` before its request runs
+    choices: list[dict[str, str]] | None = None
+    suggested: str | None = None
+    choice: str | None = None
+    # D306: approved on the person's standing rule, not in the dialog: {id, use, uses_allowed,
+    # created_at, created_by, choice}. Never set from a request; only `ask` sets it.
+    standing_rule: dict[str, Any] | None = None
 
 
 confirmed_action: ContextVar[Confirmation | None] = ContextVar("confirmed_action", default=None)
@@ -155,6 +164,11 @@ class PageCommand:
     error: str | None = None
     finished: float | None = None
 
+
+# The seconds a confirmation waits for the person's answer: what Claude asks for is kept between
+# these. Module-level so a test of an unanswered one need not wait out the real floor.
+MIN_CONFIRM_TIMEOUT = 5.0
+MAX_CONFIRM_TIMEOUT = 600.0
 
 LISTENING = 45.0  # seconds after its last poll a tab still counts as open (one poll: 30 s)
 
@@ -359,6 +373,12 @@ def read_only_message(investigation: Any) -> str:
 # ---------- changes ----------
 
 
+class ChoiceOut(BaseModel):
+    value: str
+    label: str
+    consequence: str
+
+
 class ConfirmationOut(BaseModel):
     id: str
     action: str
@@ -370,6 +390,10 @@ class ConfirmationOut(BaseModel):
     result: Any = None
     error: str | None = None
     unasked: bool = False
+    choices: list[ChoiceOut] | None = None  # the person picks one in the dialog
+    suggested: str | None = None  # Claude's suggestion among them, if any
+    choice: str | None = None  # what the person picked
+    standing_rule: dict[str, Any] | None = None  # D306: approved on this rule instead
 
 
 class PageCommandOut(BaseModel):
@@ -400,6 +424,10 @@ def _confirmation_out(c: Confirmation) -> ConfirmationOut:
         result=c.result,
         error=c.error,
         unasked=c.unasked,
+        choices=[ChoiceOut(**x) for x in c.choices] if c.choices else None,
+        suggested=c.suggested,
+        choice=c.choice,
+        standing_rule=c.standing_rule,
     )
 
 
@@ -548,10 +576,22 @@ class Action:
     # D223: whether everything the change removes is Claude's own (made by it, and changed by
     # nobody else since); None: it always asks
     own: Callable[[Session, dict[str, Any], Autonomy], bool] | None = None
+    # D303d (Q133 c): the named ways the person picks one of in the dialog, each
+    # {value, label, consequence}, or None for a plain Confirm; with choices it always asks
+    choices: Callable[[dict[str, Any]], list[dict[str, str]] | None] | None = None
+    # D303b: the path for these params when it is not always `path`, or None
+    route: Callable[[dict[str, Any]], str] | None = None
 
     @property
     def params(self) -> list[str]:
         return re.findall(r"{(\w+)}", self.path)
+
+    def path_for(self, params: dict[str, Any]) -> str:
+        return self.route(params) if self.route is not None else self.path
+
+    def params_for(self, params: dict[str, Any]) -> list[str]:
+        """The record ids the path for these params takes."""
+        return re.findall(r"{(\w+)}", self.path_for(params))
 
 
 def _count(n: int, one: str, many: str | None = None) -> str:
@@ -936,12 +976,46 @@ def _own_saga_submission(session: Session, params: dict, made: Autonomy) -> bool
     return unattended_submission(session, params, made.saga_jobs)
 
 
+def _describe_saga_exception(session: Session, params: dict) -> tuple[str, str | None]:
+    from chembook3d.api.hpc_jobs import describe_exception
+
+    return describe_exception(session, params)
+
+
+def _saga_exception_choices(params: dict) -> list[dict[str, str]] | None:
+    from chembook3d.api.hpc_jobs import exception_choices
+
+    return exception_choices(params)
+
+
+EXCEPTION_FIELDS = ("exception", "choice", "drops", "bonds", "request_id", "xyz", "xyz_text",
+                    "source", "seed", "ts_bonds")  # fmt: skip
+
+
+def _saga_exception_path(params: dict) -> str:
+    """D303b: a TS child from a chosen structure names the node, not a job."""
+    if params.get("exception") == "ts_from_structure":
+        return "/api/hpc-jobs/{server_id}/nodes/{node_id}/ts-from-structure"
+    return "/api/hpc-jobs/{server_id}/attempts/{attempt}/exception"
+
+
 ACTIONS: dict[str, Action] = {
     "submit_prepared_job": Action(
         "POST",
         "/api/hpc-jobs/{server_id}/attempts/{attempt}/submit",
         _describe_hpc_submission,
         own=_own_saga_submission,
+    ),
+    # D303a: an exception to the Saga node-job order is always the person's to approve: no
+    # `own`, so "Work on its own" never grants it, and the route checks the confirmation.
+    "saga_exception": Action(
+        "POST",
+        "/api/hpc-jobs/{server_id}/attempts/{attempt}/exception",
+        _describe_saga_exception,
+        lambda p: {k: p[k] for k in EXCEPTION_FIELDS if k in p},
+        own=None,
+        choices=_saga_exception_choices,  # D303d: keep the scan running, or stop and salvage
+        route=_saga_exception_path,  # D303b: a TS child from a chosen structure, by its node
     ),
     "delete_node": Action("DELETE", "/api/nodes/{node_id}", _describe_node, own=_own_node),
     "delete_group": Action("DELETE", "/api/groups/{group_id}", _describe_group, own=_own_group),
@@ -1053,22 +1127,31 @@ def ask(body: ConfirmationIn, request: Request, session: DbSession):
     action = ACTIONS.get(body.action)
     if action is None:
         raise HTTPException(422, f"'{body.action}' is not a change that can be asked for")
-    for name in action.params:
+    for name in action.params_for(body.params):
         value = body.params.get(name)
         if not isinstance(value, str) or not value or "/" in value:
             raise HTTPException(422, f"'{name}' must be the id of a record")
-    description = action.describe(session, body.params)
+    params = dict(body.params)
+    choices = action.choices(params) if action.choices is not None else None
+    suggested = None
+    if choices:  # D303d: Claude's `choice` is only a suggestion; the person's pick is the one
+        suggested = params.pop("choice", None)
+        if suggested not in {c["value"] for c in choices}:
+            suggested = None
+    description = action.describe(session, params)
     summary, preview = description if isinstance(description, tuple) else (description, None)
-    timeout = max(5.0, min(body.timeout, 600.0))
+    timeout = max(MIN_CONFIRM_TIMEOUT, min(body.timeout, MAX_CONFIRM_TIMEOUT))
     confirmation = Confirmation(
         id=uuid.uuid4().hex,
         action=body.action,
-        params=dict(body.params),
+        params=params,
         summary=summary,
         preview=preview,
         reason=body.reason.strip()[:1000],
         folder=_folder(request) or "",
         expires=time.monotonic() + timeout,
+        choices=[dict(c) for c in choices] if choices else None,
+        suggested=suggested,
     )
     state = live_state(request)
     made = state.autonomy
@@ -1076,25 +1159,70 @@ def ask(body: ConfirmationIn, request: Request, session: DbSession):
         request.headers.get(CLIENT_HEADER) == AGENT
         and made.on_for(_folder(request))
         and action.own is not None
-        and action.own(session, body.params, made)
+        and not choices  # a pick is always the person's
+        and action.own(session, params, made)
     )
+    ruled = None if unasked else _standing_rule(request, session, confirmation)
     with state.lock:
         state.confirmations[confirmation.id] = confirmation
-        if unasked:
-            confirmation.unasked = True
+        if unasked or ruled:
+            confirmation.unasked = unasked
             confirmation.status = "running"  # never shown in the page's dialog
         else:
             state.confirm_version += 1
-    if unasked:
+    if unasked or ruled:
         session.close()  # the delete below is a request of its own; hold no read open over it
         anyio.from_thread.run(_run, request.app, state, confirmation)
+    if ruled and confirmation.status != "done":  # D306: what did nothing counts no use
+        from chembook3d import standing_rules
+
+        standing_rules.release(
+            ruled, _folder(request) or "", confirmation.standing_rule["id"], confirmation.id
+        )
     return _confirmation_out(confirmation)
+
+
+def _standing_rule(request: Request, session: Session, confirmation: Confirmation) -> str | None:
+    """D306: a running scan's top that a standing rule of this investigation may approve in
+    place of the dialog: the rule's use is counted here, at once, so two requests cannot both
+    take its last use. The route then checks the clear top itself from the scan's own output
+    and gives the use back when it does nothing (api/hpc_jobs.py saga_exception)."""
+    from chembook3d import standing_rules
+
+    params = confirmation.params
+    if (
+        confirmation.action != "saga_exception"
+        or params.get("exception") != "scan_top_running"
+        or params.get("drops")  # named drops may move the helper's top: the person decides
+        or not confirmation.reason
+    ):
+        return None
+    info = session.get(InvestigationInfo, 1)
+    use = {"confirmation": confirmation.id, "server_id": params.get("server_id"),
+           "attempt": params.get("attempt")}  # fmt: skip
+    claimed = standing_rules.claim(info.uuid if info else None, _folder(request) or "", use)
+    if claimed is None:
+        return None
+    rule, number = claimed
+    confirmation.standing_rule = {
+        "id": rule["id"],
+        "use": number,
+        "uses_allowed": rule["uses_allowed"],
+        "created_at": rule["created_at"],
+        "created_by": rule["created_by"],
+        "choice": rule["choice"],
+    }
+    confirmation.choice = rule["choice"]  # D306b: the rule's way, set by the person
+    confirmation.params = {**params, "choice": rule["choice"]}
+    return info.uuid
 
 
 async def _run(app: ASGIApp, state: LiveState, found: Confirmation) -> None:
     """Make the app's own request for a confirmed (or, D223, unasked) change, as Claude."""
     action = ACTIONS[found.action]
-    path = action.path.format(**{k: quote(found.params[k], safe="") for k in action.params})
+    path = action.path_for(found.params).format(
+        **{k: quote(found.params[k], safe="") for k in action.params_for(found.params)}
+    )
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
         token = confirmed_action.set(found)
@@ -1140,6 +1268,7 @@ async def answer_of(request: Request, confirmation_id: str, wait: float = 0):
 
 class AnswerIn(BaseModel):
     confirm: bool
+    choice: str | None = None  # D303d: the person's pick, when the request offers choices
 
 
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
@@ -1165,6 +1294,13 @@ async def answer(request: Request, confirmation_id: str, body: AnswerIn):
         if not body.confirm:
             state._finish(found, "refused")
             return _confirmation_out(found)
+        if found.choices:  # D303d: the person picks one of the named ways
+            if body.choice not in {c["value"] for c in found.choices}:
+                raise HTTPException(422, "Pick one of the request's choices.")
+            found.choice = body.choice
+            found.params = {**found.params, "choice": body.choice}
+        elif body.choice is not None:
+            raise HTTPException(422, "This request offers no choice.")
         found.status = "running"
     await _run(request.app, state, found)
     return _confirmation_out(found)

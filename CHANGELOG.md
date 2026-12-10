@@ -6,6 +6,48 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Merging a playground now carries its Saga jobs over to the original (D311, your ask): every
+  job of a node that is in the original after the merge moves there with its records, running
+  or ended, so the original's watcher follows it and Claude can make the TS child, single point
+  or retry there. The merge window lists each job and whether it moves as you tick, and warns
+  for a running job that stays because its node is not merged. Work on its own stays off: the
+  result says how many jobs are now followed, so you turn it on to continue them. Undo merge
+  moves them back. Make its own investigation… takes the playground's Saga jobs along to its new
+  folder, and Discard waits while one of them is still submitted, queued or running, naming each.
+  Pull, rebuild and restart; no Saga helper reinstall.
+
+- The node panel's list of calculations now marks the one the node's geometry comes from with a
+  "Node geometry" tag, and inside any other calculation with the node's atoms a button "Use as
+  node geometry" makes its final structure the node's, for when the automatic choice picked the
+  wrong one (D308, your ask). The node's geometry level and energies follow it, no derived node
+  is made, and the change is in the node's history. Claude has the same as the tool
+  `use_calculation_geometry`. The details are A224, awaiting your confirmation.
+
+- Claude can now ask to start a TS optimization on Saga from a structure it chose, when there is
+  no finished constrained parent or scan (D303, your ask). The dialog shows where the structure
+  came from and the bonds that should change, with their lengths; the job counts as one of the
+  node's two TS children. This is part 3 of 3. Install the Saga helper again (its SHA-256
+  changed), then log out of Saga and restart the app (keeper protocol 18). The details are A219,
+  awaiting your confirmation.
+
+- Claude can now ask, with a reason, for a TS child from the top of a relaxed Saga scan that
+  still runs (D303, your ask). You confirm it in a dialog, "Allow an exception to the Saga job
+  order?", which says the rule set aside and what the job will do; "Work on its own" never
+  approves it. The scan keeps running: the helper copies its output into a snapshot and the top
+  comes from that. Claude can also read how far a running node job has got, and the watcher
+  shows it. This is part 1 of 3 (stopping a job to use what it has done, and a TS from a chosen
+  structure, follow). Pull and restart the app, install the Saga helper again, run
+  `python3 ~/.local/lib/chembook3d/saga_prepare.py enroll-scratch PATH` once in your own Saga
+  shell, then log out of Saga, close the app and start it again so the keeper restarts. The
+  details are A217, awaiting your confirmation.
+- Claude can now ask to stop one of its running Saga node jobs to use what it has done (D303,
+  your ask). The dialog says why; for a running scan you pick one of two ways, keeping it
+  running (a snapshot, both jobs charged) or stopping it and using the salvaged output. A
+  salvaged job is not retried and the node goes on; your own Stop still stops the node. This is
+  part 2 of 3. Install the Saga helper again (its SHA-256 changed), then log out of Saga, close
+  the app and start it again (keeper protocol 17). The details are A218, awaiting your
+  confirmation.
+
 - Claude can now freeze up to four bonds, angles or dihedrals in a Saga pre-optimization, so a
   concerted TS with two forming bonds is held properly (D302, your ask). Before, only one
   distance could be frozen. A mode counts as a TS guess when it moves at least one frozen bond

@@ -390,6 +390,8 @@ function App() {
   const lastSaved = useRef<string | null>(null)
   const [sharing, setSharing] = useState<'ask' | 'saving' | null>(null)
   const [shareError, setShareError] = useState<string | null>(null)
+  // D310, A225: ticked each time the dialog opens, never remembered.
+  const [shareOrigins, setShareOrigins] = useState(true)
   const resizing = useRef<{ x: number; width: number } | null>(null)
 
   // D105: open on what the investigation showed when it was last used. Records deleted since
@@ -846,7 +848,8 @@ function App() {
     const { added, changed, removed } = result.counts
     setNotice(
       `Merged ${name}: ${added} added, ${changed} changed, ${removed} removed.` +
-        (result.backup ? ` A copy from before is in backups as ${result.backup}.` : ''),
+        (result.backup ? ` A copy from before is in backups as ${result.backup}.` : '') +
+        (result.saga_jobs?.notice ? ` ${result.saga_jobs.notice}` : ''),
     )
   }
 
@@ -857,6 +860,9 @@ function App() {
     setNotice(
       `Undid the merge of ${result.name}.` +
         (result.playground_back ? ` ${result.name} can be changed and merged again.` : '') +
+        ((result.saga_back ?? 0) > 0
+          ? ` ${result.saga_back} Saga job${result.saga_back === 1 ? '' : 's'} moved back to ${result.name}.`
+          : '') +
         (result.backup ? ` A copy from before is in backups as ${result.backup}.` : ''),
     )
   }
@@ -1269,7 +1275,7 @@ function App() {
       canvas: openCanvas,
       drawer: { open: drawerOpen, tab: drawerView?.tab ?? 'profile' },
     }
-    api.exportSnapshot(drawerPaths, referenceId, view, drawerReference).then(
+    api.exportSnapshot(drawerPaths, referenceId, view, drawerReference, shareOrigins).then(
       ({ blob, name }) => {
         downloadBlob(blob, name)
         setSharing(null)
@@ -1520,9 +1526,18 @@ function App() {
               : 'one pathway per branch. To choose others, add them under “Profile and table” first.'}
           </p>
           <p className="muted small">
-            Left out: the folders and file paths on this computer, the output files themselves, and the change history.
-            Notes are included as written.
+            Left out: the investigation folder, the output files themselves, and the change history. Notes are included
+            as written.
           </p>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={shareOrigins}
+              disabled={sharing === 'saving'}
+              onChange={(event) => setShareOrigins(event.target.checked)}
+            />
+            <span>Include where each file came from (device and original path)</span>
+          </label>
           {shareError && <p role="alert">{shareError}</p>}
         </Modal>
       )}
@@ -2123,6 +2138,7 @@ function App() {
       title: 'Save a read-only HTML file to send to others (D79)',
       onSelect: () => {
         setShareError(null)
+        setShareOrigins(true)
         setSharing('ask')
       },
     },
