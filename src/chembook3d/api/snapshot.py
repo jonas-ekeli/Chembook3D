@@ -6,7 +6,8 @@ everything the viewer can show is computed here, by the same code the API answer
 energies at every composite level and type, and the profiles and tables of the exported
 pathways for each reference the reader may choose. It holds no copied output files, no
 investigation folder and no history (FR-SHARE-04); each imported file's device and original
-path are in it unless the user leaves them out (D310). It opens on the view the app showed when it was made (D128):
+path are in it unless the user leaves them out (D310).
+It opens on the view the app showed when it was made (D128):
 the node view, energy level and type, filters, expanded groups and the drawer."""
 
 import base64
