@@ -191,7 +191,13 @@ canvas and the view.
 - **Discard…**, in the band or in the playground's **⋯** menu on the start screen, sends its
   folder to the recycle bin after showing its folder and size (its files shared with the
   original free no room). The original is not changed. If the recycle bin cannot take it, as on
-  some network drives, nothing is deleted.
+  some network drives, nothing is deleted. It waits while a Saga job of the playground is still
+  submitted, queued or running, and names each: let them end, or Stop them first. A merged
+  playground cannot follow or stop the jobs its merge left there: undo the merge, or discard it
+  once they are seven days old.
+- **Make its own investigation…**, in the band or the **⋯** menu, moves the playground's folder
+  out of its original to a folder you choose, where it opens as an investigation of its own; its
+  Saga jobs, running or not, move with it, except those a merge already moved to the original.
 
 ### Let Claude work in a playground
 

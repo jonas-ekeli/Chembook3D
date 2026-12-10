@@ -3,6 +3,7 @@ the original (a rename on one disk, a copy to another), its link and base droppe
 that move nothing, a merged playground opened writable, and the original's Undo merge after."""
 
 import errno
+import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -10,11 +11,13 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from chembook3d import local_jobs, playgrounds
+from chembook3d import local_jobs, playgrounds, saga_carry, saga_watch
 from chembook3d import settings as app_settings
+from chembook3d.api import hpc_jobs
 from chembook3d.app import create_app
 from chembook3d.investigation import DB_NAME, acquire_ownership
 from tests.conftest import WATER
+from tests.test_playground_merge import OLD, SAGA, _saga_at, _saga_job
 from tests.test_playground_merge_undo import _merge
 from tests.test_playgrounds import APP, ORIGIN, _info, _make, _original
 
@@ -203,17 +206,55 @@ def test_an_open_playground_refused_opens_again(page, tmp_path, monkeypatch):
     assert Path(shown["folder"]) == folder and shown["playground"]["name"] == "Playground 1"
 
 
+def _point(path: Path, folder: Path) -> None:
+    """A record put back to name `folder`, as a move cut short leaves it."""
+    record = json.loads(path.read_text("utf-8"))
+    path.write_text(json.dumps({**record, "folder": str(folder)}), encoding="utf-8")
+
+
 def test_a_merged_playground_opens_writable_and_the_merge_can_still_be_undone(page, tmp_path):
-    original, playground, _ids, _before, merged = _merge(page, tmp_path)
+    original, playground, ids, _before, merged = _merge(page, tmp_path, saga=True)
     page.post("/api/investigations/close")
+    # D311c: the playground's own Saga jobs, a running node job and an operator's test job (no
+    # node), move with it; the job the merge carried to the original stays there
+    play_uuid = _info(playground)["uuid"]
+    original_uuid = _info(original)["uuid"]
+    attempt, request_id = _saga_job(playground, ids["left"], "LEFT", "running")
+    tested = "ab" * 16
+    test_job = {"server_id": "saga", "target": SAGA, "pilot": "saga_minimum",
+                "folder": str(playground), "investigation_id": play_uuid}  # fmt: skip
+    hpc_jobs._store_record(tested, test_job)
     preview = page.get("/api/playgrounds/detach-preview", params={"folder": str(playground)})
-    assert preview.json()["merged"] is True
+    assert preview.json()["merged"] is True and preview.json()["saga_jobs"] == 2
 
     target = tmp_path / "Rest of the study"
     done = _detach(page, playground, target)
     assert done.status_code == 200, done.text
     assert done.json()["read_only"] is False
     assert page.post("/api/nodes", json={"label": "Writable", "xyz": WATER}).status_code == 201
+    here = page.app.state.investigation
+    record, _ = hpc_jobs._record("saga", attempt, here.folder, play_uuid, require_identity=True)
+    assert record["carried_from"] == {"folder": str(playground), "investigation_id": play_uuid,
+                                      "entry": saga_carry.DETACH}  # fmt: skip
+    assert [e["attempt"] for e in saga_watch.entries(here.folder)] == [attempt]
+    assert _saga_at(attempt, request_id) == (play_uuid,) * 3
+    assert hpc_jobs._record_path(attempt).stat().st_mtime == OLD  # its time kept
+    for path in (hpc_jobs._node_request_path(request_id), hpc_jobs._record_path(tested)):
+        assert json.loads(path.read_text("utf-8"))["folder"] == str(here.folder)
+    assert _saga_at(*ids["saga"]) == (original_uuid,) * 3
+
+    # A move cut short (records still naming the playground's folder) is finished at the next
+    # open, but never from a folder that is there: a copy of a folder shares its uuid
+    for path in (hpc_jobs._record_path(attempt), saga_watch._path(attempt)):
+        _point(path, playground)
+    playground.mkdir()
+    assert saga_carry.finish(here.folder, here.sessions) == 0
+    playground.rmdir()
+    assert saga_watch.entries(here.folder) == []
+    page.post("/api/investigations/close")
+    page.post("/api/investigations/open", json={"folder": str(here.folder)})
+    assert [e["attempt"] for e in saga_watch.entries(here.folder)] == [attempt]
+    hpc_jobs._record("saga", attempt, here.folder, play_uuid, require_identity=True)
 
     page.post("/api/investigations/open", json={"folder": str(original)})
     undone = page.post(f"/api/playgrounds/merge/{merged['history_id']}/undo", headers=ORIGIN)

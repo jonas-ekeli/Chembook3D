@@ -59,6 +59,23 @@ class DiscardIn(BaseModel):
     folder: str
 
 
+class SagaJobOut(BaseModel):
+    """D311: one Saga node attempt of the playground, and what its move hangs on."""
+
+    attempt: str
+    name: str  # "parent", "TS child retry", "single point", "relaxed scan"
+    node_id: str
+    node_label: str | None = None
+    state: str  # prepared | submitted | queued | running | ended | imported
+    unfinished: bool  # submitted, queued or running
+    # None: its node is in the original, so it moves (Q143). Else the review change it hangs
+    # on: it moves when that is ticked or brought, or with moves_unless_ticked (a node the
+    # merge would remove) when it is not. A node no change adds has an id no change has: the
+    # job stays whatever is ticked (Q144).
+    change_id: str | None = None
+    moves_unless_ticked: bool = False
+
+
 class DiscardPreviewOut(BaseModel):
     folder: str
     name: str
@@ -66,6 +83,9 @@ class DiscardPreviewOut(BaseModel):
     files: int
     size: int  # bytes in the folder
     frees: int  # bytes discarding frees: files not hard-linked with the original's
+    # D311d (Q146): its Saga jobs still submitted, queued or running, which refuse Discard
+    saga_running: list[SagaJobOut] = []
+    refused: str | None = None  # why Discard is refused now
 
 
 class PlaygroundMadeOut(InvestigationOut):
@@ -174,7 +194,8 @@ def discard_playground(body: DiscardIn, request: Request):
     _from_the_page(request, "discard a playground")
     folder = Path(body.folder)
     try:
-        playgrounds.check(folder)  # a playground, before anything is closed
+        # a playground with no Saga job still running (D311d), before anything is closed
+        playgrounds.refuse_saga_running(folder)
     except InvestigationError as exc:
         raise HTTPException(422, str(exc)) from exc
     with _SWITCHING:
@@ -207,6 +228,7 @@ class DetachPreviewOut(BaseModel):
     new_name: str  # the dialog's default: "Original (Playground)"
     place: str  # the dialog's default: the folder the original is in
     merged: bool
+    saga_jobs: int = 0  # D311c: the Saga jobs that move with it
 
 
 class DetachIn(BaseModel):
@@ -326,23 +348,6 @@ class MergePlaygroundOut(BaseModel):
     name: str
     folder: str
     created_at: UtcDatetime | None = None
-
-
-class SagaJobOut(BaseModel):
-    """D311: one Saga node attempt of the playground, and what its move hangs on."""
-
-    attempt: str
-    name: str  # "parent", "TS child retry", "single point", "relaxed scan"
-    node_id: str
-    node_label: str | None = None
-    state: str  # prepared | submitted | queued | running | ended | imported
-    unfinished: bool  # submitted, queued or running
-    # None: its node is in the original, so it moves (Q143). Else the review change it hangs
-    # on: it moves when that is ticked or brought, or with moves_unless_ticked (a node the
-    # merge would remove) when it is not. A node no change adds has an id no change has: the
-    # job stays whatever is ticked (Q144).
-    change_id: str | None = None
-    moves_unless_ticked: bool = False
 
 
 class MergeSagaOut(BaseModel):
