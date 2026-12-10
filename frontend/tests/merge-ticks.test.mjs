@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { initialTicks, pick, setTick, unpicked } from '../src/mergeTicks.ts'
+import { initialTicks, pick, sagaMoves, setTick, unpicked } from '../src/mergeTicks.ts'
 
 // D235h: ticking a change brings what it needs; unticking one unticks what needs it.
 const change = (id, kind = 'added', requires = [], extra = {}) => ({
@@ -53,4 +53,17 @@ test("picking the original's side unticks a conflict and what needs it", () => {
   assert.deepEqual(unpicked(changes, kept.ticks), [])
   ticks = setTick(changes, kept.ticks, 'node:held', true).ticks
   assert.ok(!ticks.ticked.has('node:held'))
+})
+
+// D311: a Saga job moves with the merge when its node is in the original, its adding change is ticked or
+// brought, or the change removing its node is not ticked.
+test('a Saga job moves or stays by the ticks and what a preview brought', () => {
+  const job = (change_id, extra = {}) => ({ attempt: 'a', name: 'parent', node_id: 'n', change_id, ...extra })
+  assert.equal(sagaMoves(job(null), []), true)
+  assert.equal(sagaMoves(job('node:a'), []), false)
+  assert.equal(sagaMoves(job('node:a'), ['node:a']), true)
+  assert.equal(sagaMoves(job('node:a'), [], ['node:a']), true)
+  assert.equal(sagaMoves(job('node:gone', { moves_unless_ticked: true }), []), true)
+  assert.equal(sagaMoves(job('node:gone', { moves_unless_ticked: true }), ['node:gone']), false)
+  assert.equal(sagaMoves(job('node:gone', { moves_unless_ticked: true }), [], ['node:gone']), false)
 })

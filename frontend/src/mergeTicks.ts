@@ -2,7 +2,7 @@
 // (an edge its nodes, a calculation its node); unticking a change unticks what needs it. A conflict
 // is ticked only once the playground's version is picked, and a blocked change never is.
 
-import type { MergeChange } from './api'
+import type { MergeChange, PlaygroundSagaJob } from './api'
 
 export type Pick = 'playground' | 'original'
 
@@ -84,4 +84,14 @@ export function pick(changes: MergeChange[], ticks: Ticks, id: string, side: Pic
 /** The conflicts still waiting for a side. */
 export function unpicked(changes: MergeChange[], ticks: Ticks): MergeChange[] {
   return changes.filter((c) => c.kind === 'conflict' && !c.blocked && ticks.picks[c.id] === undefined)
+}
+
+/** D311: whether a Saga job of the playground moves to the original with this merge: its node is in the
+ * original already, or the change that adds it is ticked or brought, or (a removed node) the change that
+ * removes it is not ticked. */
+export function sagaMoves(job: PlaygroundSagaJob, ticked: Iterable<string>, brought: string[] = []): boolean {
+  if (job.change_id === null) return true
+  const on = new Set(ticked)
+  for (const id of brought) on.add(id)
+  return job.moves_unless_ticked ? !on.has(job.change_id) : on.has(job.change_id)
 }

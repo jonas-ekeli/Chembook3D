@@ -18,7 +18,7 @@ import {
   type PlaygroundInfo,
 } from '../api'
 import { Icon } from '../icons'
-import { initialTicks, pick, setTick, unpicked, type Ticks } from '../mergeTicks'
+import { initialTicks, pick, sagaMoves, setTick, unpicked, type Ticks } from '../mergeTicks'
 import { byteSize, errorText, nextPlaygroundName, relativeTime } from '../util'
 import { FolderPicker } from './FolderPicker'
 import { Modal } from './Modal'
@@ -337,6 +337,9 @@ export function MergePlaygroundDialog({
   const [error, setError] = useState<string | null>(null)
   const waiting = unpicked(changes, ticks)
   const ticked = [...ticks.ticked]
+  // D311: a Saga job moves to the original with its node; one that stays is no longer followed.
+  const sagaJobs = review.saga_jobs ?? []
+  const sagaStays = sagaJobs.filter((j) => !sagaMoves(j, ticked, preview?.brought))
 
   const update = (next: ReturnType<typeof setTick>) => {
     setTicks(next.ticks)
@@ -426,6 +429,35 @@ export function MergePlaygroundDialog({
         </Fragment>
       ))}
       {moved && <p className="muted small">{moved}</p>}
+      {sagaJobs.length > 0 && (
+        <>
+          <h3 className="merge-section">Saga jobs</h3>
+          <p className="muted small">
+            Saga jobs on merged nodes move to {review.original_name} with their records; Work on its own stays off until
+            you turn it on.
+          </p>
+          <ul className="merge-list" aria-label="Saga jobs">
+            {sagaJobs.map((j) => (
+              <li key={j.attempt}>
+                {j.name} on {j.node_label} ({j.state}):{' '}
+                {sagaMoves(j, ticked, preview?.brought) ? `moves to ${review.original_name}` : 'stays'}
+              </li>
+            ))}
+          </ul>
+          {sagaStays.length > 0 && (
+            <ul className="warnings">
+              {sagaStays
+                .filter((j) => j.unfinished)
+                .map((j) => (
+                  <li key={j.attempt}>
+                    {j.name} on {j.node_label}: still {j.state} on Saga; it stays with the playground and is no longer
+                    followed after the merge. Tick its node to bring it along, or wait for it to end.
+                  </li>
+                ))}
+            </ul>
+          )}
+        </>
+      )}
       {preview && (
         <p role="status">
           Merging would add {preview.counts.added}, change {preview.counts.changed} and remove{' '}
@@ -434,6 +466,7 @@ export function MergePlaygroundDialog({
             `, bringing ${preview.brought.map((id) => byId.get(id)?.label ?? id).join(', ')} as needed`}
           .
           {preview.blockers.length > 0 && ` It cannot be merged: ${preview.blockers.join('; ')}`}
+          {preview.saga_jobs?.notice && ` ${preview.saga_jobs.notice}`}
         </p>
       )}
       {error && <p role="alert">{error}</p>}
@@ -531,6 +564,11 @@ export function UndoMergeDialog({
                 Keeps the {k.field} of “{k.label}” as it is: it was changed after the merge
               </li>
             ))}
+            {(preview.saga_back ?? 0) > 0 && (
+              <li>
+                Moves {preview.saga_back} Saga job{preview.saga_back === 1 ? '' : 's'} back to {name}
+              </li>
+            )}
           </ul>
           <p className="muted">
             A copy of the investigation is saved in backups first. The history keeps the merge and records the undo.
