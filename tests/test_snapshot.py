@@ -59,6 +59,7 @@ class LastMinuteOfTheYear(datetime):
 def test_copy_is_one_page_with_the_investigation(open_client, page, tmp_path, monkeypatch):
     # FR-SHARE-01, FR-SHARE-02
     node_id = import_ts_from(open_client, tmp_path / "results")
+    origin = str(tmp_path / "results" / TS)
     monkeypatch.setattr(snapshot, "datetime", LastMinuteOfTheYear)
     response = export(open_client)
     assert response.headers["content-type"].startswith("text/html")
@@ -78,6 +79,9 @@ def test_copy_is_one_page_with_the_investigation(open_client, page, tmp_path, mo
         "size": (FIXTURES / TS).stat().st_size,
         "checksum": calcs[0]["source_file"]["checksum"],
         "imported_at": calcs[0]["source_file"]["imported_at"],
+        # D310
+        "origin_device": "cluster.example.org",
+        "origin_path": origin,
     }
 
     # A30: every imaginary mode and the lowest real ones carry vectors; the rest are left out.
@@ -90,17 +94,28 @@ def test_copy_is_one_page_with_the_investigation(open_client, page, tmp_path, mo
     assert sum(1 for m in modes["modes"] if m) == len(modes["order"])
 
 
-def test_copy_holds_no_paths_devices_files_or_history(open_client, page, tmp_path):
-    # T-SHARE-02, FR-SHARE-04
+def test_copy_names_file_origins_but_not_the_investigation_folder(open_client, page, tmp_path):
+    # T-SHARE-02, FR-SHARE-04, D310
     import_ts_from(open_client, tmp_path / "cluster-results" / "run-7")
+    origin = str(tmp_path / "cluster-results" / "run-7" / TS)
     response = export(open_client)
-    text = str(snapshot.decode(response.text.split("<script>")[1].split("</script>")[0]))
-    for secret in (str(tmp_path), tmp_path.as_posix(), "cluster-results", "cluster.example.org"):
-        assert secret not in text and secret not in response.text
-    assert "files/" not in text  # the copy's path in the investigation folder
     data = data_of(response)
+    source = next(iter(data["calculations"].values()))[0]["source_file"]
+    assert source["origin_path"] == origin and source["origin_device"] == "cluster.example.org"
+    text = str(data)
+    investigation = tmp_path / "inv"
+    for hidden in (str(investigation), investigation.as_posix(), "stored_path"):
+        assert hidden not in text and hidden not in response.text
+    assert "files/" not in text  # the copy's path in the investigation folder
     assert data["overview"]["recent"] == []
     assert "history" not in data
+
+    # The user left them out: no device and no original path anywhere in the copy.
+    response = export(open_client, {"include_origins": False})
+    text = str(data_of(response))
+    for secret in (str(tmp_path), tmp_path.as_posix(), "cluster-results", "cluster.example.org"):
+        assert secret not in text and secret not in response.text
+    assert "origin_path" not in text and "origin_device" not in text
 
 
 def test_energies_for_every_level_type_and_reference(client, page, tmp_path):

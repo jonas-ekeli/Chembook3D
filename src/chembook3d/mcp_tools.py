@@ -2019,9 +2019,14 @@ TOOLS: list[ToolSpec] = [
         "D79) as a new file in the investigation's `exports` folder, in the view the "
         "investigation remembers; answers with the file's path there. With profile_id its "
         "drawer shows that saved profile's ticked pathways, otherwise one pathway per "
-        "branch. It holds every structure and energy, so tell the user where it is and let "
-        "them decide who gets it.",
-        help={"profile_id": "Id of a saved energy profile, from list_energy_profiles."},
+        "branch. It holds every structure and energy, and it names each imported file's device "
+        "and original path unless include_origins is false, so tell the user where it is and "
+        "let them decide who gets it.",
+        help={
+            "profile_id": "Id of a saved energy profile, from list_energy_profiles.",
+            "include_origins": "Name each imported file's device and original path (default "
+            "true); false leaves them out.",
+        },
     ),
     # ---------- calculations in Claude Code cloud sessions (D93) ----------
     T(

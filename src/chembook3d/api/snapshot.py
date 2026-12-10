@@ -4,8 +4,9 @@ The copy is one HTML file: the snapshot viewer built by `npm run build` (fronten
 with every record it shows written into it as JSON. It opens from disk with no server, so
 everything the viewer can show is computed here, by the same code the API answers with:
 energies at every composite level and type, and the profiles and tables of the exported
-pathways for each reference the reader may choose. It holds no local paths, no copied output
-files and no history (FR-SHARE-04). It opens on the view the app showed when it was made (D128):
+pathways for each reference the reader may choose. It holds no copied output files, no
+investigation folder and no history (FR-SHARE-04); each imported file's device and original
+path are in it unless the user leaves them out (D310). It opens on the view the app showed when it was made (D128):
 the node view, energy level and type, filters, expanded groups and the drawer."""
 
 import base64
@@ -43,9 +44,12 @@ REAL_MODES = 10
 # Displacements are unit vectors per mode; four decimals is far below what an animation shows.
 MODE_DECIMALS = 4
 
-# FR-SHARE-04: what a copy keeps of an imported file. Its path, device and the copy's own
-# path in the investigation folder stay on this computer.
+# FR-SHARE-04: what a copy keeps of an imported file. The copy's own path in the investigation
+# folder (`stored_path`) always stays on this computer.
 SOURCE_FIELDS = ("original_name", "size", "checksum", "imported_at")
+# D310: unless the user unticks it, the copy also names the device or server the file came
+# from and its path there, as stored.
+ORIGIN_FIELDS = ("origin_device", "origin_path")
 
 # The canvas's node views (canvasView.ts); the app keeps the one chosen in the browser.
 MODES = ("compact", "energy", "structure")
@@ -66,6 +70,9 @@ class SnapshotIn(BaseModel):
     profile_reference_id: str | None = None
     # D128: what the app shows, as saved for D105 plus the node view; none: the saved view.
     view: dict[str, Any] | None = None
+    # D310: keep each imported file's device and original path (A225: ticked in the dialog
+    # each time); false leaves them out, as before.
+    include_origins: bool = True
 
 
 def template_path() -> Path | None:
@@ -95,11 +102,13 @@ def _kept_modes(out: pathway_api.ModesOut) -> dict[str, Any]:
     }
 
 
-def _calculation(request: Request, calculation: Calculation) -> dict[str, Any]:
+def _calculation(
+    request: Request, calculation: Calculation, source_fields: tuple[str, ...]
+) -> dict[str, Any]:
     out = _calculation_out(request, calculation).model_dump(mode="json")
     source = out["source_file"]
     if source is not None:
-        out["source_file"] = {k: source[k] for k in SOURCE_FIELDS}
+        out["source_file"] = {k: source[k] for k in source_fields}
     return out
 
 
@@ -161,13 +170,14 @@ def snapshot_data(request: Request, session: Session, body: SnapshotIn) -> dict[
     canvas = pathway_api.canvas(request, session)
     records = [*canvas.nodes, *canvas.species]
 
+    source_fields = SOURCE_FIELDS + ORIGIN_FIELDS if body.include_origins else SOURCE_FIELDS
     calculations: dict[str, list[dict[str, Any]]] = {}
     modes: dict[str, dict[str, Any]] = {}
     for record in records:
         node = node_service.get(session, record.id)
         ordered = sorted(node.calculations, key=lambda c: (c.created_at, c.step_index or 0))
         if ordered:
-            calculations[record.id] = [_calculation(request, c) for c in ordered]
+            calculations[record.id] = [_calculation(request, c, source_fields) for c in ordered]
         for c in ordered:
             checked = c.result is not None and (c.result.mode_check or {}).get("mode")
             if c.type != CalculationType.FREQUENCY and not checked:  # D242: a TS guess's mode
@@ -331,13 +341,18 @@ class SavedCopyIn(BaseModel):
         description="The saved energy profile whose ticked pathways the copy's drawer shows; "
         "none: one pathway per branch.",
     )
+    include_origins: bool = Field(
+        True,
+        description="Name each imported file's device or server and original path in the copy "
+        "(D310); false leaves them out.",
+    )
 
 
 @router.post("/snapshot/save")
 def save_snapshot(body: SavedCopyIn, request: Request, session: DbSession) -> dict[str, str]:
     """D226: the read-only copy as a new file in the investigation's `exports` folder, for
     Claude, which has no download: in the view the investigation remembers (D105)."""
-    asked = SnapshotIn()
+    asked = SnapshotIn(include_origins=body.include_origins)
     if body.profile_id is not None:
         profile = get(session, EnergyProfile, body.profile_id, "Energy profile")
         paths = energy_profiles.current_paths(session, profile.paths or [])
@@ -350,6 +365,7 @@ def save_snapshot(body: SavedCopyIn, request: Request, session: DbSession) -> di
                 if p.get("shown", True)
             ],
             profile_reference_id=energy_profiles.current_reference(profile, paths),
+            include_origins=body.include_origins,
         )
     html, filename = _copy(asked, request, session)
     folder = _investigation(request).folder

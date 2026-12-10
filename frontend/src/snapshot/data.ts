@@ -23,8 +23,10 @@ import type { HydrogenMode } from '../chem'
 import type { DrawerPath } from '../components/EnergyDrawer'
 import { SCREEN_STYLE } from '../profileStyle'
 
-/** FR-SHARE-04: an imported file keeps its name, size and checksum; its paths stay behind. */
-export type SharedSourceFile = Pick<SourceFile, 'original_name' | 'size' | 'checksum' | 'imported_at'>
+/** FR-SHARE-04: an imported file keeps its name, size and checksum; the copy's own path stays behind.
+ *  D310: its device and original path are there unless left out, and copies made before lack them. */
+export type SharedSourceFile = Pick<SourceFile, 'original_name' | 'size' | 'checksum' | 'imported_at'> &
+  Partial<Pick<SourceFile, 'origin_device' | 'origin_path'>>
 
 export type SharedCalculation = Omit<Calculation, 'source_file'> & { source_file: SharedSourceFile | null }
 

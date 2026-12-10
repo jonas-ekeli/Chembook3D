@@ -250,11 +250,15 @@ def test_claude_saves_the_read_only_copy(tmp_path, monkeypatch):
 
         def spy(request, session, body):
             seen["paths"] = [p.ids for p in body.paths]
+            seen["origins"] = body.include_origins
             return real(request, session, body)
 
         monkeypatch.setattr(snapshot_api, "snapshot_data", spy)
         again = _json(await bridge.call("save_read_only_copy", {"profile_id": profile["id"]}))
         assert seen["paths"] == [[a["id"], b["id"]]]  # the ticked pathway only
+        assert seen["origins"] is True  # D310
+        await bridge.call("save_read_only_copy", {"include_origins": False})
+        assert seen["origins"] is False
         assert again["file"] == saved["file"].replace(".html", " 2.html")
         missing = await bridge.call("save_read_only_copy", {"profile_id": "nope"})
         assert missing.is_error and "404" in missing.content[0].text

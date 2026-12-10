@@ -16,6 +16,10 @@ test('a read-only copy opens from disk with no server and changes nothing', asyn
   await investigationCommand(page, 'Share read-only copy…')
   const dialog = page.getByRole('dialog', { name: 'Share a read-only copy' })
   await expect(dialog).toContainText('one pathway per branch')
+  // D310, A225: ticked whenever the dialog opens.
+  await expect(
+    dialog.getByRole('checkbox', { name: 'Include where each file came from (device and original path)' }),
+  ).toBeChecked()
   const download = page.waitForEvent('download')
   await dialog.getByRole('button', { name: 'Save file' }).click()
   const file = await download
@@ -23,7 +27,8 @@ test('a read-only copy opens from disk with no server and changes nothing', asyn
   const path = join(E2E_DIR, 'copy.html')
   await file.saveAs(path)
   await expect(dialog).toHaveCount(0)
-  // FR-SHARE-04: no folder of this computer is in the file.
+  // FR-SHARE-04, D310: the investigation folder (E2E_DIR holds it) is not in the file. The demo's
+  // files have no origin path, so none of it is there either.
   const text = readFileSync(path, 'utf8')
   expect(text).not.toContain(E2E_DIR)
   expect(text).not.toContain(E2E_DIR.replaceAll('\\', '/'))
