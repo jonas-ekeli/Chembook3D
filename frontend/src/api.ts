@@ -131,6 +131,30 @@ export type MergeReview = {
   sections: { key: string; title: string; changes: MergeChange[] }[]
   /** D264b: what to look at first, never a blocker (proposed edges still open). */
   warnings?: string[]
+  /** D311: every Saga job of the playground, oldest first. */
+  saga_jobs?: PlaygroundSagaJob[]
+}
+
+/** D311: one Saga attempt of a playground, as the merge review lists it. */
+export type PlaygroundSagaJob = {
+  attempt: string
+  name: string
+  node_id: string
+  node_label: string | null
+  /** prepared | submitted | queued | running | ended | imported */
+  state: string
+  /** submitted, queued or running */
+  unfinished: boolean
+  /** null: its node is in the original already; else the review change that adds (or, with moves_unless_ticked, removes) the node. */
+  change_id: string | null
+  moves_unless_ticked?: boolean
+}
+
+/** D311: the Saga jobs a merge moves to the original and those that stay with the playground. */
+export type MergeSaga = {
+  carried: PlaygroundSagaJob[]
+  left: PlaygroundSagaJob[]
+  notice: string | null
 }
 
 export type MergeResult = {
@@ -141,6 +165,7 @@ export type MergeResult = {
   /** The original's backup, in its backups folder (after a merge). */
   backup: string | null
   history_id: number | null
+  saga_jobs?: MergeSaga | null
 }
 
 /** D235g: what Discard's confirmation names. */
@@ -1440,6 +1465,8 @@ export type MergeUndo = {
   /** The playground is still there and can be merged again. */
   playground_back: boolean
   history_id: number | null
+  /** D311: Saga jobs moved (or, in the preview, to be moved) back to the playground. */
+  saga_back?: number
 }
 
 /** D262h: what undoing a merge of two nodes brings back, or what blocks it. */

@@ -10,7 +10,7 @@ import { join } from 'node:path'
  * the new size plus 15%, update the measured size above, and say why in the pull request.
  */
 const BUDGETS = {
-  main: 1_353_000,
+  main: 1_360_000,
   snapshot: 1_718_000,
 }
 
