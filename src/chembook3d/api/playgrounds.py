@@ -328,12 +328,36 @@ class MergePlaygroundOut(BaseModel):
     created_at: UtcDatetime | None = None
 
 
+class SagaJobOut(BaseModel):
+    """D311: one Saga node attempt of the playground, and what its move hangs on."""
+
+    attempt: str
+    name: str  # "parent", "TS child retry", "single point", "relaxed scan"
+    node_id: str
+    node_label: str | None = None
+    state: str  # prepared | submitted | queued | running | ended | imported
+    unfinished: bool  # submitted, queued or running
+    # None: its node is in the original, so it moves (Q143). Else the review change it hangs
+    # on: it moves when that is ticked or brought, or with moves_unless_ticked (a node the
+    # merge would remove) when it is not. A node no change adds has an id no change has: the
+    # job stays whatever is ticked (Q144).
+    change_id: str | None = None
+    moves_unless_ticked: bool = False
+
+
+class MergeSagaOut(BaseModel):
+    carried: list[SagaJobOut]  # moved to the original (the preview: would move)
+    left: list[SagaJobOut]  # stay with the playground
+    notice: str | None = None  # Q147; the preview's is what the merge would say
+
+
 class MergeReviewOut(BaseModel):
     playground: MergePlaygroundOut
     original_name: str
     changed_since: int  # the original's history entries since the playground was made
     sections: list[MergeSectionOut]
     warnings: list[str] = []  # D264b: proposed edges still open; never a blocker
+    saga_jobs: list[SagaJobOut] = []  # D311: every Saga attempt of the playground, oldest first
 
 
 class MergeStartOut(InvestigationOut):
@@ -347,6 +371,7 @@ class MergeResultOut(BaseModel):
     blockers: list[str]
     backup: str | None = None  # the original's copy in backups/, once merged
     history_id: int | None = None  # the merge's entry in the original's history
+    saga_jobs: MergeSagaOut | None = None  # D311: the Saga jobs that move and stay
 
 
 def _merge_errors(exc: InvestigationError) -> HTTPException:
@@ -485,6 +510,7 @@ class MergeUndoOut(BaseModel):
     backup: str | None = None  # the original's copy in backups/, once undone
     playground_back: bool  # the playground is there and can be merged again
     history_id: int | None = None  # the undo's entry in the original's history
+    saga_back: int = 0  # D311: Saga attempts moved back to the playground (preview: would move)
 
 
 def _undo_errors(exc: InvestigationError) -> HTTPException:

@@ -25,6 +25,7 @@ the merge's, not copied by it, naming the record (and the field, for an updated 
 
 import base64
 import json
+import logging
 import shutil
 import sqlite3
 from collections import defaultdict
@@ -38,7 +39,7 @@ from sqlalchemy import DateTime, LargeBinary, Table, delete, insert, select, upd
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from chembook3d import autonomy, playgrounds
+from chembook3d import autonomy, playgrounds, saga_carry
 from chembook3d.investigation import (
     BACKUP_DIR,
     DB_NAME,
@@ -69,6 +70,8 @@ from chembook3d.services.playground_merge import (
     _violations,
     read_rows,
 )
+
+log = logging.getLogger(__name__)
 
 RECORD_TYPE = "playground"
 MERGE_ACTION = "merge"
@@ -720,6 +723,35 @@ def _playground(investigation: Investigation, entry: HistoryEntry) -> Path | Non
     return folder
 
 
+def _saga_plan(investigation: Investigation, entry: HistoryEntry) -> dict[str, Any] | None:
+    """D311: the Saga jobs the merge carried to this original, as its entry keeps them; None
+    when it carried none (or the entry is not this original's)."""
+    found = entry.old_value.get("saga_jobs")
+    info = investigation.info()
+    if (
+        not isinstance(found, dict)
+        or not isinstance(found.get("to"), dict)
+        or info is None
+        or found["to"].get("investigation_id") != info.uuid
+        or not saga_carry._same(found["to"].get("folder"), investigation.folder)
+    ):
+        return None
+    return found
+
+
+def _carry_back(found: dict[str, Any] | None, entry_id: int) -> int:
+    """After the undo's commit, the Saga jobs the merge carried go back to the playground. The
+    undo is done whatever happens here: what could not move back now moves when the original
+    is next opened (`saga_carry.finish`)."""
+    if found is None:
+        return 0
+    try:
+        return saga_carry.carry_back(found, entry_id)
+    except Exception:  # noqa: BLE001 - the undo has committed; the open finishes the move
+        log.exception("could not move the Saga jobs of merge %s back yet", entry_id)
+        return 0
+
+
 def _clear_merged(folder: Path) -> bool:
     """The playground is not merged any more: it opens writable and can be merged again."""
     try:
@@ -763,6 +795,8 @@ def undo(investigation: Investigation, entry_id: int, dry_run: bool = False) -> 
         name = str(value.get("name") or "the playground")
         merge, found = plan(session, entry)
         folder = _playground(investigation, entry)
+        # D311: the Saga jobs it carried go back only to a playground that is still there
+        saga = _saga_plan(investigation, entry) if folder is not None else None
         blockers = list(found.blockers)
         if folder is not None:
             try:
@@ -795,6 +829,7 @@ def undo(investigation: Investigation, entry_id: int, dry_run: bool = False) -> 
             "backup": None,
             "playground_back": folder is not None,
             "history_id": None,
+            "saga_back": saga_carry.count_back(saga, entry.id) if saga else 0,
         }
         if blockers:
             if dry_run:
@@ -843,6 +878,7 @@ def undo(investigation: Investigation, entry_id: int, dry_run: bool = False) -> 
     try:
         _remove_linked(investigation.folder, linked, after)
         result["playground_back"] = folder is not None and _clear_merged(folder)
+        result["saga_back"] = _carry_back(saga, entry_id)
     finally:
         if owner is not None:
             owner.release()
