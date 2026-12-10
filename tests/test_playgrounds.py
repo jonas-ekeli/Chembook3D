@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from chembook3d import claude_panel, playgrounds, saga_watch, sync
 from chembook3d import settings as app_settings
 from chembook3d.api import hpc_jobs
+from chembook3d.api import playgrounds as playgrounds_api
 from chembook3d.app import create_app
 from chembook3d.investigation import BACKUP_DIR, DB_NAME, LOCK_NAME, acquire_ownership
 from tests.conftest import WATER
@@ -369,15 +370,26 @@ def test_discard_refuses_anything_but_an_unopened_playground(page, tmp_path, tra
     assert (folder / DB_NAME).is_file()
 
 
-def test_make_a_playground_first_turns_claude_on_there(page, tmp_path):
+def test_make_a_playground_first_turns_claude_on_there(page, tmp_path, monkeypatch):
     # T-OPS-12: "Make a playground first" on the Work on its own warning; no backup is made
     original = _original(page, tmp_path)
     alone = {"folder": str(original), "alone": {"job_limit": 600, "cloud": False}}
     assert page.post("/api/playgrounds", json=alone).status_code == 403  # Claude: no origin
     assert not (original / "playgrounds").exists()
 
+    # On already when the playground becomes the open one: the page's live link may show it,
+    # and its panel read the switch, before this request answers.
+    on_when_shown = []
+    set_open = playgrounds_api._set_open
+
+    def shown(request, investigation, *args):
+        on_when_shown.append(request.app.state.live.autonomy.on_for(investigation.folder))
+        return set_open(request, investigation, *args)
+
+    monkeypatch.setattr(playgrounds_api, "_set_open", shown)
     made = page.post("/api/playgrounds", json=alone, headers=ORIGIN)
     assert made.status_code == 200, made.text
+    assert on_when_shown == [True]
     assert made.json()["playground"]["name"] == "Playground 1"  # named for it (A165)
     state = page.get("/api/claude/autonomy").json()
     assert state["on"] and state["job_limit"] == 600 and state["backup"] is None

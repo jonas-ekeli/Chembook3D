@@ -76,6 +76,13 @@ test('open an investigation from GitHub into a new folder', async ({ page }) => 
   await address.getByLabel('Repository address').fill(remote)
   await address.getByRole('button', { name: 'Choose folder…' }).click()
   await expect(page.getByRole('dialog').getByLabel('Investigation name')).toHaveValue('clone-remote')
+  // The live link shows the copy before the request answers, as on a busy computer; the sync
+  // state only the answer carries still shows.
+  await page.route('**/api/investigations/clone', async (route) => {
+    const response = await route.fetch()
+    await page.getByRole('group', { name: 'Node first node', exact: true }).waitFor()
+    await route.fulfill({ response })
+  })
   await chooseFolder(page, E2E_DIR, 'cloned', 'Copy from GitHub')
   await expect(page.locator('.investigation')).toHaveText('Original')
   await expect(page.locator('.investigation')).toHaveAttribute('title', join(E2E_DIR, 'cloned'))

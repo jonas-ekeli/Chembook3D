@@ -40,6 +40,14 @@ test('Build mechanism from folder makes a playground and starts Claude with the 
   const typed = `/build-mechanism "${outputs}" --no-literature`
   await expect(start).toContainText(typed)
   await start.getByRole('button', { name: 'Start…' }).click()
+  // The live link shows the playground before the request making it answers, as on a busy
+  // computer; the build still starts there.
+  await page.route('**/api/playgrounds', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    const response = await route.fetch()
+    await page.getByRole('note', { name: 'Playground' }).waitFor()
+    await route.fulfill({ response })
+  })
 
   // The warning of Work on its own comes first, with the build's limit; no "Turn on here".
   const warning = page.getByRole('dialog', { name: 'Let Claude work on its own?' })
