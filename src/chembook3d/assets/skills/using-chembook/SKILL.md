@@ -59,8 +59,9 @@ member's Boltzmann population. **Order members…** sets their order; **Expand g
 
 - **Tidy** in the canvas bar lays the canvas out **In step columns**, **With springs** (a new
   layout where a cycle comes out as a loop), or **With springs, in place**; **Undo tidy** puts it
-  back. **Tidy selection** and **Tidy canvas** are in the right-click menus, and **Arrange branch**
-  in a branch's inspector.
+  back. The two springs layouts also avoid crossing arrows when that costs little. **Tidy
+  selection** and **Tidy canvas** are in the right-click menus, and **Arrange branch** in a
+  branch's inspector.
 - **Move into new sub-investigation…** folds a part of the mechanism into one box; **Expand here**
   opens it in place, and **Remove sub-investigation…** dissolves it again.
 - **Add pinned note** pins a note to a card; notes can hold text and images.

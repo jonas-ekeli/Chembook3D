@@ -8,9 +8,12 @@
  * when first used, through the app, so neither its main bundle nor the read-only copy carries it.
  * D208: in place, ELK starts from where the boxes are (its interactive mode) instead of a layout
  * of its own, so they settle near their places, and the middle of the boxes stays where it was.
+ * D313: then boxes are moved so that arrows do not cross, unless that makes the layout clearly
+ * worse (`uncross`).
  */
 import type { ElkExtendedEdge, ElkNode } from 'elkjs/lib/elk-api'
 import { COLUMN_GAP, settle, type Positions, type Rect, type TidyBox, type TidyLink } from './tidy'
+import { uncross } from './uncross'
 
 /** Room between two joined boxes for the arrow and its labels (D98: energies, species, scan
  * chips), unless the settings give another (D209). */
@@ -23,7 +26,7 @@ const OPTIONS = {
 
 /** An arrow's length, centre to centre: half of each box's diagonal plus room for its labels,
  * so wide group boxes get arrows as long as small cards do between their edges (D208). */
-function edgeLength(a: TidyBox, b: TidyBox, room: number) {
+function edgeLength(a: { w: number; h: number }, b: { w: number; h: number }, room: number) {
   return Math.round((Math.hypot(a.w, a.h) + Math.hypot(b.w, b.h)) / 2 + room)
 }
 
@@ -71,7 +74,9 @@ export async function springTidy(
     const c = corners.get(b.id)
     placed.set(b.id, c ? { x: from.x + c.x - to.x, y: from.y + c.y - to.y, w: b.w, h: b.h } : { ...b })
   }
-  settle(placed, boxes.filter((b) => !b.moves))
+  const staying = boxes.filter((b) => !b.moves)
+  settle(placed, staying)
+  uncross(placed, new Map(staying.map((b) => [b.id, b])), links, (a, b) => edgeLength(a, b, room))
   const result: Positions = {}
   for (const [id, r] of placed) result[id] = { x: Math.round(r.x), y: Math.round(r.y) }
   return result
