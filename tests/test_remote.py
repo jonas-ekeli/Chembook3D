@@ -251,7 +251,8 @@ def test_saga_is_the_first_server_and_nothing_secret_is_saved(local, config_dir)
 
 
 def test_only_the_apps_own_page_can_log_in(local, home):
-    for headers in ({}, {"origin": "https://evil.example"}):
+    # D312c: a page on this computer at another port is not the app's own either.
+    for headers in ({}, {"origin": "https://evil.example"}, {"origin": "http://127.0.0.1:5173"}):
         assert (
             local.post("/api/remote/servers/saga/login", json={}, headers=headers).status_code
             == 403

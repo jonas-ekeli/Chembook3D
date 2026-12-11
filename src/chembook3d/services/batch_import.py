@@ -109,7 +109,12 @@ def _candidates(folder: Path, recursive: bool, skip: Path | None) -> list[Path]:
                 continue
             try:
                 if child.is_dir():
-                    if recursive and not child.is_symlink() and child != skip:
+                    if (
+                        recursive
+                        and not child.is_symlink()
+                        and child != skip
+                        and not app_settings.inside_config(child)  # D312b
+                    ):
                         pending.append(child)
                 elif child.is_file():
                     found.append(child)
@@ -139,6 +144,8 @@ def scan(
         folder = folder.expanduser().resolve()
     except OSError as exc:
         raise BatchFailed(f"Cannot read {folder}") from exc
+    if app_settings.inside_config(folder):  # D312b: import_folder and survey_folder
+        raise BatchFailed(app_settings.CONFIG_REFUSED)
     if not folder.is_dir():
         raise BatchFailed(f"{folder} is not a folder")
     skip = investigation.resolve() if investigation else None

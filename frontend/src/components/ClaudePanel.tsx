@@ -362,6 +362,7 @@ export function ClaudePanel({
           window.setTimeout(() => send({ type: 'input', data: '\r' }), ENTER_AFTER)
         }, TYPE_AFTER_QUIET)
       }
+      let tooOld = false
       socket.onopen = () => {
         setPhase({ kind: 'running' })
         term.focus()
@@ -372,12 +373,20 @@ export function ClaudePanel({
           | { type: 'exit'; code: number | null }
         if (message.type === 'output') {
           term.write(message.data)
+          // D312a: an older Claude Code ends at once with "error: unknown option '--tools'" and the like
+          if (/unknown option/i.test(message.data)) tooOld = true
           if (pending !== null) typeWhenQuiet()
         } else {
           window.clearTimeout(quiet)
           current.ended = true
           handedOver()
-          if (session.current === current) setPhase({ kind: 'ended', message: 'Claude Code has ended.' })
+          if (session.current === current)
+            setPhase({
+              kind: 'ended',
+              message: tooOld
+                ? 'Claude Code has ended. This version is too old for the panel: update Claude Code, then start again.'
+                : 'Claude Code has ended.',
+            })
         }
       }
       socket.onclose = (event) => {

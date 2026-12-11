@@ -17,7 +17,7 @@ from chembook3d.app import create_app
 from chembook3d.sync import SyncStatus
 
 DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-APP = "http://127.0.0.1:5173"  # any page on this computer
+APP = "http://127.0.0.1"  # the app's own page: the test client's port is 80 (D312c)
 
 
 def test_a_launched_server_stops_once_no_tab_is_left():
@@ -117,8 +117,9 @@ def test_shut_down_only_from_a_page_on_this_computer(open_client):
         "claude_panel": False,
     }
     assert open_client.post("/api/shutdown").status_code == 403  # no page (Claude's MCP server)
-    refused = open_client.post("/api/shutdown", headers={"Origin": "https://example.org"})
-    assert refused.status_code == 403
+    for other in ("https://example.org", "http://127.0.0.1:5173"):  # D312c: not another port
+        refused = open_client.post("/api/shutdown", headers={"Origin": other})
+        assert refused.status_code == 403, other
     assert open_client.app.state.investigation is not None
 
     answer = open_client.post("/api/shutdown", headers={"Origin": APP})
@@ -252,6 +253,6 @@ def test_a_server_started_from_a_terminal_keeps_running_until_shut_down(server):
     call(port, "/api/presence?tab=a")
     call(port, "/api/presence/a/closed", "POST")
     assert not stopped(process, within=2.5)
-    assert call(port, "/api/shutdown", "POST", origin=APP) == 200
+    assert call(port, "/api/shutdown", "POST", origin=f"http://127.0.0.1:{port}") == 200
     assert stopped(process, within=20)
     assert process.returncode == 0

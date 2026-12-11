@@ -13,13 +13,13 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from chembook3d import sync
+from chembook3d.api.live import own_origin
 from chembook3d.api.routes import close_and_push
 
 router = APIRouter(prefix="/api")
@@ -29,8 +29,6 @@ SILENCE = 300.0  # seconds without a word from any tab (A54): a crash, or a tab 
 LONGEST_WAIT = 30.0  # one long poll; the tab asks again
 EXIT_DELAY = 0.5  # seconds, so that the answer and the tabs' "stopping" get out first
 SHUTDOWN_PUSH_TIMEOUT = 20  # seconds to push a synced investigation (FR-SYNC-05)
-
-LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
 
 def _seconds(name: str, default: float) -> float:
@@ -246,8 +244,7 @@ def shut_down(request: Request):
     """The Shut down button (FR-RUN-04): close the investigation (pushing a synced one), then
     stop the server. Only a page on this computer can ask; a browser always sends its page's
     origin with this request."""
-    origin = request.headers.get("origin")
-    if not origin or urlsplit(origin).hostname not in LOOPBACK:
+    if not own_origin(request.scope, request.headers.get("origin")):  # D312c
         raise HTTPException(403, "Only the app's own page can shut it down")
     found = lifetime(request)
     with found.shutting_down:

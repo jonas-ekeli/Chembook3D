@@ -204,7 +204,7 @@ def test_the_hook_command_asks_the_running_app(running_app, tmp_path):  # noqa: 
         return done.stdout.strip()
 
     assert hook(running_app) == ""  # the switch is off
-    on = httpx.put(f"{running_app}/api/claude/autonomy", json=ON, headers=ORIGIN)
+    on = httpx.put(f"{running_app}/api/claude/autonomy", json=ON, headers={"origin": running_app})
     assert on.is_success, on.text
     assert json.loads(hook(running_app)) == {"decision": "block", "reason": keep_going.GOAL_CHECK}
     assert hook(running_app) == ""  # asked once already

@@ -101,6 +101,7 @@ LITERATURE_SITES = (
     "xtb-docs.readthedocs.io",
     "crest-lab.github.io",
 )
+GUIDE_NAME = "CLAUDE.md"  # the notebook guide (D92), read by `command` (D312a)
 SETTINGS_NAME = "chembook3d-settings.json"
 MCP_CONFIG_NAME = "chembook3d-mcp.json"
 # D263g: Claude Code's project slash commands, copied into the working folder's
@@ -690,6 +691,16 @@ def workspace(folder: Path) -> Path:
     return config_dir() / "claude" / f"{slug}-{digest}"
 
 
+def _users_model() -> str | None:
+    """The `model` of the person's `~/.claude/settings.json`, if it has a usable one."""
+    try:
+        data = json.loads((Path.home() / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        model = data["model"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return model if isinstance(model, str) and model else None
+
+
 def prepare(
     folder: Path,
     name: str,
@@ -717,6 +728,11 @@ def prepare(
         "permissions": {"allow": allow, "deny": list(DENIED_TOOLS)},
         **SKILL_SETTINGS,
     }
+    # D312a: the person's own settings are not loaded, so their chosen model is the one
+    # thing carried over (nothing else from that file).
+    model = _users_model()
+    if model is not None:
+        settings["model"] = model
     if alone is not None:
         settings["hooks"] = stop_hook(app_url)
         settings["env"] = {STOP_HOOK_CAP_NAME: str(STOP_HOOK_CAP)}
@@ -736,7 +752,7 @@ def prepare(
         )
     _write(work / MCP_CONFIG_NAME, json.dumps({"mcpServers": servers}, indent=2) + "\n")
     _write(work / SETTINGS_NAME, json.dumps(settings, indent=2) + "\n")
-    _write(work / "CLAUDE.md", guide)
+    _write(work / GUIDE_NAME, guide)
     write_commands(work)
     write_skills(work)
     return work
@@ -809,9 +825,20 @@ def command(executable: str, resume: bool) -> list[str]:
         "--strict-mcp-config",
         "--settings",
         SETTINGS_NAME,
+        # D312a: never the person's own user settings (so no bypassPermissions from them). Not
+        # `--restricted`: in Claude Code 2.1.345 it also drops the working folder's
+        # `.claude/commands`, `.claude/skills` and CLAUDE.md (D263g, D294), which the panel needs.
+        "--setting-sources",
+        "project",
+        "local",  # one argument each, as for --tools (a comma splits in cmd.exe)
+        # D312a: the notebook guide goes in as part of the system prompt. Claude Code skips a
+        # CLAUDE.md that a Read deny rule covers (DENIED_TOOLS denies Read), so the file alone
+        # never reached Claude (seen in Claude Code 2.1.345).
+        "--append-system-prompt-file",
+        GUIDE_NAME,
+        "--no-chrome",  # D285: never Claude in Chrome (it is not an MCP server of the config)
         # One argument per tool (the option takes several): a comma would split the argument
         # again in cmd.exe below.
-        "--no-chrome",  # D285: never Claude in Chrome (it is not an MCP server of the config)
         "--tools",
         *PANEL_TOOLS,
     ]
