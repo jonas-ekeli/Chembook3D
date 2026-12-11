@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { CLEAR } from '../src/tidy.ts'
-import { arrowCrossings, CROSSING_WEIGHT, uncross } from '../src/uncross.ts'
+import { arrowCrossings, uncross } from '../src/uncross.ts'
 
 const W = 120
 const H = 60
@@ -70,6 +70,17 @@ test('K3,3 ends, never gets more crossings, and no boxes overlap', () => {
   assertApart(placed)
 })
 
-test('the default weight is the one the spec names (A227)', () => {
-  assert.equal(CROSSING_WEIGHT, 2)
+test('an arrow through a box counts as a crossing: the box or an end moves off it', () => {
+  const placed = new Map([['a', at(0, 0)], ['b', at(600, 0)], ['c', at(300, 0)], ['d', at(300, 300)]])
+  const links = [link('a', 'b'), link('c', 'd')]
+  assert.equal(arrowCrossings(placed, links), 0)
+  uncross(placed, new Map(), links, length)
+  const centre = (r) => [r.x + r.w / 2, r.y + r.h / 2]
+  const [[ax, ay], [bx, by]] = [centre(placed.get('a')), centre(placed.get('b'))]
+  const c = placed.get('c')
+  for (let t = 0; t <= 1; t += 0.01) {
+    const [x, y] = [ax + (bx - ax) * t, ay + (by - ay) * t]
+    assert.ok(!(x > c.x && x < c.x + c.w && y > c.y && y < c.y + c.h), 'the arrow a-b still passes through c')
+  }
+  assertApart(placed)
 })

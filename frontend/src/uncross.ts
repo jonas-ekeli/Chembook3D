@@ -4,14 +4,16 @@
  * turning a part that hangs off one box (about that box) and flipping a part held by two boxes
  * (across the line between them), and applies the move with the lowest cost change. Cost is the
  * layout's stress (the quantity ELK's stress layout minimises, over the boxes that move) plus
- * `weight` per crossing. A move is accepted only if it removes crossings, adds no arrow through
- * a box, creates no overlap (CLEAR, as `settle`) and lowers the cost; a layout without crossings
- * is returned as it is. Arrows are judged as straight lines between box centres. Pure and
+ * `weight` per crossing, where an arrow through a box that is not one of its ends counts as a
+ * crossing too. Each round also tries nudging one box a short way. A move is accepted only if it
+ * lowers the crossings (neither kind grows), creates no overlap (CLEAR, as `settle`) and lowers
+ * the cost; a layout without crossings is returned as it is. Arrows are judged as straight lines between box centres. Pure and
  * deterministic.
  */
 import { CLEAR, type Rect, type TidyLink } from './tidy'
 
-/** A227: what one removed crossing is worth in stress. */
+/** A227: what one removed crossing is worth in stress: 1 is one joined pair of boxes drawn at
+ * twice (or none of) its arrow length. */
 export const CROSSING_WEIGHT = 2
 const MAX_ROUNDS = 60
 /** Safety net only: the search stops after this long and keeps what it has (ms). */
@@ -21,6 +23,9 @@ const FLIP_LIMIT = 150
 /** A swap only pairs boxes at most this many longest arrows apart. */
 const SWAP_REACH = 2.5
 const ANGLES = [45, 90, 135, 180, -45, -90, -135].map((d) => (d * Math.PI) / 180)
+const DIRECTIONS = [0, 45, 90, 135, 180, 225, 270, 315].map((d) => (d * Math.PI) / 180)
+/** A nudge moves one box this share of its arrows' length. */
+const NUDGES = [0.15, 0.3, 0.5, 0.75, 1]
 
 type Arrow = [number, number]
 
@@ -303,8 +308,9 @@ export function uncross(
     put(nx, ny)
     let result: number | null = null
     const newX = crossingCount()
-    if (newX < oldX && throughCount() <= oldH) {
-      const delta = stressSum() - oldS + weight * (newX - oldX)
+    const newH = throughCount()
+    if (newX <= oldX && newH <= oldH && newX + newH < oldX + oldH) {
+      const delta = stressSum() - oldS + weight * (newX + newH - oldX - oldH)
       if (delta < -1e-9) result = delta
     }
     put(ox, oy)
@@ -319,6 +325,13 @@ export function uncross(
         if (crosses(i, j)) {
           any = true
           for (const k of [...arrows[i], ...arrows[j]]) hot[k] = 1
+        }
+    // An arrow through a box counts as a crossing too: its ends and the box may move.
+    for (let i = 0; i < arrows.length; i++)
+      for (let k = 0; k < N; k++)
+        if (through(i, k)) {
+          any = true
+          hot[arrows[i][0]] = hot[arrows[i][1]] = hot[k] = 1
         }
     if (!any) break
 
@@ -336,6 +349,16 @@ export function uncross(
         if (Math.hypot(cx[u] - cx[v], cy[u] - cy[v]) > SWAP_REACH * longest) continue
         consider([u, v], [cx[v], cx[u]], [cy[v], cy[u]], true)
       }
+
+    // A nudge: one box a quarter or half of its arrows' length in one of eight directions, for a
+    // crossing that sits at the corner of a box.
+    for (let u = 0; u < n; u++) {
+      if (!hot[u] || !arrowsAt[u].length) continue
+      const reach = arrowsAt[u].reduce((t, i) => t + lengths[i], 0) / arrowsAt[u].length
+      for (const step of NUDGES)
+        for (const angle of DIRECTIONS)
+          consider([u], [cx[u] + step * reach * Math.cos(angle)], [cy[u] + step * reach * Math.sin(angle)])
+    }
 
     const hasHot = (part: number[]) => part.some((m) => hot[m])
     for (const { pivot, part } of turns) {
