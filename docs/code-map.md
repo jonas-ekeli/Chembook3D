@@ -946,7 +946,7 @@ Routes for all of these are in `api/pathway.py`.
   sends `node_status`, lists and reads the wrapper log (`parsers/saga_job.py`) and imports a
   completed output with `hpc_jobs.import_node_result`, the body of `import_saga_node_result`.
   Its keeper calls run with `client.QUIET`, which marks them `watch` so `Keeper.quietly` leaves
-  the idle time as it was (keeper `PROTOCOL` 9). `keep_going.wait_for_jobs` reads
+  the idle time as it was (keeper `PROTOCOL` 9). D312d: `api/live.ChangeTracker` sets `client.QUIET` for every request with the agent header too, so nothing the agent asks counts as use; in the keeper, `quietly` sets its own `_QUIET` for that request and every `session.used` goes through `_use`, which skips quiet requests (the person's use meanwhile still counts). `keep_going.wait_for_jobs` reads
   `saga_watch.jobs`; A222: what Claude is told is short: `saga_watch.ended_text` is one line per
   ended job (what changed and the next tool; the rules are in the guide), `keep_going.
   finished_reason` joins those lines with one pointer to the guide's "You are working on your

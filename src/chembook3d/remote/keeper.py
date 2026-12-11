@@ -30,6 +30,7 @@ import sys
 import tempfile
 import time
 from collections import deque
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -328,6 +329,18 @@ class Shell:
     def _send(self, message: dict) -> None:
         for queue in self.viewers:
             queue.put_nowait(message)
+
+
+# D272g, D312d: set while the keeper handles a request marked `watch` (the app's Saga watcher,
+# or anything the agent asked). Each connection is handled in its own task, so the mark covers
+# only that request, and the person's use of the same login meanwhile still counts.
+_QUIET: ContextVar[bool] = ContextVar("keeper_quiet", default=False)
+
+
+def _use(session: "Session") -> None:
+    """The login was used now (A69 idle time), unless the request is quiet."""
+    if not _QUIET.get():
+        session.used = time.monotonic()
 
 
 @dataclass
@@ -795,17 +808,16 @@ class Keeper:
     # what the app asks
 
     async def quietly(self, op: str, msg: dict) -> dict:
-        """D272g: a request marked `watch` (the app's Saga watcher reading a job's status) does
-        not count as use of the login, so the idle time (A69) is left as it was."""
+        """D272g, D312d: a request marked `watch` (the app's Saga watcher reading a job's
+        status, or any request the agent made) does not count as use of the login, so the idle
+        time (A69) is left as it was."""
         if msg.pop("watch", None) is not True:
             return await self.dispatch(op, msg)
-        session = self.sessions.get(str(msg.get("server")))
-        used = session.used if session is not None else None
+        token = _QUIET.set(True)
         try:
             return await self.dispatch(op, msg)
         finally:
-            if session is not None and used is not None:
-                session.used = used
+            _QUIET.reset(token)
 
     async def dispatch(self, op: str, msg: dict) -> dict:
         if op == "ping":
@@ -904,7 +916,7 @@ class Keeper:
                 return {"ok": False, "error": "Select the connected Saga server."}
             reply = await probe.check(session.conn)
             if reply["ok"]:
-                session.used = time.monotonic()
+                _use(session)
             return reply
         if op in {"saga_prepare_minimum", "saga_prepare_ts", "saga_minimum_job", "saga_ts_job"}:
             return await self._saga_job(op, msg)
@@ -928,7 +940,7 @@ class Keeper:
                 reply = json.loads(result.stdout)
                 if not isinstance(reply, dict) or not isinstance(reply.get("ok"), bool):
                     raise ValueError("Malformed helper response.")
-                session.used = time.monotonic()
+                _use(session)
                 return reply
             except (OSError, ValueError, TimeoutError, asyncssh.Error) as exc:
                 return {"ok": False, "error": f"Local job helper unavailable: {_reason(exc)}"}
@@ -1056,7 +1068,7 @@ class Keeper:
         except (ValueError, OSError, asyncssh.Error) as exc:
             return {"ok": False, "error": _reason(exc)}
         if reply["ok"]:
-            session.used = time.monotonic()
+            _use(session)
         return reply
 
     async def _saga_node(self, op: str, msg: dict) -> dict:
@@ -1111,7 +1123,7 @@ class Keeper:
         except (ValueError, OSError, asyncssh.Error) as exc:
             return {"ok": False, "error": _reason(exc)}
         if reply["ok"]:
-            session.used = time.monotonic()
+            _use(session)
         return reply
 
     async def _list(self, session: Session, path: object, inside: bool = False) -> dict:
@@ -1208,7 +1220,7 @@ class Keeper:
             except (OSError, asyncssh.Error) as exc:
                 failed.append({"path": path, "reason": _reason(exc)})
                 continue
-            session.used = time.monotonic()
+            _use(session)
             item = {"path": path, "local": str(local), "size": size, "modified": modified}
             if enrolled:
                 item["version"] = meta["version"]
@@ -1264,7 +1276,7 @@ class Keeper:
                 session.saga_work,
             )
             if reply["ok"] and reply["data"]:
-                session.used = time.monotonic()
+                _use(session)
             return reply
         sftp = await session.files()
         path = await within(session, sftp, path)
@@ -1279,7 +1291,7 @@ class Keeper:
             async with sftp.open(path, "rb") as handle:
                 await handle.seek(start)
                 data = await handle.read(count)
-            session.used = time.monotonic()
+            _use(session)
         return {
             "ok": True,
             "path": path,
@@ -1321,7 +1333,7 @@ class Keeper:
             if there is None and await sftp.exists(path):
                 return {"ok": True, "path": path, "sent": False, "exists": True}
             raise
-        session.used = time.monotonic()
+        _use(session)
         return {"ok": True, "path": path, "sent": True, "exists": there is not None}
 
     async def _upload_free(
@@ -1340,7 +1352,7 @@ class Keeper:
                 if await _taken(sftp, target):
                     continue  # taken since the check: try the next one
                 raise
-            session.used = time.monotonic()
+            _use(session)
             return {"ok": True, "path": target, "sent": True, "exists": True}
         return {"ok": False, "error": f"No free name like {posixpath.basename(path)}."}
 
@@ -1469,7 +1481,7 @@ class Keeper:
         based_on: object,
         folders: list[str],
     ) -> dict:
-        session.used = time.monotonic()
+        _use(session)
         record = {
             "path": target,
             "size": size,
@@ -1551,7 +1563,7 @@ class Keeper:
                 if not isinstance(message, dict):
                     continue
                 if message.get("type") == "input" and isinstance(message.get("data"), str):
-                    session.used = time.monotonic()
+                    _use(session)
                     shell.write(message["data"])
                 elif message.get("type") == "resize":
                     rows, cols = message.get("rows"), message.get("cols")
