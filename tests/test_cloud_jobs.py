@@ -177,14 +177,19 @@ def test_a_node_without_coordinates_cannot_go_in(app_client):
 
 def test_other_web_pages_cannot_create_or_start(app_client):
     # T-CLOUD-06: a browser names its page's origin; Claude's MCP server sends none
-    evil = {"Origin": "https://example.com"}
-    response = app_client.post("/api/jobs", json={"name": "x", "instructions": "run"}, headers=evil)
-    assert response.status_code == 403
     job = new_job(app_client)
-    assert app_client.post(f"/api/jobs/{job['id']}/start", headers=evil).status_code == 403
-    assert app_client.post(f"/api/jobs/{job['id']}/fetch", headers=evil).status_code == 403
-    page = {"Origin": "http://127.0.0.1:8765"}
-    assert app_client.post("/api/jobs", json={"name": "y", "instructions": "r"}, headers=page)
+    # D312c: nor a page on this computer at another port than the app's.
+    for origin in ("https://example.com", "http://127.0.0.1:5173"):
+        evil = {"Origin": origin}
+        response = app_client.post(
+            "/api/jobs", json={"name": "x", "instructions": "run"}, headers=evil
+        )
+        assert response.status_code == 403
+        assert app_client.post(f"/api/jobs/{job['id']}/start", headers=evil).status_code == 403
+        assert app_client.post(f"/api/jobs/{job['id']}/fetch", headers=evil).status_code == 403
+    page = {"Origin": "http://127.0.0.1"}  # the test client's port is 80
+    made = app_client.post("/api/jobs", json={"name": "y", "instructions": "r"}, headers=page)
+    assert made.status_code == 200, made.text
 
 
 def test_start_needs_github(app_client, fake_claude):

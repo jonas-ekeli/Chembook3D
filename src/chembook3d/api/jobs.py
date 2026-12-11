@@ -7,12 +7,12 @@ own page is on a loopback address.
 """
 
 from typing import Annotated, Any
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from chembook3d import cloud_jobs
+from chembook3d.api.live import own_origin
 from chembook3d.api.routes import DbSession, _investigation
 from chembook3d.models import Node
 from chembook3d.services import history, scan_path
@@ -20,8 +20,6 @@ from chembook3d.services import nodes as node_service
 from chembook3d.services.records import get
 
 router = APIRouter(prefix="/api/jobs")
-
-LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
 
 def started_by() -> str | None:
@@ -36,7 +34,7 @@ def launcher(request: Request) -> cloud_jobs.Launcher:
 
 def _local_page_only(request: Request) -> None:
     origin = request.headers.get("origin")
-    if origin is not None and urlsplit(origin).hostname not in LOOPBACK:
+    if origin is not None and not own_origin(request.scope, origin):  # D312c
         raise HTTPException(403, "Only the app itself or Claude on this computer can do that")
 
 

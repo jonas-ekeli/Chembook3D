@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from chembook3d.api.jobs import _local_page_only
 from chembook3d.api.server_files import _size, _step_summary, _when, structure_text
 from chembook3d.services import inspection, pdfs
+from chembook3d.settings import CONFIG_REFUSED, inside_config
 
 router = APIRouter(prefix="/api/local-files")
 
@@ -26,6 +27,8 @@ def _read(path: str) -> tuple[Path, inspection.Inspection]:
         local = Path(path).expanduser().resolve()
     except OSError as exc:
         raise HTTPException(422, f"Cannot read {path}") from exc
+    if inside_config(local):  # D312b
+        raise HTTPException(422, CONFIG_REFUSED)
     if not local.is_file():
         raise HTTPException(422, f"{local} is not a file")
     if pdfs.is_pdf(local):

@@ -3,6 +3,7 @@
 
 import json
 import os
+import sys
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -117,6 +118,28 @@ PROFILE_PRESETS: dict[str, dict] = {
 def config_dir() -> Path:
     override = os.environ.get("CHEMBOOK3D_CONFIG_DIR")
     return Path(override) if override else Path(user_config_dir("chembook3d", appauthor=False))
+
+
+CONFIG_REFUSED = "Chembook's own settings folder is not read by these tools."
+
+
+def _compared(path: Path) -> str:
+    """`path` as compared: case ignored where the file system usually ignores it."""
+    text = os.path.normcase(str(path))
+    return text.casefold() if sys.platform == "darwin" else text
+
+
+def inside_config(path: str | Path) -> bool:
+    """Whether `path` is the config folder or inside it (D312b, A226-3), which holds the Saga
+    login's token (`remote/keeper.json`) and the Claude panel's folders. Both sides are
+    resolved, so a link, a junction or `..` into it counts too. A path that cannot be resolved
+    is left to the caller, whose own read fails the same way."""
+    try:
+        target = _compared(Path(path).expanduser().resolve())
+        config = _compared(config_dir().expanduser().resolve())
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return target == config or target.startswith(config.rstrip(os.sep) + os.sep)
 
 
 TIDY_ARROW_ROOM = 220

@@ -220,8 +220,18 @@ export function deferred() {
  * response.finished()), before asserting that the change did not happen: whatever the app does
  * with that answer is then on the screen, and any request it makes in turn has been sent.
  */
+const SETTLE_MS = 1000
+
 export async function pageSettled(page: Page) {
+  // The idle callback has a timeout: a page that draws every frame (a 3D view in software
+  // WebGL on a slow runner) may have no idle time at all, and without one the callback never
+  // came (page-scroll.spec on Windows, after a node's 3D view opened). The timeout runs it as a
+  // task, after the ones already queued.
   await page.evaluate(
-    () => new Promise<void>((resolve) => requestAnimationFrame(() => requestIdleCallback(() => resolve()))),
+    (timeout) =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestIdleCallback(() => resolve(), { timeout })),
+      ),
+    SETTLE_MS,
   )
 }
