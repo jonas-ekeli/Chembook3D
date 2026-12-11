@@ -12,6 +12,7 @@ import time
 from types import SimpleNamespace
 
 import anyio
+from fastapi.testclient import TestClient
 
 from chembook3d import keep_going, saga_watch
 from chembook3d.api import hpc_jobs
@@ -164,22 +165,67 @@ def test_the_hook_asks_again_while_the_app_says_wait(monkeypatch, capsys):
 
 
 def test_a_watch_request_is_not_use_of_the_login(tmp_path):
-    """A69: the watcher's reads leave the idle time as it was; other requests count."""
+    """A69, D312d: a quiet request (the watcher's, or any the agent made) leaves the idle time
+    as it was; other requests count, also one made while a long quiet one runs."""
     held = keeper.Keeper(tmp_path)
     session = SimpleNamespace(used=5.0)
     held.sessions["saga"] = session
     seen = []
 
-    async def dispatch(op, msg):
-        seen.append(dict(msg))
-        session.used = 99.0
-        return {"ok": True}
+    async def exercise():
+        gate = anyio.Event()
 
-    held.dispatch = dispatch
-    anyio.run(held.quietly, "read", {"op": "read", "server": "saga", "watch": True})
-    assert session.used == 5.0 and "watch" not in seen[-1]
-    anyio.run(held.quietly, "read", {"op": "read", "server": "saga"})
-    assert session.used == 99.0
+        async def dispatch(op, msg):
+            seen.append(dict(msg))
+            if op == "download":
+                await gate.wait()
+            keeper._use(session)
+            return {"ok": True}
+
+        held.dispatch = dispatch
+        await held.quietly("read", {"op": "read", "server": "saga", "watch": True})
+        assert session.used == 5.0 and "watch" not in seen[-1]
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(held.quietly, "download", {"server": "saga", "watch": True})
+            while len(seen) < 2:
+                await anyio.sleep(0)
+            await held.quietly("read", {"op": "read", "server": "saga"})  # the person's
+            used = session.used
+            assert used > 5.0
+            gate.set()
+        assert session.used == used  # the quiet download did not undo the person's use
+
+    anyio.run(exercise)
+
+
+def test_every_request_of_the_agent_reaches_the_keeper_as_quiet():
+    """D312d: the agent's requests are quiet wherever the route calls the keeper from: a sync
+    route's worker thread, anyio.from_thread, asyncio.to_thread or a task it starts. The
+    person's are not."""
+    from fastapi import FastAPI
+
+    from chembook3d.api.live import AGENT, CLIENT_HEADER, ChangeTracker, LiveState
+
+    app = FastAPI()
+    app.add_middleware(ChangeTracker, live=LiveState())
+
+    async def seen() -> bool:
+        return client.QUIET.get()
+
+    @app.get("/probe/sync")
+    def in_a_thread() -> list[bool]:
+        return [client.QUIET.get(), anyio.from_thread.run(seen)]
+
+    @app.get("/probe/async")
+    async def in_the_loop() -> list[bool]:
+        return [await asyncio.to_thread(client.QUIET.get), await asyncio.create_task(seen())]
+
+    with TestClient(app) as test_client:
+        for path in ("/probe/sync", "/probe/async"):
+            agent = test_client.get(path, headers={CLIENT_HEADER: AGENT}).json()
+            assert agent == [True, True], path
+            assert test_client.get(path).json() == [False, False], path
+            assert client.QUIET.get() is False
 
 
 def test_the_app_marks_the_watchers_keeper_requests(monkeypatch):

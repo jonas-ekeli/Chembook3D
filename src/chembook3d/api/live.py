@@ -52,6 +52,7 @@ from chembook3d.models import (
     Transition,
     Turnover,
 )
+from chembook3d.remote import client as keeper_client
 from chembook3d.services import branches as branch_service
 from chembook3d.services import calculation_removal, history, import_undo, node_merge, proposals
 from chembook3d.services import groups as group_service
@@ -335,9 +336,17 @@ class ChangeTracker:
 
         token = history.SOURCE.set(AGENT if client == AGENT else "manual")
         made = history.MADE.set(self.live.autonomy)  # D223: what Claude made, for its deletes
+        # D312d: only the person's actions on the page are use of a server login; whatever the
+        # agent asks reaches the keeper as quiet, as the Saga watcher's reads do (D272g), so the
+        # idle logout (A69) counts from the person's last action. Set once here for the whole
+        # request: sync routes (anyio's worker threads), asyncio.to_thread, anyio.from_thread
+        # and the tasks a route starts all run in a copy of this context.
+        quiet = keeper_client.QUIET.set(True) if client == AGENT else None
         try:
             await self.app(scope, receive, watched if counts or profiles else send)
         finally:
+            if quiet is not None:
+                keeper_client.QUIET.reset(quiet)
             history.MADE.reset(made)
             history.SOURCE.reset(token)
         if counts and status.get("code", 500) < 400:

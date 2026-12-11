@@ -394,8 +394,10 @@ On this computer:
 - **Canvas**: **Arrow length for Tidy with springs**, the room between two boxes an arrow joins
   (40 to 1000 px, 220 by default); Tidy in step columns keeps its own spacing.
 - **Servers**: **Log out after**, the hours without use before the app logs out of a server such
-  as Saga (1 to 72, 24 by default). Typing in its terminal, copying a file and Claude reading
-  files count as use; watching a Saga job does not. Claude cannot change it.
+  as Saga (1 to 72, 24 by default). Only what you do counts as use: typing in its terminal,
+  copying a file or starting a job from the app's page. Watching a Saga job and anything
+  Claude does (reading files, submitting jobs) do not, so the login ends that many hours after
+  your last action even while Claude works. Claude cannot change it.
 - **Local calculations**: installing the tools, g-xTB and MACE-OMOL-0 (see
   [Calculations on this computer](#calculations-on-this-computer)), and the **Cores** and
   **Memory** each local job may use (by default every core but one).
@@ -424,7 +426,8 @@ another cluster at the same time.
 The connection stays open in a small background process on this computer, so closing
 Chembook3D and starting it again brings back the same terminal without a new login. A restart
 of the computer, sleep that drops the network, or Saga closing the connection needs a new
-login; **Log out** ends it, and it logs itself out after 24 hours without use. Your password
+login; **Log out** ends it, and it logs itself out after 24 hours without your use (Claude's
+work does not count). Your password
 and code are sent once and never saved, and a refused login is never tried again by itself
 (Sigma2 blocks addresses that keep failing). **Add a cluster…** in the tab's Cluster list adds
 another server; Betzy and Olivia are offered ready-filled.
