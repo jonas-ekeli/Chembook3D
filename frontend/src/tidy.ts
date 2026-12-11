@@ -32,7 +32,7 @@ export const TIDY_MODES: { mode: TidyMode; label: string; title: string }[] = [
 export const COLUMN_GAP = 96
 export const ROW_GAP = 32
 /** How far a tidied card keeps from one that stays. */
-const CLEAR = 24
+export const CLEAR = 24
 /** Rounds of reordering the columns, and of moving the cards level with their neighbours. */
 const ORDER_SWEEPS = 8
 const LEVEL_SWEEPS = 6
