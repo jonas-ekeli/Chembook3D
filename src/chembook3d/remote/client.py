@@ -22,8 +22,9 @@ CALL_WAIT = keeper.EVENT_WAIT + 15  # a login step waits up to EVENT_WAIT in the
 _started: list[subprocess.Popen] = []
 
 
-# D272g: set while the app's Saga watcher calls the keeper. Its status reads are not use of the
-# login, so the keeper leaves the idle time (A69) as it was and the login still ends on time.
+# D272g, D312d: set while the app's Saga watcher calls the keeper, and for every request the
+# agent makes (api/live.ChangeTracker). Neither is use of the login, so the keeper leaves the
+# idle time (A69) as it was and the login ends at the idle time after the person's last action.
 QUIET: ContextVar[bool] = ContextVar("keeper_quiet", default=False)
 
 

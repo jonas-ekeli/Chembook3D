@@ -35,8 +35,10 @@ On this computer:
 - **Canvas**: **Arrow length for Tidy with springs**, the room between two boxes an arrow joins
   (40 to 1000 px, 220 by default); Tidy in step columns keeps its own spacing.
 - **Servers**: **Log out after**, the hours without use before the app logs out of a server such
-  as Saga (1 to 72, 24 by default). Typing in its terminal, copying a file and Claude reading
-  files count as use; watching a Saga job does not. Claude cannot change it.
+  as Saga (1 to 72, 24 by default). Only what you do counts as use: typing in its terminal,
+  copying a file or starting a job from the app's page. Watching a Saga job and anything
+  Claude does (reading files, submitting jobs) do not, so the login ends that many hours after
+  your last action even while Claude works. Claude cannot change it.
 - **Local calculations**: installing the tools, g-xTB and MACE-OMOL-0 (see
   [Calculations on this computer](https://github.com/jonas-ekeli/Chembook3D/blob/main/docs/user-guide.md#calculations-on-this-computer)), and the **Cores** and
   **Memory** each local job may use (by default every core but one).
