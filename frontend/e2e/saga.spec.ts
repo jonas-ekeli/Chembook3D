@@ -81,6 +81,41 @@ test('log in to Saga with password and code, and come back to the same shell', a
   await page.keyboard.press('Enter')
   await expect(terminal).toContainText('jonas@login-1 ru-caac$ pwd')
 
+  // D312e, A226 (6): the fake Saga has no enrolled helper, so the section says so quietly; the
+  // routes are answered here to see Pause's band, Resume, and Stop all's confirmation and result.
+  const jobs = panel.getByTestId('saga-jobs')
+  await expect(jobs).toContainText('Enroll the Saga pilot directory first.')
+  const job = { attempt: 'a1', job_id: '4242', name: 'Saga TS child of node TS1', investigation: 'Demo', state: 'running' }
+  let paused = false
+  await page.route('**/api/hpc-jobs/saga/*', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/pause') && route.request().method() === 'POST') paused = true
+    if (path.endsWith('/resume')) paused = false
+    if (path.endsWith('/stop-all')) {
+      paused = true
+      return route.fulfill({
+        json: { paused, pause_error: null, jobs: [{ ...job, outcome: 'failed', detail: 'scancel said no' }] },
+      })
+    }
+    await route.fulfill({ json: path.endsWith('/pause') && route.request().method() === 'GET' ? { paused, error: null, jobs: [job] } : { paused } })
+  })
+  await jobs.getByRole('button', { name: 'Pause' }).click()
+  await expect(jobs.getByText('Saga jobs are paused')).toBeVisible()
+  await jobs.getByRole('button', { name: 'Resume' }).click()
+  await expect(jobs.getByText('Saga jobs are paused')).toHaveCount(0)
+  await jobs.getByRole('button', { name: 'Stop all…' }).click()
+  const stopAll = page.getByRole('dialog', { name: 'Stop all Saga jobs?' })
+  await expect(stopAll).toContainText('Saga TS child of node TS1 (Demo): running, job 4242')
+  await stopAll.getByRole('button', { name: 'Cancel' }).click()
+  await expect(stopAll).toHaveCount(0)
+  await jobs.getByRole('button', { name: 'Stop all…' }).click()
+  await stopAll.getByRole('button', { name: 'Stop all' }).click()
+  await expect(stopAll).toContainText('failed')
+  await expect(stopAll).toContainText('scancel said no')
+  await stopAll.getByRole('button', { name: 'Close' }).click()
+  await expect(jobs.getByText('Saga jobs are paused')).toBeVisible()
+  await page.unroute('**/api/hpc-jobs/saga/*')
+
   // The Claude tab is beside it.
   await panel.getByRole('tab', { name: 'Claude' }).click()
   await expect(page.getByRole('complementary', { name: 'Claude' })).toContainText('Claude')

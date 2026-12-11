@@ -646,6 +646,17 @@ own investigation keeps none. Each use is recorded like an approved exception, n
 and the Claude panel shows a short line. Claude can see your rules and suggest one, but only you
 set or end them, in the app. Every other exception still asks you each time.
 
+### Pause, resume and stop all for Saga jobs
+
+When logged in to Saga, the Saga tab has a **Saga jobs** line with **Pause** (or **Resume**, once paused)
+and **Stop all…**. **Pause** makes Saga refuse every new job submission on your account, whether Claude or the
+app asks, until you press **Resume**; jobs already queued or running go on. While paused, the tab shows the band
+"Saga jobs are paused". The operator can do the same on Saga with
+`python3 ~/.local/lib/chembook3d/saga_prepare.py pause` and `... resume`. **Stop all…** first lists the unfinished
+jobs it would stop (name, investigation, state, Slurm job id) and asks you to confirm. It then pauses and stops
+each job, showing for each whether it was stopped or why not. Only you can do these, in the app; Claude cannot
+pause, resume or stop all. The state is read when the tab shows and after each action, not continuously.
+
 ### Job settings and budget for Claude's Saga jobs
 
 Every node job asks Saga for 1 node, 40 cores and 24 hours unless you change it. Only you can

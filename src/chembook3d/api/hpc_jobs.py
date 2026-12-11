@@ -3981,13 +3981,17 @@ async def saga_budget(server_id: str, target: list) -> dict | None:
     if not isinstance(result, dict) or "budget" not in result:
         raise HTTPException(409, "The helper did not return the budget.")
     resources = result.get("resources")  # D278; a helper from before it sends none
-    saga_watch.keep_budget(server_id, result["budget"], resources)
+    paused = result.get("paused")  # D312e; a helper from before it sends none
+    saga_watch.keep_budget(server_id, result["budget"], resources, paused)
     _last_resources[server_id] = resources
+    _last_paused[server_id] = paused
     return result["budget"]
 
 
 # D278: the job settings in force per kind, as the last budget read found them, by server
 _last_resources: dict[str, dict | None] = {}
+# D312e: whether Saga jobs were paused at the last budget read, Pause or Resume, by server
+_last_paused: dict[str, bool | None] = {}
 
 
 def _nodes(values: dict) -> str:
@@ -4045,7 +4049,15 @@ async def get_saga_budget(server_id: str, request: Request):
     target = _target(server_id)
     budget = await saga_budget(server_id, target)
     resources = _last_resources.get(server_id)
-    return {"budget": budget, "resources": resources, "text": _budget_text(budget, resources)}
+    paused = _last_paused.get(server_id)
+    text = (_PAUSED_TEXT if paused else "") + _budget_text(budget, resources)
+    return {"budget": budget, "resources": resources, "paused": paused, "text": text}
+
+
+_PAUSED_TEXT = (
+    "Saga jobs are paused (D312e): the helper refuses every submission until the person "
+    "resumes them in the app's Saga section; stop and report, never look for a way around it. "
+)
 
 
 # ---------- D282: a node's Saga attempts, so none is lost or prepared twice ----------
@@ -4166,12 +4178,7 @@ async def stop_saga_node_job(server_id: str, attempt: str, request: Request):
     """D272b: the person's Stop of a Saga node job, from the panel only: the helper runs
     scancel on that attempt's own Slurm job ID and marks it stopped, so it is never retried.
     Not an MCP tool (tests/test_mcp.py NOT_OFFERED)."""
-    from chembook3d import saga_watch
-    from chembook3d.api.live import AGENT, CLIENT_HEADER
-
-    _check(request, page_only=True)
-    if request.headers.get(CLIENT_HEADER) == AGENT:
-        raise HTTPException(403, "Only the person stops a Saga job, from the app's own page.")
+    _persons_own(request, "Only the person stops a Saga job, from the app's own page.")
     await _no_arguments(request, "Only the server ID and the attempt are accepted.")
     investigation = _investigation(request)
     info = investigation.info()
@@ -4180,6 +4187,23 @@ async def stop_saga_node_job(server_id: str, attempt: str, request: Request):
     )
     if record.get("pilot") != _SAGA_NODE:
         raise HTTPException(409, "Only a Saga node job is stopped here (D272b).")
+    return await _cancel(server_id, attempt, record)
+
+
+def _persons_own(request: Request, refusal: str, page_only: bool = True) -> None:
+    """D272b, D312e: a route only the person uses, from the app's own page; the agent's
+    requests (`x-chembook-client: claude`) are refused even with the page's Origin."""
+    from chembook3d.api.live import AGENT, CLIENT_HEADER
+
+    _check(request, page_only=page_only)
+    if request.headers.get(CLIENT_HEADER) == AGENT:
+        raise HTTPException(403, refusal)
+
+
+async def _cancel(server_id: str, attempt: str, record: dict) -> dict:
+    """The person's signed Stop of one node attempt: scancel on its receipt's job ID."""
+    from chembook3d import saga_watch
+
     wire = {"operation": "cancel_node", "attempt": attempt, "revision": record["revision"]}
     try:
         response = await client.call(
@@ -4198,3 +4222,136 @@ async def stop_saga_node_job(server_id: str, attempt: str, request: Request):
         raise HTTPException(409, "The helper returned a different attempt.")
     saga_watch.mark_stopped(attempt, result["job_id"])
     return {"attempt": attempt, "job_id": result["job_id"], "detail": result["detail"]}
+
+
+# ---------- D312e: Pause, Resume and Stop all, the person's brakes on Saga ----------
+
+_PAUSE_REFUSAL = "Only the person pauses, resumes or stops Saga jobs, from the app's own page."
+
+
+def _unfinished(server_id: str) -> list[dict]:
+    """A226 (5): the node jobs of this server the watcher follows that are still submitted,
+    queued or running, in any investigation on this computer, oldest first. The operator's test
+    jobs (D266) are not followed, so never listed."""
+    from chembook3d import saga_watch
+
+    return [
+        {
+            "attempt": e["attempt"],
+            "job_id": e.get("job_id"),
+            "name": saga_watch.name(e),
+            "investigation": Path(str(e.get("folder") or "")).name,
+            "state": e["state"],
+            "submitted": e.get("submitted"),
+            "stopped": e.get("stopped"),
+        }
+        for e in saga_watch.unfinished(server_id)
+    ]
+
+
+async def _pause(server_id: str, operation: str) -> bool:
+    try:
+        response = await client.call(
+            "saga_node_pause",
+            server=server_id,
+            target=_target(server_id),
+            request={"operation": operation},
+            timeout=115,
+        )
+    except client.KeeperError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    result = response.get("result")
+    if not isinstance(result, dict) or type(result.get("paused")) is not bool:
+        raise HTTPException(409, "The helper did not say whether Saga jobs are paused.")
+    _last_paused[server_id] = result["paused"]
+    return result["paused"]
+
+
+@router.get("/{server_id}/pause")
+async def saga_pause_state(server_id: str, request: Request):
+    """D312e: for the Saga section's band and Stop all's confirmation (NFR-UX-01). Answers
+    `{"paused": bool | null, "error": str | null, "jobs": [job]}`: `paused` as the helper
+    reports it now (null, with `error` saying why, when Saga cannot be asked, e.g. no login);
+    `jobs`, from this computer's records, what Stop all would stop, oldest first, each
+    `{"attempt", "job_id", "name", "investigation", "state", "submitted", "stopped"}` (`name`
+    such as "Saga TS child of node TS1", `investigation` its folder's name, `state` submitted,
+    queued or running, `stopped` when the person stopped it before, or null). The person's
+    only: refuses the agent; not an MCP tool. (A GET carries no Origin, so it is not
+    page-only by Origin.)"""
+    _persons_own(request, _PAUSE_REFUSAL, page_only=False)
+    target = _target(server_id)
+    paused, error = None, None
+    quiet = client.QUIET.set(True)  # D312d: a status read for the page is not use of the login
+    try:
+        await saga_budget(server_id, target)
+        paused = _last_paused.get(server_id)
+    except HTTPException as exc:
+        error = str(exc.detail)
+    finally:
+        client.QUIET.reset(quiet)
+    jobs = await asyncio.to_thread(_unfinished, server_id)
+    return {"paused": paused, "error": error, "jobs": jobs}
+
+
+@router.post("/{server_id}/pause")
+async def pause_saga_jobs(server_id: str, request: Request):
+    """D312e: the person's Pause: the helper refuses every submission on this Saga account
+    (any investigation, the agent's and the person's) until Resume; jobs already queued or
+    running go on. Answers `{"paused": true}`. Page-only; not an MCP tool."""
+    _persons_own(request, _PAUSE_REFUSAL)
+    await _no_arguments(request, "Only the server ID is accepted.")
+    return {"paused": await _pause(server_id, "pause_node_jobs")}
+
+
+@router.post("/{server_id}/resume")
+async def resume_saga_jobs(server_id: str, request: Request):
+    """D312e: the person's Resume, which clears a pause set here or by the operator's
+    `saga_prepare.py pause`. Answers `{"paused": false}`. Page-only; not an MCP tool."""
+    _persons_own(request, _PAUSE_REFUSAL)
+    await _no_arguments(request, "Only the server ID is accepted.")
+    return {"paused": await _pause(server_id, "resume_node_jobs")}
+
+
+@router.post("/{server_id}/stop-all")
+async def stop_all_saga_jobs(server_id: str, request: Request):
+    """D312e: the person's Stop all: Pause first, then the person's signed Stop of every job
+    `GET /pause` lists (A226 (5)), one after another. A failed Pause does not hold back the
+    stops. Answers `{"paused": bool, "pause_error": str | null, "jobs": [job]}`, each job as
+    `GET /pause` lists it plus `"outcome": "stopped" | "failed"` and `"detail"`: what scancel
+    said, or why it was not stopped. Page-only; not an MCP tool."""
+    _persons_own(request, _PAUSE_REFUSAL)
+    await _no_arguments(request, "Only the server ID is accepted.")
+    target = _target(server_id)
+    paused, pause_error = False, None
+    try:
+        paused = await _pause(server_id, "pause_node_jobs")
+    except HTTPException as exc:
+        pause_error = str(exc.detail)
+    jobs = []
+    for job in await asyncio.to_thread(_unfinished, server_id):
+        try:
+            record = await asyncio.to_thread(_stop_record, server_id, target, job["attempt"])
+            done = await _cancel(server_id, job["attempt"], record)
+            jobs.append({**job, "outcome": "stopped", "detail": done["detail"]})
+        except HTTPException as exc:
+            jobs.append({**job, "outcome": "failed", "detail": str(exc.detail)})
+    return {"paused": paused, "pause_error": pause_error, "jobs": jobs}
+
+
+def _stop_record(server_id: str, target: list, attempt: str) -> dict:
+    """The prepared record of a followed attempt, in any investigation, checked as far as a
+    Stop needs: this server and target, a node job, its input unchanged."""
+    try:
+        record = json.loads(_record_path(attempt).read_text("utf-8"))
+    except (OSError, ValueError) as exc:
+        raise HTTPException(409, "This computer has no record of the attempt.") from exc
+    if (
+        not isinstance(record, dict)
+        or record.get("pilot") != _SAGA_NODE
+        or record.get("server_id") != server_id
+        or record.get("target") != target
+        or not isinstance(record.get("input"), str)
+        or hashlib.sha256(record["input"].encode()).hexdigest() != record.get("revision")
+    ):
+        raise HTTPException(409, "The attempt's record does not match this Saga login.")
+    return record

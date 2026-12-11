@@ -1084,7 +1084,12 @@ def _count(value) -> bool:
 
 def check_budget(result: dict) -> None:
     """D272a-b: the helper's account of the standing budget, or None when none is set."""
-    if not isinstance(result, dict) or result.keys() not in ({"budget"}, {"budget", "resources"}):
+    if not isinstance(result, dict) or result.keys() - {"paused"} not in (
+        {"budget"},
+        {"budget", "resources"},
+    ):
+        raise ValueError
+    if "paused" in result and type(result["paused"]) is not bool:  # D312e
         raise ValueError
     if "resources" in result and (  # D278: the job settings in force per kind
         not isinstance(result["resources"], dict)
@@ -1139,6 +1144,22 @@ async def node_budget(connection) -> dict:
         check_budget(answer["result"])
     except (ValueError, AttributeError, KeyError, TypeError):
         return {"ok": False, "error": "The Saga helper returned an invalid budget."}
+    return answer
+
+
+PAUSE_OPERATIONS = ("pause_node_jobs", "resume_node_jobs")
+
+
+async def node_pause(connection, policy: NodePolicy, operation: str) -> dict:
+    """D312e: the person's Pause or Resume of every submission on the account, signed as
+    their Stop is; the helper answers whether jobs are paused now."""
+    if operation not in PAUSE_OPERATIONS:
+        return {"ok": False, "error": "Unknown Saga pause operation."}
+    request = {"operation": operation}
+    request["signature"] = job_pilot.signature(policy.key, request)
+    answer = await _request(connection, request)
+    if answer["ok"] and answer["result"] != {"paused": operation == "pause_node_jobs"}:
+        return {"ok": False, "error": "The Saga helper returned an invalid pause result."}
     return answer
 
 

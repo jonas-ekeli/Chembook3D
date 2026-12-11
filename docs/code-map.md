@@ -1064,7 +1064,9 @@ Routes for all of these are in `api/pathway.py`.
   `hpc_jobs.unattended_submission`; `_action` passes `unattended` to `saga_watch.follow`.
   `get_saga_budget` (`/budget`, `saga_budget`, kept by `saga_watch.keep_budget`) and the
   page-only `/attempts/{attempt}/stop` (`stop_saga_node_job`, `saga_watch.mark_stopped`);
-  `saga_watch.summary` lists `unattended` and `budget`. Panel: `AutonomyDialog`'s Saga tick
+  `saga_watch.summary` lists `unattended` and `budget`.
+  D312e Pause/Resume/Stop all: helper `PAUSE_FILE` (`.node-pause.json` in the control folder), `refuse_paused` inside `.submit-node.lock` in `node_operation`, `minimum_operation` and `ts_operation`, `set_pause` (operator `pause`/`resume`, signed `pause_node_jobs`/`resume_node_jobs`), `paused` in `node_budget`; `saga_access.node_pause`, keeper op `saga_node_pause` (protocol 20); routes `GET`/`POST /{server}/pause`, `POST /resume`, `POST /stop-all` in `api/hpc_jobs.py` (`_persons_own`, `_unfinished` from `saga_watch.unfinished`, `_stop_record`, `_cancel`; not MCP tools; the GET is quiet, D312d); UI `components/SagaJobs.tsx` in `ServerPanel.tsx` (band, confirmation listing the jobs).
+  Panel: `AutonomyDialog`'s Saga tick
   box and the `claude-unattended` list in `ClaudePanel.tsx`, `sagaBudgetText` in `util.ts`.
   Tests: `tests/test_saga_budget.py`,
   `test_saga_node_jobs_go_unattended_within_the_budget_and_the_person_stops_them` in

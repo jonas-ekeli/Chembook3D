@@ -1012,6 +1012,8 @@ TOOLS: list[ToolSpec] = [
         "change applies to new preparations only. Chembook's own limit, not the project's "
         "quota. While the person ticked Saga node jobs and a budget is set, submit_prepared_job "
         "of a Saga node attempt goes without the dialog. `budget` is null when none is set. "
+        "`paused` is true while the person or the operator paused Saga jobs (D312e): every "
+        "submission is refused until they resume, so stop and report it to the person. "
         "Read only; only the operator sets or renews it, on Saga.",
     ),
     T(

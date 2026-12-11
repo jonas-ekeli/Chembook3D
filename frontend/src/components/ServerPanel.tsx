@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api, serverFields as fields, type LoginStep, type RemoteServer, type ServerFields } from '../api'
 import { browserKey, openXterm, socketUrl, type Xterm } from '../terminal'
 import { errorText } from '../util'
+import { SagaJobs } from './SagaJobs'
 import { StandingRules } from './StandingRules'
 
 // D122: a server's tab in the side panel (SidePanel.tsx). Logged out, it shows the server's
@@ -398,6 +399,7 @@ export function ServerPanel({
         )}
         {server.connected && <button onClick={() => void logOut()}>Log out</button>}
       </div>
+      {server.id === 'saga' && server.connected && <SagaJobs serverId={server.id} />}
       {server.id === 'saga' && <StandingRules />}
       {server.connected && (
         <div className="server-cwd" data-testid="server-cwd">

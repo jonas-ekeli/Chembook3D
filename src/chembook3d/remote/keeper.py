@@ -76,8 +76,9 @@ def _download_destination(folder: Path, name: str) -> Path:
 # continuation from its salvage snapshot (D303e); 18: a TS child from a structure the agent
 # chose, as the person approved it (prepare_node_ts_structure, D303b); 19: a failure report
 # names the time-limit copy of a wall-time stop and a scan's top in it, and a scan top reads
-# that copy (A220)
-PROTOCOL = 19
+# that copy (A220); 20: the person's signed Pause and Resume of every Saga submission
+# (saga_node_pause, D312e)
+PROTOCOL = 20
 KEEPER_FILE = "keeper.json"
 KNOWN_HOSTS = "known_hosts"
 LOG_FILE = "keeper.log"
@@ -920,7 +921,7 @@ class Keeper:
             return reply
         if op in {"saga_prepare_minimum", "saga_prepare_ts", "saga_minimum_job", "saga_ts_job"}:
             return await self._saga_job(op, msg)
-        if op in {"saga_prepare_node", "saga_node_job", "saga_node_budget"}:
+        if op in {"saga_prepare_node", "saga_node_job", "saga_node_budget", "saga_node_pause"}:
             return await self._saga_node(op, msg)
         if op == "job_pilot":
             session = self.sessions.get(str(msg.get("server")))
@@ -1073,7 +1074,8 @@ class Keeper:
 
     async def _saga_node(self, op: str, msg: dict) -> dict:
         """D271: a parent the agent prepares for one node request, and its signed submission;
-        D303c-e: a read of a running job's output, its signed snapshot and its stop to salvage."""
+        D303c-e: a read of a running job's output, its signed snapshot and its stop to salvage;
+        D312e: the person's signed Pause and Resume of every submission."""
         fields = {"op", "token", "server", "target", "request"}
         if op == "saga_node_job":
             fields.update(("key_id", "directory"))
@@ -1081,6 +1083,11 @@ class Keeper:
             if msg.keys() != fields - {"request"}:
                 return {"ok": False, "error": "Invalid fields for the Saga budget."}
             msg = {**msg, "request": {}}
+        elif op == "saga_node_pause" and (  # D312e: of the whole account, no attempt
+            msg.keys() != fields
+            or msg["request"] not in [{"operation": o} for o in saga_access.PAUSE_OPERATIONS]
+        ):
+            return {"ok": False, "error": "Invalid fields for the Saga pause."}
         if msg.keys() != fields or not isinstance(msg["request"], dict):
             return {"ok": False, "error": "Invalid fields for the Saga node request."}
         session = self.sessions.get(str(msg.get("server")))
@@ -1104,6 +1111,8 @@ class Keeper:
                 }
             if op == "saga_node_budget":
                 reply = await saga_access.node_budget(session.conn)
+            elif op == "saga_node_pause":
+                reply = await saga_access.node_pause(session.conn, policy, request["operation"])
             elif op == "saga_prepare_node":
                 if "operation" in request:
                     return {"ok": False, "error": "Invalid fields for the Saga node request."}

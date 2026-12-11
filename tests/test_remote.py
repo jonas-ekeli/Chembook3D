@@ -4860,16 +4860,57 @@ def test_saga_node_jobs_go_unattended_within_the_budget_and_the_person_stops_the
             assert "allows 1 node jobs at once and 1 are in flight" in text, text
             assert "set-budget 1 4000" in text
 
+            # D312e: Pause, Resume and Stop all: the person's, from the page only
+            agent = {**ORIGIN, CLIENT_HEADER: AGENT}
+            brakes = "/api/hpc-jobs/saga/"
+            for path in ("pause", "resume", "stop-all"):
+                assert (await http.post(brakes + path)).status_code == 403
+                assert (await http.post(brakes + path, headers=agent)).status_code == 403
+            assert (await http.get(brakes + "pause", headers=agent)).status_code == 403
+            state = (await http.get(brakes + "pause")).json()
+            assert state["paused"] is False and state["error"] is None
+            assert [(j["attempt"], j["state"]) for j in state["jobs"]] == [
+                (parent["attempt"], "submitted")
+            ]
+            response = await http.post(brakes + "pause", headers=ORIGIN)
+            assert response.json() == {"paused": True}, response.text
+            assert (await result("get_saga_budget"))["paused"] is True
+            with anyio.fail_after(30):
+                answer = await bridge.call(
+                    "submit_prepared_job", {"server_id": "saga", "attempt": second["attempt"]}
+                )
+            assert "Saga jobs are paused" in answer.content[0].text, answer.content
+            response = await http.post(brakes + "resume", headers=ORIGIN)
+            assert response.json() == {"paused": False}, response.text
+
             # Stop: the page's own; neither the agent nor a request without origin.
             stop = f"/api/hpc-jobs/saga/attempts/{parent['attempt']}/stop"
             assert (await http.post(stop)).status_code == 403
-            agent = {**ORIGIN, CLIENT_HEADER: AGENT}
             assert (await http.post(stop, headers=agent)).status_code == 403
             assert not calls.exists()
             response = await http.post(stop, headers=ORIGIN)
             assert response.is_success, response.text
             assert response.json()["job_id"] == "72412"
             assert calls.read_text() == "72412\n"
+            # Stop all pauses, then stops every unfinished job this computer follows on the
+            # server, in any investigation, and says how each went.
+            elsewhere = {"server_id": "saga", "folder": str(tmp_path / "other"), "node_id": "n",
+                         "input_name": "x.inp"}  # fmt: skip
+            saga_watch.follow("e" * 32, elsewhere, "999")
+            response = await http.post(brakes + "stop-all", headers=ORIGIN)
+            assert response.is_success, response.text
+            report = response.json()
+            assert report["paused"] is True and report["pause_error"] is None
+            first, other = report["jobs"]
+            assert (first["attempt"], first["job_id"], first["outcome"]) == (
+                parent["attempt"], "72412", "stopped"
+            )  # fmt: skip
+            assert first["name"] == "Saga parent of node TS1"
+            assert (other["investigation"], other["outcome"]) == ("other", "failed")
+            assert "no record" in other["detail"]
+            assert calls.read_text() == "72412\n72412\n"
+            assert (await http.get(brakes + "pause")).json()["paused"] is True
+            assert (await http.post(brakes + "resume", headers=ORIGIN)).is_success
             stage = saga.root / parent["directory"].lstrip("/") / "submission"
             (stage / "guess.log").write_text(
                 "Starting job 72412 on pilot-node on Saga at Tue Nov 24 09:00:00 CET 2026\n"
