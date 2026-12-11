@@ -704,7 +704,9 @@ def minimum_operation(request, policy):
     pin = submission_wrapper(root)
     if any(enabled.get(k) != v for k, v in pin.items()):
         raise ValueError("The enrolled submission wrapper has changed.")
-    return claim_and_submit(record, receipt, claim, folder, name, data, pin["wrapper"])
+    with policy_lock(control, ".submit-node.lock"):
+        refuse_paused(control)  # D312e: the operator's test jobs too
+        return claim_and_submit(record, receipt, claim, folder, name, data, pin["wrapper"])
 
 
 def claim_and_submit(
@@ -1056,7 +1058,8 @@ def ts_operation(request, policy):
         raise ValueError("The enrolled submission wrapper has changed.")
     # A replacement retires the attempt under this lock, so it cannot slip between the
     # authorization above and the claim (D270).
-    with policy_lock(control, ".submit-ts.lock"):
+    with policy_lock(control, ".submit-ts.lock"), policy_lock(control, ".submit-node.lock"):
+        refuse_paused(control)  # D312e: the operator's test jobs too
         if submit_policy(control / TS_MARKER) != enabled:
             raise ValueError("The operator changed the TS enrollment. Check the attempt status.")
         return claim_and_submit(
@@ -4029,14 +4032,15 @@ def node_budget(control, policy):
     with policy_lock(control, ".submit-node.lock"):
         # D278: the job settings in force per kind, which the agent reads but cannot change
         resources = resources_in_force(read_resources(control))
+        paused = os.path.lexists(control / PAUSE_FILE)  # D312e
         budget = read_budget(control)
         if budget is None:
-            return {"budget": None, "resources": resources}
+            return {"budget": None, "resources": resources, "paused": paused}
         root = Path(policy["work_root"])
         check_root(root)
         found = budget_state(control, root, budget)
         atomic_write(control / BUDGET_FILE, json.dumps(budget).encode())
-    return {"budget": found, "resources": resources}
+    return {"budget": found, "resources": resources, "paused": paused}
 
 
 def cancel_node(control, root, record, policy):
@@ -4074,6 +4078,38 @@ def stopped_by_person(control, attempt):
         return json.loads(private_read(control / ("node-" + attempt + ".stopped")))
     except FileNotFoundError:
         return None
+
+
+# ---------- D312e: Pause, a brake on every submission of this account ----------
+# The pause file stays through init --switch (it is not one of WORKSPACE_FILES). Any entry by
+# that name pauses, whatever it holds, so a damaged one never lets a submission through.
+
+PAUSE_FILE = ".node-pause.json"  # private to the operator, beside the budget
+PAUSED = (
+    "Saga jobs are paused (resume them in Chembook's Saga section, or on Saga with: python3 "
+    "~/.local/lib/chembook3d/saga_prepare.py resume)."
+)
+
+
+def refuse_paused(control):
+    """Inside .submit-node.lock: no submission while the pause file exists (D312e)."""
+    if os.path.lexists(control / PAUSE_FILE):
+        raise ValueError(PAUSED)
+
+
+def set_pause(on, by="operator"):
+    """Operator command `pause` / `resume`, and the person's signed Pause / Resume in the app:
+    write or remove the pause file under the submission lock; whether jobs are paused now."""
+    control = checked_control()
+    with policy_lock(control, ".submit-node.lock"):
+        path = control / PAUSE_FILE
+        if not on:
+            path.unlink(missing_ok=True)
+        elif not os.path.lexists(path):
+            atomic_write(path, json.dumps({"at": now_stamp(), "by": by}).encode())
+        with open_directory(control, readable=True) as directory:
+            os.fsync(directory)
+        return os.path.lexists(path)
 
 
 # ---------- D303c-d, A216: a running node job's output, read and snapshotted ----------
@@ -4750,6 +4786,11 @@ def node_operation(request, policy):
         if set(request) != {"operation"}:
             raise ValueError("Unexpected fields for node_budget.")
         return node_budget(control, policy)
+    if operation in ("pause_node_jobs", "resume_node_jobs"):  # D312e: the person's, signed
+        if set(request) != {"operation", "signature"}:
+            raise ValueError("Unexpected fields for " + operation + ".")
+        verify_signature(request, enabled["key"])
+        return {"paused": set_pause(operation == "pause_node_jobs", "app")}
     if operation == "node_progress":  # D303c: a read, of the agent's own running job
         if set(request) != {"operation", "attempt", "offset", "length"}:
             raise ValueError("Unexpected fields for node_progress.")
@@ -4844,6 +4885,7 @@ def node_operation(request, policy):
     if any(enabled.get(k) != v for k, v in pin.items()):
         raise ValueError("The enrolled submission wrapper has changed.")
     with policy_lock(control, ".submit-node.lock"):
+        refuse_paused(control)  # D312e: every node kind, retry, exception and unattended job
         if submit_policy(control / NODE_MARKER) != enabled:
             raise ValueError("The operator changed the node enrollment. Check the attempt status.")
         state_path, state = node_request_state(control, record["request"])
@@ -5207,6 +5249,14 @@ def main():
             print(("Enrolled the scratch root " if len(sys.argv) == 3 else "Scratch root: ")
                   + found["scratch_root"] + " (" + found["at"] + ")")  # fmt: skip
         return
+    if sys.argv[1:] in (["pause"], ["resume"]):  # D312e
+        if set_pause(sys.argv[1] == "pause"):
+            print("Saga jobs are paused (D312e): the helper refuses every submission until "
+                  "resume, here or in Chembook's Saga section. Jobs already queued or running "
+                  "go on; stop them in the app.")  # fmt: skip
+        else:
+            print("Saga jobs are resumed (D312e): submissions go on within the budget.")
+        return
     if len(sys.argv) <= 6 and sys.argv[1:2] == ["set-resources"]:
         found = set_resources(*sys.argv[2:])
         print(resources_text(found))
@@ -5219,7 +5269,7 @@ def main():
             "| enroll-jobs MINIMUM.jd TS.jd [SP.jd] [--test FILE.xyz CHARGE MULTIPLICITY] "
             "| enroll-builder [PATH [--test FILE.xyz CHARGE MULTIPLICITY] | default] "
             "| set-budget [JOBS] [CORE_HOURS] | set-resources [[KIND] NODES CORES HOURS "
-            "| KIND default]] | enroll-scratch [PATH]"
+            "| KIND default]] | enroll-scratch [PATH] | pause | resume"
         )
     request = parse_request(sys.stdin.buffer.read(JSON_LIMIT + 1))
     policy = json.loads(read_file(control_dir() / MARKER, 4096))
@@ -5252,6 +5302,8 @@ def main():
         "node_progress",
         "snapshot_node_output",
         "salvage_node",
+        "pause_node_jobs",
+        "resume_node_jobs",
     ):
         result = node_operation(request, policy)
     else:

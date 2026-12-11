@@ -161,6 +161,27 @@ def entries(folder: Path | str) -> list[dict]:
     return sorted(found, key=lambda e: e.get("submitted") or "")
 
 
+def unfinished(server_id: str) -> list[dict]:
+    """D312e, A226 (5): the followed attempts of one server still submitted, queued or
+    running, in any investigation, oldest first (what Stop all stops)."""
+    found = []
+    with _lock:
+        paths = sorted(_folder().glob("*.json")) if _folder().is_dir() else []
+        for path in paths:
+            try:
+                entry = json.loads(path.read_text("utf-8"))
+            except (OSError, ValueError):
+                continue
+            if (
+                isinstance(entry, dict)
+                and entry.get("server_id") == server_id
+                and entry.get("state") in ACTIVE
+                and isinstance(entry.get("attempt"), str)
+            ):
+                found.append(entry)
+    return sorted(found, key=lambda e: e.get("submitted") or "")
+
+
 def update(entry: dict, **changes: Any) -> dict:
     entry = {**entry, **changes}
     _write(_path(entry["attempt"]), entry, keep_identity=True)
@@ -201,10 +222,14 @@ def mark_salvaged(attempt: str, job_id: str, exception: dict) -> None:
 _budgets: dict[str, dict] = {}
 
 
-def keep_budget(server_id: str, budget: dict | None, resources: dict | None = None) -> None:
-    """D278: with the job settings in force per kind, which the panel shows beside it."""
+def keep_budget(
+    server_id: str, budget: dict | None, resources: dict | None = None, paused: bool | None = None
+) -> None:
+    """D278: with the job settings in force per kind, which the panel shows beside it, and
+    whether Saga jobs are paused (D312e, `jobs_paused`; null from an older helper)."""
     _budgets[server_id] = {"server": _server_name(server_id), "read": _stamp(_now()),
-                           "budget": budget, "resources": resources}  # fmt: skip
+                           "budget": budget, "resources": resources,
+                           "jobs_paused": paused}  # fmt: skip
 
 
 def unreported(folder: Path | str) -> list[dict]:

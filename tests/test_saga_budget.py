@@ -84,7 +84,11 @@ def test_operator_sets_and_renews_the_budget_keeping_the_ledger(pilot, slurm):  
 
 
 @linux
-def test_submissions_past_the_budget_are_refused_with_the_renewal(pilot, slurm):  # noqa: F811
+def test_submissions_past_the_budget_are_refused_with_the_renewal(
+    pilot,  # noqa: F811
+    slurm,
+    monkeypatch,
+):
     helper.enroll_jobs("min-project.jd", "ts-project.jd")
     # Without a budget the helper charges nothing: each submission was confirmed by the person.
     before = prepare(pilot, attempt="9" * 32, request="7" * 32)
@@ -92,6 +96,37 @@ def test_submissions_past_the_budget_are_refused_with_the_renewal(pilot, slurm):
     assert not (pilot.control / helper.BUDGET_FILE).exists()
     helper.set_budget(1, 4000)
     first = prepare(pilot)
+    # D312e: paused, every submission is refused inside the submission lock, before its charge
+    assert helper.set_pause(True) is True
+    assert (pilot.control / helper.PAUSE_FILE).stat().st_mode & 0o777 == 0o600
+    checked = helper.refuse_paused
+
+    def held(control):
+        import fcntl
+
+        with open(control / ".submit-node.lock", "wb") as other, pytest.raises(BlockingIOError):
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        checked(control)
+
+    monkeypatch.setattr(helper, "refuse_paused", held)
+    with pytest.raises(ValueError, match=r"^Saga jobs are paused \(resume them in Chembook"):
+        submit(pilot, first)
+    status = helper.node_operation({"operation": "node_budget"}, pilot.policy)
+    assert status["paused"] is True and status["budget"]["in_flight"] == 0
+    # The person's Resume and Pause from the app are signed with the node enrollment's key.
+    resume = {"operation": "resume_node_jobs"}
+    for bad in ({**resume, "signature": "0" * 64}, resume, {**signed(pilot, resume), "x": 1}):
+        with pytest.raises(ValueError, match="authorization|Unexpected fields"):
+            helper.node_operation(bad, pilot.policy)
+    assert helper.node_operation(signed(pilot, resume), pilot.policy) == {"paused": False}
+    assert not (pilot.control / helper.PAUSE_FILE).exists()
+    assert budget(pilot)["in_flight"] == 0
+    pause = signed(pilot, {"operation": "pause_node_jobs"})
+    assert helper.node_operation(pause, pilot.policy) == {"paused": True}
+    assert helper.node_operation(pause, pilot.policy) == {"paused": True}  # stays paused
+    with pytest.raises(ValueError, match="^Saga jobs are paused"):
+        submit(pilot, first)
+    assert helper.set_pause(False) is False  # the operator's resume
     assert submit(pilot, first)["state"] == "submitted"
     second = prepare(pilot, attempt="4" * 32)
     with pytest.raises(ValueError, match="allows 1 node jobs at once and 1 are in flight") as e:
@@ -235,6 +270,9 @@ BUDGET = {
     [
         ({"budget": None}, True),
         ({"budget": BUDGET}, True),
+        ({"budget": None, "resources": None, "paused": True}, False),  # resources: a dict
+        ({"budget": BUDGET, "paused": False}, True),  # D312e
+        ({"budget": BUDGET, "paused": "no"}, False),
         ({"budget": {**BUDGET, "renew": "rm -rf ~; set-budget 4 4000"}}, False),
         ({"budget": {**BUDGET, "left": -1}}, False),
         ({"budget": {**BUDGET, "extra": 1}}, False),
@@ -264,7 +302,7 @@ def test_the_keeper_checks_the_helpers_budget(result, ok):
 def test_the_keeper_reads_the_budget_with_no_attempt_or_directory(tmp_path, monkeypatch):
     import asyncio
 
-    from tests.test_saga_node_transport import TARGET, _worker, responding
+    from tests.test_saga_node_transport import POLICY, TARGET, _worker, responding
 
     worker = _worker(tmp_path, monkeypatch, responding({"budget": BUDGET}))
     msg = {"op": "saga_node_budget", "token": worker.token, "server": "saga", "target": TARGET}
@@ -275,6 +313,24 @@ def test_the_keeper_reads_the_budget_with_no_attempt_or_directory(tmp_path, monk
         reply = asyncio.run(worker.dispatch(msg["op"], {**msg, **change}))
         assert not reply["ok"]
         worker.sessions["saga"].conn.run.assert_not_awaited()
+    # D312e: the person's Pause and Resume, signed by the keeper, of the whole account
+    msg = {**msg, "op": "saga_node_pause", "request": {"operation": "pause_node_jobs"}}
+    worker = _worker(tmp_path, monkeypatch, responding({"paused": True}))
+    assert asyncio.run(worker.dispatch(msg["op"], msg)) == {"ok": True, "result": {"paused": True}}
+    wire = json.loads(worker.sessions["saga"].conn.run.await_args.kwargs["input"])
+    plain = {"operation": "pause_node_jobs"}
+    assert wire == {**plain, "signature": job_pilot.signature(POLICY.key, plain)}
+    for change, answer in (
+        ({"request": {"operation": "resume_node_jobs"}}, {"paused": True}),  # wrong answer
+        ({"request": {"operation": "cancel_node"}}, None),
+        ({"request": {"operation": "pause_node_jobs", "attempt": "4" * 32}}, None),
+        ({"key_id": POLICY.key_id}, None),
+    ):
+        worker = _worker(tmp_path, monkeypatch, responding(answer))
+        reply = asyncio.run(worker.dispatch(msg["op"], {**msg, **change}))
+        assert not reply["ok"], change
+        if answer is None:
+            worker.sessions["saga"].conn.run.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

@@ -5064,6 +5064,20 @@ table.scan-path-held input.drive-value {
   gap: 0.25rem 0.75rem;
   color: var(--warn);
 }
+.saga-jobs {
+  padding: 0.25rem 0.75rem;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+.saga-jobs-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+}
+.saga-jobs .notice {
+  margin-bottom: 0.25rem;
+}
 .saga-rules {
   padding: 0.25rem 0.75rem;
   background: var(--panel);

@@ -2676,6 +2676,22 @@ export type ClaudeAutonomy = {
 }
 
 /** D306b: what a standing rule does with the running scan: stop and salvage it, or keep it running. */
+/** D312e: a Saga job Stop all would stop. */
+export type SagaPauseJob = {
+  attempt: string
+  job_id: string
+  name: string
+  investigation: string
+  state: string
+  submitted: string | null
+  stopped: string | null
+}
+export type SagaPauseState = { paused: boolean | null; error: string | null; jobs: SagaPauseJob[] }
+export type SagaStopAll = {
+  paused: boolean
+  pause_error: string | null
+  jobs: (SagaPauseJob & { outcome: 'stopped' | 'failed'; detail: string })[]
+}
 export type SagaRuleChoice = 'stop' | 'keep_running'
 
 /** D306f: one use of a standing rule. */
@@ -3118,6 +3134,18 @@ export const api = {
       'POST',
       `/hpc-jobs/${encodeURIComponent(serverId)}/attempts/${encodeURIComponent(attempt)}/stop`,
     ),
+  /** D312e: whether Saga jobs are paused, and the unfinished jobs Stop all would stop. Read when
+   * the section shows and after each action, never on a timer. */
+  sagaPauseState: (serverId: string) =>
+    request<SagaPauseState>('GET', `/hpc-jobs/${encodeURIComponent(serverId)}/pause`),
+  /** D312e: the person's Pause: no Saga submission, by Claude or the app, until Resume. */
+  pauseSagaJobs: (serverId: string) =>
+    request<{ paused: boolean }>('POST', `/hpc-jobs/${encodeURIComponent(serverId)}/pause`),
+  resumeSagaJobs: (serverId: string) =>
+    request<{ paused: boolean }>('POST', `/hpc-jobs/${encodeURIComponent(serverId)}/resume`),
+  /** D312e: Pause, then Stop of every unfinished job; one outcome per job. */
+  stopAllSagaJobs: (serverId: string) =>
+    request<SagaStopAll>('POST', `/hpc-jobs/${encodeURIComponent(serverId)}/stop-all`),
   /** D306: the open investigation's standing rules for Saga, newest first, and their limits. */
   sagaRules: () => request<{ rules: SagaRule[]; limits: SagaRuleLimits }>('GET', '/saga-rules'),
   /** D306: the person sets a rule (this page only; one active rule at a time). */

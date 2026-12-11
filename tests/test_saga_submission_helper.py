@@ -137,6 +137,15 @@ class SagaSubmissionTest(unittest.TestCase):
         }
         self.assertEqual(self.cli(request=status), expected)
         self.assertFalse(self.stage.exists())
+        # D312e: the operator's pause refuses the test job too, until resume
+        self.assertIn("Saga jobs are paused", self.cli("pause"))
+        pause = self.control / helper.PAUSE_FILE
+        self.assertEqual(pause.stat().st_mode & 0o777, 0o600)
+        refusal = self.cli(request=submit, success=False)
+        self.assertTrue(refusal.startswith("Saga jobs are paused (resume them in"), refusal)
+        self.assertFalse(self.stage.exists())
+        self.assertIn("resumed", self.cli("resume"))
+        self.assertFalse(pause.exists())
         receipt = {**expected, "state": "submitted", "job_id": "61024"}
         self.assertEqual(self.cli(request=submit), receipt)
         self.assertEqual((self.home / "directory").read_text().strip(), str(self.stage))

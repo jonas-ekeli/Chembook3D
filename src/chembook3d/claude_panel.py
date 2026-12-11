@@ -313,6 +313,9 @@ without importing, get_saga_node_failure says why (D272c); only after a wall-tim
 unconverged optimization, retry_saga_node_job prepares its one retry; a scan that timed out
 past its top goes on with prepare_saga_scan_top from its time-limit copy instead (A220). Never
 resubmit any other job yourself: report it and stop the node.
+When a submission is refused because Saga jobs are paused (D312e), the person or the operator
+paused every Saga submission: stop all Saga work, report it to the person and wait. Only they
+resume it; never look for another way around it (no other tool, server or operator command).
 A minimum that ends as another structure (D280): before a minimum goes to Saga, optimize a
 guess you built or edited here with start_local_refine (mace-omol when installed, else gfn2), so
 Saga starts close to the intended structure. When a minimum is imported, compare it with its
@@ -565,7 +568,9 @@ SAGA_ALLOWED = (
     "submit_prepared_job on a Saga node attempt goes without the person's dialog, within the "
     "standing budget the operator set on Saga (get_saga_budget shows what is left). When the "
     "helper refuses a submission past it, stop and report its message, which says how to "
-    "renew it; never look for another way to submit. The person can stop any job from the "
+    "renew it; never look for another way to submit. A refusal that says Saga jobs are "
+    "paused (D312e) means the person paused them: stop and report it to the person, and "
+    "never look for another way around it. The person can stop any job from the "
     "panel; a stopped job is never retried and stops its node. An exception to the node-job "
     "order (D303, saga_exception), such as a stop to salvage, still waits for the person's "
     "Confirm; a job stopped to salvage is never retried, but its node goes on from its "
