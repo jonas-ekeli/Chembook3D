@@ -70,6 +70,8 @@ def test_a_tab_does_what_claude_asks_and_answers(tmp_path):
                 answers[key + " asked"] = command
                 url = f"/api/page/commands/{command['id']}"
                 assert (await bridge.http.post(url + "/claim")).status_code == 403
+                other = {"Origin": "http://127.0.0.1:5173"}  # D312c: another port
+                assert (await page.post(url + "/claim", headers=other)).status_code == 403
                 assert (await page.post(url + "/claim", headers=ORIGIN)).status_code == 204
                 assert (await page.post(url + "/claim", headers=ORIGIN)).status_code == 409
                 assert (await _poll(page))["commands"] == []  # taken: no other tab is asked

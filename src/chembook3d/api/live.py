@@ -1283,15 +1283,33 @@ class AnswerIn(BaseModel):
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
 
 
+def own_origin(scope, origin: str | None) -> bool:
+    """Whether `origin` is the app's own page (D312c, A226-4): http, a loopback name, and the
+    port this request reached, so a page another program serves on this computer (any other
+    port) is not taken for the app's. `npm run dev`'s proxy sends the backend's origin
+    (frontend/vite.config.ts)."""
+    if not origin:
+        return False
+    server = scope.get("server")
+    try:
+        parts = urlsplit(origin)
+        port = parts.port or 80
+    except ValueError:
+        return False
+    return (
+        parts.scheme == "http"
+        and (parts.hostname or "").lower() in LOOPBACK
+        and bool(server)
+        and port == server[1]
+    )
+
+
 @router.post("/confirmations/{confirmation_id}/answer", response_model=ConfirmationOut)
 async def answer(request: Request, confirmation_id: str, body: AnswerIn):
     """The user's Confirm or Refuse, from the app's page. A browser always sends the page's
     origin with this request; the MCP server sends none and offers no way to answer."""
-    origin = request.headers.get("origin")
-    if (
-        request.headers.get(CLIENT_HEADER) == AGENT
-        or not origin
-        or urlsplit(origin).hostname not in LOOPBACK
+    if request.headers.get(CLIENT_HEADER) == AGENT or not own_origin(
+        request.scope, request.headers.get("origin")
     ):
         raise HTTPException(403, "Only the app's own page can answer a request")
     state = live_state(request)

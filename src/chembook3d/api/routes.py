@@ -963,6 +963,8 @@ def list_folders(path: str | None = None, files: bool = False):
         folder = folder.resolve()
     except OSError as exc:
         raise HTTPException(422, f"Cannot read {path}") from exc
+    if app_settings.inside_config(folder):  # D312b
+        raise HTTPException(422, app_settings.CONFIG_REFUSED)
     if not folder.is_dir():
         raise HTTPException(422, f"{folder} is not a folder")
     entries = []
@@ -1393,6 +1395,8 @@ async def upload_import(request: Request, filename: str, node_id: str | None = N
 def import_from_path(body: ImportFromPathIn, request: Request, session: DbSession):
     """Stage a file chosen in the app's own file browser; its path becomes the origin path."""
     path = Path(body.path).expanduser()
+    if app_settings.inside_config(path):  # D312b
+        raise HTTPException(422, app_settings.CONFIG_REFUSED)
     try:
         data = path.read_bytes()
     except OSError as exc:

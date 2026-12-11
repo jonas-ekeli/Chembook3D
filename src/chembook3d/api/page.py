@@ -14,14 +14,13 @@ import asyncio
 import time
 import uuid
 from typing import Any, Literal
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from chembook3d import exports
-from chembook3d.api.live import LOOPBACK, LiveState, PageCommand, _folder, live_state
+from chembook3d.api.live import LiveState, PageCommand, _folder, live_state, own_origin
 from chembook3d.api.routes import _investigation
 
 router = APIRouter(prefix="/api/page")
@@ -195,8 +194,7 @@ IMAGES = {"canvas_image", "profile_image"}  # the commands whose answer is a fil
 
 def _page_only(request: Request) -> None:
     """A browser always sends the page's origin with a POST; the MCP server sends none."""
-    origin = request.headers.get("origin")
-    if not origin or urlsplit(origin).hostname not in LOOPBACK:
+    if not own_origin(request.scope, request.headers.get("origin")):
         raise HTTPException(403, "Only the app's own page can do that")
 
 

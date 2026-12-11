@@ -167,6 +167,11 @@ def test_runs_claude_in_the_investigation_folder(local, fake_claude, config_dir,
         "--strict-mcp-config",
         "--settings",
         "chembook3d-settings.json",
+        "--setting-sources",  # D312a: not the person's user settings
+        "project",
+        "local",
+        "--append-system-prompt-file",  # D312a: the guide, which a Read deny rule hides
+        "CLAUDE.md",
         "--no-chrome",
         "--tools",
         "WebSearch",
@@ -292,7 +297,16 @@ def test_starting_runs_no_python_between_fork_and_exec(tmp_path):
     assert done.stdout.split() == ["True", "0"]
 
 
-def test_notebook_tools_when_the_server_exists(monkeypatch, tmp_path):
+@pytest.fixture(autouse=True)
+def person_home(tmp_path, monkeypatch):
+    """The person's home, so `prepare` never reads the real `~/.claude/settings.json`."""
+    home = tmp_path / "person-home"
+    (home / ".claude").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    return home / ".claude" / "settings.json"
+
+
+def test_notebook_tools_when_the_server_exists(monkeypatch, tmp_path, person_home):
     """With the chembook3d MCP server (D91) in the app, it is the only server, started with
     the app's own Python against this app, and its read tools are pre-approved."""
     server = {"type": "stdio", "command": sys.executable, "args": ["-m", "chembook3d.cli", "mcp"]}
@@ -302,6 +316,19 @@ def test_notebook_tools_when_the_server_exists(monkeypatch, tmp_path):
     assert config["mcpServers"]["chembook3d"]["args"][-2:] == ["--url", "http://127.0.0.1:8765"]
     settings = json.loads((work / "chembook3d-settings.json").read_text("utf-8"))
     assert settings["permissions"]["allow"] == ["mcp__chembook3d__get_node", "WebSearch"]
+    assert "model" not in settings  # no settings file of the person's
+    # D312a: only the person's `model` is carried over, nothing else from their file
+    person_home.write_text(
+        json.dumps({"model": "opus", "permissions": {"defaultMode": "bypassPermissions"}})
+    )
+    work = claude_panel.prepare(tmp_path / "inv", "Test", "http://127.0.0.1:8765")
+    settings = json.loads((work / "chembook3d-settings.json").read_text("utf-8"))
+    assert settings["model"] == "opus"
+    assert "bypassPermissions" not in json.dumps(settings)
+    for unusable in ('{"model": ""}', '{"model": 3}', "[1]", "not json"):
+        person_home.write_text(unusable)
+        work = claude_panel.prepare(tmp_path / "inv", "Test", "http://127.0.0.1:8765")
+        assert "model" not in json.loads((work / "chembook3d-settings.json").read_text("utf-8"))
 
 
 def test_without_notebook_tools(monkeypatch, tmp_path):

@@ -35,6 +35,7 @@ from chembook3d import (
     playgrounds,
     saga_watch,
 )
+from chembook3d.api.live import own_origin
 from chembook3d.api.routes import _investigation
 
 router = APIRouter(prefix="/api/claude")
@@ -117,10 +118,8 @@ def _refusal(scope, headers: Headers) -> str | None:
     if _hostname(headers.get("host", "")) not in LOOPBACK_NAMES:
         return "The Claude panel must be opened at 127.0.0.1 or localhost."
     origin = headers.get("origin")
-    if origin is not None:
-        parts = urlsplit(origin)
-        if parts.scheme not in ("http", "https") or (parts.hostname or "") not in LOOPBACK_NAMES:
-            return "The Claude panel accepts requests from the app's own page only."
+    if origin is not None and not own_origin(scope, origin):  # D312c: this app's port only
+        return "The Claude panel accepts requests from the app's own page only."
     return None
 
 

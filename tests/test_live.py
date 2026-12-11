@@ -17,7 +17,8 @@ from chembook3d.app import create_app
 from chembook3d.investigation import InvestigationError
 from tests.conftest import WATER
 
-ORIGIN = {"Origin": "http://127.0.0.1:8765"}
+# The app's own page (D312c): its port is the one the request reached, 80 for the test client.
+ORIGIN = {"Origin": "http://127.0.0.1"}
 CLAUDE = {"X-Chembook-Client": "claude"}
 
 
@@ -304,6 +305,10 @@ def test_a_delete_waits_for_the_users_confirm(open_client):
     url = f"/api/confirmations/{request['id']}/answer"
     # Not from a page (the MCP server, or anything else without the page's origin): refused.
     assert open_client.post(url, json={"confirm": True}).status_code == 403
+    # D312c: nor from another page on this computer (another port, or https).
+    for other in ("http://127.0.0.1:5173", "https://127.0.0.1", "http://localhost:8765"):
+        refused = open_client.post(url, json={"confirm": True}, headers={"Origin": other})
+        assert refused.status_code == 403, other
     done = open_client.post(url, json={"confirm": True}, headers=ORIGIN).json()
     assert done["status"] == "done"
     assert done["result"]["transitions"][0]["target_id"] == b["id"]

@@ -48,9 +48,10 @@ def test_the_import_tools_and_what_the_panel_asks_about():
             assert name in text, name
 
 
-def test_an_output_on_this_computer_is_read_without_importing_it(open_client, tmp_path):
+def test_an_output_on_this_computer_is_read_without_importing_it(open_client, tmp_path, config_dir):
     """T-MCP-30: the Inspect window's reading of a local output and one of its structures;
-    nothing is staged or imported, and a file that is no output is refused."""
+    nothing is staged or imported, and a file that is no output is refused. D312b: nothing in
+    the app's config folder is read, even an output, by its path, `..` or a link into it."""
     folder = _outputs(tmp_path / "outputs")
     found = open_client.get("/api/local-files/summary", params={"path": str(folder / TS)})
     assert found.status_code == 200, found.text
@@ -80,6 +81,32 @@ def test_an_output_on_this_computer_is_read_without_importing_it(open_client, tm
         "/api/local-files/summary", params={"path": str(folder / TS)}, headers=foreign
     )
     assert refused.status_code == 403
+
+    kept = config_dir / "remote"
+    kept.mkdir(parents=True)
+    (kept / TS).write_bytes((folder / TS).read_bytes())
+    (kept / "keeper.json").write_text('{"token": "s3cret-token"}', encoding="utf-8")
+    ways = [kept, folder / ".." / "config" / "remote"]
+    try:
+        (tmp_path / "link").symlink_to(config_dir, target_is_directory=True)
+        ways.append(tmp_path / "link" / "remote")
+    except OSError:  # Windows without the right to make links
+        pass
+    for way in ways:
+        for asked in (
+            open_client.get("/api/local-files/summary", params={"path": str(way / TS)}),
+            open_client.get("/api/local-files/structure", params={"path": str(way / TS)}),
+            open_client.get("/api/local-files/summary", params={"path": str(way / "keeper.json")}),
+            open_client.get("/api/folders", params={"path": str(way), "files": True}),
+            open_client.get("/api/folder-survey", params={"path": str(way)}),
+            open_client.post("/api/imports/from-path", json={"path": str(way / TS)}),
+            open_client.post("/api/batch-imports", json={"folder": str(way)}),
+        ):
+            assert asked.status_code == 422, (way, asked.url, asked.text)
+            assert "settings folder is not read" in asked.text and "s3cret" not in asked.text
+    # A folder above it is read, but not the config folder within it.
+    above = open_client.post("/api/batch-imports", json={"folder": str(tmp_path)}).json()
+    assert {r["path"] for r in above["rows"]} == {f"outputs/{TS}", f"outputs/{TS_SP}"}
     assert open_client.get("/api/canvas").json()["nodes"] == []
 
 
