@@ -3647,6 +3647,13 @@ table.overlay-legend td {
 .pathway-move button {
   flex-shrink: 0;
 }
+/* The count keeps its width as it grows, so the arrows beside it never move. */
+.pathway-move > .move-by {
+  flex: none;
+  min-width: 2.2em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
 .choices {
   display: flex;
   flex-wrap: wrap;

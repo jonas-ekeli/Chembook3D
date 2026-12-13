@@ -384,13 +384,17 @@ test('energy drawer: a step moved along the axis takes the later steps with it',
   await menu.getByRole('menuitem', { name: 'Move along the axis' }).click()
   await expect(move).toContainText('Move B-S2 and the steps after it')
   await expect(move.getByRole('button', { name: 'Move back' })).toBeDisabled()
+  // The arrows stay where they are as the step moves, so they can be clicked again at once.
+  const onAt = await move.getByRole('button', { name: 'Move on' }).boundingBox()
   await move.getByRole('button', { name: 'Move on' }).click()
+  await expect(move.getByLabel('Moved by')).toHaveText('+1')
+  expect(await move.getByRole('button', { name: 'Move on' }).boundingBox()).toEqual(onAt)
   // The move is saved after it is drawn; the reload below must come after that save.
   const saved = page.waitForResponse(
     (r) => r.request().method() === 'PATCH' && r.url().includes('/energy-profiles/') && (r.request().postData() ?? '').includes('"by":2'),
   )
   await move.getByRole('button', { name: 'Move on' }).click()
-  await expect(move).toContainText('Move B-S2 (+2) and the steps after it')
+  await expect(move.getByLabel('Moved by')).toHaveText('+2')
   await expect(b.locator('.pathway-nodes')).toContainText('B-S1 → +2 B-S2')
   // The figure gains two columns, so every column is narrower.
   await expect.poll(() => xOf(/^B-S2/)).toBeGreaterThan(before.s2)
@@ -416,9 +420,9 @@ test('energy drawer: a step moved along the axis takes the later steps with it',
   await expect(menu.getByRole('menuitem', { name: 'Put every step back' })).toBeVisible()
   await menu.getByRole('menuitem', { name: 'Move along the axis' }).click()
   await move.getByRole('button', { name: 'Move back' }).click()
-  await expect(move).toContainText('Move B-S2 (+1) and the steps after it')
+  await expect(move.getByLabel('Moved by')).toHaveText('+1')
   await move.getByRole('button', { name: 'Reset' }).click()
-  await expect(move.getByRole('button', { name: 'Reset' })).toHaveCount(0)
+  await expect(move.getByRole('button', { name: 'Reset' })).toBeDisabled()
   await expect(b.locator('.pathway-nodes')).toHaveText('T-S0 → B-S1 → B-S2 → B-S3')
   await expect.poll(() => xOf(/^B-S2/)).toBeCloseTo(before.s2, 0)
   await move.getByRole('button', { name: 'Done' }).click()
