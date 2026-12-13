@@ -1407,6 +1407,56 @@ def test_a_pathway_grows_at_its_start_and_against_an_arrow(open_client):
     assert [label[i] for i in extend(["A", "B"], back=True)["path"]] == ["P", "A", "B"]
 
 
+def test_a_node_is_placed_after_or_before_a_pathway_along_the_arrows(open_client):
+    # T-EN-65, D314 (d): P → T → A1 → A2 → A3 → {F1, F2}; D → {E1, E2} → Z; S → M {m1, m2} → H;
+    # C1 → C2 → C3 → C1.
+    client = open_client
+    names = ("P", "T", "A1", "A2", "A3", "F1", "F2", "X", "D", "E1", "E2", "Z", "S", "H")
+    ids, label = _labelled(client, names + ("m1", "m2", "C1", "C2", "C3"))
+    ids["M"] = label_group = post(
+        client, "/groups/reconnect", {"member_ids": [ids["m1"], ids["m2"]]}
+    )["id"]
+    label[label_group] = "M"
+    links = "P T,T A1,A1 A2,A2 A3,A3 F1,A3 F2,D E1,D E2,E1 Z,E2 Z,S M,M H,C1 C2,C2 C3,C3 C1"
+    for pair in links.split(","):
+        a, b = pair.split()
+        edge(client, ids[a], ids[b])
+
+    def placed(path: list[str], node: str) -> tuple[list[str] | None, list[str] | None, str | None]:
+        body = {"paths": [{"path": [ids[p] for p in path]}], "node_id": ids[node]}
+        found = post(client, "/pathways/placements", body, status=200)[0]
+        names = lambda ids_: None if ids_ is None else [label[i] for i in ids_]  # noqa: E731
+        return names(found["after"]), names(found["before"]), found["why"]
+
+    # Joined to the last step by an arrow: just the node. Joined to the first: before it.
+    assert placed(["T", "A1"], "A2") == (["A2"], None, None)
+    assert placed(["T", "A1"], "P") == (None, ["P"], None)
+    # Further on with no fork between: the steps between come with it, up to the node.
+    assert placed(["T", "A1"], "A3") == (["A2", "A3"], None, None)
+    assert placed(["A2", "A3"], "P") == (None, ["P", "T", "A1"], None)
+    # Past a fork, and an unconnected node, fit neither way and say why.
+    assert placed(["T", "A1"], "F1")[2] == "No arrows lead from “A1” to “F1” without a fork"
+    assert placed(["T", "A1"], "X") == (
+        None,
+        None,
+        "No arrows lead from “A1” to “X” without a fork",
+    )
+    # A node already on the pathway does not fit; two ways to one node is refused.
+    assert placed(["T", "A1"], "A1")[2] == "“A1” is already on the pathway"
+    assert placed(["D"], "Z") == (
+        None,
+        None,
+        "“Z” is reached more than one way from “D”",
+    )
+    assert placed(["D"], "E1")[0] == ["E1"]
+    # A closed pathway takes nothing.
+    assert placed(["C1", "C2", "C3", "C1"], "X") == (None, None, "The cycle is closed")
+    # A member is placed as that member, a group as the group, a node past it with the group.
+    assert placed(["S"], "m1")[0] == ["m1"]
+    assert placed(["S"], "M")[0] == ["M"]
+    assert placed(["S"], "H")[0] == ["M", "H"]
+
+
 def test_a_group_whose_representative_is_a_ts_counts_as_a_ts(open_client):
     # T-EN-17, D111: a group stands for its representative, so with a TS as representative
     # its profile point is a TS and its edges are not "no TS".

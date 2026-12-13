@@ -11,6 +11,7 @@ import {
   type EnergyProfile,
   type PathAlternative,
   type PathChoice,
+  type PathPlacement,
   type PathShift,
   type ProfilePath,
   type Profiles,
@@ -511,7 +512,9 @@ export function EnergyDrawer({
    * back as one arrow leads in. The steps already there keep their moves along the axis (D194),
    * counted from the new start. */
   const extendBack = (index: number, path: Path, id: string | null, follow = true) =>
-    api.extendPathway(id ? [id, ...path.ids] : path.ids, path.branchId, follow, true).then(
+    growBack(index, path, id ? [id] : [], follow)
+  const growBack = (index: number, path: Path, ids: string[], follow: boolean) =>
+    api.extendPathway([...ids, ...path.ids], path.branchId, follow, true).then(
       (found) => {
         const added = found.path.length - path.ids.length
         replace(index, {
@@ -703,10 +706,42 @@ export function EnergyDrawer({
 
   // D226: a figure Claude asked for is made once the profile's numbers are in.
   const [figureAsked, setFigureAsked] = useState<'svg' | 'png' | null>(null)
+  // D314 (d): "Add to energy profile" from the canvas, as `place:<after|before>:<pathway>:<node>:
+  // <profile>`; kept until the profile is open, since the drawer may only just have opened.
+  const [placeAsked, setPlaceAsked] = useState<string[] | null>(null)
   useRequest(asked, 'drawer', (action) => {
-    if (action === 'start') startAtSelection()
+    if (action.startsWith('place:')) setPlaceAsked(action.split(':').slice(1))
+    else if (action === 'start') startAtSelection()
     else if (action === 'figure:svg' || action === 'figure:png') setFigureAsked(action === 'figure:svg' ? 'svg' : 'png')
   })
+
+  useEffect(() => {
+    if (!placeAsked || stored === null) return
+    const [side, index, nodeId, profileId] = placeAsked
+    if (openId !== profileId) {
+      const wanted = stored.find((p) => p.id === profileId)
+      if (wanted) return show(wanted) // the request is kept: it runs once this profile is open
+      setError('The profile to add to is no longer there')
+    } else {
+      const path = paths[Number(index)]
+      if (!path) setError('That pathway is no longer in the profile')
+      else {
+        // Asked again for the pathway as it is now: it may have changed since the menu opened.
+        const place = (found: PathPlacement[]) => {
+          const ids = side === 'after' ? found[0]?.after : found[0]?.before
+          if (!ids) return setError(found[0]?.why ?? 'It no longer fits there')
+          // After: the ways on are listed again (follow off); before: grown back, the moves kept.
+          return side === 'after'
+            ? extend(Number(index), path, [...path.ids, ...ids], false)
+            : growBack(Number(index), path, ids, false)
+        }
+        api
+          .pathwayPlacements([{ path: path.ids, branch_id: path.branchId }], nodeId)
+          .then(place, (err: unknown) => setError(errorText(err)))
+      }
+    }
+    setPlaceAsked(null)
+  }, [placeAsked, stored, openId, paths]) // eslint-disable-line react-hooks/exhaustive-deps -- `show` and `extend` only set state
 
   const addBranch = (branchId: string) =>
     api.branchPathway(branchId).then(

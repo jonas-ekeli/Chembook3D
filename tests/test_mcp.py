@@ -29,6 +29,7 @@ ORIGIN = {"Origin": "http://127.0.0.1:8765"}
 READ_POSTS = {
     "/api/pathways/extend",
     "/api/pathways/alternatives",
+    "/api/pathways/placements",
     "/api/energies/profile",
     "/api/energies/table",
     "/api/overlay",

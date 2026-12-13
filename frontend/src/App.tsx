@@ -39,6 +39,7 @@ import {
   type SyncStatus,
   type ViewState,
 } from './api'
+import { pathwayLabels, pathwayLegend } from './profileStyle'
 import { hiddenCount, NO_FILTERS, openProposals, type Filters, type Selection, type ViewMode } from './canvasView'
 import { BasisSetsDialog } from './components/BasisSets'
 import { BoxEndDialog, MoveToDialog, NewSubDialog, SubInspector } from './components/SubInvestigations'
@@ -275,6 +276,10 @@ function App() {
   const [shortcuts, setShortcuts] = useState(false)
   const [asked, setAsked] = useState<Request | null>(null)
   const ask = (target: string, action: string) => setAsked(request(target, action))
+  // D314 (d): where the node or group the menu (or the palette) is on fits on the pathways of the
+  // profile the drawer has open, asked for when it opens (`entries` is null while asking).
+  type PlaceEntry = { label: string; side: 'after' | 'before' | null; at: number; why: string | null }
+  const [placing, setPlacing] = useState<{ id: string; profile: string | null; entries: PlaceEntry[] } | null>(null)
   // A right-click selects what it is on, as a click does, and opens its menu; on a node or
   // group of a multi-selection it keeps the selection and offers the selection's actions.
   const openMenu: CanvasContextMenu = useCallback(
@@ -374,6 +379,47 @@ function App() {
   // D105: the drawer's tab and pathways, kept here so they outlast the drawer (History,
   // Analyses) and are remembered in the investigation; `drawerKey` starts it anew from them.
   const [drawerView, setDrawerView] = useState<DrawerView | null>(null)
+  const placeTarget = (() => {
+    const id = menu ? (menu.target.kind === 'node' || menu.target.kind === 'group' ? menu.target.id : null) : palette ? selection?.id : null
+    const node = canvas.nodes.find((n) => n.id === id)
+    return id && (node ? node.kind !== 'species' : canvas.groups.some((g) => g.id === id)) ? id : null
+  })()
+  const profileOpen = drawerView?.profile_id ?? null
+  useEffect(() => {
+    if (!placeTarget) return
+    let current = true
+    const labels = pathwayLabels(canvas)
+    const branches = new Map(canvas.branches.map((b) => [b.id, b]))
+    api
+      .energyProfiles()
+      .then(async (found) => {
+        const profile = found.find((p) => p.id === profileOpen) ?? found[0]
+        const asked = profile?.paths ?? []
+        const places = asked.length
+          ? await api.pathwayPlacements(
+              asked.map((p) => ({ path: p.ids, branch_id: p.branch_id })),
+              placeTarget,
+            )
+          : []
+        const entries = places.flatMap((place, at): PlaceEntry[] => {
+          const ids = asked[at].ids
+          const name = pathwayLegend(canvas, branches, labels, ids, asked[at].branch_id, at).name
+          const where = { at, why: null }
+          if (!place.after && !place.before)
+            return [{ label: `Add to ${name}`, side: null, at, why: place.why ?? 'It does not fit' }]
+          return [
+            place.after && { ...where, label: `After ${labels.get(ids.at(-1)!)} in ${name}`, side: 'after' as const },
+            place.before && { ...where, label: `Before ${labels.get(ids[0])} in ${name}`, side: 'before' as const },
+          ].filter((entry) => !!entry)
+        })
+        if (current) setPlacing({ id: placeTarget, profile: profile?.id ?? null, entries })
+      })
+      .catch(() => current && setPlacing({ id: placeTarget, profile: null, entries: [] }))
+    return () => {
+      current = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- when the menu opens on a record, not on every canvas change
+  }, [placeTarget, profileOpen])
   const [drawerKey, setDrawerKey] = useState(0)
   // D105: counts the investigations shown; the view is restored once for each, and saved only
   // after that, so the defaults shown while it loads never overwrite what was remembered.
@@ -2172,6 +2218,36 @@ function App() {
     setDrawerOpen(true)
     ask('drawer', 'start')
   }
+  /** D314 (d): the drawer adds `id` to the pathway (by its place in the profile) as it has it now. */
+  const placeOnProfile = (profile: string, side: 'after' | 'before', at: number, id: string) => {
+    setView('canvas')
+    setDrawerOpen(true)
+    ask('drawer', `place:${side}:${at}:${id}:${profile}`)
+  }
+  /** D314 (d): "Add to energy profile ▸": where `id` fits on each pathway of the profile open in
+   * the drawer, and starting a new pathway with it. */
+  const addToProfile = (id: string, separated: boolean): MenuItem => {
+    const found = placing?.id === id ? placing : null
+    return {
+      label: 'Add to energy profile',
+      icon: 'chart',
+      separated,
+      onSelect: () => undefined,
+      aside: found ? undefined : '…',
+      title: found ? undefined : 'Looking for where it fits',
+      items: [
+        ...(found?.entries ?? []).map(
+          (entry): MenuItem => ({
+            label: entry.label,
+            disabled: !entry.side,
+            title: entry.why ?? undefined,
+            onSelect: () => entry.side && found?.profile && placeOnProfile(found.profile, entry.side, entry.at, id),
+          }),
+        ),
+        { label: 'Start a new pathway here', separated: !!found?.entries.length, onSelect: startPathway },
+      ],
+    }
+  }
   const importOnto = (id: string) => setImportRequest({ targetId: id, files: [], position: null })
   // As the coordinates' Copy does (FR-3D-06).
   const copyXyz = (node: Node) => {
@@ -2245,7 +2321,7 @@ function App() {
         },
       !species &&
         node.role === 'transition_state' && { label: 'IRC…', icon: 'wave', onSelect: () => setIrcNode(node.id) },
-      !species && { label: 'Start energy pathway here', icon: 'chart', separated: true, onSelect: startPathway },
+      !species && addToProfile(node.id, true),
       !species && {
         label: 'Add to group',
         icon: 'group',
@@ -2295,7 +2371,7 @@ function App() {
         disabled: referenceId === group.id,
         onSelect: () => setReferenceId(group.id),
       },
-      { label: 'Start energy pathway here', icon: 'chart', onSelect: startPathway },
+      addToProfile(group.id, false),
       group.member_ids.length > 1 && { label: 'Order members…', icon: 'arrowdown', onSelect: () => orderGroup(group.id) },
       ...groupActions(group, canvas).map(
         (action, index): MenuItem => ({

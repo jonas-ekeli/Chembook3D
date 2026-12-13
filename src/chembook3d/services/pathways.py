@@ -392,6 +392,94 @@ def alternatives(session: Session, ids: list[str], at: int) -> list[dict[str, An
     return found
 
 
+@dataclass
+class Placement:
+    """Where a node fits on one pathway: the ids to add after its last step (`after`) and
+    before its first step (`before`), each None where it does not fit; `why` says so when it
+    fits neither way."""
+
+    after: list[str] | None
+    before: list[str] | None
+    why: str | None
+
+
+def placements(
+    session: Session, paths: list[tuple[list[str], str | None]], node_id: str
+) -> list[Placement]:
+    """D314 (d): where `node_id` can be added to each pathway (ids, branch) of a profile.
+    After the last step: when a transition joins the node to it, either way, directly or
+    through a group (D108), just the node; else when walking on from one way along the arrows
+    (D189) reaches the node, the steps up to and including it, if exactly one way does. Before
+    the first step: the same backwards (D228). A closed pathway takes nothing, and neither
+    does one the node is already on, except that the node that starts it may close it (A13)."""
+    node = transition_service.endpoint(session, node_id)
+    name = _label(node)
+    found = []
+    for ids, branch_id in paths:
+        if closed(ids):
+            found.append(Placement(None, None, "The cycle is closed"))
+            continue
+        first = ids[0] == node_id
+        taken = any(_same_place(e, node) for e in _ends(session, ids))
+        if taken and not (first and len(ids) > 1):
+            found.append(Placement(None, None, f"“{name}” is already on the pathway"))
+            continue
+        first_end, last_end = _ends(session, [ids[0], ids[-1]])
+        after = before = None
+        reasons = []
+        if first or not taken:
+            after, why = _placed_after(session, ids, branch_id, node, last_end)
+            if why:
+                reasons.append(why)
+        if not taken:
+            before, why = _placed_before(session, ids, branch_id, node, first_end)
+            if why:
+                reasons.append(why)
+        # Said once: that it is reached more than one way if so, else why not after the last.
+        reasons.sort(key=lambda r: "more than one way" not in r)
+        found.append(Placement(after, before, None if after or before else reasons[0]))
+    return found
+
+
+def _placed_after(
+    session: Session, ids: list[str], branch_id: str | None, node: Endpoint, last: Endpoint
+) -> tuple[list[str] | None, str | None]:
+    if _joining(session, last, node) is not None:
+        return [node.id], None
+    fits = []
+    for way in extend(session, ids, branch_id, follow=False).choices:
+        if way["against"]:
+            continue
+        walk = extend(session, ids + [way["node_id"]], branch_id).path[len(ids) :]
+        if node.id in walk:
+            fits.append(walk[: walk.index(node.id) + 1])
+    if len(fits) == 1:
+        return fits[0], None
+    if fits:
+        return None, f"“{_label(node)}” is reached more than one way from “{_label(last)}”"
+    return None, f"No arrows lead from “{_label(last)}” to “{_label(node)}” without a fork"
+
+
+def _placed_before(
+    session: Session, ids: list[str], branch_id: str | None, node: Endpoint, first: Endpoint
+) -> tuple[list[str] | None, str | None]:
+    if _joining(session, node, first) is not None:
+        return [node.id], None
+    fits = []
+    for way in extend(session, ids, branch_id, follow=False).before:
+        if way["against"]:
+            continue
+        walk = extend(session, [way["node_id"]] + ids, branch_id, back=True).path
+        walk = walk[: len(walk) - len(ids)]
+        if node.id in walk:
+            fits.append(walk[walk.index(node.id) :])
+    if len(fits) == 1:
+        return fits[0], None
+    if fits:
+        return None, f"“{_label(node)}” is reached more than one way to “{_label(first)}”"
+    return None, f"No arrows lead from “{_label(node)}” to “{_label(first)}” without a fork"
+
+
 def branch_pathway(session: Session, branch_id: str) -> Extended:
     """The pathway of one branch: from its first node, traced back through its ancestors and
     through nodes on no branch (D67) while one transition leads in, then forward through its

@@ -184,6 +184,22 @@ class AlternativeOut(BaseModel):
     path: list[str]  # the pathway with the step swapped for it
 
 
+class PlacePathIn(BaseModel):
+    path: list[str]
+    branch_id: str | None = None
+
+
+class PlacementsIn(BaseModel):
+    paths: list[PlacePathIn]
+    node_id: str  # the node or group to add
+
+
+class PlacementOut(BaseModel):
+    after: list[str] | None  # the ids to add after the last step, the node last
+    before: list[str] | None  # the ids to add before the first step, the node first
+    why: str | None  # fits neither way: why not
+
+
 class ProfileIn(BaseModel):
     paths: list[list[str]]
     reference_id: str | None = None
@@ -380,6 +396,14 @@ def extend_pathway(body: PathIn, session: DbSession):
 def pathway_alternatives(body: StepIn, session: DbSession):
     """D228: what one step of a pathway can be swapped for."""
     return pathways.alternatives(session, body.path, body.at)
+
+
+@router.post("/pathways/placements", response_model=list[PlacementOut])
+def pathway_placements(body: PlacementsIn, session: DbSession):
+    """D314 (d): where a node or group fits on each pathway of a profile."""
+    paths = [(p.path, p.branch_id) for p in body.paths]
+    found = pathways.placements(session, paths, body.node_id)
+    return [PlacementOut(after=p.after, before=p.before, why=p.why) for p in found]
 
 
 @router.get("/branches/{branch_id}/pathway", response_model=PathOut)

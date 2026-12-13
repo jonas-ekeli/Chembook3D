@@ -2154,6 +2154,11 @@ export type PathAlternative = {
   path: string[]
 }
 
+/** D314 (d): where a node or group fits on one pathway: the ids to add after its last step
+ * (the node last) and before its first (the node first), each null where it does not fit, and
+ * `why` when it fits neither way. */
+export type PathPlacement = { after: string[] | null; before: string[] | null; why: string | null }
+
 /** D190: a pathway of a saved energy profile; `shown` draws it on the figure. */
 /** D194: the step at index `at` of a pathway, and every step after it, moved `by` columns later. */
 export type PathShift = { at: number; by: number }
@@ -3451,6 +3456,8 @@ export const api = {
     request<Pathway>('POST', '/pathways/extend', { path, branch_id: branchId ?? null, follow, back }),
   pathwayAlternatives: (path: string[], at: number) =>
     request<PathAlternative[]>('POST', '/pathways/alternatives', { path, at }),
+  pathwayPlacements: (paths: { path: string[]; branch_id: string | null }[], nodeId: string) =>
+    request<PathPlacement[]>('POST', '/pathways/placements', { paths, node_id: nodeId }),
   branchPathway: (branchId: string) => request<Pathway>('GET', `/branches/${branchId}/pathway`),
   profiles: (body: ProfileRequest) => request<Profiles>('POST', '/energies/profile', body),
   energyTable: (body: ProfileRequest) => request<EnergyTable>('POST', '/energies/table', body),

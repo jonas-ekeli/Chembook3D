@@ -375,6 +375,21 @@ TOOLS: list[ToolSpec] = [
         },
     ),
     T(
+        "pathway_placements",
+        "read",
+        "POST",
+        "/api/pathways/placements",
+        "Where a node or group fits on each of the given pathways (D314): `after` lists the "
+        "ids to add after the last step (the steps between included where the arrows lead "
+        "there without a fork), `before` the ids to add before the first step, and `why` says "
+        "why it fits neither way. A closed pathway takes nothing. Changes nothing.",
+        help={
+            "paths": "The pathways: each with `path` (node and group ids, in order) and "
+            "optionally its `branch_id`.",
+            "node_id": "The node or group to add.",
+        },
+    ),
+    T(
         "list_transitions",
         "read",
         "GET",

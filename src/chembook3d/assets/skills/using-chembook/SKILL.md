@@ -77,10 +77,16 @@ what will be removed.
 also chooses the level of theory, the energy type (E, H, G or G_qh), the reference node, and
 whether counterpoise-corrected values are used (**with BSSE**).
 
-1. Right-click the first node of a pathway and choose **Start energy pathway here**.
+1. Right-click the first node of a pathway and choose **Add to energy profile ▸ Start a new pathway
+   here**.
 2. In the drawer, continue the pathway one step at a time (**Continue with**), or add a branch
    pathway beside it. A pathway that comes back to its first state closes the cycle. An arrow
    into a group takes the group, valued by its representative.
+   To add a node or group to a pathway already in the profile open in the drawer, right-click it
+   on the canvas and choose **Add to energy profile ▸ After <last step> in <pathway>** (or
+   **Before <first step>**). It fits when an arrow joins it to that step, or the arrows lead to it
+   with no fork between, and the steps between are added with it. Where it fits neither way the
+   pathway is listed greyed out, with the reason as its tooltip; a closed cycle takes nothing.
 3. The **Profile** tab draws it; the **Table** tab lists relative values, step barriers and the
    absolute energies behind them, with a Check column for the warnings.
 
