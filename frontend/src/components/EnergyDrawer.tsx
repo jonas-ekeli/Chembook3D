@@ -47,6 +47,19 @@ import { placeText } from '../subCanvas'
 
 
 type Choice = Omit<PathChoice, 'transition_id'>
+/** D314: what one step can be swapped for, and the ways on from it and in to it, from the
+ * server; `on` and `into` are null where the pathway itself lists them (its last and first step). */
+type StepWays = {
+  swaps: PathAlternative[]
+  on: Choice[] | null
+  into: Choice[] | null
+  /** How many ways in lead along an arrow to the step, the one before it counted: the walk back
+   * from the step goes on only when it is one. */
+  intoAlong: number
+}
+/** The two entries of a step's actions that the panel shows as its move row instead. */
+const MOVE_ENTRY = 'Move along the axis'
+const RESET_ENTRY = 'Put every step back'
 type Path = {
   ids: string[]
   /** The ways on from the last node, and (D228) the ways in to the first. */
@@ -175,18 +188,23 @@ export function EnergyDrawer({
   const [profileRef, setProfileRef] = useState<string | null>(null)
   const [renaming, setRenaming] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
-  // D194, D228: the step whose Move buttons are out, by its pathway's place in `paths` and its
-  // own place on the pathway; they open from the step's menu.
-  const [moving, setMoving] = useState<{ index: number; at: number } | null>(null)
-  // D228: the menu of one step of a pathway, below its name. `key` is the pathway's nodes and
-  // the step when it opened; `swaps` is what the step can be swapped for, once it is known.
+  // D314: the step the drawer's list area shows the panel of, by its pathway's place in `paths`,
+  // its place on the pathway and its node. It stays on the node while the pathway changes
+  // under it (A228); `stepOf` finds it again.
+  const [picked, setPicked] = useState<{ index: number; at: number; id: string } | null>(null)
+  // The panel's action whose choices are listed (Continue with, Start before, Swap for).
+  const [openAction, setOpenAction] = useState<string | null>(null)
+  // What the chosen step's panel can offer, for the pathway and step it was asked for (`key`).
+  const [panelWays, setPanelWays] = useState<{ key: string; ways: StepWays } | null>(null)
+  // D228, D314: the menu of one step of a pathway, below its name or at the pointer. `key` is the
+  // pathway's nodes and the step when it opened; `ways` is what the step can do, once it is known.
   const [stepMenu, setStepMenu] = useState<{
     x: number
     y: number
     index: number
     at: number
     key: string
-    swaps: PathAlternative[] | null
+    ways: StepWays | null
   } | null>(null)
   // D221: what the list last did on its own account: a pathway removed (which Undo puts back
   // where it was) or one not added because the profile has it already.
@@ -313,6 +331,16 @@ export function EnergyDrawer({
   // D221: a pathway through a node deleted since: listed with what is left of it, never drawn.
   const lost = named.filter(({ path }) => !path.ids.every((id) => labels.has(id)))
   const drawn = listed.filter(({ path }) => path.shown)
+  // D314, A228: the chosen step where it is now: its own place while that still holds the node
+  // (a step moved, the pathway grown at its end), else wherever the node went (the pathway grown
+  // at its start, cut); none once it is gone, and the list is shown again.
+  const step = (() => {
+    const entry = picked && listed.find(({ at }) => at === picked.index)
+    if (!picked || !entry) return null
+    const found = entry.path.ids[picked.at] === picked.id ? picked.at : entry.path.ids.indexOf(picked.id)
+    return found < 0 ? null : { entry, at: found }
+  })()
+  const stepKey = step ? JSON.stringify([step.entry.at, step.entry.path.ids, step.at]) : null
   const livePaths = drawn.map(({ path }) => path)
   const colours = drawn.map(({ colour }) => colour)
   const names = drawn.map(({ name }) => name)
@@ -430,18 +458,47 @@ export function EnergyDrawer({
     }
   }, [endsKey, graphKey, refreshKey])
 
+  // D314: the chosen step is forgotten once it is gone (A228).
+  // Escape goes back to the list, unless something else took it (a menu, a field).
+  const panelOpen = step !== null
+  useEffect(() => {
+    if (!panelOpen) return
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement
+      if (event.key !== 'Escape' || event.defaultPrevented || /^(INPUT|SELECT|TEXTAREA)$/.test(target.tagName)) return
+      setPicked(null)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [panelOpen])
+  const gone = picked !== null && step === null
+  useEffect(() => {
+    if (gone) setPicked(null)
+  }, [gone])
+  // D314: what the chosen step can swap for and the ways on and in, asked for again whenever the
+  // step, its pathway's nodes or the canvas change.
+  useEffect(() => {
+    if (!step || !stepKey) return
+    let current = true
+    loadWays(step.entry.path, step.at).then((ways) => current && setPanelWays({ key: stepKey, ways }))
+    return () => {
+      current = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `stepKey` names the step and its pathway
+  }, [stepKey, graphKey])
+
   const replace = (index: number, next: Path | null) =>
     setPaths((current) => (next ? current.map((p, i) => (i === index ? next : p)) : current.filter((_, i) => i !== index)))
 
   /** D221: take a pathway out of the profile; Undo puts it back where it was. */
   const remove = (index: number, path: Path, text: string) => {
     setNotice({ text, undo: { path, at: index } })
-    setMoving(null)
+    setPicked(null)
     replace(index, null)
   }
   const restore = (undo: { path: Path; at: number }) => {
     setPaths((current) => [...current.slice(0, undo.at), undo.path, ...current.slice(undo.at)])
-    setMoving(null)
+    setPicked(null)
     setNotice(null)
   }
 
@@ -453,13 +510,13 @@ export function EnergyDrawer({
       (err: unknown) => setError(errorText(err)),
     )
 
-  /** D228: put `id` before the first node; with `follow`, as far back as one arrow leads in.
-   * The steps already there keep their moves along the axis (D194), counted from the new start. */
-  const extendBack = (index: number, path: Path, id: string, follow = true) =>
-    api.extendPathway([id, ...path.ids], path.branchId, follow, true).then(
+  /** D228: put `id` before the first node (none: the pathway as it is); with `follow`, as far
+   * back as one arrow leads in. The steps already there keep their moves along the axis (D194),
+   * counted from the new start. */
+  const extendBack = (index: number, path: Path, id: string | null, follow = true) =>
+    api.extendPathway(id ? [id, ...path.ids] : path.ids, path.branchId, follow, true).then(
       (found) => {
         const added = found.path.length - path.ids.length
-        setMoving(null)
         replace(index, {
           ...path,
           ids: found.path,
@@ -471,15 +528,53 @@ export function EnergyDrawer({
       (err: unknown) => setError(errorText(err)),
     )
 
-  /** D228: open the menu of the step at `at` of a pathway, below its name in the list, and ask
-   * what it can be swapped for. */
+  /** D314: what the step at `at` can be swapped for and the ways on and in that its pathway does
+   * not list itself (the pathway lists those of its last and first step). The ways on leave out
+   * the node that is the next step already, the ways in the one before. */
+  const loadWays = (path: Path, at: number): Promise<StepWays> => {
+    const last = path.ids.length - 1
+    const swaps = api.pathwayAlternatives(path.ids, at).catch(() => [] as PathAlternative[])
+    const on =
+      at === last
+        ? Promise.resolve(null)
+        : api.extendPathway(path.ids.slice(0, at + 1), path.branchId, false).then(
+            (found) => found.choices.filter((choice) => choice.node_id !== path.ids[at + 1]),
+            () => [] as Choice[],
+          )
+    const into =
+      at === 0
+        ? Promise.resolve(null)
+        : api.extendPathway(path.ids.slice(at), path.branchId, false, true).then(
+            (found) => found.before ?? [],
+            () => [] as Choice[],
+          )
+    return Promise.all([swaps, on, into]).then(([a, b, c]) => ({
+      swaps: a,
+      on: b,
+      into: c && c.filter((choice) => choice.node_id !== path.ids[at - 1]),
+      intoAlong: c ? c.filter((choice) => !choice.against).length : 0,
+    }))
+  }
+
+  /** D228, D314: open the menu of the step at `at` of a pathway at (x, y), and ask what it can do. */
+  const openStepAt = (x: number, y: number, index: number, at: number, path: Path) => {
+    const key = JSON.stringify([path.ids, at])
+    setStepMenu({ x, y, index, at, key, ways: null })
+    loadWays(path, at).then((ways) =>
+      setStepMenu((menu) => (menu && menu.index === index && menu.key === key ? { ...menu, ways } : menu)),
+    )
+  }
+  /** D228: below the step's name in the list. */
   const openStep = (element: HTMLElement, index: number, at: number, path: Path) => {
     const box = element.getBoundingClientRect()
-    const key = JSON.stringify([path.ids, at])
-    setStepMenu({ x: box.left, y: box.bottom + 2, index, at, key, swaps: null })
-    const known = (swaps: PathAlternative[]) =>
-      setStepMenu((menu) => (menu && menu.index === index && menu.key === key ? { ...menu, swaps } : menu))
-    api.pathwayAlternatives(path.ids, at).then(known, () => known([]))
+    openStepAt(box.left, box.bottom + 2, index, at, path)
+  }
+
+  /** D314: choose the step, so the list area shows its panel. */
+  const choose = (index: number, at: number, path: Path) => {
+    setPicked({ index, at, id: path.ids[at] })
+    setOpenAction(null)
+    setLayout((current) => (current.pathways ? current : { ...current, pathways: true }))
   }
 
   // D190: the saved profiles, read once each time the drawer opens; the remembered one opens,
@@ -511,7 +606,7 @@ export function EnergyDrawer({
     setOpenId(profile?.id ?? null)
     setPaths(next)
     setProfileRef(ref)
-    setMoving(null)
+    setPicked(null)
     setStepMenu(null)
     setRenaming(null)
     setNotice(null)
@@ -724,32 +819,131 @@ export function EnergyDrawer({
     )
   }
 
-  /** D228: the menu of one step of a pathway; null once the pathway has changed under it. */
-  const stepContent = (): { label: string; heading: MenuHeading; items: MenuItem[] } | null => {
-    if (!stepMenu) return null
-    const entry = listed.find(({ at }) => at === stepMenu.index)
-    if (!entry || JSON.stringify([entry.path.ids, stepMenu.at]) !== stepMenu.key) return null
-    const { path, name } = entry
-    const { index, at, swaps } = stepMenu
+  /** What says a choice apart in a list of choices: a group or its group, where it is inside a
+   * sub-investigation (D193), and that its arrow is drawn the other way (D228). */
+  const asideOf = (choice: Choice) =>
+    [kindOf(choice), placeText(canvas, choice.node_id), choice.against ? 'against the arrow' : undefined]
+      .filter(Boolean)
+      .join(' · ') || undefined
+
+  /** D314: the step at `at` of a pathway takes `choice` as the way on. On the last step the
+   * pathway grows; on any other a new pathway is made, the steps up to this one and the way
+   * taken, walked on while one arrow leads (never against an arrow). */
+  const continueWith = (index: number, path: Path, at: number, choice: Choice) => {
+    const follow = !choice.against
+    if (at === path.ids.length - 1) return extend(index, path, [...path.ids, choice.node_id], follow)
+    return api.extendPathway([...path.ids.slice(0, at + 1), choice.node_id], path.branchId, follow).then(
+      (found) =>
+        addPath({
+          ids: found.path,
+          choices: found.choices,
+          before: found.before ?? [],
+          branchId: null,
+          shown: true,
+          shifts: path.shifts.filter((shift) => shift.at <= at),
+          colour: null,
+        }),
+      (err: unknown) => setError(errorText(err)),
+    )
+  }
+
+  /** D314: the step at `at` takes `choice` as the way in (none: as far back as the arrows lead).
+   * On the first step the pathway grows; on any other a new pathway is made, the way taken and
+   * the steps from this one, walked back while one arrow leads in. */
+  const startBefore = (index: number, path: Path, at: number, choice: Choice | null) => {
+    const follow = !choice?.against
+    if (at === 0) return extendBack(index, path, choice?.node_id ?? null, follow)
+    const suffix = path.ids.slice(at)
+    return api.extendPathway(choice ? [choice.node_id, ...suffix] : suffix, path.branchId, follow, true).then(
+      (found) => {
+        const added = found.path.length - suffix.length
+        addPath({
+          ids: found.path,
+          choices: found.choices,
+          before: found.before ?? [],
+          branchId: null,
+          shown: true,
+          shifts: path.shifts
+            .filter((shift) => shift.at >= at)
+            .map((shift) => ({ ...shift, at: shift.at - at + added })),
+          colour: null,
+        })
+      },
+      (err: unknown) => setError(errorText(err)),
+    )
+  }
+
+  /** D228, D314: every action of one step of a pathway, as the entries of its right-click menu and
+   * (the move entries aside) the buttons of its panel, so the two never differ. `ways` is what
+   * the server says the step can do, null until it is known. */
+  const stepActions = (
+    index: number,
+    at: number,
+    path: Path,
+    name: string,
+    ways: StepWays | null,
+  ): { label: string; heading: MenuHeading; items: MenuItem[] } => {
     const last = path.ids.length - 1
     const cycle = closesCycle(path.ids)
     const by = path.shifts.find((shift) => shift.at === at)?.by ?? 0
     const label = labels.get(path.ids[at]) ?? ''
-    const change = (next: Partial<Path>) => {
-      setMoving(null)
-      replace(index, { ...path, choices: [], before: [], ...next })
-    }
-    const against = (choices: Choice[], take: (choice: Choice) => void): MenuItem[] =>
-      choices
-        .filter((choice) => choice.against)
-        .map((choice) => ({ label: choice.label, aside: kindOf(choice), onSelect: () => take(choice) }))
-    const before = at === 0 ? against(path.before, (choice) => extendBack(index, path, choice.node_id, false)) : []
-    const after =
-      at === last ? against(path.choices, (choice) => extend(index, path, [...path.ids, choice.node_id], false)) : []
+    const change = (next: Partial<Path>) => replace(index, { ...path, choices: [], before: [], ...next })
+    const swaps = ways?.swaps ?? null
+    const on = at === last ? path.choices : (ways?.on ?? null)
+    const into = at === 0 ? path.before : (ways?.into ?? null)
+    const choices = (list: Choice[], take: (choice: Choice) => void): MenuItem[] =>
+      list.map((choice) => ({ label: choice.label, aside: asideOf(choice), onSelect: () => take(choice) }))
+    // One arrow in, and the walk goes back from here along it, as far as it can.
+    const alongIn = at === 0 ? path.before.filter((choice) => !choice.against).length : (ways?.intoAlong ?? 0)
     // The step's own group is said in the heading; only another group is named beside a swap.
     const group = canvas.groups.find((g) => g.id === path.ids[at] || g.member_ids.includes(path.ids[at]))
     const own = group ? labels.get(group.id) : undefined
     const items: MenuItem[] = [
+      {
+        label: 'Continue with',
+        onSelect: () => undefined,
+        items: on?.length ? choices(on, (choice) => continueWith(index, path, at, choice)) : undefined,
+        disabled: !on?.length,
+        aside: on === null ? '…' : undefined,
+        title:
+          on === null
+            ? 'Looking for the ways on'
+            : on.length
+              ? at === last
+                ? 'Take a way on: the pathway goes on'
+                : 'Take a way on: a new pathway, the steps up to this one and then that way'
+              : cycle && at === last
+                ? 'The cycle is closed: nothing goes on from here'
+                : 'Nothing leads on from this step',
+      },
+      {
+        label: 'Start before',
+        onSelect: () => undefined,
+        items: into?.length
+          ? [
+              {
+                label: 'As far back as the arrows lead',
+                disabled: alongIn !== 1,
+                title:
+                  alongIn === 1
+                    ? 'Go back along the one arrow that leads in, and on while it is the only one'
+                    : 'It would add nothing: no arrow, or several, lead in to this step',
+                onSelect: () => startBefore(index, path, at, null),
+              },
+              ...choices(into, (choice) => startBefore(index, path, at, choice)),
+            ]
+          : undefined,
+        disabled: !into?.length,
+        aside: into === null ? '…' : undefined,
+        title:
+          into === null
+            ? 'Looking for the ways in'
+            : into.length
+              ? at === 0
+                ? 'Take a way in: the pathway grows at its start'
+                : 'Take a way in: a new pathway, that way and then the steps from this one'
+              : 'Nothing leads in to this step',
+      },
       {
         label: 'Swap for',
         onSelect: () => undefined,
@@ -757,7 +951,11 @@ export function EnergyDrawer({
           ? swaps.map((swap) => ({
               label: swap.label,
               aside: swap.kind === 'node' && swap.group_label === own ? undefined : kindOf(swap),
-              onSelect: () => change({ ids: swap.path }),
+              onSelect: () => {
+                change({ ids: swap.path })
+                // The panel stays on the step, now the node swapped in.
+                setPicked((c) => (c && c.index === index && c.at === at ? { ...c, id: swap.path[at] } : c))
+              },
             }))
           : undefined,
         disabled: !swaps?.length,
@@ -811,37 +1009,17 @@ export function EnergyDrawer({
         onSelect: () =>
           change({ ids: path.ids.slice(0, at + 1), shifts: path.shifts.filter((shift) => shift.at <= at) }),
       },
-      ...(before.length
-        ? [
-            {
-              label: 'Start before, against an arrow',
-              onSelect: () => undefined,
-              items: before,
-              title: 'A node this one has an arrow to: the pathway follows that arrow backwards',
-            },
-          ]
-        : []),
-      ...(after.length
-        ? [
-            {
-              label: 'Continue, against an arrow',
-              onSelect: () => undefined,
-              items: after,
-              title: 'A node with an arrow to this one: the pathway follows that arrow backwards',
-            },
-          ]
-        : []),
       {
-        label: 'Move along the axis',
+        label: MOVE_ENTRY,
         separated: true,
         aside: by ? `+${by}` : undefined,
         title: 'Move this step, and every step after it, later along the axis of the figure (D194)',
-        onSelect: () => setMoving({ index, at }),
+        onSelect: () => choose(index, at, path),
       },
       ...(path.shifts.length
         ? [
             {
-              label: 'Put every step back',
+              label: RESET_ENTRY,
               title: 'Put every step of this pathway back where the pathway places it',
               onSelect: () => replace(index, { ...path, shifts: [] }),
             },
@@ -851,6 +1029,118 @@ export function EnergyDrawer({
     const where = group && group.id !== path.ids[at] ? `, in ${own}` : ''
     return { label: `Step ${label}`, heading: { title: label, detail: `step ${at + 1} of ${name}${where}` }, items }
   }
+
+  /** D228: the menu of one step of a pathway; null once the pathway has changed under it. */
+  const stepContent = () => {
+    if (!stepMenu) return null
+    const entry = listed.find(({ at }) => at === stepMenu.index)
+    if (!entry || JSON.stringify([entry.path.ids, stepMenu.at]) !== stepMenu.key) return null
+    return stepActions(stepMenu.index, stepMenu.at, entry.path, entry.name, stepMenu.ways)
+  }
+
+  // D314: the panel of the chosen step, in place of the pathways list: where it is, how far it
+  // is moved along the axis, and every other action of its menu as a button.
+  const panel = (() => {
+    if (!step) return null
+    const { entry, at } = step
+    const { path, name, at: index } = entry
+    const ways = panelWays?.key === stepKey ? panelWays.ways : null
+    const { items, heading } = stepActions(index, at, path, name, ways)
+    const by = path.shifts.find((shift) => shift.at === at)?.by ?? 0
+    const move = (delta: number) => replace(index, { ...path, shifts: shifted(path.shifts, at, delta) })
+    const back = () => {
+      setPicked(null)
+      setOpenAction(null)
+    }
+    return (
+      <div
+        className="step-panel"
+        role="group"
+        aria-label={`Step ${labels.get(path.ids[at])}`}
+      >
+        <button className="small" onClick={back} autoFocus title="Back to the list of pathways (Escape)">
+          ← All pathways
+        </button>
+        <p className="step-panel-head">
+          <strong>{heading.title}</strong>
+          <span className="muted small"> · {heading.detail}</span>
+        </p>
+        {/* D194: one step, and with it every step after it, moved along the axis. Nothing in the
+            row, and nothing above it, changes size as the step moves, so the arrows stay under
+            the pointer for the next click. */}
+        <div className="pathway-move" role="group" aria-label={`Move ${name} along the axis`}>
+          <button
+            className="small"
+            disabled={by === 0}
+            onClick={() => move(-1)}
+            aria-label="Move back"
+            title="Move this step and the ones after it one column back"
+          >
+            ←
+          </button>
+          <span className="move-by small" aria-label="Moved by">
+            +{by}
+          </span>
+          <button
+            className="small"
+            disabled={by >= MAX_SHIFT}
+            onClick={() => move(1)}
+            aria-label="Move on"
+            title="Move this step and the ones after it one column further along"
+          >
+            →
+          </button>
+          <span className="muted small" title="This step and every step after it move; the steps before stay put">
+            Move {labels.get(path.ids[at])} and the steps after it
+          </span>
+          <button
+            className="small quiet"
+            disabled={path.shifts.length === 0}
+            onClick={() => replace(index, { ...path, shifts: [] })}
+            title="Put every step of this pathway back where the pathway places it"
+          >
+            {RESET_ENTRY}
+          </button>
+        </div>
+        {items
+          .filter((item) => item.label !== MOVE_ENTRY && item.label !== RESET_ENTRY)
+          .map((item) => (
+            <div key={item.label} className="step-action">
+              <button
+                className="small"
+                disabled={item.disabled}
+                title={item.title}
+                aria-haspopup={item.items ? 'true' : undefined}
+                aria-expanded={item.items ? openAction === item.label : undefined}
+                onClick={() => (item.items ? setOpenAction(openAction === item.label ? null : item.label) : item.onSelect())}
+              >
+                {item.label}
+                {item.items ? <span aria-hidden="true"> {openAction === item.label ? '▴' : '▾'}</span> : item.aside && <span className="muted"> {item.aside}</span>}
+              </button>
+              {item.items && openAction === item.label && (
+                <div className="choices" role="group" aria-label={`${item.label}: choices`}>
+                  {item.items.map((choice) => (
+                    <button
+                      key={choice.label}
+                      className="small"
+                      disabled={choice.disabled}
+                      title={choice.title}
+                      onClick={() => {
+                        setOpenAction(null)
+                        choice.onSelect()
+                      }}
+                    >
+                      {choice.label}
+                      {choice.aside && <span className="muted"> {choice.aside}</span>}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+      </div>
+    )
+  })()
 
   // D190: which saved profile the drawer shows, and its New, Rename, Duplicate and Delete.
   const profilePicker = (
@@ -1080,7 +1370,8 @@ export function EnergyDrawer({
         {layout.pathways && (
           <div className="pathways" aria-label="Pathways">
             {profilePicker}
-            {listed.map(({ path, at: index, colour, name, branched }) => (
+            {panel}
+            {!step && listed.map(({ path, at: index, colour, name, branched }) => (
               <div
                 key={index}
                 className={`pathway${path.shown ? '' : ' hidden-path'}`}
@@ -1144,56 +1435,6 @@ export function EnergyDrawer({
                     ✕
                   </button>
                 </div>
-                {moving?.index === index &&
-                  moving.at < path.ids.length &&
-                  (() => {
-                    // D194: one step, and with it every step after it, moved along the axis.
-                    // D228: the buttons come out from the step's menu and go with Done.
-                    // Nothing in the row, and nothing above it, changes size as the step moves, so
-                    // the arrows stay under the pointer for the next click.
-                    const at = moving.at
-                    const by = path.shifts.find((shift) => shift.at === at)?.by ?? 0
-                    const move = (delta: number) => replace(index, { ...path, shifts: shifted(path.shifts, at, delta) })
-                    return (
-                      <div className="pathway-move" role="group" aria-label={`Move ${name} along the axis`}>
-                        <button
-                          className="small"
-                          disabled={by === 0}
-                          onClick={() => move(-1)}
-                          aria-label="Move back"
-                          title="Move this step and the ones after it one column back"
-                        >
-                          ←
-                        </button>
-                        <button
-                          className="small"
-                          disabled={by >= MAX_SHIFT}
-                          onClick={() => move(1)}
-                          aria-label="Move on"
-                          title="Move this step and the ones after it one column further along"
-                        >
-                          →
-                        </button>
-                        <span className="move-by small" aria-label="Moved by">
-                          +{by}
-                        </span>
-                        <span className="muted small" title="This step and every step after it move; the steps before stay put">
-                          Move {labels.get(path.ids[at])} and the steps after it
-                        </span>
-                        <button
-                          className="small quiet"
-                          disabled={path.shifts.length === 0}
-                          onClick={() => replace(index, { ...path, shifts: [] })}
-                          title="Put every step of this pathway back where the pathway places it"
-                        >
-                          Reset
-                        </button>
-                        <button className="small quiet" onClick={() => setMoving(null)} title="Put the Move buttons away">
-                          Done
-                        </button>
-                      </div>
-                    )
-                  })()}
                 {choiceRow('Start before', path.before, (choice) => extendBack(index, path, choice.node_id))}
                 <p className="pathway-nodes">
                   {path.ids.map((id, i) => (
@@ -1206,11 +1447,10 @@ export function EnergyDrawer({
                       )}
                       <button
                         className="link"
-                        aria-haspopup="menu"
-                        title="Select it on the canvas and open this step's menu: swap, branch off, start or end here, move"
-                        onClick={(event) => {
+                        title="Select it on the canvas and show everything this step can do; a right-click opens the same as a menu"
+                        onClick={() => {
                           onSelectNode(id)
-                          openStep(event.currentTarget, index, i, path)
+                          choose(index, i, path)
                         }}
                         onContextMenu={(event) => {
                           event.preventDefault()
@@ -1234,7 +1474,7 @@ export function EnergyDrawer({
                 )}
               </div>
             ))}
-            {lost.map(({ path, at: index }) => {
+            {!step && lost.map(({ path, at: index }) => {
               const left = path.ids.filter((id) => labels.has(id))
               const gone = path.ids.length - left.length
               const name = left.map((id) => labels.get(id)).join(' → ') || 'no node left'
@@ -1378,6 +1618,15 @@ export function EnergyDrawer({
                 pointing={{
                   selectedId,
                   onSelect: onSelectNode,
+                  // D314: the click also chooses the step, and a right-click opens its actions.
+                  onChoose: (pi, i, point) => {
+                    const entry = drawn[pi]
+                    if (entry?.path.ids[i] === point.id) choose(entry.at, i, entry.path)
+                  },
+                  onMenu: (pi, i, point, at) => {
+                    const entry = drawn[pi]
+                    if (entry?.path.ids[i] === point.id) openStepAt(at.x, at.y, entry.at, i, entry.path)
+                  },
                   branchName: (id) => {
                     const branch = branches.get(id)
                     return branch && (branch.name || 'Unnamed branch')
