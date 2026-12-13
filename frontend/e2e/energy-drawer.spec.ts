@@ -383,7 +383,7 @@ test('energy drawer: a step moved along the axis takes the later steps with it',
   const menu = page.getByRole('menu', { name: 'Step B-S2' })
   await expect(panel).toHaveCount(0)
   await steps.nth(2).click()
-  await expect(move).toContainText('Move B-S2 and the steps after it')
+  await expect(panel).toContainText('Move B-S2 and the steps after it along the axis')
   await expect(b).toHaveCount(0)
   await expect(move.getByRole('button', { name: 'Move back' })).toBeDisabled()
   // The arrows stay where they are as the step moves, so they can be clicked again at once.

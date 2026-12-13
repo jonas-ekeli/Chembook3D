@@ -1070,6 +1070,9 @@ export function EnergyDrawer({
         {/* D194: one step, and with it every step after it, moved along the axis. Nothing in the
             row, and nothing above it, changes size as the step moves, so the arrows stay under
             the pointer for the next click. */}
+        <p className="muted small step-move-caption" title="This step and every step after it move; the steps before stay put">
+          Move {labels.get(path.ids[at])} and the steps after it along the axis
+        </p>
         <div className="pathway-move" role="group" aria-label={`Move ${name} along the axis`}>
           <button
             className="small"
@@ -1092,9 +1095,6 @@ export function EnergyDrawer({
           >
             →
           </button>
-          <span className="muted small" title="This step and every step after it move; the steps before stay put">
-            Move {labels.get(path.ids[at])} and the steps after it
-          </span>
           <button
             className="small quiet"
             disabled={path.shifts.length === 0}
@@ -1437,56 +1437,6 @@ export function EnergyDrawer({
                     ✕
                   </button>
                 </div>
-                {moving?.index === index &&
-                  moving.at < path.ids.length &&
-                  (() => {
-                    // D194: one step, and with it every step after it, moved along the axis.
-                    // D228: the buttons come out from the step's menu and go with Done.
-                    // Nothing in the row, and nothing above it, changes size as the step moves, so
-                    // the arrows stay under the pointer for the next click.
-                    const at = moving.at
-                    const by = path.shifts.find((shift) => shift.at === at)?.by ?? 0
-                    const move = (delta: number) => replace(index, { ...path, shifts: shifted(path.shifts, at, delta) })
-                    return (
-                      <div className="pathway-move" role="group" aria-label={`Move ${name} along the axis`}>
-                        <button
-                          className="small"
-                          disabled={by === 0}
-                          onClick={() => move(-1)}
-                          aria-label="Move back"
-                          title="Move this step and the ones after it one column back"
-                        >
-                          ←
-                        </button>
-                        <button
-                          className="small"
-                          disabled={by >= MAX_SHIFT}
-                          onClick={() => move(1)}
-                          aria-label="Move on"
-                          title="Move this step and the ones after it one column further along"
-                        >
-                          →
-                        </button>
-                        <span className="move-by small" aria-label="Moved by">
-                          +{by}
-                        </span>
-                        <span className="muted small" title="This step and every step after it move; the steps before stay put">
-                          Move {labels.get(path.ids[at])} and the steps after it
-                        </span>
-                        <button
-                          className="small quiet"
-                          disabled={path.shifts.length === 0}
-                          onClick={() => replace(index, { ...path, shifts: [] })}
-                          title="Put every step of this pathway back where the pathway places it"
-                        >
-                          Reset
-                        </button>
-                        <button className="small quiet" onClick={() => setMoving(null)} title="Put the Move buttons away">
-                          Done
-                        </button>
-                      </div>
-                    )
-                  })()}
                 {choiceRow('Start before', path.before, (choice) => extendBack(index, path, choice.node_id))}
                 <p className="pathway-nodes">
                   {path.ids.map((id, i) => (

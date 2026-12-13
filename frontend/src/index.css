@@ -3647,6 +3647,10 @@ table.overlay-legend td {
 .pathway-move button {
   flex-shrink: 0;
 }
+/* D314: the move row's caption in a step's panel. */
+.step-move-caption {
+  margin: 0;
+}
 /* The count keeps its width as it grows, so the arrows beside it never move. */
 .pathway-move > .move-by {
   flex: none;
