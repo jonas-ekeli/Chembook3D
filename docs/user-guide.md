@@ -95,20 +95,29 @@ note **W-COMPARE** above the profile says what differs (for example "C2H4 more")
 on the way lacks a free species that joins or leaves there, or the pathway belongs to another
 system and needs a profile of its own.
 
-Click a step in a pathway's list to select it on the canvas and open its menu:
+Click a step's name in a pathway's list, or its level in the profile, to select it on the canvas
+and show everything it can do in place of the list (**← All pathways** or Escape goes back). A
+right-click on a name or a level opens the same actions as a menu at the pointer.
 
+- **←** and **→** move the step, and every step after it, later in the figure; **Put every step
+  back** undoes all moves of the pathway.
+- **Continue with** lists every way on from the step, the ones whose arrow is drawn the other way
+  marked **against the arrow**. On the last step the pathway grows; on any other step a new
+  pathway is made with the steps up to this one and the way taken, and the pathway you started
+  from is kept.
+- **Start before** does the same for the ways in to the step; on the first step **As far back as
+  the arrows lead** goes back along the arrows while only one leads in. On the first step the pathway grows
+  at its start; on any other a new pathway starts with the way taken and goes on with the steps
+  from this one.
 - **Swap for** puts another node or group in its place: another conformer of its group, the
   group itself, or any node the arrows join to the steps before and after it.
 - **Branch off here** adds a second pathway with the steps up to this one, so you can take
   another way on without building the shared steps again.
 - **Start the pathway here** and **End the pathway here** drop the steps before or after it.
   On a closed cycle, **Start the cycle here** draws the same cycle from another step.
-- **Move along the axis** brings out the ← and → buttons that move the step, and every step
-  after it, later in the figure; **Done** puts them away.
 
-**Start before** lists the nodes with an arrow in to the first node, so a pathway started in the
-middle can grow backwards. A pathway normally follows the arrows; the menus of the first and
-the last step also offer the arrows drawn the other way (**against an arrow**).
+The **Start before** and **Continue with** buttons stay under each pathway in the list, so a
+pathway is still built one click per step. A pathway normally follows the arrows.
 
 ✕ removes a pathway from the profile; **Undo** under the list puts the last one removed back.
 A pathway that is already in the profile is not added twice. If a node on a pathway is deleted,

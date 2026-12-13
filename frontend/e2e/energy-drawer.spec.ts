@@ -375,14 +375,16 @@ test('energy drawer: a step moved along the axis takes the later steps with it',
   await expect(chart.locator('text', { hasText: /^B-S3/ })).toHaveCount(1)
   const before = { s0: await xOf(/^T-S0/), s1: await xOf(/^B-S1/), s2: await xOf(/^B-S2/), s3: await xOf(/^B-S3/) }
 
-  // D228: the Move buttons come out from the step's own menu, and are away until then.
-  const move = b.getByRole('group', { name: 'Move B along the axis' })
+  // D314: a click on a step's name chooses it, and its panel takes the list's place with the Move
+  // buttons; a click on a level of the figure chooses a step as well.
+  const panel = drawer.getByRole('group', { name: 'Step B-S2' })
+  const move = panel.getByRole('group', { name: 'Move B along the axis' })
   const steps = b.locator('.pathway-nodes button.link')
   const menu = page.getByRole('menu', { name: 'Step B-S2' })
-  await expect(move).toHaveCount(0)
+  await expect(panel).toHaveCount(0)
   await steps.nth(2).click()
-  await menu.getByRole('menuitem', { name: 'Move along the axis' }).click()
-  await expect(move).toContainText('Move B-S2 and the steps after it')
+  await expect(panel).toContainText('Move B-S2 and the steps after it along the axis')
+  await expect(b).toHaveCount(0)
   await expect(move.getByRole('button', { name: 'Move back' })).toBeDisabled()
   // The arrows stay where they are as the step moves, so they can be clicked again at once.
   const onAt = await move.getByRole('button', { name: 'Move on' }).boundingBox()
@@ -395,7 +397,6 @@ test('energy drawer: a step moved along the axis takes the later steps with it',
   )
   await move.getByRole('button', { name: 'Move on' }).click()
   await expect(move.getByLabel('Moved by')).toHaveText('+2')
-  await expect(b.locator('.pathway-nodes')).toContainText('B-S1 → +2 B-S2')
   // The figure gains two columns, so every column is narrower.
   await expect.poll(() => xOf(/^B-S2/)).toBeGreaterThan(before.s2)
   const after = { s0: await xOf(/^T-S0/), s1: await xOf(/^B-S1/), s2: await xOf(/^B-S2/), s3: await xOf(/^B-S3/) }
@@ -404,29 +405,35 @@ test('energy drawer: a step moved along the axis takes the later steps with it',
   const column = after.s1 - after.s0
   expect(after.s2 - after.s1).toBeCloseTo(3 * column, 0)
   expect(after.s3 - after.s2).toBeCloseTo(column, 0)
+  // "All pathways" goes back to the list, which shows the move.
+  await panel.getByRole('button', { name: 'All pathways' }).click()
+  await expect(panel).toHaveCount(0)
+  await expect(b.locator('.pathway-nodes')).toContainText('B-S1 → +2 B-S2')
 
   // Saved with the profile and in the saved figure.
   expect((await saved).ok()).toBe(true)
   await page.reload()
   await expect(b.locator('.pathway-nodes')).toContainText('B-S1 → +2 B-S2')
-  await expect(move).toHaveCount(0)
+  await expect(panel).toHaveCount(0)
   const svg = await savedSvg(page)
   expect(svg).toContain('B-S2')
 
   // Back one column, then every step back where the pathway puts it. A right-click opens the
-  // menu without selecting the step; it says how far the step is moved.
+  // menu without selecting the step; it says how far the step is moved, and its "Move along the
+  // axis" opens the panel.
   await steps.nth(2).click({ button: 'right' })
   await expect(menu.getByRole('menuitem', { name: 'Move along the axis' })).toContainText('+2')
   await expect(menu.getByRole('menuitem', { name: 'Put every step back' })).toBeVisible()
   await menu.getByRole('menuitem', { name: 'Move along the axis' }).click()
   await move.getByRole('button', { name: 'Move back' }).click()
   await expect(move.getByLabel('Moved by')).toHaveText('+1')
-  await move.getByRole('button', { name: 'Reset' }).click()
-  await expect(move.getByRole('button', { name: 'Reset' })).toBeDisabled()
-  await expect(b.locator('.pathway-nodes')).toHaveText('T-S0 → B-S1 → B-S2 → B-S3')
+  await panel.getByRole('button', { name: 'Put every step back' }).click()
+  await expect(panel.getByRole('button', { name: 'Put every step back' })).toBeDisabled()
   await expect.poll(() => xOf(/^B-S2/)).toBeCloseTo(before.s2, 0)
-  await move.getByRole('button', { name: 'Done' }).click()
-  await expect(move).toHaveCount(0)
+  // Escape goes back to the list too.
+  await page.keyboard.press('Escape')
+  await expect(panel).toHaveCount(0)
+  await expect(b.locator('.pathway-nodes')).toHaveText('T-S0 → B-S1 → B-S2 → B-S3')
 })
 
 // T-UI-71, D195: a click on a pathway's swatch opens its colours; the colour picked is drawn,
@@ -681,14 +688,24 @@ test('energy drawer: a step’s menu cuts and branches off a pathway, and Start 
   await onward.getByRole('button', { name: 'A-S2' }).click()
   await expect(nodes).toHaveText('T-S0 → A-S1 → A-S2 → A-S3')
 
-  // The menu opens below the step, named for it; a click selects the step on the canvas too.
+  // D314: a click chooses the step: its panel takes the list's place, named for it, and the step is
+  // selected on the canvas too.
   await steps.nth(1).click()
+  const panel = drawer.getByRole('group', { name: 'Step A-S1' })
   const menu = page.getByRole('menu', { name: 'Step A-S1' })
-  await expect(page.locator('.context-heading')).toHaveText('A-S1 · step 2 of A')
+  await expect(panel.locator('.step-panel-head')).toHaveText('A-S1 · step 2 of A')
   await expect(page.getByLabel('Node inspector').locator('.node-head')).toContainText('A-S1')
+  await expect(a).toHaveCount(0)
   // Nothing but A-S1 joins T-S0 and A-S2.
-  await expect(menu.getByRole('menuitem', { name: 'Swap for' })).toBeDisabled()
-  await menu.getByRole('menuitem', { name: 'End the pathway here' }).click()
+  await expect(panel.getByRole('button', { name: 'Swap for' })).toBeDisabled()
+  await panel.getByRole('button', { name: 'End the pathway here' }).click()
+  // The panel stays on the step while the pathway changes under it (A228), now its last: the ways
+  // on are listed, and taking none changes nothing.
+  await expect(panel.getByRole('button', { name: 'End the pathway here' })).toBeDisabled()
+  await panel.getByRole('button', { name: 'Continue with' }).click()
+  await expect(panel.getByRole('group', { name: 'Continue with: choices' }).getByRole('button')).toHaveText(['A-S2', 'A-S3'])
+  await panel.getByRole('button', { name: 'All pathways' }).click()
+  await expect(panel).toHaveCount(0)
   await expect(nodes).toHaveText('T-S0 → A-S1')
   await expect(onward.getByRole('button')).toHaveText(['A-S2', 'A-S3'])
   // No arrow leads in to T-S0, so there is nothing to start before.
@@ -715,6 +732,42 @@ test('energy drawer: a step’s menu cuts and branches off a pathway, and Start 
   await expect(drawer.getByRole('group', { name: 'Pathway T-S0 → A-S3' }).locator('.pathway-nodes')).toHaveText(
     'T-S0 → A-S1 → A-S3',
   )
+  await expect(nodes).toHaveText('T-S0 → A-S1 → A-S2 → A-S3')
+
+  // T-UI-125, D314: a click on a level of the figure chooses its step; Continue with on a middle
+  // step makes a new pathway and keeps this one; All pathways goes back to the list.
+  await drawer.getByRole('button', { name: 'Remove pathway T-S0 → A-S3' }).click()
+  const level = (name: string) =>
+    drawer
+      .locator('.drawer-main')
+      .getByRole('img', { name: 'Energy profile' })
+      .locator('text', { hasText: new RegExp(`^${name}$`) })
+  await level('A-S1').click()
+  const step = drawer.getByRole('group', { name: 'Step A-S1' })
+  await expect(step.locator('.step-panel-head')).toHaveText('A-S1 · step 2 of A')
+  await step.getByRole('button', { name: 'Continue with' }).click()
+  // The step after this one is not offered again as a way on from it.
+  const ways = step.getByRole('group', { name: 'Continue with: choices' })
+  await expect(ways.getByRole('button')).toHaveText(['A-S3'])
+  await ways.getByRole('button', { name: 'A-S3' }).click()
+  await expect(step).toBeVisible()
+  await step.getByRole('button', { name: 'All pathways' }).click()
+  await expect(step).toHaveCount(0)
+  await expect(nodes).toHaveText('T-S0 → A-S1 → A-S2 → A-S3')
+  const made = drawer.getByRole('group', { name: 'Pathway T-S0 → A-S3' })
+  await expect(made.locator('.pathway-nodes')).toHaveText('T-S0 → A-S1 → A-S3')
+
+  // A right-click on a level opens the step's menu at the pointer; Start before on a step that is
+  // not the first likewise makes a new pathway (the one made above goes first, so it is new).
+  await made.getByRole('button', { name: 'Remove pathway T-S0 → A-S3' }).click()
+  await expect(made).toHaveCount(0)
+  await level('A-S3').click({ button: 'right' })
+  const lastMenu = page.getByRole('menu', { name: 'Step A-S3' })
+  await expect(page.locator('.context-heading')).toHaveText('A-S3 · step 4 of A')
+  await lastMenu.getByRole('menuitem', { name: 'Start before' }).click()
+  await expect(page.getByRole('menuitem', { name: 'As far back as the arrows lead' })).toHaveCount(0)
+  await page.getByRole('menuitem', { name: 'A-S1', exact: true }).click()
+  await expect(made.locator('.pathway-nodes')).toHaveText('T-S0 → A-S1 → A-S3')
   await expect(nodes).toHaveText('T-S0 → A-S1 → A-S2 → A-S3')
 })
 
@@ -768,11 +821,11 @@ test('energy drawer: a pathway goes through a group, and a step is swapped for a
   await steps.nth(0).click({ button: 'right' })
   const first = page.getByRole('menu', { name: 'Step X98' })
   await expect(first.getByRole('menuitem', { name: 'Move along the axis' })).toBeVisible()
-  await expect(first.getByRole('menuitem', { name: 'Start before, against an arrow' })).toHaveCount(0)
+  await expect(first.getByRole('menuitem', { name: 'Start before' })).toBeDisabled()
   await page.keyboard.press('Escape')
   await expect(first).toHaveCount(0)
   await steps.nth(2).click({ button: 'right' })
-  await page.getByRole('menu', { name: 'Step Y98' }).getByRole('menuitem', { name: 'Continue, against an arrow' }).click()
+  await page.getByRole('menu', { name: 'Step Y98' }).getByRole('menuitem', { name: 'Continue with' }).click()
   await page.getByRole('menuitem', { name: 'W98', exact: true }).click()
   await expect(nodes).toHaveText('X98 → G98 → Y98 → W98')
 })

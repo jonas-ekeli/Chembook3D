@@ -3647,10 +3647,14 @@ table.overlay-legend td {
 .pathway-move button {
   flex-shrink: 0;
 }
+/* D314: the move row's caption in a step's panel. */
+.step-move-caption {
+  margin: 0;
+}
 /* The count keeps its width as it grows, so the arrows beside it never move. */
 .pathway-move > .move-by {
   flex: none;
-  min-width: 2.2em;
+  min-width: 3.2em;
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
@@ -6010,4 +6014,26 @@ li.merge-conflict .merge-kind {
 }
 .merge-warnings ul {
   margin: 0.25rem 0;
+}
+
+/* D314: the panel of a chosen step, in place of the pathways list. */
+.step-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.4rem;
+}
+.step-panel-head {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.step-panel .pathway-move {
+  align-self: stretch;
+  margin-bottom: 0;
+}
+.step-action {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
 }

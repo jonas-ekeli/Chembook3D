@@ -3,6 +3,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type MouseEvent,
   type PointerEvent,
   type ReactNode,
   type RefObject,
@@ -70,6 +71,10 @@ export const SCREEN_TEXT = 1.25
 export type Pointing = {
   selectedId: string | null
   onSelect: (id: string) => void
+  /** D314: a click on level `i` of the `pi`-th profile shown, as well as the selection. */
+  onChoose?: (pi: number, i: number, point: ProfilePoint) => void
+  /** D314: a right-click on a level, at the pointer's place in the window. */
+  onMenu?: (pi: number, i: number, point: ProfilePoint, at: { x: number; y: number }) => void
   /** A branch's name, for the tooltip. */
   branchName: (id: string) => string | undefined
 }
@@ -584,7 +589,16 @@ export function ProfileChart({
                 if (line) setPointed({ pi, i, box: line.getBoundingClientRect(), data })
               },
               onPointerLeave: () => setPointed(null),
-              onClick: () => pointing.onSelect(point.id),
+              onClick: () => {
+                pointing.onSelect(point.id)
+                pointing.onChoose?.(pi, i, point)
+              },
+              onContextMenu: pointing.onMenu
+                ? (event: MouseEvent<SVGGElement>) => {
+                    event.preventDefault()
+                    pointing.onMenu?.(pi, i, point, { x: event.clientX, y: event.clientY })
+                  }
+                : undefined,
             }
             return (
               <g key={i} {...handlers}>
