@@ -685,7 +685,28 @@ test('energy drawer: a step’s menu cuts and branches off a pathway, and Start 
   const onward = a.getByRole('group', { name: 'Continue with' })
   const before = a.getByRole('group', { name: 'Start before' })
   await expect(nodes).toHaveText('T-S0 → A-S1')
-  await onward.getByRole('button', { name: 'A-S2' }).click()
+
+  // D314 (d): a node's right-click menu on the canvas adds it after the pathway's last step (an arrow
+  // joins them); a node already on the pathway is listed disabled, with the reason.
+  await expect
+    .poll(async () => (await (await page.request.get('/api/energy-profiles')).json())[0]?.paths.length)
+    .toBe(1)
+  const canvasNode = (label: string) => page.getByRole('group', { name: `Node ${label}`, exact: true })
+  const addMenu = page.getByRole('menu', { name: 'Add to energy profile' })
+  await canvasNode('A-S1').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Add to energy profile' }).click()
+  await expect(addMenu.getByRole('menuitem')).toHaveText(['Add to A', 'Start a new pathway here'])
+  await expect(addMenu.getByRole('menuitem', { name: 'Add to A' })).toBeDisabled()
+  await expect(addMenu.getByRole('menuitem', { name: 'Add to A' })).toHaveAttribute('title', /already on the pathway/)
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
+  for (const [added, after] of [['A-S2', 'A-S1'], ['A-S3', 'A-S2']]) {
+    await canvasNode(added).click({ button: 'right', position: { x: 20, y: 10 } })
+    await page.getByRole('menuitem', { name: 'Add to energy profile' }).click()
+    await expect(addMenu.getByRole('menuitem')).toHaveText([`After ${after} in A`, 'Start a new pathway here'])
+    await saving(page, () => addMenu.getByRole('menuitem', { name: `After ${after} in A` }).click())
+    await expect(nodes).toContainText(`→ ${added}`)
+  }
   await expect(nodes).toHaveText('T-S0 → A-S1 → A-S2 → A-S3')
 
   // D314: a click chooses the step: its panel takes the list's place, named for it, and the step is

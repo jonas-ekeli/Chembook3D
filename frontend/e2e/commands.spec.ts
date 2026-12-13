@@ -76,7 +76,7 @@ test('right-click menus on a node, an arrow, the canvas and a selection', async 
     'Refine geometry…',
     'Single point on this computer…',
     'IRC…',
-    'Start energy pathway here',
+    'Add to energy profile',
     'Add to group',
     'StatusPlanned',
     'Add pinned note',
@@ -315,7 +315,7 @@ test.describe('in an investigation of its own', () => {
     await expect(entries(groupMenu)).toHaveText([
       'Expand group',
       'Set as energy referenceR',
-      'Start energy pathway here',
+      'Add to energy profile',
       'Order members…',
       'Overlay members',
       'Compare sterics',

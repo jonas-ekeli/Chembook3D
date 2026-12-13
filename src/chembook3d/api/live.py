@@ -117,7 +117,7 @@ READ_ONLY_TAKES = re.compile(
     r"investigations(/.*)?|playgrounds(/.*)?|settings(/.*)?|shutdown"
     r"|live|presence(/.*)?|selection|view-state"
     r"|claude/(sessions|autonomy|stop-check)|page(/.*)?"
-    r"|snapshot|snapshot/save|energies/(profile|table|table\.csv)|pathways/(extend|alternatives)"
+    r"|snapshot|snapshot/save|energies/(profile|table|table\.csv)|pathways/(extend|alternatives|placements)"
     r"|overlay|atom-match|measurements"
     r")$"
 )
