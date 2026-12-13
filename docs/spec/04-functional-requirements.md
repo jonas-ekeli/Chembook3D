@@ -191,6 +191,8 @@ _Chembook3D specification pack · v1.1 · 2026-09-29. Each requirement has a sta
 | FR-EN-28 | A pathway grows at its start as at its end: the nodes with an arrow in to its first node are offered as "Start before" and one taken is followed back while one arrow leads in; the first and the last step also offer the arrows drawn the other way, one node at a time (D228). |
 | FR-EN-29 | H, G and G_qh whose thermal correction comes from a MACE-OMOL-0 frequency job say in their check that they are approximate, wherever they are shown, with the value unchanged (D245). |
 | FR-EN-30 | Only the optimization a node's geometry came from adds its own warnings to the node's (card, panel header, open items); every other optimization on the node warns on its own row, and its W-CONSTRAINED and W-GEOM are in the check of the values at its level, which a card shows while that level is shown (D299). |
+| FR-EN-31 | A step of a profile, chosen by a click on its level or its name in the drawer, shows all its actions at once in the drawer's list area (move along the axis, Continue with, Start before, Swap for, Branch off, Start and End here); a right-click on a level or a name gives the same actions as a menu; Continue with and Start before on a middle step make a new pathway (D314). |
+| FR-EN-32 | A node's or group's right-click menu on the canvas adds it to a pathway of the open profile after its last or before its first step, with the steps between when the arrows lead there without a fork, or starts a new pathway with it (D314). |
 
 **AC:**
 - Nodes X and Y have G at level L1, and Y also at L2. With L2 selected, the edge X→Y shows "n/a".
