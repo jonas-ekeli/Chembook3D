@@ -765,7 +765,7 @@ test('energy drawer: a step’s menu cuts and branches off a pathway, and Start 
   const lastMenu = page.getByRole('menu', { name: 'Step A-S3' })
   await expect(page.locator('.context-heading')).toHaveText('A-S3 · step 4 of A')
   await lastMenu.getByRole('menuitem', { name: 'Start before' }).click()
-  await expect(page.getByRole('menuitem', { name: 'As far back as the arrows lead' })).toBeDisabled()
+  await expect(page.getByRole('menuitem', { name: 'As far back as the arrows lead' })).toHaveCount(0)
   await page.getByRole('menuitem', { name: 'A-S1', exact: true }).click()
   await expect(made.locator('.pathway-nodes')).toHaveText('T-S0 → A-S1 → A-S3')
   await expect(nodes).toHaveText('T-S0 → A-S1 → A-S2 → A-S3')

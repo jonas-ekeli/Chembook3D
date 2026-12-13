@@ -99,8 +99,8 @@ right-click on a name or a level opens the same actions as a menu at the pointer
   marked **against the arrow**. On the last step the pathway grows; on any other step a new
   pathway is made with the steps up to this one and the way taken, and the pathway you started
   from is kept.
-- **Start before** does the same for the ways in to the step, and **As far back as the arrows
-  lead** goes back along the arrows while only one leads in. On the first step the pathway grows
+- **Start before** does the same for the ways in to the step; on the first step **As far back as
+  the arrows lead** goes back along the arrows while only one leads in. On the first step the pathway grows
   at its start; on any other a new pathway starts with the way taken and goes on with the steps
   from this one.
 - **Swap for** puts another node or group in its place: another conformer of its group, the

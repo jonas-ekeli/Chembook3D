@@ -53,9 +53,6 @@ type StepWays = {
   swaps: PathAlternative[]
   on: Choice[] | null
   into: Choice[] | null
-  /** How many ways in lead along an arrow to the step, the one before it counted: the walk back
-   * from the step goes on only when it is one. */
-  intoAlong: number
 }
 /** The two entries of a step's actions that the panel shows as its move row instead. */
 const MOVE_ENTRY = 'Move along the axis'
@@ -552,7 +549,6 @@ export function EnergyDrawer({
       swaps: a,
       on: b,
       into: c && c.filter((choice) => choice.node_id !== path.ids[at - 1]),
-      intoAlong: c ? c.filter((choice) => !choice.against).length : 0,
     }))
   }
 
@@ -894,7 +890,7 @@ export function EnergyDrawer({
     const choices = (list: Choice[], take: (choice: Choice) => void): MenuItem[] =>
       list.map((choice) => ({ label: choice.label, aside: asideOf(choice), onSelect: () => take(choice) }))
     // One arrow in, and the walk goes back from here along it, as far as it can.
-    const alongIn = at === 0 ? path.before.filter((choice) => !choice.against).length : (ways?.intoAlong ?? 0)
+    const alongIn = path.before.filter((choice) => !choice.against).length
     // The step's own group is said in the heading; only another group is named beside a swap.
     const group = canvas.groups.find((g) => g.id === path.ids[at] || g.member_ids.includes(path.ids[at]))
     const own = group ? labels.get(group.id) : undefined
@@ -921,15 +917,21 @@ export function EnergyDrawer({
         onSelect: () => undefined,
         items: into?.length
           ? [
-              {
-                label: 'As far back as the arrows lead',
-                disabled: alongIn !== 1,
-                title:
-                  alongIn === 1
-                    ? 'Go back along the one arrow that leads in, and on while it is the only one'
-                    : 'It would add nothing: no arrow, or several, lead in to this step',
-                onSelect: () => startBefore(index, path, at, null),
-              },
+              // Only on the first step: from a later one the walk back would retrace the
+              // pathway's own steps.
+              ...(at === 0
+                ? [
+                    {
+                      label: 'As far back as the arrows lead',
+                      disabled: alongIn !== 1,
+                      title:
+                        alongIn === 1
+                          ? 'Go back along the one arrow that leads in, and on while it is the only one'
+                          : 'It would add nothing: no arrow, or several, lead in to this step',
+                      onSelect: () => startBefore(index, path, at, null),
+                    },
+                  ]
+                : []),
               ...choices(into, (choice) => startBefore(index, path, at, choice)),
             ]
           : undefined,
@@ -1119,9 +1121,9 @@ export function EnergyDrawer({
               </button>
               {item.items && openAction === item.label && (
                 <div className="choices" role="group" aria-label={`${item.label}: choices`}>
-                  {item.items.map((choice) => (
+                  {item.items.map((choice, k) => (
                     <button
-                      key={choice.label}
+                      key={k}
                       className="small"
                       disabled={choice.disabled}
                       title={choice.title}
