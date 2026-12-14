@@ -168,8 +168,7 @@ def test_runs_claude_in_the_investigation_folder(local, fake_claude, config_dir,
         "--settings",
         "chembook3d-settings.json",
         "--setting-sources",  # D312a: not the person's user settings
-        "project",
-        "local",
+        "project,local",  # one value: a separate word would be the first message
         "--append-system-prompt-file",  # D312a: the guide, which a Read deny rule hides
         "CLAUDE.md",
         "--no-chrome",
@@ -358,11 +357,23 @@ def test_only_the_web_and_the_notebook_tools_are_offered(monkeypatch):
     # D285: no Claude in Chrome, by option and by name
     assert "--no-chrome" in argv and "mcp__claude-in-chrome" in claude_panel.DENIED_TOOLS
     assert not set(claude_panel.PANEL_TOOLS) & set(claude_panel.DENIED_TOOLS)
+    # Every word belongs to an option: a stray one is Claude Code's prompt, sent on every start.
+    single = {"--mcp-config", "--settings", "--setting-sources", "--append-system-prompt-file"}
+    stray, takes = [], 0
+    for word in argv[1:]:
+        if word.startswith("--"):
+            takes = -1 if word == "--tools" else int(word in single)  # --tools takes several
+        elif takes:
+            takes -= takes > 0
+        else:
+            stray.append(word)
+    assert not stray
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setenv("COMSPEC", "cmd.exe")
     argv = claude_panel.command("C:/npm/claude.cmd", resume=False)
     assert argv[:3] == ["cmd.exe", "/c", "C:/npm/claude.cmd"]
-    assert not [a for a in argv if "," in a]  # cmd.exe would split it
+    # cmd.exe splits a comma for %1 but npm's shim passes %* on as typed (D312a)
+    assert [a for a in argv if "," in a] == ["project,local"]
     assert argv[argv.index("--tools") + 1 :] == list(claude_panel.PANEL_TOOLS)
 
 

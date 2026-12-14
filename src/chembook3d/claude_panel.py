@@ -833,9 +833,11 @@ def command(executable: str, resume: bool) -> list[str]:
         # D312a: never the person's own user settings (so no bypassPermissions from them). Not
         # `--restricted`: in Claude Code 2.1.345 it also drops the working folder's
         # `.claude/commands`, `.claude/skills` and CLAUDE.md (D263g, D294), which the panel needs.
+        # One argument with a comma: the option takes a single value, so a separate "local" was
+        # read as the first message and sent to Claude on every start (seen in Claude Code
+        # 2.1.346). npm's `claude.cmd` passes `%*` on as typed, comma included.
         "--setting-sources",
-        "project",
-        "local",  # one argument each, as for --tools (a comma splits in cmd.exe)
+        "project,local",
         # D312a: the notebook guide goes in as part of the system prompt. Claude Code skips a
         # CLAUDE.md that a Read deny rule covers (DENIED_TOOLS denies Read), so the file alone
         # never reached Claude (seen in Claude Code 2.1.345).
