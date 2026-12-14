@@ -4896,7 +4896,9 @@ def test_saga_node_jobs_go_unattended_within_the_budget_and_the_person_stops_the
             # server, in any investigation, and says how each went.
             elsewhere = {"server_id": "saga", "folder": str(tmp_path / "other"), "node_id": "n",
                          "input_name": "x.inp"}  # fmt: skip
-            saga_watch.follow("e" * 32, elsewhere, "999")
+            # Stop all goes oldest first; stamps have whole seconds, so a job followed in the
+            # same second sorts by attempt. "f" * 32 sorts after every uuid4 hex, as it must.
+            saga_watch.follow("f" * 32, elsewhere, "999")
             response = await http.post(brakes + "stop-all", headers=ORIGIN)
             assert response.is_success, response.text
             report = response.json()

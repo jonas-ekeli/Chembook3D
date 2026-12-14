@@ -145,7 +145,13 @@ def main(argv: list[str] | None = None) -> None:
     )
     # Shut down in the app (D107) stops the server as Ctrl+C does.
     app.state.lifetime.exit = lambda: setattr(server, "should_exit", True)
-    server.run()
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        # uvicorn stops cleanly on Ctrl+C, then raises the signal again for the caller, which
+        # asyncio turns into a KeyboardInterrupt. Ctrl+C is the normal way to stop, so it ends
+        # with status 0 and no traceback, on Linux and Windows alike.
+        pass
 
 
 if __name__ == "__main__":
