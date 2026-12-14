@@ -1213,6 +1213,7 @@ Routes for all of these are in `api/pathway.py`.
 ## Starting and stopping (D107, A54)
 
 - `cli.py` is `chembook3d`: `chembook3d mcp` starts the MCP server (D91), `chembook3d shortcut` makes the shortcut, `--no-browser` opens no tab, and `--launched` (set by the launcher) stops the server when the last tab closes.
+- Ctrl+C in the terminal: uvicorn stops cleanly, then raises SIGINT again; `cli.main` catches the KeyboardInterrupt, so it ends with status 0 and no traceback. The lifespan in `app.py` closes and pushes the open investigation and prints one line from `shutdown_sync_line` (what happens next when it was not pushed).
 - `launcher.py` is what the shortcut runs, by its path with the base Python (`python -I`, standard library only, so a pull may replace it):
   - already running → only a tab;
   - its own page on port 8764 shows the steps;

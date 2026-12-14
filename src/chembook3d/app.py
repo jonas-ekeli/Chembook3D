@@ -63,6 +63,7 @@ from chembook3d.api.view_state import router as view_state_router
 from chembook3d.investigation import InvestigationError
 from chembook3d.services.imports import Staging
 from chembook3d.services.records import RecordError, RecordNotFound
+from chembook3d.sync import SyncStatus
 
 
 def static_dir() -> Path | None:
@@ -150,9 +151,26 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     if app.state.investigation is not None:  # release the lock file on shutdown (P22)
         # A linked investigation is also pushed, with a short time limit (FR-SYNC-05);
         # what does not get through is pushed when it is next opened (FR-SYNC-04).
-        status = close_and_push(app.state.investigation, timeout=SHUTDOWN_PUSH_TIMEOUT)
+        investigation = app.state.investigation
+        status = close_and_push(investigation, timeout=SHUTDOWN_PUSH_TIMEOUT)
         if status is not None:
-            print(f"Chembook3D sync: {status.message}", flush=True)
+            print(shutdown_sync_line(investigation.folder.name, status), flush=True)
+
+
+# What happens to an investigation that was not pushed when the server stopped (FR-SYNC-04).
+_NOT_PUSHED = {
+    "diverged": "not pushed; when you next open it, Chembook3D asks which copy to keep",
+    "not_pushed": "not pushed yet; it is pushed when you next open it",
+    "unreachable": "not pushed; it is pushed when you next open it",
+    "error": "not pushed; it is pushed when you next open it",
+}
+
+
+def shutdown_sync_line(name: str, status: SyncStatus) -> str:
+    """The terminal line on the push of the open investigation as the server stops."""
+    after = _NOT_PUSHED.get(status.state)
+    message = status.message.rstrip(". ")
+    return f"Chembook3D sync of {name}: {message}" + (f" ({after})." if after else ".")
 
 
 def create_app(launched: bool = False, notices: list[str] | None = None) -> FastAPI:
