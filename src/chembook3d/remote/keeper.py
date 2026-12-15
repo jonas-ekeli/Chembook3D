@@ -77,8 +77,9 @@ def _download_destination(folder: Path, name: str) -> Path:
 # chose, as the person approved it (prepare_node_ts_structure, D303b); 19: a failure report
 # names the time-limit copy of a wall-time stop and a scan's top in it, and a scan top reads
 # that copy (A220); 20: the person's signed Pause and Resume of every Saga submission
-# (saga_node_pause, D312e)
-PROTOCOL = 20
+# (saga_node_pause, D312e); 21: the archive script's `ArchiveReport` report, `link` on listed
+# links, and `place`, a file from this computer created as a new file with new folders (D315)
+PROTOCOL = 21
 KEEPER_FILE = "keeper.json"
 KNOWN_HOSTS = "known_hosts"
 LOG_FILE = "keeper.log"
@@ -128,7 +129,9 @@ RC = (
     'elif [ -d "$f" ]; then echo "scans: $f: is a folder" >&2; '
     'else echo "scans: $f: no such file" >&2; fi; done; }'
 )
-ASKED = {"Inspect": "inspect", "Scans": "scans"}  # a report naming a file, and its message
+# A report naming a file, and its message. D315b: the archive script (services/archive_script.py)
+# ends by naming its report, as `inspect` names a file.
+ASKED = {"Inspect": "inspect", "Scans": "scans", "ArchiveReport": "archive_report"}
 REPORT_MARK = "\x1b]1337;"  # CurrentDir=<path>, Inspect=<path> or Scans=<path>, ended by BEL
 # D129: the files one `inspect` (or `scans`, D138) command names go to the app together when the
 # prompt comes back, or after this many seconds without a new one (a command run without a
@@ -139,6 +142,9 @@ MAX_LISTED = 2000  # entries of a directory listed for "Import from here"
 MAX_UPLOAD = 10 * 1024**2  # bytes of one file sent to a server; a structure is a few kB
 SEND_NAME = re.compile(r"^[^/\x00-\x1f\x7f]{1,255}$")  # a file name the keeper writes
 MAX_DOWNLOAD = 2 * 1024**3  # bytes copied down in one import (A69)
+MAX_PLACED = 2 * 1024**3  # bytes of one file `place` sends (D315g: an output of this computer)
+PLACE_DEPTH = 24  # folders below the root `place` may make (sub-investigations nest)
+PLACE_CHUNK = 1024**2
 COPY_WAIT = 3600  # seconds the app waits for a copy
 MAX_READ = 1024**2  # bytes of a file one `read` returns (D124)
 # A72: what Claude may write once the user allows it (D126)
@@ -945,6 +951,17 @@ class Keeper:
                 return reply
             except (OSError, ValueError, TimeoutError, asyncssh.Error) as exc:
                 return {"ok": False, "error": f"Local job helper unavailable: {_reason(exc)}"}
+        if op == "place":
+            session = self.sessions.get(str(msg.get("server")))
+            if session is None:
+                return {"ok": False, "error": "Not logged in."}
+            try:
+                return await self._place(
+                    session, msg.get("root"), msg.get("path"), msg.get("local")
+                )
+            except (OSError, asyncssh.Error) as exc:
+                session.sftp = None
+                return {"ok": False, "error": f"{session.server['name']}: {_reason(exc)}"}
         if op in ("list", "download", "upload", "read", "write"):
             session = self.sessions.get(str(msg.get("server")))
             if session is None:
@@ -1159,6 +1176,7 @@ class Keeper:
                 continue
             attrs = entry.attrs
             kind = "file"
+            link = attrs.type == asyncssh.FILEXFER_TYPE_SYMLINK
             if attrs.type == asyncssh.FILEXFER_TYPE_DIRECTORY:
                 kind = "directory"
             elif attrs.type == asyncssh.FILEXFER_TYPE_SYMLINK:
@@ -1174,9 +1192,10 @@ class Keeper:
                 kind = "directory" if attrs.type == asyncssh.FILEXFER_TYPE_DIRECTORY else "file"
             elif attrs.type not in (asyncssh.FILEXFER_TYPE_REGULAR, asyncssh.FILEXFER_TYPE_UNKNOWN):
                 continue
-            entries.append(
-                {"name": name, "kind": kind, "size": attrs.size, "modified": attrs.mtime}
-            )
+            item = {"name": name, "kind": kind, "size": attrs.size, "modified": attrs.mtime}
+            if link:
+                item["link"] = True  # D315: the archive plan never takes a link
+            entries.append(item)
         result = {"ok": True, "path": path, "entries": entries}
         if inside and session.pilot_scope:
             result["agent_read_root"] = LOCAL_WORK
@@ -1480,6 +1499,68 @@ class Keeper:
                 }
             raise
         return self._record_write(session, shell, target, len(data), based_on, made)
+
+    async def _place(self, session: Session, root: object, path: object, local: object) -> dict:
+        """D315g: a file of this computer (`local`, the investigation's stored copy of an
+        output) created on the server as `root`/`path`, making the missing folders of `path`
+        on the way; for the person's own Send outputs in the Archive window, never Claude's
+        (its files go through `write` and the user's go-ahead, D126). `root` must be a folder
+        already there, and every folder on the way must resolve inside it (no link out). The
+        file is made by SFTP's exclusive create, so nothing there is ever replaced; nothing is
+        deleted, renamed or made executable."""
+        if not isinstance(root, str) or not root.startswith("/") or "\x00" in root:
+            return {"ok": False, "error": "The folder must be a full path."}
+        if not isinstance(path, str) or not path:
+            return {"ok": False, "error": "Name the file to create."}
+        parts = path.split("/")
+        if len(parts) > PLACE_DEPTH + 1 or any(
+            not WRITE_PART.match(p) or len(p.encode("utf-8")) > 255 for p in parts
+        ):
+            return {"ok": False, "error": f"{path} is not a path the app creates."}
+        if not isinstance(local, str) or not Path(local).is_file():
+            return {"ok": False, "error": "The file to send is not on this computer."}
+        if Path(local).stat().st_size > MAX_PLACED:
+            return {"ok": False, "error": "Only a file of at most 2 GB can be sent."}
+        sftp = await session.files()
+        try:
+            base = await sftp.realpath(root)
+            attrs = await sftp.stat(base)
+        except asyncssh.SFTPNoSuchFile:
+            return {"ok": False, "error": f"{root} is not there."}
+        if attrs.type != asyncssh.FILEXFER_TYPE_DIRECTORY:
+            return {"ok": False, "error": f"{root} is not a folder."}
+        folder = base
+        made: list[str] = []
+        for part in parts[:-1]:
+            step = posixpath.join(folder, part)
+            try:
+                found = await sftp.lstat(step)
+            except asyncssh.SFTPNoSuchFile:
+                await sftp.mkdir(step)  # refused by the server if it appeared meanwhile
+                made.append(step)
+                folder = step
+                continue
+            if found.type != asyncssh.FILEXFER_TYPE_DIRECTORY:
+                return {"ok": False, "error": f"{step} is not a folder (or is a link)."}
+            folder = await sftp.realpath(step)
+            if not folder.startswith(base.rstrip("/") + "/"):
+                return {"ok": False, "error": f"{step} leads outside {root}."}
+        target = posixpath.join(folder, parts[-1])
+        if await _taken(sftp, target):
+            return {"ok": True, "path": target, "sent": False, "exists": True, "folders": made}
+        try:
+            with open(local, "rb") as source:
+                attrs = asyncssh.SFTPAttrs(permissions=WRITE_MODE)
+                async with sftp.open(target, "xb", attrs) as handle:
+                    while chunk := source.read(PLACE_CHUNK):
+                        await handle.write(chunk)
+        except (asyncssh.SFTPFailure, asyncssh.SFTPFileAlreadyExists):
+            if await _taken(sftp, target):
+                return {"ok": True, "path": target, "sent": False, "exists": True, "folders": made}
+            raise
+        _use(session)
+        log.info("placed %s on %s", target, session.server["host"])
+        return {"ok": True, "path": target, "sent": True, "exists": False, "folders": made}
 
     def _record_write(
         self,

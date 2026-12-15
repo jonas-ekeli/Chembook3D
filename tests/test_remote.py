@@ -28,6 +28,7 @@ from chembook3d.mcp_tools import BY_NAME, PANEL_ALLOWED, READ_ONLY_TOOLS, TOOLS,
 from chembook3d.models import Calculation, LevelOfTheory
 from chembook3d.parsers import orca
 from chembook3d.remote import client, job_pilot, keeper, saga_access, saga_prepare, servers
+from chembook3d.services import archive_script
 from tests import gaussian_text, preopt_fixture
 from tests.fake_ssh_server import (
     CODE,
@@ -599,6 +600,12 @@ def test_the_directory_report_split_over_pieces():
     assert [m for m in messages if m["type"] != "output"] == [
         {"type": "inspect", "paths": ["/w/a.out", "/w/b.out"]},
         {"type": "cwd", "path": "/w"},
+    ]
+    # D315b: the archive script names its report the same way.
+    shell.feed(b"\x1b]1337;ArchiveReport=/w/a.report.tsv\x07\x1b]1337;CurrentDir=/w\x07$ ")
+    messages = [viewer.get_nowait() for _ in range(viewer.qsize())]
+    assert [m for m in messages if m["type"] != "output"] == [
+        {"type": "archive_report", "paths": ["/w/a.report.tsv"]}
     ]
 
 
@@ -5019,3 +5026,111 @@ def test_saga_node_import_never_writes_part_of_a_file(at_work, saga, monkeypatch
             assert hpc_jobs._marker(child["attempt"]) is None
 
     anyio.run(exercise)
+
+
+# ---------- T-ARC-03 archive to long-term storage through the keeper (D315) ----------
+
+CLAUDE = {"x-chembook-client": "claude"}  # Claude's MCP server: this header, no Origin
+
+
+def test_an_archive_run_through_the_keeper_lists_creates_new_files_and_applies(at_work, saga):
+    from datetime import UTC, datetime
+
+    from chembook3d.models import ArchiveRun
+
+    work = saga.root / WORK.lstrip("/")
+    water = gaussian_text.opt_freq(gaussian_text.WATER, gaussian_text.WATER)
+    (work / "water.log").write_text(water, encoding="utf-8")
+    (work / "water.gjf").write_text("#P Opt\n", encoding="utf-8")
+    if sys.platform != "win32":
+        (work / "water.lnk").symlink_to(work / "job.gjf")
+    plan = at_work.post(
+        "/api/remote/servers/saga/import", json={"paths": [f"{WORK}/water.log"]}, headers=ORIGIN
+    ).json()
+    node_id = at_work.post(f"/api/imports/{plan['token']}/commit", json={}).json()["node_id"]
+    pc = gaussian_text.single_point(gaussian_text.WATER)
+    staged = at_work.post(
+        "/api/imports", params={"filename": "pc.log", "node_id": node_id}, content=pc.encode()
+    ).json()
+    commit = {"target_node_id": node_id, "origin_device": "laptop", "origin_path": "C:\\pc.log"}
+    assert at_work.post(f"/api/imports/{staged['token']}/commit", json=commit).status_code == 200
+    (saga.root / "nird" / "NS1").mkdir(parents=True)
+    body = {"server_id": "saga", "location": "/nird/NS1"}
+
+    # The plan lists only the outputs' own folder, for Claude too; names and sizes.
+    before = len(saga.record.sftp_paths)
+    found = at_work.post("/api/archive/plan", json=body, headers=CLAUDE)
+    assert found.status_code == 200, found.text
+    found = found.json()
+    jobs = {j["folder"]: j for j in found["jobs"]}
+    label = at_work.get(f"/api/nodes/{node_id}").json()["label"]
+    folder = f"Ru/{label}/water"
+    assert {f["name"] for f in jobs[folder]["files"]} == {"water.log", "water.gjf"}
+    assert {c["name"] for c in jobs[folder]["choices"]} >= {"job.gjf", TS}
+    if sys.platform != "win32":
+        assert any("water.lnk" in w for w in jobs[folder]["warnings"])
+    assert jobs[f"Ru/{label}/pc"]["files"][0]["source"] == "-"
+    listed = set(saga.record.sftp_paths[before:])
+    assert WORK in listed and "/cluster" not in listed
+    assert at_work.post("/api/archive/plan", json=body).status_code == 403  # neither
+
+    # Claude may not create the script while writing is off; the page may, never over a file.
+    refused = at_work.post("/api/archive/runs", json=body, headers=CLAUDE)
+    assert refused.status_code == 409 and "Write script in the Archive window" in refused.text
+    taken = work / f"archive-Ru-{datetime.now(UTC):%Y%m%d}-1.sh"
+    taken.write_text("theirs\n", encoding="utf-8")
+    run = at_work.post("/api/archive/runs", json=body, headers=ORIGIN)
+    assert run.status_code == 200, run.text
+    run = run.json()
+    assert run["script_path"] == f"{WORK}/{taken.stem}_v2.sh" and run["id"] == 1
+    assert taken.read_text(encoding="utf-8") == "theirs\n"
+    script = saga.root / run["script_path"].lstrip("/")
+    assert "rsync -a --ignore-existing" in script.read_text(encoding="utf-8")
+    assert at_work.get("/api/archive", headers=CLAUDE).json()["locations"] == {"saga": "/nird/NS1"}
+    assert at_work.get("/api/archive").json()["runs"][0]["id"] == 1  # a page GET has no Origin
+
+    # Outputs of this computer: Claude only through the go-ahead; the page by `place`.
+    sent = at_work.post(f"/api/archive/runs/{run['id']}/outputs", headers=CLAUDE).json()
+    assert sent["sent"] == [] and "Writing is off" in sent["refused"][0]["why"]
+    sent = at_work.post(f"/api/archive/runs/{run['id']}/outputs", headers=ORIGIN).json()
+    target = f"/nird/NS1/Ru/{label}/pc/pc.log"
+    assert sent["sent"] == [target]
+    assert (saga.root / target.lstrip("/")).read_text(encoding="utf-8") == pc
+    again = at_work.post(f"/api/archive/runs/{run['id']}/outputs", headers=ORIGIN).json()
+    assert again["sent"] == [] and again["there"] == [target]
+    _allow(at_work)
+    second = at_work.post("/api/archive/runs", json=body, headers=CLAUDE)
+    assert second.status_code == 200, second.text
+    assert second.json()["script_path"] == f"{WORK}/archive-Ru-{datetime.now(UTC):%Y%m%d}-2.sh"
+
+    # The report beside the script (as the script writes it), read and applied by Claude.
+    with at_work.app.state.investigation.sessions() as session:
+        token = session.get(ArchiveRun, 1).token
+        stored = session.get(ArchiveRun, 1).plan
+    lines = [f"{archive_script.REPORT_HEADER} token={token} run=1"]
+    for job in stored["jobs"]:
+        for f in job["files"]:
+            copy = saga.root / f"nird/NS1/{f['dst']}"
+            source = copy if f["src"] == "-" else saga.root / f["src"].lstrip("/")
+            digest = hashlib.sha256(source.read_bytes()).hexdigest()
+            status = "present" if f["src"] == "-" else "copied"
+            lines.append(
+                "\t".join([job["folder"], status, f["src"], f["dst"], digest, digest, "1"])
+            )
+    (work / f"{taken.stem}_v2.report.tsv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    checked = at_work.get(f"/api/archive/runs/{run['id']}/report", headers=CLAUDE).json()
+    assert checked["counts"] == {"ready": 2, "skipped": 0, "applied": 0, "flagged": 0}
+    applied = at_work.post(f"/api/archive/runs/{run['id']}/apply", headers=CLAUDE).json()
+    assert applied["entry_id"] and len(applied["applied"]) == 2
+    origins = {
+        c["source_file"]["original_name"]: c["source_file"]
+        for c in at_work.get(f"/api/nodes/{node_id}/calculations").json()
+    }
+    assert origins["water.log"]["origin_path"] == f"saga:/nird/NS1/{folder}/water.log"
+    assert origins["water.log"]["archived_from"]["path"] == f"saga:{WORK}/water.log"
+    history = at_work.get("/api/history").json()[0]
+    assert (history["source"], history["undo"]) == ("claude", "archive")
+    # Undo is the page's (the history's Undo), never Claude's.
+    undo = f"/api/archive/applies/{applied['entry_id']}/undo"
+    assert at_work.post(undo, headers=CLAUDE).status_code == 403
+    assert at_work.post(undo, headers=ORIGIN).status_code == 200

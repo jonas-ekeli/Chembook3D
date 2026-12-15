@@ -1285,6 +1285,94 @@ TOOLS: list[ToolSpec] = [
         },
         allowed_in_app=True,
     ),
+    # ---------- archive to long-term storage (D315): plan, script, outputs, report ----------
+    T(
+        "list_archive_runs",
+        "read",
+        "GET",
+        "/api/archive",
+        "The archive folders remembered per server and this investigation's archive runs "
+        "(D315), newest first: each run's id, script path and the command to run it, its jobs "
+        "and files, how many come from this computer and how many outputs were applied.",
+    ),
+    T(
+        "plan_archive",
+        "read",
+        "POST",
+        "/api/archive/plan",
+        "Plan archiving the investigation's outputs from a work cluster to long-term storage "
+        "(D315): for each imported output with no archive record its job (siblings name.* and "
+        "name_*, the %chk file, a Saga helper job's whole node-<attempt> folder), the archive "
+        "folder it goes to (<archive>/<investigation>/<sub-investigation>/.../<group>/<node>/"
+        "<job>/), other files of its folder as choices, and warnings (missing, size differs, "
+        "links, another server). Outputs imported from this computer go too (their stored "
+        "copies). Lists only the folders of the investigation's own outputs; changes nothing.",
+        help={
+            "server_id": "The work cluster, from list_servers (e.g. 'saga'); logged in.",
+            "location": "The archive folder: a full path the cluster can write (e.g. "
+            "'/nird/datapeak/NS1234K') or 'host:/path' on another host reached with the "
+            "person's SSH key. Left out: the one remembered for this server.",
+            "include": "Full paths from the plan's choices to add.",
+            "exclude": "Full paths of planned files to leave out; an output's own path leaves "
+            "out its whole job.",
+        },
+    ),
+    T(
+        "write_archive_script",
+        "write",
+        "POST",
+        "/api/archive/runs",
+        "Plan again and write the plan as one bash script, created as a NEW file in the server "
+        "terminal's current folder (D315a), for the person to run there with the command the "
+        "answer gives. Only while the person lets Claude add new files on that server "
+        "(list_servers shows `writes`); otherwise, or on an enrolled Saga, the answer says to "
+        "press Write script in the Archive window. The script copies with rsync "
+        "--ignore-existing, never deletes, moves or overwrites anything, and checks every copy's "
+        "SHA-256. You never run it: tell the person the command.",
+        help={
+            "server_id": "As for plan_archive.",
+            "location": "As for plan_archive.",
+            "include": "As for plan_archive.",
+            "exclude": "As for plan_archive.",
+        },
+        allowed_in_app=True,
+    ),
+    T(
+        "send_archive_outputs",
+        "write",
+        "POST",
+        "/api/archive/runs/{run_id}/outputs",
+        "Send a run's outputs from this computer (D315g: the investigation's stored copies) to "
+        "where its script expects them, each as a NEW file: into their job folders when the "
+        "archive is a folder the cluster can write, else into a folder beside the script. Only "
+        "while the person lets Claude add new files on the server, in the terminal's current "
+        "folder and below, and only plain text up to 1 MB; the others are listed under "
+        "`refused` for the person's Send outputs button in the Archive window.",
+        help={"run_id": "The run's id, from write_archive_script or list_archive_runs."},
+        allowed_in_app=True,
+    ),
+    T(
+        "read_archive_report",
+        "read",
+        "GET",
+        "/api/archive/runs/{run_id}/report",
+        "Read the newest report the run's script wrote beside itself (D315b) and check it: "
+        "which jobs can be applied (every file copied, present or ok with equal SHA-256 sums), "
+        "which not and why, and which outputs differ from the copy imported (A229-4). Changes "
+        "nothing.",
+        help={"run_id": "The run's id, from write_archive_script or list_archive_runs."},
+    ),
+    T(
+        "apply_archive_report",
+        "write",
+        "POST",
+        "/api/archive/runs/{run_id}/apply",
+        "Update the original paths from the run's report (D315c): each job whose files all "
+        "match by SHA-256 gets the archive as its outputs' origin, an archive record keeping "
+        "the old one (shown as 'Was: ...'); one history entry the person can undo. Nothing on "
+        "any server changes. Deleting the originals stays the person's own step.",
+        help={"run_id": "The run's id, from write_archive_script or list_archive_runs."},
+    ),
     # ---------- changing ----------
     T(
         "create_node",

@@ -43,6 +43,7 @@ from chembook3d.models import (
     Transition,
 )
 from chembook3d.services import (
+    archive,
     basis_sets,
     concentrations,
     energies,
@@ -243,6 +244,9 @@ class SourceFileOut(BaseModel):
     size: int
     imported_at: UtcDatetime
     exists: bool
+    # D315c: where it was before the archive took it ({device, path, folder, run_id, at,
+    # differs_from_import}), for the calculation list's "Was: ..." line; None when not archived
+    archived_from: dict[str, Any] | None = None
 
 
 class SourceFileIn(BaseModel):
@@ -638,6 +642,7 @@ def _history_list(session: Session, entries: list[HistoryEntry]) -> list[History
     undo = import_undo.undo_kinds(session, entries)
     undo.update(playground_merge_undo.undo_kinds(session, entries))  # D235j
     undo.update(node_merge_undo.undo_kinds(session, entries))  # D262h
+    undo.update(archive.undo_kinds(session, entries))  # D315c
     return [_history_out(e, undo) for e in entries]
 
 
@@ -1472,6 +1477,7 @@ def _source_out(request: Request, source: SourceFile | None) -> SourceFileOut | 
         size=source.size,
         imported_at=source.imported_at,
         exists=path.is_file(),
+        archived_from=archive.archived_from(object_session(source), source),
     )
 
 

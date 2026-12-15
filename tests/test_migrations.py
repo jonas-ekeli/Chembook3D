@@ -378,4 +378,6 @@ def test_normal_modes_move_to_their_own_table_unchanged_and_the_file_shrinks(tmp
     finally:
         db.close()
     assert json.loads(zlib.decompress(data)) == modes
-    assert path.stat().st_size < before / 2
+    # Tables and indexes later revisions add take pages of their own, whatever the modes took.
+    grown = at_revision[REVISIONS[-1]].stat().st_size - at_revision["0034"].stat().st_size
+    assert path.stat().st_size - grown < before / 2

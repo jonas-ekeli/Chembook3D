@@ -35,6 +35,7 @@ READ_POSTS = {
     "/api/overlay",
     "/api/atom-match",
     "/api/nodes/{node_id}/merge-preview",  # D262: changes nothing
+    "/api/archive/plan",  # D315: lists the outputs' folders, changes nothing
     "/api/scan-paths/plan",
     "/api/builder/run",
     "/api/builder/picture",  # D233: draws, stores nothing
@@ -85,6 +86,8 @@ NOT_OFFERED = re.compile(
     r"|hpc-jobs/[^/]+/nodes/[^/]+/ts-from-structure"
     # D306c: the person sets and ends a standing rule on the page only; Claude may list them
     r"|saga-rules/(create|[^/]+/end)"
+    # D315c: undoing an archive apply is the history's, as Undo merge is
+    r"|archive/applies/[^/]+/undo"
     r"|presence(/.*)?|shutdown)$"  # D107: tabs coming and going, and the Shut down button
 )
 
