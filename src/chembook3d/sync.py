@@ -48,6 +48,7 @@ IGNORED = [
     "local-jobs/",
     "exports/",
     "playgrounds/",  # D235: playgrounds stay on this computer
+    "archive/",  # D315d, A231: delete scripts stay on this computer
 ]
 ATTRIBUTES = ["* -text", f"{DB_NAME} binary"]
 

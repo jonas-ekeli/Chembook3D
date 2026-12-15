@@ -59,6 +59,10 @@ branches, rotamer groups, ethylene joining and leaving, and the closed cycle's Î
   Saga, Claude can also prepare and submit Gaussian jobs there through a fixed set of checked
   operations; these need two tools of your own on Saga
   ([Claude's jobs on Saga](#claudes-jobs-on-saga-optional)).
+- **Archives finished calculations.** A script you run yourself copies an investigation's
+  calculation files from the cluster to long-term storage, one folder per job, checks them by
+  SHA-256, and updates the original paths; a separate script you copy over yourself removes the
+  originals.
 - **Records history.** Every change, by you, an import or Claude, is in an append-only history,
   and an import can be undone.
 

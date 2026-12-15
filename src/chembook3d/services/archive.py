@@ -34,6 +34,7 @@ from sqlalchemy.orm import Session
 
 from chembook3d.api.downloads import file_name
 from chembook3d.models import (
+    ArchiveFile,
     ArchiveLocation,
     ArchiveRecord,
     ArchiveRun,
@@ -846,6 +847,8 @@ class Checked:
     flagged: list[str] = field(default_factory=list)  # outputs that differ from the import
     sums: dict[str, str] = field(default_factory=dict)  # output id → the copy's SHA-256
     destinations: dict[str, str] = field(default_factory=dict)  # output id → path in archive
+    # D315d: every file of the job that checked equal, its path in the archive → its SHA-256
+    files: dict[str, str] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -887,6 +890,7 @@ def check(session: Session, run: ArchiveRun, lines: list[Line]) -> list[Checked]
             if len(sums) != 1 or not archive_script.SHA256.match(line.copy_sum):
                 problems.append(f"{f['dst']}: the SHA-256 sums differ")
                 continue
+            checked.files[f["dst"]] = line.copy_sum
             for output_id in f["outputs"]:
                 checked.sums[output_id] = line.copy_sum
                 checked.destinations[output_id] = f["dst"]
@@ -974,6 +978,19 @@ def apply(
     for record in records:
         record.entry_id = entry.id
         session.add(record)
+    # D315d, A231: the sum of every file of the jobs taken, for the delete script.
+    for item in ready:
+        for f in jobs[item.folder]["files"]:
+            session.add(
+                ArchiveFile(
+                    entry_id=entry.id,
+                    run_id=run.id,
+                    job_folder=item.folder,
+                    source=f["src"],
+                    destination=f["dst"],
+                    sha256=item.files[f["dst"]],
+                )
+            )
     run.state = "applied"
     session.flush()
     return entry
@@ -1059,6 +1076,8 @@ def undo(session: Session, entry_id: int) -> HistoryEntry:
             back = old.get(source.id, {"device": record.old_device, "path": record.old_path})
             source.origin_device, source.origin_path = back["device"], back["path"]
         session.delete(record)
+    for kept in session.scalars(select(ArchiveFile).where(ArchiveFile.entry_id == entry_id)):
+        session.delete(kept)
     return history.record(
         session,
         "archive",

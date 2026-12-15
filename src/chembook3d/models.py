@@ -1012,3 +1012,21 @@ class ArchiveRecord(Base):
     differs_from_import: Mapped[bool] = mapped_column(default=False)
     entry_id: Mapped[int | None] = mapped_column(Integer, default=None, index=True)  # the apply
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class ArchiveFile(Base):
+    """D315d, A231: every file of a job an apply took (the outputs and their siblings), with
+    the SHA-256 that the report showed for the original and its copy alike. Only the delete
+    script reads them (`services/archive_delete.py`): it lists a file only with the sum kept
+    here and checks both sides against it again. Removed with their apply's records by Undo."""
+
+    __tablename__ = "archive_files"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    entry_id: Mapped[int] = mapped_column(Integer, index=True)  # the apply's history entry
+    run_id: Mapped[int] = mapped_column(ForeignKey("archive_runs.id", ondelete="CASCADE"))
+    job_folder: Mapped[str] = mapped_column(Text)  # below the archive location
+    # Full path on the run's server, or archive_script.PC for a file this computer sent.
+    source: Mapped[str] = mapped_column(Text)
+    destination: Mapped[str] = mapped_column(Text)  # below the archive location
+    sha256: Mapped[str] = mapped_column(String(64))

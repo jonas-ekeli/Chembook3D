@@ -88,6 +88,8 @@ NOT_OFFERED = re.compile(
     r"|saga-rules/(create|[^/]+/end)"
     # D315c: undoing an archive apply is the history's, as Undo merge is
     r"|archive/applies/[^/]+/undo"
+    # D315d: the delete script's download is the page's; the agent saves it on this computer
+    r"|archive/delete-script"
     r"|presence(/.*)?|shutdown)$"  # D107: tabs coming and going, and the Shut down button
 )
 

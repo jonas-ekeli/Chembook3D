@@ -716,6 +716,60 @@ job on Saga; a stopped job is never retried. Without a budget the dialog shows a
 How long the app stays logged in to a server without use is **Settings** → **Servers** → **Log
 out after** (1 to 72 hours, 24 by default).
 
+### Archiving calculations to long-term storage
+
+When a project is done, the calculation files can be copied from the work cluster to a
+long-term folder, for example NIRD Data Peak (`/nird/datapeak/NSxxxxK/...`, mounted on the Saga
+login nodes) or another host written as `host:/path`. The archive gets one folder per job,
+sorted as the investigation is: sub-investigations, groups, nodes, then the job. Free species
+go under `Free species/`. A job's files are the output's `name.*` and `name_*` in its folder,
+the checkpoint a Gaussian output names in `%chk`, and, for a Saga helper job, its whole
+`node-<attempt>` folder. The plan shows the tree with a tick on each job and each other file in
+the folder; untick what you do not want, or tick a file that was not picked.
+
+1. Open **Archive to long-term storage…** in the investigation menu, or **Archive…** on a
+   logged-in server's tab. Archiving is not offered in a playground or a read-only copy.
+2. Choose the **Cluster** and type the **Archive folder**, then press **Plan**. Outputs that
+   came from this computer are listed too; outputs on another server are skipped, with the reason.
+3. Press **Write script**. It creates a new file in the terminal's current folder, never over
+   an existing one. If Claude should do this step, tick **Let Claude add new files on this
+   server** on the server's tab first.
+4. If the plan has outputs from this computer, press **Send outputs from this computer**.
+5. Run `bash '<script>'` in the terminal yourself. It prints a report (counts, conflicts,
+   missing files) and writes the same report as a file beside the script.
+6. Press **Check report**, then **Apply report** (or ask Claude in the panel). Each output that
+   was copied in full gets the archive as its new place; the calculation list shows
+   **Was: ...** with the old one, and the History has one entry with **Undo**.
+
+Later runs take only outputs that have not been archived yet.
+
+**Safety.** Chembook3D and Claude never run commands on the cluster, and never delete, move or
+overwrite anything there. The script copies with `rsync --ignore-existing`, refuses links, and
+computes the SHA-256 of every original and copy; it contains no `rm`, `mv` or `chmod`. In the
+report, *copied* and *present* mean the copy is there and matches, *conflict* means a different
+file of that name was already in the archive (left alone), *mismatch* means the sums differ,
+*missing* means the original was not found, and *blocked*, *link* and *failed* mean it could
+not be copied. Only jobs where every file matches are applied. A job whose cluster output
+differs from the imported copy (often one still running at import) is archived, and the window
+says so.
+
+**Removing the originals.** Only you do this. On a run that has been applied, **Make delete
+script…** downloads a script to this computer; Chembook3D never puts it on a cluster.
+
+1. Copy it to the cluster yourself, into a folder outside the archive.
+2. Run it first without `--delete`: it only checks, and prints `would delete` or `keep` with
+   the reason for each file.
+3. Run it with `--delete` and type the word `delete` when it asks.
+
+Right before each file is removed, the script checks both SHA-256 sums again (the copy and
+the original), and the copy must be a regular file outside any link. It never removes folders,
+and writes a log beside itself.
+
+**Claude in the panel** can plan, write the script (with your **Let Claude add new files**
+tick), read the report, apply it, and save a delete script as a new file in the investigation's
+`archive/` folder (it answers with the path, not the text). It cannot run the script, copy the
+delete script to the cluster, or delete anything.
+
 ## Claude in the app
 
 The **Claude** button opens a panel beside the notebook running
