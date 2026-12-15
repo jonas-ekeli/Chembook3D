@@ -253,7 +253,7 @@ test('import outputs from the directory the Saga terminal is in', async ({ page 
   await expect(coordinates).toContainText('Replaced /cluster/work/ru-caac/MeI_TS.xyz on Saga')
   expect(readFileSync(sent, 'utf-8')).toContain('MeI_TS')
 
-  // D315, T-ARC-04: plan the archive of what was imported, write the script into the terminal's
+  // D315, T-UI-127: plan the archive of what was imported, write the script into the terminal's
   // folder and show the command. Nothing is run, and no file on the server is changed.
   await panel.getByRole('button', { name: 'Archive…' }).click()
   const archive = page.getByRole('dialog', { name: 'Archive to long-term storage' })
