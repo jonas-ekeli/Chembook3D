@@ -95,6 +95,8 @@ export function SidePanel({
   onImportFrom,
   onInspect,
   onScanEditor,
+  onArchive,
+  onArchiveReport,
   onCwd,
   playground,
   onPlaygroundFirst,
@@ -113,6 +115,10 @@ export function SidePanel({
   onInspect: (targets: { server: string; path: string }[]) => void
   /** D138: `scans FILE` in a server's terminal. */
   onScanEditor: (targets: { server: string; path: string }[]) => void
+  /** D315: the Archive window, from a server's tab. */
+  onArchive: (server: RemoteServer) => void
+  /** D315b: a server's terminal named an archive report. */
+  onArchiveReport: (server: string, path: string) => void
   /** A server's terminal reported its directory. */
   onCwd: (server: string, path: string | null) => void
   /** D235i: the open investigation is a playground. */
@@ -252,6 +258,8 @@ export function SidePanel({
             onImportHere={() => onImportFrom(server)}
             onInspect={(paths) => onInspect(paths.map((path) => ({ server: server.id, path })))}
             onScans={(paths) => onScanEditor(paths.map((path) => ({ server: server.id, path })))}
+            onArchive={() => onArchive(server)}
+            onArchiveReport={(paths) => paths[0] && onArchiveReport(server.id, paths[0])}
             onCwd={(path) => onCwd(server.id, path)}
           />
         ))}

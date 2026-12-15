@@ -66,6 +66,8 @@ import { UndoImportDialog } from './components/UndoImportDialog'
 import { BatchImportDialog } from './components/BatchImportDialog'
 import { ImportDialog } from './components/ImportDialog'
 import { InspectWindow } from './components/InspectWindow'
+import { ArchiveWindow, UndoArchiveDialog } from './components/ArchiveWindow'
+import { runOfReport } from './archive'
 import { ScanEditor } from './components/ScanEditor'
 import { OpenScanEditor } from './scanEditor'
 import { IrcWindow } from './components/IrcWindow'
@@ -228,6 +230,9 @@ function App() {
   const [showBases, setShowBases] = useState(false) // D94
   const [showJobs, setShowJobs] = useState(false) // D115
   const [showLocalJobs, setShowLocalJobs] = useState(false) // D213
+  // D315: the Archive window, and the offer made when a terminal names an archive report
+  const [archiving, setArchiving] = useState<{ server: string | null; run: number | null } | null>(null)
+  const [archiveOffer, setArchiveOffer] = useState<{ server: string; run: number | null } | null>(null)
   const [refineNode, setRefineNode] = useState<string | null>(null) // D213: its Refine geometry dialog
   // D262: the Merge window: the node kept, and the one merged into it (null: picked, for a free species)
   const [nodeMerge, setNodeMerge] = useState<[Node, Node | null] | null>(null)
@@ -1465,6 +1470,15 @@ function App() {
           }}
         />
       )}
+      {archiving && investigation && (
+        <ArchiveWindow
+          servers={remote?.servers ?? []}
+          serverId={archiving.server}
+          runId={archiving.run}
+          onClose={() => setArchiving(null)}
+          onChanged={reload}
+        />
+      )}
       {showLocalJobs && investigation && (
         <LocalJobsDialog
           jobs={localJobs.jobs}
@@ -2193,6 +2207,16 @@ function App() {
         setSharing('ask')
       },
     },
+    ...(investigation.playground || investigation.read_only
+      ? []
+      : [
+          {
+            label: 'Archive to long-term storage…',
+            icon: 'folder' as const,
+            title: 'Copy the calculations from the work cluster to long-term storage, sorted as the investigation is (D315)',
+            onSelect: () => setArchiving({ server: null, run: null }),
+          },
+        ]),
     {
       label: 'Basis sets',
       icon: 'book',
@@ -3293,6 +3317,22 @@ function App() {
             </button>
           </div>
         )}
+        {archiveOffer && (
+          <div className="banner" role="status">
+            The terminal wrote an archive report. Open the Archive window to check it and apply it.
+            <button
+              onClick={() => {
+                setArchiving({ server: archiveOffer.server, run: archiveOffer.run })
+                setArchiveOffer(null)
+              }}
+            >
+              Open Apply report
+            </button>
+            <button className="link" onClick={() => setArchiveOffer(null)}>
+              Dismiss
+            </button>
+          </div>
+        )}
         <div className="app-body">
         {!workReady ? (
           <div className="work-column" aria-busy="true" />
@@ -3433,7 +3473,7 @@ function App() {
               onSelect={(id) => selectNode(id, true)}
               onUndo={setUndoing}
             />
-            {undoing && undoing.undo !== 'merge' && undoing.undo !== 'node_merge' && (
+            {undoing && undoing.undo !== 'merge' && undoing.undo !== 'node_merge' && undoing.undo !== 'archive' && (
               <UndoImportDialog
                 entry={undoing}
                 onClose={() => setUndoing(null)}
@@ -3445,6 +3485,17 @@ function App() {
             )}
             {undoing && undoing.undo === 'merge' && (
               <UndoMergeDialog entry={undoing} onClose={() => setUndoing(null)} onDone={mergeUndone} />
+            )}
+            {undoing && undoing.undo === 'archive' && (
+              <UndoArchiveDialog
+                entry={undoing}
+                onClose={() => setUndoing(null)}
+                onDone={() => {
+                  setUndoing(null)
+                  reload()
+                  setNotice('Undid the archive report: the outputs have their old origins again.')
+                }}
+              />
             )}
             {undoing && undoing.undo === 'node_merge' && (
               <UndoNodeMergeDialog
@@ -3468,6 +3519,13 @@ function App() {
             onImportFrom={setRemoteFiles}
             onInspect={inspect}
             onScanEditor={openScanEditor}
+            onArchive={(server) => setArchiving({ server: server.id, run: null })}
+            onArchiveReport={(server, path) =>
+              void api.archiveState().then(
+                (found) => setArchiveOffer({ server, run: runOfReport(found.runs, server, path)?.id ?? null }),
+                () => setArchiveOffer({ server, run: null }),
+              )
+            }
             onCwd={followCwd}
             playground={investigation.playground != null}
             onPlaygroundFirst={(job_limit, cloud, saga_jobs) =>

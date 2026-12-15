@@ -128,6 +128,14 @@ function SourceFileBox({ source, onChanged }: { source: SourceFile; onChanged: (
           <span>Original path</span>
           <input aria-label="Original path" defaultValue={source.origin_path} onBlur={(e) => save('origin_path', e.target.value)} />
         </label>
+        {source.archived_from && (
+          // D315c: the archive took this output; its origin before is kept in the archive record
+          <p className="muted small wide archived-was" data-testid="archived-was">
+            Was: {source.archived_from.device} <code>{source.archived_from.path}</code>
+            {source.archived_from.differs_from_import &&
+              ' · the archived output differs from the copy imported (the job may have still been running at import)'}
+          </p>
+        )}
       </div>
       <p className="muted small">
         Copy: <code>{source.stored_path}</code> · imported {new Date(source.imported_at).toLocaleString()} · SHA-256{' '}

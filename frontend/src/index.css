@@ -6037,3 +6037,33 @@ li.merge-conflict .merge-kind {
   align-items: flex-start;
   gap: 0.25rem;
 }
+
+/* D315: the Archive window */
+.archive-plan,
+.archive-run,
+.archive-runs {
+  margin-top: 1rem;
+}
+.archive-preview ul {
+  list-style: none;
+  padding-left: 1rem;
+}
+.archive-tree {
+  padding-left: 0;
+}
+.archive-warnings,
+.archive-warning {
+  color: var(--warn-text);
+}
+.archive-choice {
+  color: var(--muted);
+}
+.archive-flag {
+  color: var(--warn-text);
+}
+.archive-command {
+  background: var(--accent-soft);
+  border: 1px solid var(--border);
+  padding: 0.15rem 0.4rem;
+  user-select: all;
+}
