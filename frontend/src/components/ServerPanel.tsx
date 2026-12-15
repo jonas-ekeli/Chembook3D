@@ -41,6 +41,8 @@ export function ServerPanel({
   onImportHere,
   onInspect,
   onScans,
+  onArchive,
+  onArchiveReport,
   onCwd,
 }: {
   server: RemoteServer
@@ -57,6 +59,10 @@ export function ServerPanel({
   onInspect: (paths: string[]) => void
   /** D138: `scans FILE` was typed: open the files it named in the scan editor. */
   onScans: (paths: string[]) => void
+  /** D315: "Archive…" on the tab. */
+  onArchive: () => void
+  /** D315b: the archive script ended in the terminal and named its report file. */
+  onArchiveReport: (paths: string[]) => void
   /** The terminal's directory changed, for the rest of the app (Send to, D122f). */
   onCwd: (path: string | null) => void
 }) {
@@ -128,12 +134,14 @@ export function ServerPanel({
           | { type: 'cwd'; path: string }
           | { type: 'inspect'; paths?: string[]; path?: string }
           | { type: 'scans'; paths: string[] }
+          | { type: 'archive_report'; paths: string[] }
           | { type: 'written'; path: string }
           | { type: 'exit'; message: string }
         if (message.type === 'output') term.write(message.data)
         // D129: a keeper from before sends one file at a time
         else if (message.type === 'inspect') onInspect(message.paths ?? (message.path ? [message.path] : []))
         else if (message.type === 'scans') onScans(message.paths)
+        else if (message.type === 'archive_report') onArchiveReport(message.paths)
         else if (message.type === 'written') void onChanged()
         else if (message.type === 'hello' || message.type === 'cwd') {
           const path = message.type === 'hello' ? message.cwd : message.path
@@ -395,6 +403,11 @@ export function ServerPanel({
             title="Import or inspect outputs from the terminal's current directory"
           >
             Import from here
+          </button>
+        )}
+        {server.connected && (
+          <button onClick={onArchive} title="Copy this investigation's calculations to long-term storage (D315)">
+            Archive…
           </button>
         )}
         {server.connected && <button onClick={() => void logOut()}>Log out</button>}

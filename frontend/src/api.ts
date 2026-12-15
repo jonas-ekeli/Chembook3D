@@ -1407,7 +1407,8 @@ export type HistoryEntry = {
   // undo_import (one file) and undo (a batch) undo an import (D102); merge and undo_merge are a
   // playground's merge into this investigation and its undo (D235h, D235j); detach is this
   // investigation made from a playground (D236); merge_nodes and undo_merge_nodes are two nodes
-  // merged and that merge undone (D262)
+  // merged and that merge undone (D262); archive and undo_archive are an Apply report of the
+  // Archive window and its undo (D315c)
   action:
     | 'create'
     | 'update'
@@ -1425,13 +1426,15 @@ export type HistoryEntry = {
     | 'detach'
     | 'merge_nodes'
     | 'undo_merge_nodes'
+    | 'archive'
+    | 'undo_archive'
   field: string | null
   old_value: unknown
   new_value: unknown
   source: string
   /** D102: the entry's import can still be undone, one file or a whole batch; D235j: a
    * playground's merge that can still be undone; D262h: two nodes' merge that can still be undone */
-  undo?: 'import' | 'batch' | 'merge' | 'node_merge' | null
+  undo?: 'import' | 'batch' | 'merge' | 'node_merge' | 'archive' | null
 }
 
 /** D102: what undoing one imported file removes and puts back. */
@@ -1627,6 +1630,100 @@ export type SourceFile = {
   size: number
   imported_at: string
   exists: boolean
+  /** D315c: where the output was before the archive took it; null when not archived. */
+  archived_from?: ArchivedFrom | null
+}
+
+/** D315c: the old origin an archive record keeps ("Was: ..."). */
+export type ArchivedFrom = {
+  device: string
+  path: string
+  folder: string
+  run_id: number
+  at: string
+  differs_from_import: boolean
+}
+
+/** D315: the Archive window's data (routes under /api/archive). */
+export type ArchiveRun = {
+  id: number
+  server_id: string
+  location: string
+  mounted: boolean
+  created_at: string
+  state: string
+  script_path: string
+  command: string
+  report_path: string | null
+  jobs: number
+  files: number
+  from_this_computer: number
+  applied_outputs: number
+}
+export type ArchiveState = {
+  locations: Record<string, string>
+  runs: ArchiveRun[]
+  archived_outputs: number
+}
+export type ArchiveJob = {
+  key: string
+  kind: string
+  folder: string
+  node_id: string | null
+  outputs: { source_file_id: string; name: string; origin: string; size: number | null }[]
+  files: { name: string; source: string; size: number | null; why: string }[]
+  choices: { source: string; name: string; size: number | null }[]
+  warnings: string[]
+  skipped: string | null
+}
+export type ArchivePlan = {
+  server_id: string
+  location: string
+  mounted: boolean
+  top: string
+  counts: {
+    jobs: number
+    files: number
+    bytes: number
+    from_this_computer: number
+    jobs_skipped: number
+    outputs_skipped: number
+  }
+  jobs: ArchiveJob[]
+  skipped: { source_file_id: string; origin: string; reason: string }[]
+  warnings: string[]
+}
+export type ArchivePlanIn = { server_id: string; location?: string; include: string[]; exclude: string[] }
+export type ArchiveWritten = ArchiveRun & { plan: ArchivePlan['counts']; next: string[] }
+export type ArchiveSent = {
+  sent: string[]
+  there: string[]
+  refused: { path: string; why: string }[]
+  note: string
+}
+export type ArchiveChecked = { folder: string; state: string; why: string; flagged: string[] }
+export type ArchiveReport = {
+  run_id: number
+  report_path: string
+  statuses: Record<string, number>
+  counts: { ready: number; skipped: number; applied: number; flagged: number }
+  jobs: ArchiveChecked[]
+}
+export type ArchiveApplied = {
+  run_id: number
+  report_path: string
+  entry_id: number | null
+  counts: ArchiveReport['counts']
+  applied: ArchiveChecked[]
+  skipped: ArchiveChecked[]
+  already: string[]
+  note: string
+}
+export type ArchiveUndo = {
+  entry_id: number
+  files: { id: string; name: string; now: string; back_to: string }[]
+  blockers: string[]
+  undo_entry_id?: number
 }
 
 export type CalculationResult = {
@@ -3287,6 +3384,15 @@ export const api = {
   /** D235j: undo a playground's merge from its history entry; the preview writes nothing. */
   mergeUndoPreview: (entryId: number) => request<MergeUndo>('GET', `/playgrounds/merge/${entryId}/undo`),
   undoMerge: (entryId: number) => request<MergeUndo>('POST', `/playgrounds/merge/${entryId}/undo`),
+  /** D315: the Archive window. Plan changes nothing; Write script makes a new file in the terminal's folder. */
+  archiveState: () => request<ArchiveState>('GET', '/archive'),
+  archivePlan: (body: ArchivePlanIn) => request<ArchivePlan>('POST', '/archive/plan', body),
+  archiveWrite: (body: ArchivePlanIn) => request<ArchiveWritten>('POST', '/archive/runs', body),
+  archiveSend: (runId: number) => request<ArchiveSent>('POST', `/archive/runs/${runId}/outputs`),
+  archiveReport: (runId: number) => request<ArchiveReport>('GET', `/archive/runs/${runId}/report`),
+  archiveApply: (runId: number) => request<ArchiveApplied>('POST', `/archive/runs/${runId}/apply`),
+  archiveUndoPreview: (entryId: number) => request<ArchiveUndo>('GET', `/archive/applies/${entryId}/undo`),
+  undoArchive: (entryId: number) => request<ArchiveUndo>('POST', `/archive/applies/${entryId}/undo`),
   /** D262h: undo a merge of two nodes from its history entry; the preview writes nothing. */
   nodeMergeUndoPreview: (entryId: number) => request<NodeMergeUndo>('GET', `/node-merges/${entryId}/undo`),
   undoNodeMerge: (entryId: number) => request<NodeMergeUndo>('POST', `/node-merges/${entryId}/undo`),

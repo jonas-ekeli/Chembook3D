@@ -337,6 +337,17 @@ function describeNodeMerge(entry: HistoryEntry): string | null {
   return entry.action === 'merge_nodes' ? `Merged ${pair}` : `Undid the merge of ${pair}`
 }
 
+/** D315c: an archive report applied (outputs' origins now in the archive), and that undone. */
+function describeArchive(entry: HistoryEntry): string | null {
+  if (entry.record_type !== 'archive') return null
+  const files = ((entry.action === 'archive' ? entry.new_value : entry.old_value) as { files?: unknown[] } | null)?.files
+  const count = files?.length ?? 0
+  const outputs = `${count} output${count === 1 ? '' : 's'}`
+  return entry.action === 'archive'
+    ? `Archive report applied: the origin of ${outputs} is now the archive`
+    : `Undid an archive report: the origin of ${outputs} is back to where it was`
+}
+
 /** D102: an import undone, one file or a whole batch. */
 function describeUndo(entry: HistoryEntry): string | null {
   if (entry.action === 'undo_import') {
@@ -365,6 +376,7 @@ function describe(entry: HistoryEntry, names: Names): string {
   const other =
     describeMerge(entry) ??
     describeNodeMerge(entry) ??
+    describeArchive(entry) ??
     describeUndo(entry) ??
     describeRemoval(entry) ??
     describeNote(entry) ??
@@ -477,7 +489,9 @@ export function HistoryList({
                 ? 'Undo batch'
                 : entry.undo === 'merge' || entry.undo === 'node_merge'
                   ? 'Undo merge'
-                  : 'Undo import'}
+                  : entry.undo === 'archive'
+                    ? 'Undo archive'
+                    : 'Undo import'}
             </button>
           )}
         </li>
