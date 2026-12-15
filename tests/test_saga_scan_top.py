@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from chembook3d import standing_rules
 from chembook3d.remote import saga_access, saga_verify
 from chembook3d.remote import saga_prepare as helper
 from tests import gaussian_text, preopt_fixture
@@ -51,6 +52,14 @@ def test_points_of_a_scan_that_stopped_and_their_orientation():
     assert distance == pytest.approx(start + 0.1, abs=1e-6)
     standard = text.replace("Input orientation:", "Standard orientation:")
     assert helper.scan_points(standard, SCAN_RECORD) == points
+    # A point that starts converged (often point 1) ends on negligible forces instead.
+    negligible = text.replace(
+        " Optimization completed.", " Optimization completed on the basis of negligible forces."
+    )
+    assert helper.scan_points(negligible, SCAN_RECORD) == points
+    cut = helper.converged_part(negligible.encode())
+    assert cut.endswith(b"negligible forces.\n") and cut.count(b"forces.\n") == 3
+    assert standing_rules.converged_part(negligible.encode()) == cut
     with pytest.raises(ValueError, match="no scan step"):
         helper.scan_points(text.split(" Entering Link 1")[0], SCAN_RECORD)
     swapped = text.replace("on scan point     2", "on scan point     9")
