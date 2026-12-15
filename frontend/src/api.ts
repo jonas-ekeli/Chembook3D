@@ -3393,6 +3393,12 @@ export const api = {
   archiveApply: (runId: number) => request<ArchiveApplied>('POST', `/archive/runs/${runId}/apply`),
   archiveUndoPreview: (entryId: number) => request<ArchiveUndo>('GET', `/archive/applies/${entryId}/undo`),
   undoArchive: (entryId: number) => request<ArchiveUndo>('POST', `/archive/applies/${entryId}/undo`),
+  /** D315d, A231: the delete script of an applied run, as a file to save on this computer only. */
+  archiveDeleteScript: async (serverId: string, runId: number): Promise<{ blob: Blob; name: string }> => {
+    const { blob, headers } = await requestBlob('/archive/delete-script', { server_id: serverId, run_id: runId }, true)
+    const encoded = /filename\*=UTF-8''([^;]+)/.exec(headers.get('Content-Disposition') ?? '')
+    return { blob, name: encoded ? decodeURIComponent(encoded[1]) : 'delete.sh' }
+  },
   /** D262h: undo a merge of two nodes from its history entry; the preview writes nothing. */
   nodeMergeUndoPreview: (entryId: number) => request<NodeMergeUndo>('GET', `/node-merges/${entryId}/undo`),
   undoNodeMerge: (entryId: number) => request<NodeMergeUndo>('POST', `/node-merges/${entryId}/undo`),

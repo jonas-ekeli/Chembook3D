@@ -1373,6 +1373,25 @@ TOOLS: list[ToolSpec] = [
         "any server changes. Deleting the originals stays the person's own step.",
         help={"run_id": "The run's id, from write_archive_script or list_archive_runs."},
     ),
+    T(
+        "make_archive_delete_script",
+        "write",
+        "POST",
+        "/api/archive/delete-script/save",
+        "Make the script that deletes the originals of archived calculations on a work cluster "
+        "(D315d) and save it as a NEW file in the investigation's archive/ folder on this "
+        "computer; the answer gives its local path. It lists only files of applied archive runs "
+        "whose copies matched by SHA-256, and checks both sums again right before each delete. "
+        "It is never sent to a server, and you have no way to send it: tell the person to copy "
+        "it to the cluster themselves, run it there first without --delete (it only checks), "
+        "and delete only with --delete, typing the word delete when it asks. Never put its text "
+        "in a file on a server.",
+        help={
+            "server_id": "The work cluster, from list_servers or list_archive_runs.",
+            "run_id": "One applied run's id (list_archive_runs); left out, every applied run "
+            "on that server.",
+        },
+    ),
     # ---------- changing ----------
     T(
         "create_node",

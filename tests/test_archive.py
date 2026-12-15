@@ -4,6 +4,7 @@ real bash and rsync on a temporary "cluster", its report read back and applied, 
 undone, and a run to another host with ssh stood in for by a stub. The keeper's side (listing,
 creating the script, sending outputs, the report's OSC) is in tests/test_remote.py."""
 
+import ast
 import hashlib
 import os
 import re
@@ -13,17 +14,22 @@ import sys
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from chembook3d.models import ArchiveRecord, ArchiveRun, HistoryEntry, SourceFile
+import chembook3d
+from chembook3d import claude_panel, sync
+from chembook3d.models import ArchiveFile, ArchiveRecord, ArchiveRun, HistoryEntry, SourceFile
+from chembook3d.remote import client as keeper_client
 from chembook3d.remote.servers import Server
-from chembook3d.services import archive, archive_script
+from chembook3d.services import archive, archive_delete, archive_script
 from tests import gaussian_text
 
 FORBIDDEN = re.compile(r"\b(rm|mv|chmod|chown|ln|truncate|unlink|rmdir|cp)\b")
 HOSTILE = 'ts1_ it\'s $HOME `x` -n "q" ø.txt'
 SAGA = Server(id="saga", name="Saga", host="saga.sigma2.no")
 ATTEMPT = "node-" + "a1" * 16
+APP = "http://127.0.0.1:8765"
 
 
 def test_the_script_quotes_every_name_and_holds_nothing_that_deletes():
@@ -71,6 +77,78 @@ def test_the_script_quotes_every_name_and_holds_nothing_that_deletes():
     assert archive.part("..", "d") == "d" and archive.part("-x [1]*", "d") == "_x _1__"
 
 
+def _imports(path: Path) -> set[str]:
+    """The chembook3d modules a source file imports (a `from a import b` names a.b too)."""
+    found = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            found |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            found |= {node.module} | {f"{node.module}.{a.name}" for a in node.names}
+    return {name for name in found if name.split(".")[0] == "chembook3d"}
+
+
+def test_the_delete_script_lists_quoted_files_deletes_only_with_rm_and_reaches_no_server():
+    """D315d, A231: only rm -- "$f" deletes; the module reaches neither the keeper nor the api."""
+    sha = "ab" * 32
+    targets = [
+        archive_delete.Target(f"/w/{name}", "/nird/NS1", f"Top/j/{name}", sha, None, 1, "Top/j")
+        for name in (HOSTILE, "-rf", "a'b", "$(touch x)", "Ünïcødé ✓.log")
+    ]
+    listing = archive_delete.Listing("saga", "Saga\nrm -rf /", "Ru\nrm -rf /", [1], targets)
+    text = archive_delete.script(listing, "20261215", "delete-Saga-20261215-run1.sh")
+    body = text[text.index("set -euo pipefail") :]
+    assert "set -o noclobber" in body and "read -r ANSWER < /dev/tty" in body
+    assert "[ ! -t 0 ]" in body and '[ "$ANSWER" != delete ]' in body
+    assert "\nrm -rf /" not in text and "  '/w/ts1_ it'\\''s $HOME `x` -n \"q\" ø.txt'\n" in text
+    code = re.sub(
+        r"'[^']*'", "''", "\n".join(line for line in text.splitlines() if not line.startswith("#"))
+    )
+    assert re.findall(r"\brm\b.*", code) == ['rm -- "$f" < /dev/null; then']
+    assert (
+        re.findall(r"\b(rmdir|find|mv|cp|ln|chmod|chown|truncate|unlink|shred|xargs)\b", code) == []
+    )
+    assert re.search(r"\brm\s+-[a-zA-Z]", code) is None  # no rm -r, -f, -rf
+    assert re.search(r"(?<![\d&])>(?!>| /dev/null)\s*\"\$LOG", body)  # the log only as a new file
+    with pytest.raises(archive_delete.DeleteError):
+        archive_delete.script(archive_delete.Listing("saga", "S", "R", []), "20261215", "d.sh")
+    for bad in (
+        archive_delete.Target("/nird/NS1/x", "/nird/NS1", "T/j/x", sha, None, 1, "T/j"),
+        archive_delete.Target("/w/a\nb", "/nird/NS1", "T/j/x", sha, None, 1, "T/j"),
+        archive_delete.Target("/w/../x", "/nird/NS1", "T/j/x", sha, None, 1, "T/j"),
+        archive_delete.Target("/w/x", "/nird/NS1", "T/../x", sha, None, 1, "T/j"),
+        archive_delete.Target("/w/x", "/nird/NS1", "T/j/x", sha, "-oProxy=x", 1, "T/j"),
+    ):
+        with pytest.raises(ValueError):
+            archive_delete.script(
+                archive_delete.Listing("s", "S", "R", [1], [bad]), "20261215", "d.sh"
+            )
+    # No path from the delete script's module to a server or to the routes: every chembook3d
+    # module it imports, and theirs, is outside chembook3d.remote and chembook3d.api.
+    root = Path(chembook3d.__file__).parent
+    seen, waiting = set(), ["chembook3d.services.archive_delete"]
+    while waiting:
+        name = waiting.pop()
+        parts = name.split(".")[1:]
+        for path in (
+            root.joinpath(*parts).with_suffix(".py"),
+            root.joinpath(*parts, "__init__.py"),
+        ):
+            if path.is_file() and name not in seen:
+                seen.add(name)
+                waiting += sorted(_imports(path))
+                waiting += [".".join(name.split(".")[:k]) for k in range(1, len(name.split(".")))]
+    assert "chembook3d.services.archive_script" in seen and "chembook3d.models" in seen
+    assert [n for n in seen if n.startswith(("chembook3d.remote", "chembook3d.api"))] == []
+    # Its routes import nothing of chembook3d.remote, and the archive code that sends files to a
+    # server shares nothing with them.
+    routes = _imports(root / "api" / "archive_delete.py")
+    assert [n for n in routes if n.startswith(("chembook3d.remote", "chembook3d.api.remote"))] == []
+    assert "chembook3d.api.archive" not in routes
+    assert "archive_delete" not in (root / "api" / "archive.py").read_text(encoding="utf-8")
+    assert "archive/" in sync.IGNORED  # it stays on this computer, also when synced
+
+
 # ---------- one run end to end (Linux: bash and rsync) ----------
 
 needs_bash = pytest.mark.skipif(
@@ -107,7 +185,7 @@ def _listings(collected: archive.Collected) -> archive.Listings:
     return found
 
 
-def _run(client, location: str, sessions, folder) -> tuple[ArchiveRun, archive.Plan]:
+def _run(client, location: str, sessions, folder, home: Path) -> tuple[ArchiveRun, archive.Plan]:
     with sessions.begin() as session:
         collected = archive.collect(session, folder, SAGA, [SAGA], archive.parse_location(location))
         found = archive.plan(session, collected, _listings(collected))
@@ -115,6 +193,7 @@ def _run(client, location: str, sessions, folder) -> tuple[ArchiveRun, archive.P
         run.plan = found.stored()
         session.add(run)
         session.flush()
+        run.script_path = str(home / archive.script_name("Test", run.id, run.created_at))
         text = archive_script.script(archive.spec(session, run, "Test"))
         session.expunge(run)
     return run, found, text
@@ -138,6 +217,65 @@ def _apply(sessions, run_id: int, report: Path) -> list[archive.Checked]:
         )
         archive.apply(session, run, SAGA, checked)
         return checked
+
+
+def _delete_script(sessions, folder: Path, run_id: int | None = None) -> Path:
+    """The delete script for Saga, saved beside the archive script as the person would."""
+    with sessions() as session:
+        listing = archive_delete.collect(session, "saga", run_id)
+    name = f"delete-{run_id or 'all'}.sh"
+    (folder / name).write_text(archive_delete.script(listing, "20261215", name), encoding="utf-8")
+    return folder / name
+
+
+def _bash(script: Path, *args: str, env=None) -> subprocess.CompletedProcess:
+    """Run without a terminal (stdin not one)."""
+    return subprocess.run(
+        ["bash", script.name, *args],
+        cwd=script.parent,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+
+def _typed(script: Path, word: str, env=None, meanwhile=None) -> str:
+    """`bash <script> --delete` in a pseudo-terminal of its own, `word` typed at its prompt
+    after `meanwhile()` changed files between its check and its deleting."""
+    import pty
+    import select
+
+    master, slave = pty.openpty()
+    try:
+        process = subprocess.Popen(
+            [sys.executable, "-I", "-S", "-c", claude_panel._TAKE_TERMINAL, shutil.which("bash"),
+             "bash", script.name, "--delete"],
+            cwd=script.parent, env=env, stdin=slave, stdout=slave, stderr=slave,
+            start_new_session=True, close_fds=True,
+        )  # fmt: skip
+    finally:
+        os.close(slave)
+    out = b""
+    typed = False
+    try:
+        while select.select([master], [], [], 20)[0]:
+            try:
+                chunk = os.read(master, 65536)
+            except OSError:  # the terminal closed: the script ended
+                break
+            if not chunk:
+                break
+            out += chunk
+            if not typed and b"(anything else stops): " in out:
+                if meanwhile is not None:
+                    meanwhile()
+                os.write(master, word.encode() + b"\n")
+                typed = True
+    finally:
+        os.close(master)
+        process.wait(timeout=20)
+    return out.decode("utf-8", errors="replace").replace("\r\n", "\n")
 
 
 def _origins(sessions) -> dict[str, tuple[str, str]]:
@@ -200,7 +338,7 @@ def test_an_archive_run_copies_checks_applies_and_is_undone(open_client, tmp_pat
     nird.mkdir(parents=True)
     home = tmp_path / "cluster" / "home"
     home.mkdir()
-    run, found, text = _run(client, str(nird), sessions, folder)
+    run, found, text = _run(client, str(nird), sessions, folder, home)
     jobs = {j.folder: j for j in found.jobs}
     assert sorted(jobs) == [
         "Test/TS 1/ts1",
@@ -309,13 +447,69 @@ def test_an_archive_run_copies_checks_applies_and_is_undone(open_client, tmp_pat
         assert archive.import_origin(session, source) == original["water.out"]
     entry = client.get("/api/history").json()[0]
     assert (entry["action"], entry["undo"]) == ("archive", "archive")
+
+    # D315d, A231: the delete script lists the applied helper job's three files (the output of
+    # this computer went straight into the archive: no original here) with the kept sums.
+    with sessions() as session:
+        listing = archive_delete.collect(session, "saga", run.id)
+        assert sorted(t.original for t in listing.targets) == sorted(
+            str(attempt / n) for n in ("log.txt", "submission/water.gjf", "submission/water.out")
+        )
+        assert {t.sha256 for t in listing.targets} >= {_sha(helper)}
+        # An apply from before the sums were kept lists its outputs only; an output whose
+        # origin changed after the apply leaves its job out.
+        for kept in session.scalars(select(ArchiveFile)):
+            session.delete(kept)
+        session.flush()
+        older = archive_delete.collect(session, "saga", run.id)
+        assert [t.original for t in older.targets] == [str(helper)]
+        assert any("2 file(s) besides the outputs" in why for why in older.left_out)
+        moved = session.scalars(select(SourceFile).where(SourceFile.original_name == "water.out"))
+        moved.one().origin_path = "saga:/elsewhere/water.out"
+        session.flush()
+        assert archive_delete.collect(session, "saga", run.id).targets == []
+        session.rollback()
+    delete = _delete_script(sessions, home, run.id)
+    checked_only = _bash(delete)
+    assert checked_only.returncode == 0, checked_only.stdout + checked_only.stderr
+    assert checked_only.stdout.count("would delete: ") == 3
+    assert "This was only a check: nothing was deleted." in checked_only.stdout
+    refused = _bash(delete, "--delete")
+    assert refused.returncode == 1 and "Nothing was deleted." in refused.stdout
+    assert _typed(delete, "yes").count("Not confirmed: nothing was deleted.") == 1
+    assert all(p.is_file() for p in (attempt / "log.txt", helper, attempt / "submission/water.gjf"))
+    # Between the check and the typed word the original of one file changes and the copy of
+    # another: checked again right before each rm, only the third goes. Its folder, the other
+    # files and everything not listed stay.
+    copy_gjf = nird / "Test" / "Water" / ATTEMPT / "submission" / "water.gjf"
+
+    def meanwhile():
+        (attempt / "log.txt").write_text("wrapper log, later\n", encoding="utf-8")
+        copy_gjf.write_text("#P Opt changed\n", encoding="utf-8")
+
+    out = _typed(delete, "delete", meanwhile=meanwhile)
+    assert out.count("would delete: ") == 3
+    assert f"deleted: {helper} (its copy: {nird}/Test/Water/{ATTEMPT}/submission/water.out)" in out
+    assert f"kept: {attempt}/log.txt: it changed since it was archived" in out
+    assert f"kept: {attempt}/submission/water.gjf: its copy {copy_gjf} has another SHA-256" in out
+    assert "Deleted 1 file(s); kept 2; could not delete 0." in out
+    assert not helper.exists() and (attempt / "submission").is_dir()
+    assert (attempt / "log.txt").is_file() and (attempt / "submission/water.gjf").is_file()
+    assert sorted(p.name for p in home.glob("delete-1.log*")) == [
+        "delete-1.log-2.txt", "delete-1.log-3.txt", "delete-1.log.txt"
+    ]  # fmt: skip
+    assert "deleted: " in (home / "delete-1.log-3.txt").read_text(encoding="utf-8")
+    # Put back what the later steps use.
+    shutil.copyfile(nird / "Test" / "Water" / ATTEMPT / "submission" / "water.out", helper)
+    (attempt / "log.txt").write_text("wrapper log\n", encoding="utf-8")
+    copy_gjf.write_text("#P Opt\n", encoding="utf-8")
     # Applied again: nothing more; a new plan leaves the archived outputs out, and a node
     # archived before keeps its folder when renamed (D315f).
     assert all(c.state != "ready" for c in _apply(sessions, run.id, report2))
     client.patch(f"/api/nodes/{water_node}", json={"label": "H2O"})
     extra = gaussian_text.single_point(water, energy=-76.6)
     _import(client, "extra.log", extra, water_node, "laptop", "C:\\Users\\me\\extra.log")
-    _, later, _ = _run(client, str(nird), sessions, folder)
+    _, later, _ = _run(client, str(nird), sessions, folder, home)
     assert sorted(j.folder for j in later.jobs) == [
         "Test/TS 1/ts1",
         "Test/TS 1/ts1_sp",
@@ -356,7 +550,7 @@ def test_an_archive_run_copies_checks_applies_and_is_undone(open_client, tmp_pat
     far.mkdir()
     with (work / "ts1_sp.log").open("a", encoding="utf-8") as more:  # it ran on after import
         more.write(" Normal termination of Gaussian 16\n")
-    run, found, text = _run(client, f"me@store.example:{far}", sessions, folder)
+    run, found, text = _run(client, f"me@store.example:{far}", sessions, folder, home)
     script = home / archive.script_name("Test", run.id, run.created_at)
     with sessions() as session:
         for f in (f for j in found.planned for f in j.files if f.source == "-"):
@@ -391,3 +585,66 @@ def test_an_archive_run_copies_checks_applies_and_is_undone(open_client, tmp_pat
         "store.example",
         f"store.example:{far}/Test/H2O/water_sp/water_sp.log",  # after undo: sorted anew
     )
+
+    # D315d, A229-2: its delete script, for every run on Saga (run 1 was undone, run 2 never
+    # applied), checks the copies on the other host in one ssh and also lists the outputs of
+    # this computer waiting beside the archive script. A copy changed before the check, and a
+    # copy removed and an original made a link between the check and the typed word, keep
+    # theirs; the others go; folders and unlisted files (a link, ts1_sp.chk, notes.txt) stay.
+    staged = sorted(p for p in (home / f"{script.stem}-pc").rglob("*") if p.is_file())
+    assert len(staged) == 2
+    (far / "Test" / "TS 1" / "ts1" / "ts1-dz.chk").write_text("other\n", encoding="utf-8")
+    delete = _delete_script(sessions, home)
+    checked_only = _bash(delete, env=env)
+    assert checked_only.returncode == 0, checked_only.stdout + checked_only.stderr
+    assert checked_only.stdout.count("would delete: ") == 9, checked_only.stdout
+    assert f"keep: {work}/ts1-dz.chk: its copy me@store.example:{far}/" in checked_only.stdout
+
+    def meanwhile():
+        (far / "Test" / "TS 1" / "ts1" / "ts1.gjf").unlink()
+        (attempt / "log.txt").unlink()
+        (attempt / "log.txt").symlink_to(far / "Test" / "H2O" / ATTEMPT / "log.txt")
+
+    out = _typed(delete, "delete", env, meanwhile)
+    gone = [work / "ts1.log", work / HOSTILE, work / "ts1_sp.log", helper,
+            attempt / "submission" / "water.gjf", *staged]  # fmt: skip
+    assert [p for p in gone if p.exists()] == [], out
+    assert (
+        f"kept: {work}/ts1.gjf: its copy me@store.example:{far}/Test/TS 1/ts1/ts1.gjf is not" in out
+    )
+    assert f"kept: {attempt}/log.txt: it is a link" in out and (attempt / "log.txt").is_symlink()
+    assert "Deleted 7 file(s); kept 2; could not delete 0." in out, out
+    left = {p.name for p in work.iterdir()}
+    assert left == {"ts1.gjf", "ts1-dz.chk", "ts1_sp.chk", "notes.txt", "ts1.lnk"}
+    assert (attempt / "submission").is_dir() and (home / f"{script.stem}-pc").is_dir()
+
+    # The page downloads it and the agent saves it as a new file in the investigation, with
+    # nothing ever reaching a server (the keeper refuses every call here).
+    def no_keeper(*args, **kwargs):
+        raise AssertionError("the delete script reached the keeper")
+
+    keeper_client.call, kept_call = no_keeper, keeper_client.call
+    try:
+        local = TestClient(client.app, base_url=APP, client=("127.0.0.1", 50000))
+        body = {"server_id": "saga", "run_id": run.id}
+        page = local.post("/api/archive/delete-script", json=body, headers={"origin": APP})
+        assert page.status_code == 200, page.text
+        assert f"-run{run.id}.sh" in page.headers["content-disposition"]
+        assert page.text.startswith("#!/usr/bin/env bash") and f"  '{work}/ts1.log'" in page.text
+        agent = {"x-chembook-client": "claude"}
+        assert local.post("/api/archive/delete-script", json=body, headers=agent).status_code == 403
+        assert local.post("/api/archive/delete-script/save", json=body).status_code == 403
+        saved = [local.post("/api/archive/delete-script/save", json=body, headers=agent).json()]
+        saved.append(local.post("/api/archive/delete-script/save", json=body, headers=agent).json())
+        assert [s["file"][-5:] for s in saved] == ["-1.sh", "-2.sh"]
+        assert Path(saved[0]["path"]) == folder / saved[0]["file"]
+        assert Path(saved[0]["path"]).read_bytes() == page.content.replace(
+            page.headers["content-disposition"].split('"')[1].encode(),
+            saved[0]["file"].split("/")[1].encode(),
+        )
+        assert "nothing was sent to any server" in saved[0]["note"] and saved[0]["files"] == 10
+        missing = local.post("/api/archive/delete-script/save", json={"server_id": "nowhere"},
+                             headers=agent)  # fmt: skip
+        assert missing.status_code == 422
+    finally:
+        keeper_client.call = kept_call

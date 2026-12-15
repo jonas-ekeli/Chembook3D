@@ -13,7 +13,7 @@ import {
   type RemoteServer,
 } from '../api'
 import { LOCATION_HINT, serverPath, setTick, tickLists, type Ticks } from '../archive'
-import { byteSize, errorText } from '../util'
+import { byteSize, downloadBlob, errorText } from '../util'
 import { Modal } from './Modal'
 
 const STATE_TEXT: Record<string, string> = {
@@ -59,6 +59,7 @@ export function ArchiveWindow({
   const [written, setWritten] = useState<string[] | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState<ArchiveRun | null>(null)
 
   const load = useCallback(
     () =>
@@ -116,6 +117,12 @@ export function ArchiveWindow({
   const runs = state?.runs ?? []
   const chosen = runs.find((r) => r.id === selected) ?? null
   const serverName = (id: string) => servers.find((s) => s.id === id)?.name ?? id
+
+  // In place of the window while it is open (one dialog at a time: Escape closes only it).
+  if (deleting)
+    return (
+      <DeleteScriptDialog run={deleting} serverName={serverName(deleting.server_id)} onClose={() => setDeleting(null)} />
+    )
 
   return (
     <Modal
@@ -225,11 +232,94 @@ export function ArchiveWindow({
                 {r.jobs === 1 ? '' : 's'}, {r.files} file{r.files === 1 ? '' : 's'} · <code>{r.location}</code> ·{' '}
                 {STATE_TEXT[r.state] ?? r.state}
                 {r.applied_outputs > 0 && ` (${r.applied_outputs} output${r.applied_outputs === 1 ? '' : 's'})`}
+                {r.applied_outputs > 0 && (
+                  <>
+                    {' '}
+                    <button className="quiet" onClick={() => setDeleting(r)}>
+                      Make delete script…
+                    </button>
+                  </>
+                )}
               </li>
             ))}
           </ul>
         )}
       </section>
+    </Modal>
+  )
+}
+
+/** D315d, A229-1, A231: explains the delete script of an applied run, then downloads it. It is only
+ * saved on this computer: the person copies it to the cluster and runs it there themselves. */
+function DeleteScriptDialog({
+  run,
+  serverName,
+  onClose,
+}: {
+  run: ArchiveRun
+  serverName: string
+  onClose: () => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [saved, setSaved] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const download = () => {
+    setBusy(true)
+    setError(null)
+    api.archiveDeleteScript(run.server_id, run.id).then(
+      ({ blob, name }) => {
+        downloadBlob(blob, name, 10_000)
+        setSaved(name)
+        setBusy(false)
+      },
+      (err: unknown) => {
+        setError(errorText(err))
+        setBusy(false)
+      },
+    )
+  }
+  return (
+    <Modal
+      title="Make a delete script"
+      onClose={onClose}
+      actions={
+        <>
+          <button onClick={onClose}>{saved ? 'Close' : 'Cancel'}</button>
+          {!saved && (
+            <button className="primary" disabled={busy} onClick={download}>
+              {busy ? 'Making…' : 'Download delete script'}
+            </button>
+          )}
+        </>
+      }
+    >
+      <p>
+        This makes a script that deletes the original files of run {run.id} on {serverName}: only files whose copies
+        in the archive were checked by SHA-256 and applied. Chembook3D deletes nothing itself.
+      </p>
+      <ul>
+        <li>The script is downloaded to this computer only. Chembook3D never puts it on the cluster.</li>
+        <li>Copy it to the cluster yourself, into any folder outside the archive.</li>
+        <li>
+          Run it there first without <code>--delete</code>: it only checks, and lists what it would delete and why it
+          would keep any other file.
+        </li>
+        <li>
+          To delete, run it with <code>--delete</code> and type the word <code>delete</code> when it asks. Right before
+          each file it checks again that the copy and the original still have the same SHA-256; a file that does not
+          is kept. Folders are never deleted, and everything it does goes to a log beside it.
+        </li>
+      </ul>
+      {error && (
+        <p role="alert" className="error">
+          {error}
+        </p>
+      )}
+      {saved && (
+        <p role="status" data-testid="archive-delete-saved">
+          Saved as <code>{saved}</code> in your downloads.
+        </p>
+      )}
     </Modal>
   )
 }

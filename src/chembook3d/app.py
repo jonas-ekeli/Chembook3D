@@ -16,6 +16,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from chembook3d import __version__, cloud_jobs, local_tools, saga_watch
 from chembook3d.api.archive import router as archive_router
+from chembook3d.api.archive_delete import router as archive_delete_router
 from chembook3d.api.batch_imports import router as batch_router
 from chembook3d.api.builder import router as builder_router
 from chembook3d.api.builds import Builds
@@ -241,6 +242,7 @@ def create_app(launched: bool = False, notices: list[str] | None = None) -> Fast
     app.include_router(hpc_job_router)  # D266: loopback preparation/submission pilot
     app.include_router(standing_rules_router)  # D306
     app.include_router(archive_router)  # D315
+    app.include_router(archive_delete_router)  # D315d: saved on this computer only
     app.include_router(local_files_router)  # D225
     app.include_router(crystals_router)  # D234
     app.include_router(structures_router)  # D263
