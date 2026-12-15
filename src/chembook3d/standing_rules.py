@@ -295,7 +295,7 @@ def forget(investigation_id: str | None) -> None:
 
 # ---------- D306a: a clear top, read by the app itself from the scan's own output ----------
 
-COMPLETED = b"\n Optimization completed."
+COMPLETED = b"\n Optimization completed"  # also "... on the basis of negligible forces."
 
 
 def converged_part(data: bytes) -> bytes:

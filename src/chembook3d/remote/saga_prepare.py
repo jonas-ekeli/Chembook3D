@@ -3247,6 +3247,9 @@ SCAN_POINT = re.compile(
     r"^ Step number\s+\d+ out of a maximum of\s+\d+ on scan point\s+(\d+) out of\s+(\d+)"
 )
 SCF_DONE = re.compile(r"^ SCF Done:\s+E\(\S+\)\s+=\s+(\S+)")
+# A converged point ends on " Optimization completed." or, when it starts converged (often
+# point 1), " Optimization completed on the basis of negligible forces.": match both.
+CONVERGED = " Optimization completed"
 DROP_FACTOR = 3.0  # A202: a drop's step jumps at least this many times the other steps' median
 HARTREE = 627.509474  # kcal/mol (CODATA 2018), for the review
 
@@ -3278,7 +3281,7 @@ def scan_points(output, record):
         match = SCAN_POINT.match(line)
         if match:
             point = int(match.group(1))
-        elif line.startswith(" Optimization completed."):
+        elif line.startswith(CONVERGED):
             if point is None or atoms is None or energy is None:
                 raise ValueError("A converged scan point has no point number, geometry or energy.")
             if points and point != points[-1][0] + 1 or not points and point != 1:
@@ -3617,7 +3620,7 @@ def prepare_node_scan_top(request, policy, enabled, control):
 # The agent names the scan and the direction; the helper reads the starting point from the
 # scan's own output and keeps its coordinate, step size and held coordinates.
 
-COMPLETED = "\n Optimization completed."
+COMPLETED = "\n" + CONVERGED
 DIRECTIONS = {  # the shape each needs (D277b) and the suffix of its XYZ
     "continue": ("climbs_to_end", "-cont"),
     "reverse": ("falls_after_drop", "-rev"),
@@ -4455,7 +4458,7 @@ def read_snapshot(root, control, scan, wanted):
 def converged_part(data):
     """A running output up to the end of its last converged point's line: a table the job was
     still writing is left out (D303d). Only converged points count, as for a finished scan."""
-    at = data.rfind(b"\n Optimization completed.")
+    at = data.rfind(COMPLETED.encode())
     if at < 0:
         return data
     end = data.find(b"\n", at + 1)

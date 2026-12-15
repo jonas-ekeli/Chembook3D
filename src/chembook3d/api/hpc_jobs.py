@@ -3741,7 +3741,7 @@ def tail_progress(data: bytes) -> str:
             parts.append(f"last SCF energy {float(energies[-1].replace('D', 'E')):.6f} Eh")
         except ValueError:
             pass
-    converged = text.count("\n Optimization completed.")
+    converged = text.count("\n Optimization completed")  # also "... negligible forces."
     if converged:
         parts.append(f"{converged} optimization(s) converged in the last {len(data) // 1024} KiB")
     if "\n Normal termination of Gaussian" in text:
