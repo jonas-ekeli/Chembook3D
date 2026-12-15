@@ -39,6 +39,7 @@ test('the app bar, the investigation menu and the canvas toolbar', async ({ page
     'Close investigation',
     'Sync with GitHub…',
     'Share read-only copy…',
+    'Archive to long-term storage…',
     'Basis sets',
     'Shut down Chembook3D',
   ])
