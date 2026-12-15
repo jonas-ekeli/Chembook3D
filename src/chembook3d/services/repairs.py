@@ -34,6 +34,7 @@ from chembook3d.parsers.common import (
     THERMO_MODEL_KEYS,
 )
 from chembook3d.services import (
+    archive,
     calculation_removal,
     energies,
     energy_profiles,
@@ -531,7 +532,11 @@ def _finish_saga_parent(
     added = 0
     node = calculations[0].node
     for source in {c.source_file_id: c.source_file for c in calculations}.values():
-        if source is None or not source.origin_path.startswith("saga:"):
+        if source is None:
+            continue
+        # D315c: an output the archive took is judged by its import-time origin (its record's);
+        # the copy imported again names where the file is now
+        if not archive.import_origin(session, source)[1].startswith("saga:"):
             continue
         held = set(
             session.scalars(

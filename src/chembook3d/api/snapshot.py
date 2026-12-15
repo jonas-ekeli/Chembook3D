@@ -50,7 +50,7 @@ MODE_DECIMALS = 4
 SOURCE_FIELDS = ("original_name", "size", "checksum", "imported_at")
 # D310: unless the user unticks it, the copy also names the device or server the file came
 # from and its path there, as stored.
-ORIGIN_FIELDS = ("origin_device", "origin_path")
+ORIGIN_FIELDS = ("origin_device", "origin_path", "archived_from")  # D315c: the old origin too
 
 # The canvas's node views (canvasView.ts); the app keeps the one chosen in the browser.
 MODES = ("compact", "energy", "structure")
@@ -109,7 +109,10 @@ def _calculation(
     out = _calculation_out(request, calculation).model_dump(mode="json")
     source = out["source_file"]
     if source is not None:
-        out["source_file"] = {k: source[k] for k in source_fields}
+        # D315c: `archived_from` only for an output the archive took
+        out["source_file"] = {
+            k: source[k] for k in source_fields if k != "archived_from" or source[k] is not None
+        }
     return out
 
 

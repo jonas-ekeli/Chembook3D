@@ -952,3 +952,63 @@ class NoteImage(Base):
     media_type: Mapped[str] = mapped_column(String(32))
     data: Mapped[bytes] = mapped_column(LargeBinary)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class ArchiveLocation(Base):
+    """D315h: the archive folder remembered for one server in this investigation: a folder the
+    server's login can write (`/nird/datapeak/NS1234K`) or another host as `host:/path`. A
+    setting, not in the history."""
+
+    __tablename__ = "archive_locations"
+
+    server_id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    location: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
+
+
+class ArchiveRun(Base):
+    """D315a: one archive script the app wrote on a server (services/archive.py): its plan, the
+    token its report must carry, and where the script is. Only a report of this run is applied
+    to it (D315c)."""
+
+    __tablename__ = "archive_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    token: Mapped[str] = mapped_column(String(64))
+    server_id: Mapped[str] = mapped_column(String(40))
+    location: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    # Full path of the script on the server, as the keeper created it (exclusive create).
+    script_path: Mapped[str] = mapped_column(Text, default="")
+    # The last report read for it, full path on the server; "" until one is read.
+    report_path: Mapped[str] = mapped_column(Text, default="")
+    # The jobs and files of the script, as `archive.Plan.stored` keeps them.
+    plan: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    state: Mapped[str] = mapped_column(String(16), default="written")  # written | applied
+
+
+class ArchiveRecord(Base):
+    """D315c: an output whose origin the archive took: the old origin device and path (the
+    import-time ones, which `archive.import_origin` gives every reader that needs them) and the
+    new. Removed again when its apply is undone, so a later run takes the file again."""
+
+    __tablename__ = "archive_records"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    # One record per output while it stands (unique): two applies can never both take a file.
+    source_file_id: Mapped[str] = mapped_column(
+        ForeignKey("source_files.id", ondelete="CASCADE"), index=True, unique=True
+    )
+    run_id: Mapped[int] = mapped_column(ForeignKey("archive_runs.id", ondelete="CASCADE"))
+    node_id: Mapped[str | None] = mapped_column(String(32), default=None)  # its node then
+    old_device: Mapped[str] = mapped_column(String(200), default="")
+    old_path: Mapped[str] = mapped_column(Text, default="")
+    new_device: Mapped[str] = mapped_column(String(200), default="")
+    new_path: Mapped[str] = mapped_column(Text, default="")
+    # The job's folder below the archive location, '/'-separated (a node keeps its folder, D315f).
+    job_folder: Mapped[str] = mapped_column(Text, default="")
+    sha256: Mapped[str] = mapped_column(String(64), default="")  # of the archived copy
+    # A229-4: the copy is not the file imported (often a job still running at import).
+    differs_from_import: Mapped[bool] = mapped_column(default=False)
+    entry_id: Mapped[int | None] = mapped_column(Integer, default=None, index=True)  # the apply
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)

@@ -519,6 +519,17 @@ _Chembook3D specification pack · v1.1 · 2026-09-29. Each requirement has a sta
 
 **AC:** log in to Saga with password and code, type `cd` into a calculation folder: the tab shows that folder; shut the app down and start it again: the same shell is there without a new login; Log out ends it.
 
+## FR-ARC · Archive to long-term storage (D315)
+
+| ID | Requirement | Trace | Phase |
+|---|---|---|---|
+| FR-ARC-01 | A plan for one work cluster and archive folder (a full path the cluster can write, or `host:/path`) lists, for each imported output with no archive record, its job: the output, its `name.*` and `name_*` siblings and the `%chk` file it names in its folder, or a Saga helper job's whole `node-<attempt>/` folder; the job's archive folder `<archive>/<investigation>/<sub-investigation>/.../<group>/<node>/<job>/` (free species under `Free species/`, a taken job name with `-2`, a node archived before keeping its folder); the folder's other files as choices to tick; and warnings (not on the server, size differs from the import, links, another server). It lists only the folders of the investigation's own outputs and changes nothing. | D315a, e, f, A230 | after 5 |
+| FR-ARC-02 | Write script creates one bash script as a new file in the terminal's current folder (exclusive create, never over a file) holding the fixed list of files; it copies with `rsync -a --ignore-existing`, refuses links and non-regular files, compares the SHA-256 of every source and copy, holds no command that deletes, moves, links, truncates or changes modes, refuses `>` onto an existing file (`noclobber`), writes only in the archive folder and beside itself, and prints counts, every problem, the report's path and that nothing was deleted. | D315a, b, h, A230 | after 5 |
+| FR-ARC-03 | Each run of the script writes a new report beside itself and a copy plus a new index (node, calculation, folder, original path) in the archive's investigation folder, and names the report in an OSC 1337 `ArchiveReport` sequence the keeper passes to the app. | D315b, f, A230 | after 5 |
+| FR-ARC-04 | Outputs imported from this computer or WSL go to their job folders as their stored copies, created as new files (on another host: into a folder beside the script that the script copies on); the script checks each against the stored SHA-256. | D315g, A229-2, A230 | after 5 |
+| FR-ARC-05 | Apply report takes only jobs whose every file is copied, present or ok with equal SHA-256 sums: each output's origin becomes the archive's, an archive record keeps the old one (shown as "Was: ..."), an output differing from its imported copy is still taken and flagged, and the whole apply is one history entry that Undo takes back; code reading the import-time path reads the record. | D315c, A229-3, A229-4, A230 | after 5 |
+| FR-ARC-06 | The panel agent can plan, write the script, send the outputs of this computer, read and apply the report; it never runs a command on a cluster, and creates files there only through the keeper's `write` while the person allows new files on that server (D301); otherwise its answer says to press the button in the Archive window. | D315i, D126, D301, A230 | after 5 |
+
 ## FR-HIST / FR-OV · History and overview
 
 | ID | Requirement | Trace | Phase |
