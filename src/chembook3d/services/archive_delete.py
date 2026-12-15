@@ -483,7 +483,7 @@ def script(listing: Listing, date: str, name: str) -> str:
         )
     if not re.fullmatch(r"\d{8}", date):
         raise ValueError("The date must be YYYYMMDD")
-    if not re.fullmatch(r"[A-Za-z0-9._-]+\.sh", name):
+    if not (name.endswith(".sh") and re.fullmatch(r"[A-Za-z0-9._-]+", name)):
         raise ValueError("The script's name must be letters, digits, '.', '_' and '-'")
     targets = listing.targets
     for t in targets:
