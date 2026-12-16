@@ -261,6 +261,7 @@ test('import outputs from the directory the Saga terminal is in', async ({ page 
   await archive.getByRole('button', { name: 'Plan', exact: true }).click()
   const preview = archive.getByLabel('Plan preview')
   await expect(preview).toContainText('3 jobs')
+  await expect(preview.getByLabel('Levels of theory')).toContainText('job') // D316: the filter
   await expect(preview.getByLabel('Job folders')).toContainText('MeI_TS')
   await preview.getByLabel('File MeI_TS.gjf').click()
   await expect(preview.getByLabel('Add MeI_TS.gjf')).not.toBeChecked()

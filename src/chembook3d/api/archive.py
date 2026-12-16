@@ -155,6 +155,12 @@ class PlanIn(BaseModel):
         default_factory=list,
         description="Full paths of planned files to leave out; an output's path leaves out its job",
     )
+    levels: list[str] = Field(
+        default_factory=list,
+        description="D316: composite level keys (levelId~geometryLevelId, from "
+        "get_energy_options): plan only the calculations behind the energies at them; none: "
+        "every output not archived yet",
+    )
 
 
 async def _plan(request: Request, body: PlanIn, agent: bool) -> tuple[archive.Plan, servers.Server]:
@@ -168,7 +174,9 @@ async def _plan(request: Request, body: PlanIn, agent: bool) -> tuple[archive.Pl
             if not text:
                 raise archive.ArchiveError("Give the archive folder (location).")
             location = archive.parse_location(text)
-            return archive.collect(session, investigation.folder, server, servers.load(), location)
+            found = archive.collect(session, investigation.folder, server, servers.load(), location)
+            archive.narrow(session, found, body.levels)  # D316
+            return found
 
     try:
         collected = await asyncio.to_thread(gather)
@@ -223,6 +231,7 @@ def _run_out(run: ArchiveRun, applied: int = 0) -> dict[str, Any]:
         "files": len(files),
         "from_this_computer": sum(1 for f in files if f["src"] == archive_script.PC),
         "applied_outputs": applied,
+        "levels": [lv["label"] for lv in run.plan.get("levels", [])],
     }
 
 

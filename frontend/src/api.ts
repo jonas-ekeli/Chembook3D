@@ -1659,6 +1659,8 @@ export type ArchiveRun = {
   files: number
   from_this_computer: number
   applied_outputs: number
+  /** D316: the labels of the levels of theory the run was narrowed to (none: everything). */
+  levels: string[]
 }
 export type ArchiveState = {
   locations: Record<string, string>
@@ -1688,12 +1690,22 @@ export type ArchivePlan = {
     from_this_computer: number
     jobs_skipped: number
     outputs_skipped: number
+    outside_levels: number
   }
+  /** D316: every level of theory with the jobs ticking it would keep. */
+  levels: { key: string; label: string; jobs: number }[]
+  chosen_levels: { key: string; label: string }[]
   jobs: ArchiveJob[]
   skipped: { source_file_id: string; origin: string; reason: string }[]
   warnings: string[]
 }
-export type ArchivePlanIn = { server_id: string; location?: string; include: string[]; exclude: string[] }
+export type ArchivePlanIn = {
+  server_id: string
+  location?: string
+  include: string[]
+  exclude: string[]
+  levels?: string[]
+}
 export type ArchiveWritten = ArchiveRun & { plan: ArchivePlan['counts']; next: string[] }
 export type ArchiveSent = {
   sent: string[]
