@@ -183,25 +183,24 @@ export async function dragBy(page: Page, handle: Locator, dx: number, dy: number
   await page.mouse.up()
 }
 
-/** The canvas's pan and zoom as drawn now; give it to canvasSettled before a move starts. */
-export const canvasTransform = (page: Page) =>
-  page.locator('.react-flow__viewport').evaluate((element) => (element as HTMLElement).style.transform)
-
 /**
- * Waits until the canvas has stopped moving: its pan and zoom are the same at two looks 0.4 s
+ * Waits until the canvas has stopped moving: no fit or centring it started is waiting or running
+ * (the canvas is aria-busy until then), and its pan and zoom are the same at two looks 0.4 s
  * apart. Switching canvas fits it into view after 80 ms (0.2 s), and showing a node centres it
  * (0.3 s); a double click sent meanwhile lands its two clicks on different places, and a click
- * is aimed where the box was. `from` is the transform taken before the action that moves the
- * view: the wait then also lasts until the view has left it, as on a busy runner the fit can
- * start later than both looks.
+ * is aimed where the box was. Two looks alone could both come before a fit that starts late on
+ * a busy runner (CI 2026-12-16).
  */
-export async function canvasSettled(page: Page, from?: string) {
+export async function canvasSettled(page: Page) {
+  await expect(page.locator('div.canvas[aria-label="Canvas"]')).not.toHaveAttribute('aria-busy', 'true')
+  const transform = () =>
+    page.locator('.react-flow__viewport').evaluate((element) => (element as HTMLElement).style.transform)
   let last: string | null = null
   await expect
     .poll(
       async () => {
-        const now = await canvasTransform(page)
-        const same = now === last && now !== from
+        const now = await transform()
+        const same = now === last
         last = now
         return same
       },

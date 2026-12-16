@@ -1465,15 +1465,32 @@ function CanvasView({
     [],
   )
 
-  useEffect(() => {
+  // The canvas is aria-busy while a fit or centring it started itself is waiting or running, so
+  // nothing is aimed at a card that is about to move (the UI tests' canvasSettled waits for it).
+  // Set on the element, not through state, so the canvas is not drawn again for it.
+  const moves = useRef(0)
+  const moving = useCallback((by: number) => {
+    moves.current += by
+    if (moves.current) wrapper.current?.setAttribute('aria-busy', 'true')
+    else wrapper.current?.removeAttribute('aria-busy')
+  }, [])
+  const move = useCallback(
+    (go: () => Promise<unknown>) => {
+      moving(1)
+      void go().finally(() => moving(-1))
+    },
+    [moving],
+  )
+
+  useLayoutEffect(() => {
     if (!focus) return
     const internal = flow.getInternalNode(focus.id)
     if (!internal) return
     const { x, y } = internal.internals.positionAbsolute
     const width = internal.measured.width ?? NODE_WIDTH
     const height = internal.measured.height ?? 60
-    flow.setCenter(x + width / 2, y + height / 2, { zoom: Math.max(flow.getZoom(), 1), duration: 300 })
-  }, [focus, flow])
+    move(() => flow.setCenter(x + width / 2, y + height / 2, { zoom: Math.max(flow.getZoom(), 1), duration: 300 }))
+  }, [focus, flow, move])
 
   const position = (event: { clientX: number; clientY: number }) =>
     flow.screenToFlowPosition({ x: event.clientX, y: event.clientY })
@@ -1705,13 +1722,22 @@ function CanvasView({
     !data.groups.some((g) => (g.canvas_id ?? null) === canvasId) &&
     !subsOf(data).some((sub) => sub.parent_id === canvasId)
   // D193: a canvas switched to (Open, the breadcrumb, Esc) is fitted into view once drawn.
+  // Busy from the switch itself (a layout effect, so in the same frame as the new canvas).
   const shownCanvas = useRef(canvasId)
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (shownCanvas.current === canvasId) return
     shownCanvas.current = canvasId
-    const timer = setTimeout(() => void flow.fitView({ ...FIT_VIEW, duration: 200 }), 80)
-    return () => clearTimeout(timer)
-  }, [canvasId, flow])
+    moving(1)
+    let waiting = true
+    const timer = setTimeout(() => {
+      waiting = false
+      void flow.fitView({ ...FIT_VIEW, duration: 200 }).finally(() => moving(-1))
+    }, 80)
+    return () => {
+      clearTimeout(timer)
+      if (waiting) moving(-1)
+    }
+  }, [canvasId, flow, moving])
 
   const dropTarget = (event: DragEvent) => {
     const element = (event.target as HTMLElement).closest('.react-flow__node')
