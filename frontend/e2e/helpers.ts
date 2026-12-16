@@ -184,11 +184,15 @@ export async function dragBy(page: Page, handle: Locator, dx: number, dy: number
 }
 
 /**
- * Waits until the canvas has stopped moving: its pan and zoom are the same at two looks 0.4 s
+ * Waits until the canvas has stopped moving: no fit or centring it started is waiting or running
+ * (the canvas is aria-busy until then), and its pan and zoom are the same at two looks 0.4 s
  * apart. Switching canvas fits it into view after 80 ms (0.2 s), and showing a node centres it
- * (0.3 s); a double click sent meanwhile lands its two clicks on different places.
+ * (0.3 s); a double click sent meanwhile lands its two clicks on different places, and a click
+ * is aimed where the box was. Two looks alone could both come before a fit that starts late on
+ * a busy runner (CI 2026-12-16).
  */
 export async function canvasSettled(page: Page) {
+  await expect(page.locator('div.canvas[aria-label="Canvas"]')).not.toHaveAttribute('aria-busy', 'true')
   const transform = () =>
     page.locator('.react-flow__viewport').evaluate((element) => (element as HTMLElement).style.transform)
   let last: string | null = null

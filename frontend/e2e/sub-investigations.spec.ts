@@ -60,9 +60,14 @@ test('a sub-investigation: made from a node, expanded here, opened and dissolved
   await expect(page.getByRole('group', { name: 'Outside: A-S1' })).toBeVisible()
 
   // A stub opens the canvas its node is on and selects it.
+  const viewState = async () => (await (await page.request.get('/api/view-state')).json()).canvas
   await page.getByRole('group', { name: 'Outside: A-S1' }).click()
   await expect(crumbs).toHaveCount(0)
   await expect(page.getByLabel('Node inspector').getByRole('heading', { name: 'A-S1' })).toBeVisible()
+  // The main canvas is remembered before the box is opened again: else the wait for the box
+  // below can pass on the save made by Open above, and the reload drops the later one still
+  // queued behind this slow save (Windows CI 2026-12-08: no breadcrumb after the reload).
+  await expect.poll(viewState).toBeNull()
   // The main canvas is fitted into view and A-S1 centred: a double click sent while it moves
   // misses the box (CI 2026-11-30).
   await canvasSettled(page)
@@ -70,13 +75,16 @@ test('a sub-investigation: made from a node, expanded here, opened and dissolved
   // The open canvas is remembered; Esc with nothing selected goes back up.
   await box(page, 'Side path').dblclick()
   await expect(crumbs).toBeVisible()
-  await expect.poll(async () => (await (await page.request.get('/api/view-state')).json()).canvas).toBe(sub.id)
+  await expect.poll(viewState).toBe(sub.id)
   await page.reload()
   await expect(crumbs.getByRole('button', { name: 'Side path' })).toBeVisible()
   await page.locator('.react-flow__pane').click({ position: { x: 10, y: 10 } })
   await page.keyboard.press('Escape')
   await expect(crumbs).toHaveCount(0)
   await expect(card(page, 'T-S0')).toBeVisible()
+  // Going up fits the main canvas into view: a click sent while it moves is aimed where the
+  // box was (Windows CI 2026-12-16: the box was never selected).
+  await canvasSettled(page)
 
   // Remove…: Dissolve puts the node back where the box was.
   await box(page, 'Side path').click()
