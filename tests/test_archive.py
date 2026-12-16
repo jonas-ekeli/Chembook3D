@@ -564,6 +564,12 @@ def test_an_archive_run_copies_checks_applies_and_is_undone(open_client, tmp_pat
         "Test/Water/extra",
     ]
 
+    # D317: a run whose apply stands cannot be discarded (the page, and the agent as well).
+    local = TestClient(client.app, base_url=APP, client=("127.0.0.1", 50000))
+    page, agent = {"origin": APP}, {"x-chembook-client": "claude"}
+    refused = local.post(f"/api/archive/runs/{run.id}/discard", headers=agent)
+    assert refused.status_code == 409 and "Undo the apply" in refused.json()["detail"]
+
     # Undo puts the old origins back and lets a later run take the files again.
     with sessions.begin() as session:
         moved = session.scalars(select(SourceFile).where(SourceFile.original_name == "water.out"))
@@ -581,6 +587,32 @@ def test_an_archive_run_copies_checks_applies_and_is_undone(open_client, tmp_pat
         ).one()
         with pytest.raises(archive.ArchiveError, match="undone already"):
             archive.undo_plan(session, entry["id"])
+
+    # D317: applied and undone, the run can be discarded; its report is then never checked or
+    # applied, outputs are not sent for it, and a new plan takes the same outputs into the same
+    # folders (no -2 from a discarded run).
+    _, before, _ = _run(client, str(nird), sessions, folder, home)
+    discarded = local.post(f"/api/archive/runs/{run.id}/discard", headers=page)
+    assert discarded.status_code == 200, discarded.text
+    assert discarded.json()["state"] == "discarded"
+    assert (
+        str(home) in discarded.json()["note"] and "does not delete it" in discarded.json()["note"]
+    )
+    for call in (
+        local.get(f"/api/archive/runs/{run.id}/report"),
+        local.post(f"/api/archive/runs/{run.id}/apply", headers=page),
+        local.post(f"/api/archive/runs/{run.id}/outputs", headers=page),
+        local.post(f"/api/archive/runs/{run.id}/discard", headers=page),
+    ):
+        assert call.status_code == 409 and f"run {run.id} was discarded" in call.text.lower()
+    assert [r["state"] for r in local.get("/api/archive").json()["runs"] if r["id"] == run.id] == [
+        "discarded"
+    ]
+    _, after, _ = _run(client, str(nird), sessions, folder, home)
+    assert sorted(j.folder for j in after.jobs) == sorted(j.folder for j in before.jobs)
+    assert not any("-2" in j.folder for j in after.jobs)
+    with sessions() as session:
+        assert archive_delete.collect(session, "saga", run.id).targets == []
 
     # To another host: folders made over ssh (a stub that runs the command here), each file
     # copied by rsync over it, the outputs of this computer copied on from beside the script.

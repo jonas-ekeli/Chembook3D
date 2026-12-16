@@ -274,6 +274,13 @@ test('import outputs from the directory the Saga terminal is in', async ({ page 
   const scripts = readdirSync(WORK).filter((name) => name.startsWith('archive-'))
   expect(scripts).toHaveLength(1)
   rmSync(join(WORK, scripts[0])) // the next tests list the directory
+  // D317: the written run is given up (the script file stays where it was, which is the person's).
+  await archive.getByRole('button', { name: 'Discard…' }).click()
+  const discard = page.getByRole('dialog', { name: /Discard run \d+\?/ })
+  await expect(discard).toContainText('Nothing is archived until you write and run a new script.')
+  await discard.getByRole('button', { name: 'Discard run' }).click()
+  await expect(archive.getByLabel('Runs')).toContainText('discarded')
+  await expect(archive.getByRole('button', { name: 'Discard…' })).toHaveCount(0)
   await archive.getByRole('button', { name: 'Close' }).click()
 
   await panel.getByRole('button', { name: 'Log out' }).click()
