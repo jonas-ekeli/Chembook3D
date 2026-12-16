@@ -336,11 +336,13 @@ async def write_archive_script(body: PlanIn, request: Request) -> dict[str, Any]
     return {**out, "plan": found.as_dict()["counts"], "next": steps}
 
 
-def _run(session, run_id: int) -> ArchiveRun:
+def _run(session, run_id: int, discarded: bool = False) -> ArchiveRun:
     archive.refuse_playground(session)
     run = session.get(ArchiveRun, run_id)
     if run is None or not run.script_path:
         raise HTTPException(404, "No such archive run.")
+    if run.state == "discarded" and not discarded:
+        raise HTTPException(409, f"Run {run.id} was discarded.")  # D317b
     return run
 
 
@@ -539,6 +541,34 @@ async def apply_archive_report(run_id: int, request: Request) -> dict[str, Any]:
         if entry is not None
         else "No job could be applied.",
     }
+
+
+@router.post("/runs/{run_id}/discard")
+def discard_archive_run(run_id: int, request: Request) -> dict[str, Any]:
+    """D317: give up a run that has no standing archive record, so its outputs are planned
+    again by a new run. Its report can then never be checked or applied. The script stays where
+    it is (the app never deletes on a server), and so do files Send outputs placed."""
+    _agent(request)
+    investigation = _investigation(request)
+    with investigation.sessions.begin() as session:
+        run = _run(session, run_id, discarded=True)
+        try:
+            archive.discard(session, run)
+        except archive.ArchiveError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        server = servers.find(run.server_id)
+        out = _run_out(run)
+    where = server.name if server else out["server_id"]
+    note = (
+        f"Run {run_id} was discarded: its report can no longer be applied. The script "
+        f"{out['script_path']} is still on {where}; the app does not delete it there."
+    )
+    if out["from_this_computer"]:
+        note += (
+            " Files Send outputs may already have placed in the archive stay there too; a "
+            "new run finds them present and leaves them alone."
+        )
+    return {**out, "note": note}
 
 
 # ---------- undo (D315c) ----------

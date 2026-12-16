@@ -20,6 +20,7 @@ const STATE_TEXT: Record<string, string> = {
   new: 'not written',
   written: 'script written, not applied',
   applied: 'applied',
+  discarded: 'discarded',
 }
 
 const JOB_STATE: Record<string, string> = {
@@ -61,6 +62,7 @@ export function ArchiveWindow({
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<ArchiveRun | null>(null)
+  const [discarding, setDiscarding] = useState<ArchiveRun | null>(null)
 
   const load = useCallback(
     () =>
@@ -124,13 +126,26 @@ export function ArchiveWindow({
     })
 
   const runs = state?.runs ?? []
-  const chosen = runs.find((r) => r.id === selected) ?? null
+  const chosen = runs.find((r) => r.id === selected && r.state !== 'discarded') ?? null
   const serverName = (id: string) => servers.find((s) => s.id === id)?.name ?? id
 
   // In place of the window while it is open (one dialog at a time: Escape closes only it).
   if (deleting)
     return (
       <DeleteScriptDialog run={deleting} serverName={serverName(deleting.server_id)} onClose={() => setDeleting(null)} />
+    )
+
+  if (discarding)
+    return (
+      <DiscardRunDialog
+        run={discarding}
+        serverName={serverName(discarding.server_id)}
+        onClose={() => setDiscarding(null)}
+        onDone={() => {
+          setDiscarding(null)
+          void load()
+        }}
+      />
     )
 
   return (
@@ -242,29 +257,96 @@ export function ArchiveWindow({
           <p className="muted">No script written yet.</p>
         ) : (
           <ul>
-            {runs.map((r) => (
-              <li key={r.id} aria-current={r.id === selected ? 'true' : undefined}>
-                <button className="link" onClick={() => setSelected(r.id)}>
-                  Run {r.id}
-                </button>{' '}
-                · {serverName(r.server_id)} · {new Date(r.created_at).toLocaleString()} · {r.jobs} job
-                {r.jobs === 1 ? '' : 's'}, {r.files} file{r.files === 1 ? '' : 's'} · <code>{r.location}</code> ·{' '}
-                {STATE_TEXT[r.state] ?? r.state}
-                {r.levels.length > 0 && ` · levels: ${r.levels.join('; ')}`}
-                {r.applied_outputs > 0 && ` (${r.applied_outputs} output${r.applied_outputs === 1 ? '' : 's'})`}
-                {r.applied_outputs > 0 && (
-                  <>
-                    {' '}
-                    <button className="quiet" onClick={() => setDeleting(r)}>
-                      Make delete script…
-                    </button>
-                  </>
-                )}
-              </li>
-            ))}
+            {runs.map((r) =>
+              r.state === 'discarded' ? (
+                <li key={r.id} className="muted">
+                  Run {r.id} · {serverName(r.server_id)} · {new Date(r.created_at).toLocaleString()} · <code>{r.location}</code> ·{' '}
+                  {STATE_TEXT.discarded}
+                </li>
+              ) : (
+                <li key={r.id} aria-current={r.id === selected ? 'true' : undefined}>
+                  <button className="link" onClick={() => setSelected(r.id)}>
+                    Run {r.id}
+                  </button>{' '}
+                  · {serverName(r.server_id)} · {new Date(r.created_at).toLocaleString()} · {r.jobs} job
+                  {r.jobs === 1 ? '' : 's'}, {r.files} file{r.files === 1 ? '' : 's'} · <code>{r.location}</code> ·{' '}
+                  {STATE_TEXT[r.state] ?? r.state}
+                  {r.levels.length > 0 && ` · levels: ${r.levels.join('; ')}`}
+                  {r.applied_outputs > 0 && ` (${r.applied_outputs} output${r.applied_outputs === 1 ? '' : 's'})`}
+                  {r.applied_outputs > 0 && (
+                    <>
+                      {' '}
+                      <button className="quiet" onClick={() => setDeleting(r)}>
+                        Make delete script…
+                      </button>
+                    </>
+                  )}
+                  {r.applied_outputs === 0 && (
+                    <>
+                      {' '}
+                      <button className="quiet" onClick={() => setDiscarding(r)}>
+                        Discard…
+                      </button>
+                    </>
+                  )}
+                </li>
+              ),
+            )}
           </ul>
         )}
       </section>
+    </Modal>
+  )
+}
+
+/** D317: confirm discarding a run that has no standing archive record. Nothing on the server is
+ * touched: the script stays there. */
+function DiscardRunDialog({
+  run,
+  serverName,
+  onClose,
+  onDone,
+}: {
+  run: ArchiveRun
+  serverName: string
+  onClose: () => void
+  onDone: () => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const confirm = () => {
+    setBusy(true)
+    setError(null)
+    api.archiveDiscard(run.id).then(onDone, (err: unknown) => {
+      setError(errorText(err))
+      setBusy(false)
+    })
+  }
+  return (
+    <Modal
+      title={`Discard run ${run.id}?`}
+      onClose={onClose}
+      actions={
+        <>
+          <button onClick={onClose}>Cancel</button>
+          <button className="danger" disabled={busy} onClick={confirm}>
+            {busy ? 'Discarding…' : 'Discard run'}
+          </button>
+        </>
+      }
+    >
+      <p>
+        Discard run {run.id}? Its report can no longer be applied. The script <code>{run.script_path}</code> stays on{' '}
+        {serverName}; delete it there yourself if you like. Nothing is archived until you write and run a new script.
+      </p>
+      {run.from_this_computer > 0 && (
+        <p className="muted">Outputs from this computer that Send outputs already placed in the archive stay there.</p>
+      )}
+      {error && (
+        <p role="alert" className="error">
+          {error}
+        </p>
+      )}
     </Modal>
   )
 }

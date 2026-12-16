@@ -3402,6 +3402,7 @@ export const api = {
   archiveWrite: (body: ArchivePlanIn) => request<ArchiveWritten>('POST', '/archive/runs', body),
   archiveSend: (runId: number) => request<ArchiveSent>('POST', `/archive/runs/${runId}/outputs`),
   archiveReport: (runId: number) => request<ArchiveReport>('GET', `/archive/runs/${runId}/report`),
+  archiveDiscard: (runId: number) => request<ArchiveRun & { note: string }>('POST', `/archive/runs/${runId}/discard`),
   archiveApply: (runId: number) => request<ArchiveApplied>('POST', `/archive/runs/${runId}/apply`),
   archiveUndoPreview: (entryId: number) => request<ArchiveUndo>('GET', `/archive/applies/${entryId}/undo`),
   undoArchive: (entryId: number) => request<ArchiveUndo>('POST', `/archive/applies/${entryId}/undo`),

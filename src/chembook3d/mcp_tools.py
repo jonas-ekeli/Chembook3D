@@ -1383,6 +1383,19 @@ TOOLS: list[ToolSpec] = [
         help={"run_id": "The run's id, from write_archive_script or list_archive_runs."},
     ),
     T(
+        "discard_archive_run",
+        "write",
+        "POST",
+        "/api/archive/runs/{run_id}/discard",
+        "Discard an archive run that has no standing archive record (never applied, or every "
+        "apply undone), for instance a script the person does not mean to run: its report can "
+        "then never be checked or applied, and a new plan takes its outputs again (D317). The "
+        "script stays on the server (the app never deletes there), and so do files Send outputs "
+        "placed; the answer names the script's path so the person can delete it themselves. "
+        "Refused when the run's apply stands: the person undoes it in the history first.",
+        help={"run_id": "The run's id, from write_archive_script or list_archive_runs."},
+    ),
+    T(
         "make_archive_delete_script",
         "write",
         "POST",

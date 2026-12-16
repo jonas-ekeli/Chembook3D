@@ -193,6 +193,8 @@ the folder; untick what you do not want, or tick a file that was not picked.
 
 Later runs take only outputs that have not been archived yet.
 
+If you decide not to run a script, press **Discard…** on its run in the list (a run that was never applied, or whose apply you undid). Its report can then no longer be applied, and a new plan starts from scratch. The script stays on the cluster; delete it there yourself if you like.
+
 **Safety.** Chembook3D and Claude never run commands on the cluster, and never delete, move or
 overwrite anything there. The script copies with `rsync --ignore-existing`, refuses links, and
 computes the SHA-256 of every original and copy; it contains no `rm`, `mv` or `chmod`. In the

@@ -31,7 +31,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from chembook3d.api.downloads import file_name
@@ -1098,6 +1098,32 @@ def apply(
     run.state = "applied"
     session.flush()
     return entry
+
+
+# ---------- discarding a run (D317) ----------
+
+
+def refuse_discarded(run: ArchiveRun) -> None:
+    if run.state == "discarded":
+        raise ArchiveError(f"Run {run.id} was discarded.")
+
+
+def discard(session: Session, run: ArchiveRun) -> None:
+    """D317a: the run's report can no longer be checked or applied, so a new plan takes its
+    outputs again. Only while no archive record of the run stands (never applied, or every apply
+    undone: `run.state` stays "applied" after an undo, so the records decide). Nothing on a
+    server is touched."""
+    refuse_discarded(run)
+    standing = session.scalar(
+        select(func.count()).select_from(ArchiveRecord).where(ArchiveRecord.run_id == run.id)
+    )
+    if standing:
+        raise ArchiveError(
+            f"Run {run.id} was applied and {standing} output(s) still have its archive record. "
+            "Undo the apply in the history first."
+        )
+    run.state = "discarded"
+    session.flush()
 
 
 # ---------- undo (one apply, from its history entry) ----------
