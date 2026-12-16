@@ -149,6 +149,54 @@ def test_the_delete_script_lists_quoted_files_deletes_only_with_rm_and_reaches_n
     assert "archive/" in sync.IGNORED  # it stays on this computer, also when synced
 
 
+def test_levels_keep_only_the_jobs_behind_their_energies(open_client, tmp_path):
+    """D316, T-ARC-05: at the level single point // DFT optimization a node's single point and
+    its opt-freq job are kept; its pre-optimization and a node with only a low-level job (a
+    MACE or xTB result) are left out and counted; no level keeps everything."""
+    from tests.test_pre_optimization import DFT_END, GUESS, PRE_END, pre_optimization, xyz
+
+    client = open_client
+    investigation = client.app.state.investigation
+    work = tmp_path / "work"
+    work.mkdir()
+    files = {
+        "a_pre.log": pre_optimization(),
+        "a_opt.log": gaussian_text.opt_freq(PRE_END, DFT_END),
+        "a_sp.log": gaussian_text.single_point(DFT_END),
+        "m_ml.log": pre_optimization(),
+    }
+    nodes = {}
+    for label, names in (("A", ["a_pre.log", "a_opt.log", "a_sp.log"]), ("M", ["m_ml.log"])):
+        nodes[label] = client.post("/api/nodes", json={"label": label, "xyz": xyz(GUESS)}).json()
+        for name in names:
+            (work / name).write_text(files[name], encoding="utf-8")
+            _import(client, name, files[name], nodes[label]["id"], "Saga", f"saga:{work / name}")
+    options = client.get("/api/energies/options").json()["levels"]
+    key = next(
+        o["key"] for o in options if o["label"].endswith("DEF2TZVP // Gaussian B3LYP/6-31G(D)")
+    )
+
+    def planned(*levels):
+        with investigation.sessions() as session:
+            collected = archive.collect(
+                session, investigation.folder, SAGA, [SAGA], archive.parse_location("/nird/NS1")
+            )
+            archive.narrow(session, collected, levels)
+            found = archive.plan(session, collected, _listings(collected))
+        return found, sorted(j.stem for j in found.planned)
+
+    everything, names = planned()
+    assert names == ["a_opt", "a_pre", "a_sp", "m_ml"] and everything.outside_levels == 0
+    found, names = planned(key)
+    assert names == ["a_opt", "a_sp"] and found.outside_levels == 2
+    assert found.stored()["levels"][0]["key"] == key
+    counts = {o["key"]: o["jobs"] for o in found.as_dict()["levels"]}
+    assert counts[key] == 2 and max(counts.values()) <= 3
+    assert found.as_dict()["counts"]["outside_levels"] == 2
+    with pytest.raises(archive.ArchiveError):
+        planned("nonsense")
+
+
 # ---------- one run end to end (Linux: bash and rsync) ----------
 
 needs_bash = pytest.mark.skipif(

@@ -6051,6 +6051,10 @@ li.merge-conflict .merge-kind {
 .archive-tree {
   padding-left: 0;
 }
+.archive-levels {
+  border: 1px solid var(--border);
+  margin: 0 0 0.5rem;
+}
 .archive-warnings,
 .archive-warning {
   color: var(--warn-text);

@@ -1306,7 +1306,12 @@ TOOLS: list[ToolSpec] = [
         "folder it goes to (<archive>/<investigation>/<sub-investigation>/.../<group>/<node>/"
         "<job>/), other files of its folder as choices, and warnings (missing, size differs, "
         "links, another server). Outputs imported from this computer go too (their stored "
-        "copies). Lists only the folders of the investigation's own outputs; changes nothing.",
+        "copies). Lists only the folders of the investigation's own outputs; changes nothing. "
+        "With `levels` (D316) it plans only the calculations behind the energies at those "
+        "levels of theory (each node's single point, frequency job and geometry optimization), "
+        "leaving MACE, xTB and pre-optimizations no energy there uses; the answer's `levels` "
+        "lists every level with the jobs it would keep and counts.outside_levels the outputs "
+        "left out (they stay unarchived for a later run).",
         help={
             "server_id": "The work cluster, from list_servers (e.g. 'saga'); logged in.",
             "location": "The archive folder: a full path the cluster can write (e.g. "
@@ -1315,6 +1320,9 @@ TOOLS: list[ToolSpec] = [
             "include": "Full paths from the plan's choices to add.",
             "exclude": "Full paths of planned files to leave out; an output's own path leaves "
             "out its whole job.",
+            "levels": "Optional composite level keys (get_energy_options: levelId~geometryLevelId) "
+            "to keep only the calculations behind their energies; left out: every output not "
+            "archived yet.",
         },
     ),
     T(
@@ -1334,6 +1342,7 @@ TOOLS: list[ToolSpec] = [
             "location": "As for plan_archive.",
             "include": "As for plan_archive.",
             "exclude": "As for plan_archive.",
+            "levels": "As for plan_archive.",
         },
         allowed_in_app=True,
     ),

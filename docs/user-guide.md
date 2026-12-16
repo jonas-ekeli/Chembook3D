@@ -731,6 +731,9 @@ the folder; untick what you do not want, or tick a file that was not picked.
    logged-in server's tab. Archiving is not offered in a playground or a read-only copy.
 2. Choose the **Cluster** and type the **Archive folder**, then press **Plan**. Outputs that
    came from this computer are listed too; outputs on another server are skipped, with the reason.
+   To archive only some calculations, tick **Levels of theory** at the top of the plan: you get
+   just the calculations behind the energies at those levels (single point, frequency job and
+   geometry optimization), not xTB, MACE or pre-optimizations. The rest stays for a later run.
 3. Press **Write script**. It creates a new file in the terminal's current folder, never over
    an existing one. If Claude should do this step, tick **Let Claude add new files on this
    server** on the server's tab first.

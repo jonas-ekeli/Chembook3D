@@ -6,6 +6,8 @@ The steps, each changing nothing on a cluster but new files:
 - `collect`: which imported outputs go: every SourceFile with no archive record, by origin: on
   the chosen server (the folders to list), on this computer or WSL (its stored copy, D315g), or
   elsewhere (a warning).
+- `narrow` (D316): with ticked composite levels, keeps only the jobs that hold an output behind
+  an energy at one of them (`level_outputs`), before the folders are listed.
 - `plan`: from the folders' listings (the keeper's `list`, done by `api/archive.py`), the jobs:
   each output with its siblings `stem.*` and `stem_*`, the `%chk` file it names in its folder,
   or for a Saga helper job its whole `node-<attempt>/` folder (D315e), and the other files of
@@ -47,8 +49,9 @@ from chembook3d.models import (
     SourceFile,
     SubInvestigation,
 )
-from chembook3d.services import archive_script, history
+from chembook3d.services import archive_script, energies, history, levels
 from chembook3d.services import files as file_service
+from chembook3d.services.records import RecordError
 
 ACTION = "archive"  # the history entry of an apply (record_type "archive", the run's id)
 UNDO_ACTION = "undo_archive"
@@ -230,6 +233,12 @@ class Collected:
     remote: list[Output] = field(default_factory=list)
     local: list[Output] = field(default_factory=list)
     skipped: list[dict[str, str]] = field(default_factory=list)
+    # D316: the ticked levels as {key, label}, every level with its job count, the outputs left
+    # out of the plan because no ticked level uses them, and notes for the plan's warnings.
+    levels: list[dict[str, str]] = field(default_factory=list)
+    level_options: list[dict[str, Any]] = field(default_factory=list)
+    outside_levels: int = 0
+    notes: list[str] = field(default_factory=list)
 
     def folders(self) -> tuple[set[str], set[str]]:
         """Folders to list (one level) and helper attempt folders to list whole."""
@@ -314,6 +323,91 @@ def collect(
     return found
 
 
+# ---------- the calculations behind levels of theory (D316) ----------
+
+
+def _geometry_optimization(node: energies.NodeEnergies, key: energies.LevelKey):
+    """The optimization the node's geometry at this level comes from (D316a): the one its
+    geometry came from (`levels.node_geometry_optimization`, D100) when that is at the level's
+    geometry half; otherwise the one the energies code gives the level (`optimization_at`: the
+    latest free optimization there, the one the frequency job at that level sits on)."""
+    found = levels.node_geometry_optimization(node.node, node._tolerance)
+    if found is not None and found.level_id == key.geometry_level_id:
+        return found
+    return node.optimization_at(key)
+
+
+def level_outputs(session: Session) -> tuple[dict[str, set[str]], dict[str, str]]:
+    """D316: for each composite level key the energies show (`Energies.options`), the ids of
+    the SourceFiles holding the calculations behind its energies, and its label. For every
+    node and free species with an energy at the level (conformers and nodes on no profile
+    too): the calculation giving E (`energy_calculation_id`; at a level without a single point
+    the optimization itself), the frequency job giving the thermal correction
+    (`thermo_calculation_id` of H, G and G_qh) and the optimization its geometry comes from.
+    Nothing is re-derived: the values are the ones the energy view shows."""
+    found = energies.Energies(session)
+    taken: dict[str, set[str]] = {}
+    labels: dict[str, str] = {}
+    for option in found.options():
+        labels[option["key"]] = option["label"]
+        key = energies.LevelKey.decode(option["key"])
+        ids: set[str] = set()
+        for node in found.nodes.values():
+            types = node.available().get(key)
+            if not types:
+                continue
+            calculations = []
+            for kind in energies.ENERGY_TYPES:
+                if kind in types:
+                    value = node.value(key, kind)
+                    calculations += [value.energy_calculation_id, value.thermo_calculation_id]
+            by_id = {c.id: c for c in node.node.calculations}
+            chosen = [by_id.get(i) for i in calculations if i]
+            chosen.append(_geometry_optimization(node, key))
+            ids |= {c.source_file_id for c in chosen if c is not None and c.source_file_id}
+        taken[option["key"]] = ids
+    return taken, labels
+
+
+def narrow(session: Session, collected: Collected, keys: Iterable[str]) -> None:
+    """D316c, d: list every level with how many planned jobs it would keep; with ticked
+    levels keep only the jobs holding at least one output behind them (a job goes whole, a
+    Saga helper folder too), counting the outputs left out. Left-out outputs get no archive
+    record, so a later run takes them."""
+    keys = list(dict.fromkeys(keys))
+    for key in keys:
+        try:
+            energies.LevelKey.decode(key)
+        except RecordError as exc:
+            raise ArchiveError(str(exc)) from exc
+    taken, labels = level_outputs(session)
+    jobs = _jobs(collected)
+    collected.level_options = [
+        {
+            "key": key,
+            "label": labels[key],
+            "jobs": sum(1 for j in jobs if any(o.id in ids for o in j.outputs)),
+        }
+        for key, ids in taken.items()
+    ]
+    if not keys:
+        return
+    chosen: set[str] = set()
+    for key in keys:
+        if key not in taken:
+            collected.notes.append(
+                f"No node has an energy at the level {key}; nothing is taken for it."
+            )
+        chosen |= taken.get(key, set())
+    kept = {o.id for j in jobs if any(o.id in chosen for o in j.outputs) for o in j.outputs}
+    collected.outside_levels = sum(
+        1 for o in [*collected.remote, *collected.local] if o.id not in kept
+    )
+    collected.remote = [o for o in collected.remote if o.id in kept]
+    collected.local = [o for o in collected.local if o.id in kept]
+    collected.levels = [{"key": k, "label": labels.get(k, k)} for k in keys]
+
+
 # ---------- the plan ----------
 
 
@@ -366,6 +460,9 @@ class Plan:
     jobs: list[Job]
     skipped: list[dict[str, str]]
     warnings: list[str]
+    levels: list[dict[str, str]] = field(default_factory=list)  # D316: the ticked levels
+    level_options: list[dict[str, Any]] = field(default_factory=list)
+    outside_levels: int = 0
 
     @property
     def planned(self) -> list[Job]:
@@ -386,7 +483,10 @@ class Plan:
                 "from_this_computer": sum(1 for f in files if f.source == archive_script.PC),
                 "jobs_skipped": len(self.jobs) - len(planned),
                 "outputs_skipped": len(self.skipped),
+                "outside_levels": self.outside_levels,
             },
+            "levels": self.level_options,
+            "chosen_levels": self.levels,
             "jobs": [
                 {
                     "key": j.key,
@@ -429,6 +529,7 @@ class Plan:
             "archive": self.location.path,
             "host": self.location.host,
             "top": self.top,
+            "levels": self.levels,
             "jobs": [
                 {
                     "folder": j.folder,
@@ -739,7 +840,10 @@ def plan(
         collected.top,
         jobs,
         collected.skipped,
-        warnings,
+        [*collected.notes, *warnings],
+        collected.levels,
+        collected.level_options,
+        collected.outside_levels,
     )
 
 

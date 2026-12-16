@@ -55,6 +55,7 @@ export function ArchiveWindow({
   const [location, setLocation] = useState('')
   const [ticks, setTicks] = useState<Ticks>({})
   const [plan, setPlan] = useState<ArchivePlan | null>(null)
+  const [levels, setLevels] = useState<string[]>([]) // D316: ticked composite level keys
   const [selected, setSelected] = useState<number | null>(runId ?? null)
   const [written, setWritten] = useState<string[] | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -84,10 +85,11 @@ export function ArchiveWindow({
     if (!typed) setLocation(state?.locations[server] ?? '')
   }, [state, server, typed])
 
-  const body = (next: Ticks) => ({
+  const body = (next: Ticks, chosen: string[] = levels) => ({
     server_id: server,
     ...(location.trim() ? { location: location.trim() } : {}),
     ...tickLists(next),
+    ...(chosen.length ? { levels: chosen } : {}),
   })
   const run = (what: string, work: () => Promise<void>) => {
     setBusy(what)
@@ -96,15 +98,22 @@ export function ArchiveWindow({
       .catch((err: unknown) => setError(errorText(err)))
       .finally(() => setBusy(null))
   }
-  const makePlan = (next: Ticks) =>
+  const makePlan = (next: Ticks, chosen: string[] = levels) =>
     run('plan', async () => {
-      setPlan(await api.archivePlan(body(next)))
+      setPlan(await api.archivePlan(body(next, chosen)))
       setWritten(null)
     })
   const tick = (path: string, planned: boolean) => {
     const next = setTick(ticks, path, planned)
     setTicks(next)
     makePlan(next)
+  }
+  // A level ticked or unticked starts the plan again: the file ticks belong to the old plan.
+  const tickLevel = (key: string) => {
+    const next = levels.includes(key) ? levels.filter((k) => k !== key) : [...levels, key]
+    setLevels(next)
+    setTicks({})
+    makePlan({}, next)
   }
   const write = () =>
     run('write', async () => {
@@ -160,6 +169,7 @@ export function ArchiveWindow({
                   setTyped(false)
                   setPlan(null)
                   setTicks({})
+                  setLevels([])
                 }}
               >
                 {loggedIn.map((s) => (
@@ -200,7 +210,16 @@ export function ArchiveWindow({
             </button>
           )}
         </div>
-        {plan && <PlanView plan={plan} ticks={ticks} onTick={tick} busy={busy !== null} />}
+        {plan && (
+          <PlanView
+            plan={plan}
+            ticks={ticks}
+            levels={levels}
+            onLevel={tickLevel}
+            onTick={tick}
+            busy={busy !== null}
+          />
+        )}
       </section>
 
       {chosen && (
@@ -231,6 +250,7 @@ export function ArchiveWindow({
                 · {serverName(r.server_id)} · {new Date(r.created_at).toLocaleString()} · {r.jobs} job
                 {r.jobs === 1 ? '' : 's'}, {r.files} file{r.files === 1 ? '' : 's'} · <code>{r.location}</code> ·{' '}
                 {STATE_TEXT[r.state] ?? r.state}
+                {r.levels.length > 0 && ` · levels: ${r.levels.join('; ')}`}
                 {r.applied_outputs > 0 && ` (${r.applied_outputs} output${r.applied_outputs === 1 ? '' : 's'})`}
                 {r.applied_outputs > 0 && (
                   <>
@@ -327,11 +347,15 @@ function DeleteScriptDialog({
 function PlanView({
   plan,
   ticks,
+  levels,
+  onLevel,
   onTick,
   busy,
 }: {
   plan: ArchivePlan
   ticks: Ticks
+  levels: string[]
+  onLevel: (key: string) => void
   onTick: (path: string, planned: boolean) => void
   busy: boolean
 }) {
@@ -340,6 +364,34 @@ function PlanView({
   const { counts } = plan
   return (
     <div aria-label="Plan preview" className="archive-preview">
+      {plan.levels.length > 0 && (
+        <fieldset className="archive-levels" aria-label="Levels of theory">
+          <legend>Levels of theory (optional)</legend>
+          <p className="muted small">
+            Only the calculations behind the energies at the ticked levels (single point, frequency job, geometry
+            optimization). Nothing ticked: every calculation not archived yet.
+          </p>
+          <ul>
+            {plan.levels.map((lv) => (
+              <li key={lv.key}>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={levels.includes(lv.key)}
+                    disabled={busy}
+                    aria-label={`Level ${lv.label}`}
+                    onChange={() => onLevel(lv.key)}
+                  />{' '}
+                  {lv.label}
+                </label>{' '}
+                <span className="muted small">
+                  {lv.jobs} job{lv.jobs === 1 ? '' : 's'}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </fieldset>
+      )}
       <p>
         <strong>
           {counts.jobs} job{counts.jobs === 1 ? '' : 's'}, {counts.files} file{counts.files === 1 ? '' : 's'},{' '}
@@ -349,6 +401,8 @@ function PlanView({
         {counts.from_this_computer > 0 && `; ${counts.from_this_computer} from this computer`}
         {counts.jobs_skipped + counts.outputs_skipped > 0 &&
           `; ${counts.jobs_skipped + counts.outputs_skipped} left out`}
+        {counts.outside_levels > 0 &&
+          `; ${counts.outside_levels} output${counts.outside_levels === 1 ? '' : 's'} outside the ticked levels, not planned`}
       </p>
       {plan.warnings.length > 0 && (
         <ul className="archive-warnings" aria-label="Warnings">
