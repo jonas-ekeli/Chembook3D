@@ -43,26 +43,7 @@ CODE = "123456"
 HOME = "/cluster/home/jonas"
 SAGA_FILE_OPERATIONS = {"list_files", "read_file", "create_xyz"}
 SAGA_TS_OPERATIONS = {"prepare_ts", "submit_ts", "ts_status"}
-SAGA_NODE_OPERATIONS = {
-    "prepare_node",
-    "prepare_node_child",
-    "prepare_node_sp",
-    "prepare_node_retry",
-    "prepare_node_scan",  # D277
-    "prepare_node_scan_top",
-    "prepare_node_scan_next",
-    "submit_node",
-    "node_status",
-    "node_failure",
-    "node_budget",  # D272b
-    "cancel_node",
-    "node_progress",  # D303c
-    "snapshot_node_output",  # D303d
-    "salvage_node",  # D303e
-    "prepare_node_ts_structure",  # D303b
-    "pause_node_jobs",  # D312e
-    "resume_node_jobs",
-}
+SAGA_NODE_OPERATIONS = saga_prepare.NODE_OPERATIONS  # the helper's own list, so they cannot drift
 SAGA_TS_MARKER = saga_prepare.TS_MARKER
 
 
@@ -1111,7 +1092,7 @@ def enable_saga_node(fake: FakeSaga, remote_root: str, monkeypatch, *, sp: bool 
     marker = control / saga_prepare.NODE_MARKER
 
     def operation(request):
-        result = saga_prepare.node_operation(request, policy)
+        result = saga_prepare.dispatch(request, policy)
         if "directory" not in result:  # a failure report (D272c)
             return result
         return {**result, "directory": result["directory"].removeprefix(str(fake.root))}

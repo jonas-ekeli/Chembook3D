@@ -43,7 +43,7 @@ def next_request(scan, output, direction, steps=3, attempt="5" * 32, **changes):
 def first_scan(pilot, steps, energies, **options):  # noqa: F811
     helper.enroll_jobs("min-project.jd", "ts-project.jd")
     scan = {"atoms": [1, 2], "steps": steps, "step": 0.025}
-    prepared = helper.node_operation(scan_request(scan=scan, hold=[]), pilot.policy)
+    prepared = helper.dispatch(scan_request(scan=scan, hold=[]), pilot.policy)
     submit(pilot, prepared)
     output, text = finish_scan(prepared, energies, **options)
     return prepared, output, text
@@ -73,14 +73,14 @@ def same_atoms(a, b):
 def test_a_scan_that_climbs_to_its_end_is_continued_outward(pilot):  # noqa: F811
     scan, output, text = first_scan(pilot, 3, RISING)
     with pytest.raises(ValueError, match="Not reversed: the scan climbs to its last"):
-        helper.node_operation(next_request(scan, output, "reverse"), pilot.policy)
+        helper.dispatch(next_request(scan, output, "reverse"), pilot.policy)
     with pytest.raises(ValueError, match="output changed"):
-        helper.node_operation(next_request(scan, "0" * 64, "continue"), pilot.policy)
+        helper.dispatch(next_request(scan, "0" * 64, "continue"), pilot.policy)
     with pytest.raises(ValueError, match="Give the direction"):
-        helper.node_operation(next_request(scan, output, "sideways"), pilot.policy)
+        helper.dispatch(next_request(scan, output, "sideways"), pilot.policy)
     with pytest.raises(ValueError, match="1 to 10 steps"):
-        helper.node_operation(next_request(scan, output, "continue", steps=11), pilot.policy)
-    following = helper.node_operation(next_request(scan, output, "continue"), pilot.policy)
+        helper.dispatch(next_request(scan, output, "continue", steps=11), pilot.policy)
+    following = helper.dispatch(next_request(scan, output, "continue"), pilot.policy)
     assert following["kind"] == "scan" and following["direction"] == "continue"
     assert following["scan"] == {"atoms": [1, 2], "steps": 3, "step": 0.025}
     assert following["hold"] == [] and following["constraints"] == ["B 1 2 S 3 0.025"]
@@ -93,26 +93,24 @@ def test_a_scan_that_climbs_to_its_end_is_continued_outward(pilot):  # noqa: F81
         math.dist(last[0][1], last[1][1]), abs=1e-3
     )
     # the same call answers the same scan; other arguments are refused
-    again = helper.node_operation(next_request(scan, output, "continue"), pilot.policy)
+    again = helper.dispatch(next_request(scan, output, "continue"), pilot.policy)
     assert again == following
     with pytest.raises(ValueError, match="different arguments"):
-        helper.node_operation(next_request(scan, output, "continue", steps=2), pilot.policy)
+        helper.dispatch(next_request(scan, output, "continue", steps=2), pilot.policy)
     # the request's second scan: a third is refused
     submit(pilot, following)
     with pytest.raises(ValueError, match="started its 2 relaxed scans"):
-        helper.node_operation(
-            next_request(scan, output, "continue", attempt="6" * 32), pilot.policy
-        )
+        helper.dispatch(next_request(scan, output, "continue", attempt="6" * 32), pilot.policy)
 
 
 @linux
 def test_a_scan_that_falls_after_a_drop_is_reversed_from_the_first_point_after_it(pilot):  # noqa: F811
     scan, output, text = first_scan(pilot, 4, AFTER_DROP, jumps=(4,))
     with pytest.raises(ValueError, match="No TS child: the scan falls after its last drop"):
-        helper.node_operation(top_request(scan, output), pilot.policy)
+        helper.dispatch(top_request(scan, output), pilot.policy)
     with pytest.raises(ValueError, match="Not continued: the scan falls after its last drop"):
-        helper.node_operation(next_request(scan, output, "continue"), pilot.policy)
-    reversal = helper.node_operation(next_request(scan, output, "reverse", steps=4), pilot.policy)
+        helper.dispatch(next_request(scan, output, "continue"), pilot.policy)
+    reversal = helper.dispatch(next_request(scan, output, "reverse", steps=4), pilot.policy)
     assert reversal["scan"] == {"atoms": [1, 2], "steps": 4, "step": -0.025}
     assert reversal["constraints"] == ["B 1 2 S 4 -0.025"]
     assert reversal["geometry"] == "guess-rev.xyz"
@@ -123,10 +121,10 @@ def test_a_scan_that_falls_after_a_drop_is_reversed_from_the_first_point_after_i
     submit(pilot, reversal)
     finished, _ = finish_scan(reversal, [-76.42, -76.41, -76.40, -76.43, -76.42], jumps=(4,))
     with pytest.raises(ValueError, match="the reversal drops again, into point 4"):
-        helper.node_operation(top_request(reversal, finished, attempt="9" * 32), pilot.policy)
+        helper.dispatch(top_request(reversal, finished, attempt="9" * 32), pilot.policy)
     # one that climbs to a top gives it
     finished, _ = finish_scan(reversal, [-76.42, -76.41, -76.40, -76.41, -76.42])
-    child = helper.node_operation(top_request(reversal, finished, attempt="9" * 32), pilot.policy)
+    child = helper.dispatch(top_request(reversal, finished, attempt="9" * 32), pilot.policy)
     assert child["top"] == {"point": 3, "energy": -76.40}
 
 
@@ -135,9 +133,9 @@ def test_a_scan_with_a_top_is_not_continued(pilot):  # noqa: F811
     scan, output, _ = first_scan(pilot, 4, CLIMB)
     for direction in ("continue", "reverse"):
         with pytest.raises(ValueError, match="has a top at point 3"):
-            helper.node_operation(next_request(scan, output, direction), pilot.policy)
+            helper.dispatch(next_request(scan, output, direction), pilot.policy)
     with pytest.raises(ValueError, match="Choose a relaxed scan"):
-        helper.node_operation(next_request(scan, output, "continue", charge=1), pilot.policy)
+        helper.dispatch(next_request(scan, output, "continue", charge=1), pilot.policy)
 
 
 def _end(prepared, text, end=WALL):

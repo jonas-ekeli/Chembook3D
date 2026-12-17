@@ -158,7 +158,7 @@ def test_a_one_step_builder_runs_parent_scan_ts_child_and_single_point(pilot):  
         + "\n".join(written().splitlines()[2:])
         + "\n\nB 1 3 F\n\nH O 0\nS 1 1.0\n 1.0 1.0\n****\n\n"
     )
-    scan = helper.node_operation(
+    scan = helper.dispatch(
         {
             "operation": "prepare_node_scan",
             "request": "4" * 32,

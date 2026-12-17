@@ -134,7 +134,7 @@ def test_the_builder_gets_the_fixed_call_and_variables(pilot):  # noqa: F811
         "CHEMBOOK_HOURS": "12",
     }
     assert (Path(prepare(pilot)["directory"]) / "guess.xyz").read_text() == written()
-    scan = helper.node_operation(
+    scan = helper.dispatch(
         {
             "operation": "prepare_node_scan",
             "request": "3" * 32,

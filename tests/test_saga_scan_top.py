@@ -151,15 +151,15 @@ def top_request(scan, output, attempt="8" * 32, **changes):
 @linux
 def test_ts_child_starts_all_five_steps_from_the_top(pilot):  # noqa: F811
     helper.enroll_jobs("min-project.jd", "ts-project.jd")
-    scan = helper.node_operation(scan_request(scan={"atoms": [1, 2], "steps": 4, "step": 0.025},
+    scan = helper.dispatch(scan_request(scan={"atoms": [1, 2], "steps": 4, "step": 0.025},
                                               hold=[]), pilot.policy)  # fmt: skip
     with pytest.raises(ValueError, match="submitted scan"):
-        helper.node_operation(top_request(scan, "0" * 64), pilot.policy)
+        helper.dispatch(top_request(scan, "0" * 64), pilot.policy)
     submit(pilot, scan)
     output, text = finish_scan(scan)
     with pytest.raises(ValueError, match="output changed"):
-        helper.node_operation(top_request(scan, "0" * 64), pilot.policy)
-    child = helper.node_operation(top_request(scan, output), pilot.policy)
+        helper.dispatch(top_request(scan, "0" * 64), pilot.policy)
+    child = helper.dispatch(top_request(scan, output), pilot.policy)
     assert child["kind"] == "child" and child["scan_attempt"] == scan["attempt"]
     assert child["geometry"] == "guess-top.xyz" and child["input_name"] == "guess-top.inp"
     assert child["freeze"] == [[1, 2]] and child["coordinate_atoms"] == [1, 2]
@@ -171,10 +171,10 @@ def test_ts_child_starts_all_five_steps_from_the_top(pilot):  # noqa: F811
     written = helper.parse_xyz((Path(child["directory"]) / "guess-top.xyz").read_bytes())
     assert [a[0] for a in written] == [a[0] for a in top]
     assert all(math.dist(a[1], b[1]) < 1e-8 for a, b in zip(written, top, strict=True))
-    assert helper.node_operation(top_request(scan, output), pilot.policy) == child
+    assert helper.dispatch(top_request(scan, output), pilot.policy) == child
     assert _calls(pilot.home / "generator-calls") == ["guess.xyz", "guess-top.xyz"]
     with pytest.raises(ValueError, match="different arguments"):
-        helper.node_operation(
+        helper.dispatch(
             top_request(scan, output, drops=[{"point": 4, "reason": "a jump"}]), pilot.policy
         )
     # Submitted without a checkpoint: the first step starts from the top's coordinates.
@@ -182,25 +182,25 @@ def test_ts_child_starts_all_five_steps_from_the_top(pilot):  # noqa: F811
     staged = Path(receipt["directory"])
     assert [p.name for p in staged.iterdir()] == ["guess-top.inp"]
     # One of the request's two TS children (D277c).
-    second = helper.node_operation(top_request(scan, output, attempt="9" * 32), pilot.policy)
+    second = helper.dispatch(top_request(scan, output, attempt="9" * 32), pilot.policy)
     submit(pilot, second)
     with pytest.raises(ValueError, match="started its 2 TS children"):
-        helper.node_operation(top_request(scan, output, attempt="a" * 32), pilot.policy)
+        helper.dispatch(top_request(scan, output, attempt="a" * 32), pilot.policy)
 
 
 @linux
 def test_no_child_without_a_top(pilot):  # noqa: F811
     helper.enroll_jobs("min-project.jd", "ts-project.jd")
-    scan = helper.node_operation(scan_request(scan={"atoms": [1, 2], "steps": 3, "step": 0.025},
+    scan = helper.dispatch(scan_request(scan={"atoms": [1, 2], "steps": 3, "step": 0.025},
                                               hold=[]), pilot.policy)  # fmt: skip
     submit(pilot, scan)
     output, _ = finish_scan(scan, [-76.40, -76.39, -76.38, -76.37])
     with pytest.raises(ValueError, match="climbs to its last converged point.*points 1-4"):
-        helper.node_operation(top_request(scan, output), pilot.policy)
+        helper.dispatch(top_request(scan, output), pilot.policy)
     with pytest.raises(ValueError, match="Choose a relaxed scan"):
-        helper.node_operation(top_request(scan, output, charge=1), pilot.policy)
+        helper.dispatch(top_request(scan, output, charge=1), pilot.policy)
     with pytest.raises(ValueError, match="named drops"):
-        helper.node_operation(
+        helper.dispatch(
             top_request(scan, output, drops=[{"point": 1, "reason": "x"}]), pilot.policy
         )
     assert not (pilot.control / ("node-" + "8" * 32 + ".done")).exists()

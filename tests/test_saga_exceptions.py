@@ -38,7 +38,7 @@ def running_log(stem="guess", job_id=JOB_ID, name=None, space=None, scratch=None
 def running(pilot, tmp_path, monkeypatch):  # noqa: F811
     """A submitted relaxed scan whose job runs in a run directory under a scratch root."""
     helper.enroll_jobs("min-project.jd", "ts-project.jd")
-    scan = helper.node_operation(
+    scan = helper.dispatch(
         scan_request(scan={"atoms": [1, 2], "steps": 4, "step": 0.025}, hold=[]), pilot.policy
     )
     submit(pilot, scan)
@@ -60,7 +60,7 @@ def running(pilot, tmp_path, monkeypatch):  # noqa: F811
 def progress(scan, offset=0, length=helper.FILE_LIMIT, **changes):
     request = {"operation": "node_progress", "attempt": scan["attempt"], "offset": offset,
                "length": length, **changes}  # fmt: skip
-    return helper.node_operation(request, helper_policy())
+    return helper.dispatch(request, helper_policy())
 
 
 def helper_policy():
@@ -77,7 +77,7 @@ def signed(request, key=None):
 def snapshot(scan, purpose="scan_top", key=None):
     request = {"operation": "snapshot_node_output", "attempt": scan["attempt"],
                "revision": scan["revision"], "purpose": purpose}  # fmt: skip
-    return helper.node_operation(signed(request, key), helper_policy())
+    return helper.dispatch(signed(request, key), helper_policy())
 
 
 @linux
@@ -240,15 +240,15 @@ def test_scan_top_from_a_snapshot_records_the_exception(running):
     taken = snapshot(running.scan)
     request = top_request(running.scan, taken["sha256"], snapshot=taken["name"],
                           exception=EXCEPTION)  # fmt: skip
-    child = helper.node_operation(request, helper_policy())
+    child = helper.dispatch(request, helper_policy())
     assert child["top"] == {"point": 3, "energy": -76.38}
     assert child["scan_job_id"] == JOB_ID and child["exception"] == EXCEPTION
     assert child["snapshot"] == taken
     stored = helper.prepared_node(running.pilot.control, child["attempt"])
     assert stored["exception"] == EXCEPTION and stored["snapshot"]["name"] == "guess-1.out"
     # repeating, by name or as the latest, recovers it
-    assert helper.node_operation(request, helper_policy()) == child
-    assert helper.node_operation({**request, "snapshot": "latest"}, helper_policy()) == child
+    assert helper.dispatch(request, helper_policy()) == child
+    assert helper.dispatch({**request, "snapshot": "latest"}, helper_policy()) == child
     # one of the request's 2 TS children, as any (D271c)
     submit(running.pilot, child)
 
@@ -261,7 +261,7 @@ def test_scan_top_from_a_snapshot_refuses_what_does_not_match(running):
     def top(**changes):
         fields = {"snapshot": taken["name"], "exception": EXCEPTION, **changes}
         fields = {k: v for k, v in fields.items() if v is not None}
-        return helper.node_operation(top_request(running.scan, taken["sha256"], **fields),
+        return helper.dispatch(top_request(running.scan, taken["sha256"], **fields),
                                      helper_policy())  # fmt: skip
 
     with pytest.raises(ValueError, match="Only a scan stopped to salvage"):
@@ -294,7 +294,7 @@ def test_scan_top_from_a_snapshot_cut_inside_a_table(running):
     (running.run / "guess.out").write_text(cut)
     taken = snapshot(running.scan)
     request = top_request(running.scan, taken["sha256"], snapshot="latest", exception=EXCEPTION)
-    child = helper.node_operation(request, helper_policy())
+    child = helper.dispatch(request, helper_policy())
     assert child["top"]["point"] == 3 and child["snapshot"]["name"] == "guess-1.out"
 
 

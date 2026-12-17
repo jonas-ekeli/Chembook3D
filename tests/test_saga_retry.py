@@ -107,12 +107,12 @@ def _ended(pilot, prepared, text, end="Job 4321 completed at noon", checkpoint=N
 
 def failure(pilot, prepared):  # noqa: F811
     request = {"operation": "node_failure", "attempt": prepared["attempt"]}
-    return helper.node_operation({**request, "revision": prepared["revision"]}, pilot.policy)
+    return helper.dispatch({**request, "revision": prepared["revision"]}, pilot.policy)
 
 
 def retry(pilot, source, attempt="d" * 32):  # noqa: F811
     request = {"request": source["request"], "attempt": attempt, "retry_of": source["attempt"]}
-    return helper.node_operation({"operation": "prepare_node_retry", **request}, pilot.policy)
+    return helper.dispatch({"operation": "prepare_node_retry", **request}, pilot.policy)
 
 
 @linux
@@ -203,7 +203,7 @@ def test_a_retry_keeps_the_enrolled_job_description(pilot):  # noqa: F811
     with pytest.raises(ValueError, match="enrolled another job description since this job"):
         retry(pilot, parent)
     with pytest.raises(ValueError, match="Choose an attempt of this node request"):
-        helper.node_operation(
+        helper.dispatch(
             {"operation": "prepare_node_retry", "request": "9" * 32, "attempt": "d" * 32,
              "retry_of": parent["attempt"]}, pilot.policy)  # fmt: skip
 
