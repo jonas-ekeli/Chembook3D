@@ -1058,6 +1058,15 @@ export type LocalTools = {
     download_mb: number
     install: { state: 'idle' | 'running' | 'done' | 'failed'; step: string; error: string | null; seconds: number | null }
   }
+  /** D318b: the Scan path dialog's methods, each available or not with the reason and its time at most */
+  scan_path?: {
+    methods: { value: string; label: string; available: boolean; reason: string | null; estimate: ScanPathEstimate | null }[]
+    default: string
+    points: number
+    max_points: number
+    budget_s: number
+    max_strategies: number
+  }
   /** D238: a TS guess's estimate for the `atoms` asked about, when MACE-OMOL-0 is installed */
   ts_guess?: { seconds_per_step: number; gradients: number; seconds: number; correction_seconds: number } | null
   /** D240: the single point levels, the default first, each with its estimate for `atoms` */
@@ -1073,6 +1082,17 @@ export type LocalTools = {
     /** for the `atoms` asked about: seconds per step and in all, measured on this computer or not */
     estimate: Estimate | null
   }[]
+}
+
+/** D318b: a scan path's time at most; `seconds` is capped by the budget */
+export type ScanPathEstimate = {
+  seconds: number
+  all_strategies_s: number
+  capped: boolean
+  budget_s: number
+  max_strategies: number
+  points: number
+  strategies: { strategy: string; label: string; seconds: number }[]
 }
 
 type Estimate = { seconds_per_step: number; steps: number; seconds: number; measured: boolean }
@@ -1198,6 +1218,8 @@ export type LocalJob = {
   reacting?: number[] | null
   /** D218: a relaxed scan, imported as a node of its own */
   scan?: LocalScan | null
+  /** D318b: a scan path's recipe, the strategies it will try in order */
+  recipe?: { strategies: { name: string; label?: string }[]; budget_s?: number } | null
   /** D260: a result that would replace the node's geometry at its level waits for a choice */
   replace?: boolean
   replace_offer?: ReplacePlan | null
@@ -1257,6 +1279,15 @@ export type LocalJob = {
       shift: number
       steps: number
       ends: Record<'+' | '-', { shift: number; converged: boolean; cycles: number; energy: number | null }>
+    } | null
+    /** D318b: a scan path's tries, the one imported and whether it passed the gate */
+    recipe?: {
+      tries: { strategy: string; label: string; seconds?: number; points?: number; passed: boolean; problems?: string[] }[]
+      picked: number
+      strategy: string
+      gate: 'passed' | 'missed'
+      budget_s?: number
+      out_of_time?: boolean
     } | null
     /** D218: a scan's points: the coordinates' values, the energy and whether it converged */
     scan?: {
@@ -3629,18 +3660,6 @@ export const api = {
     request<Trim>('POST', `/calculations/${calculationId}/steps/trim-preview`, body),
   overlay: (body: OverlayRequest) => request<Overlay>('POST', '/overlay', body),
   scanPathPlan: (body: ScanPathRequest) => request<ScanPathPlan>('POST', '/scan-paths/plan', body),
-  sendScanPath: (
-    body: ScanPathRequest & {
-      held: { end: 'start' | 'end'; atoms: number[] }[]
-      /** D119: the user's own coordinates, run first as given. */
-      drive?: { atoms: number[]; from: number; to: number }[]
-      drive_order?: 'together' | 'staged'
-      /** D196: coordinates kept fixed along the whole path. */
-      constrain?: { atoms: number[]; value: number }[]
-      solvent: string | null
-    },
-  ) =>
-    request<{ job: CloudJob; start_error: string | null }>('POST', '/scan-paths', body),
   jobs: (refresh = false) => request<CloudJob[]>('GET', `/jobs?detail=true${refresh ? '&refresh=true' : ''}`),
   job: (id: string) => request<CloudJob>('GET', `/jobs/${encodeURIComponent(id)}?refresh=true`),
   startJob: (id: string) => request<CloudJob>('POST', `/jobs/${encodeURIComponent(id)}/start`),
@@ -3669,13 +3688,16 @@ export const api = {
     /** D239: also correct the saddle with PBE single points */
     correct?: boolean
   }) => request<LocalJob>('POST', '/local/ts-guess', body),
-  /** D297: a scan path between two structures joined by an edge, one MACE-OMOL-0 scan on this computer */
+  /** D297, D318b: a scan path between two structures joined by an edge, run on this computer by a fixed recipe */
   startLocalScanPath: (
     body: ScanPathRequest & {
       held: { end: 'start' | 'end'; atoms: number[] }[]
       drive?: { atoms: number[]; from: number; to: number }[]
+      /** D318b: whether the staged scan runs before the concerted one */
+      drive_order?: 'together' | 'staged'
       constrain?: { atoms: number[]; value: number }[]
       points: number
+      method?: string
     },
   ) => request<LocalJob>('POST', '/scan-paths/local', body),
   /** D261: push a minimum off an imaginary mode of one of its local frequency jobs */

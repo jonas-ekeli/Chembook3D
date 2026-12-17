@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { awaitingLocalImport, fixModeText, followModeText } from '../src/localJobs.ts'
+import { awaitingLocalImport, fixModeText, followModeText, localStatusText, recipePlanText, scanPathText } from '../src/localJobs.ts'
 
 const job = (fix_mode) => ({ result: { fix_mode } })
 
@@ -46,4 +46,23 @@ test('followModeText says how each end relaxed and what it matches; nothing is i
   const two = { outcome: 'ambiguous', ends: { '+': end([a, b]), '-': end([b]) } }
   assert.match(followModeText(job, two), /\+ end matches 2 structures, nearest “A” \(0\.12 Å\)/)
   assert.equal(awaitingLocalImport({ ...job, importable: true, import_error: null }), false)
+})
+
+test('a scan path job shows its phase while running and which strategy was imported, passed or missed (D318b)', () => {
+  const running = { status: 'running', progress: { phase: 'Concerted scan, point 3 of 15' }, recipe: { strategies: [{ name: 'concerted', label: 'Concerted scan' }, { name: 'reversed', label: 'Reversed concerted scan' }] } }
+  assert.equal(localStatusText(running), 'Running, concerted scan, point 3 of 15')
+  assert.equal(recipePlanText(running), 'recipe: concerted scan, reversed concerted scan')
+  assert.equal(scanPathText(running), null)
+  const tries = [
+    { strategy: 'concerted', label: 'Concerted scan', passed: false, problems: ['a jump of 0.8 Å between points 4 and 5'] },
+    { strategy: 'staged', label: 'Staged scan', passed: true, problems: [] },
+  ]
+  assert.equal(
+    scanPathText({ result: { recipe: { tries, picked: 1, strategy: 'staged', gate: 'passed' } } }),
+    'Imported the staged scan: it passed the quality check. 1 other try: concerted scan missed.',
+  )
+  assert.equal(
+    scanPathText({ result: { recipe: { tries: tries.slice(0, 1), picked: 0, strategy: 'concerted', gate: 'missed', out_of_time: true } } }),
+    'Missed: no try passed the quality check; imported the closest, the concerted scan (a jump of 0.8 Å between points 4 and 5). The time ran out.',
+  )
 })

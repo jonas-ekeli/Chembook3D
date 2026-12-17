@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from 'react'
 import { api, type FollowModeEnds, type LocalJob } from '../api'
-import { fixModeText, followModeText, localStatusText, progressText, scanText, tsCheckText, tsGuessText } from '../localJobs'
+import { fixModeText, followModeText, localStatusText, progressText, recipePlanText, scanPathText, scanText, tsCheckText, tsGuessText } from '../localJobs'
 import { Modal } from './Modal'
 import { errorText, withDisplacements } from '../util'
 import { Viewer3D } from './Viewer3D'
@@ -166,6 +166,8 @@ export function LocalJobsDialog({
                 const shown = showMode === job.id && mode && xyz ? withDisplacements(xyz, mode) : null
                 const found = job.result?.frequencies
                 const scanned = scanText(job)
+                const recipeDone = scanPathText(job)
+                const recipePlan = recipePlanText(job)
                 const fixed = fixModeText(job)
                 const followedText = followModeText(job, ends[job.id])
                 const guess = tsGuessText(job)
@@ -189,6 +191,7 @@ export function LocalJobsDialog({
                           {job.follow_mode &&
                             ` · follow the ${Math.abs(job.follow_mode.wavenumber).toFixed(0)}i cm⁻¹ mode both ways (result not imported)`}
                           {job.kind === 'single_point' && ' · single point'}
+                          {job.scan_path && recipePlan && ` · ${recipePlan}`}
                           {job.scan &&
                             (job.scan.grid
                               ? ` · 2D grid scan, ${job.scan.points} points`
@@ -251,6 +254,11 @@ export function LocalJobsDialog({
                             {f}
                           </div>
                         ))}
+                        {recipeDone && (
+                          <div className="small" aria-label="Scan path recipe">
+                            {recipeDone}
+                          </div>
+                        )}
                         {scanned && (
                           <div className="small" aria-label="Scan">
                             {scanned}

@@ -43,7 +43,14 @@ import numpy as np
 from sqlalchemy.orm import Session
 
 from chembook3d import local_tools, xyz
-from chembook3d.local_worker import CRITERIA, FOLLOW_ENDS, METHOD_LABELS, SCAN_POINTS, grid_cells
+from chembook3d.local_worker import (
+    CRITERIA,
+    FOLLOW_ENDS,
+    METHOD_LABELS,
+    RECIPE_LABELS,
+    SCAN_POINTS,
+    grid_cells,
+)
 from chembook3d.models import Calculation, Node, Role, Status
 from chembook3d.parsers import local_result
 from chembook3d.services import history, imports, levels, oniom
@@ -59,6 +66,8 @@ CANCEL = "cancel"
 TRAJECTORY = "trajectory.xyz"
 WORKER = "worker.py"
 WORKER_SOURCE = Path(__file__).with_name("local_worker.py")
+PATHTOOLS = "pathtools.py"  # D318: a scan path's gate, beside the worker
+PATHTOOLS_SOURCE = Path(__file__).with_name("pathtools.py")
 ALIVE_S = 30.0  # a heartbeat older than this: the process is gone, unless it still runs (D241)
 STARTING_S = 60.0  # a job without a heartbeat yet is starting for this long
 _JOB_ID = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9-]{1,60}$")
@@ -177,7 +186,8 @@ def calibrate(result: dict[str, Any], job: dict[str, Any]) -> None:
     if job.get("kind") == SINGLE_POINT:
         _calibrate_single_point(result, job)
         return
-    cycles = result.get("cycles")
+    # D318: a scan path's recipe computes far more gradients than its path keeps
+    cycles = result.get("gradients") or result.get("cycles")
     elapsed = result.get("run_s") or result.get("elapsed_s")
     method = job.get("method")
     if not cycles or not elapsed or method not in METHODS or cycles < 3:
@@ -362,6 +372,7 @@ def create_job(
     follow_mode: dict[str, Any] | None = None,
     scan_path: dict[str, Any] | None = None,
     stub_delay_s: float | None = None,
+    recipe: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Start a job. `limit` (seconds, D223) refuses one whose estimate is longer: the longest
     job Claude may start while it works on its own. D258: `start` runs it from another
@@ -370,7 +381,8 @@ def create_job(
     the node's, and its result is imported by the usual rules (D246). D263c: `follow_mode`
     makes a job that follows a TS's imaginary mode both ways from `start` (its frequency
     calculation's structure, in that calculation's order), never imported. D297: `scan_path`
-    (with `scan`) makes the scan a path between two nodes, put on their edge when imported.
+    (with `scan`) makes the scan a path between two nodes, put on their edge when imported;
+    D318: `recipe` (with both) has the worker run the scan path's recipe instead of `scan`.
     `stub_delay_s` (tests only) overrides CHEMBOOK3D_LOCAL_STUB_DELAY for this job; it is
     ignored unless the method is a test method, which are offered only with
     CHEMBOOK3D_LOCAL_STUB=1."""
@@ -390,7 +402,9 @@ def create_job(
     if scan is not None:
         if transition:
             raise LocalJobError("A scan cannot also be a transition state search")
-        scan = check_scan(scan, len(atoms), constraints)
+        scan = check_scan(
+            scan, len(atoms), constraints, RECIPE_COORDINATES if recipe else MAX_SCAN_COORDINATES
+        )
         if scan.get("grid") and method not in GRID_METHODS and method not in TEST_METHODS:
             raise LocalJobError("A grid scan runs with GFN2-xTB or g-xTB")
         frequencies = False
@@ -486,6 +500,8 @@ def create_job(
             job["scan"] = scan  # D218: a relaxed scan, imported as a node of its own
             if scan_path:
                 job["scan_path"] = scan_path  # D297: a path between two nodes, on their edge
+                if recipe:
+                    job["recipe"] = recipe  # D318b: the strategies the worker tries
         if fix_mode and not scan and not transition:
             job["fix_mode"] = fix_mode  # D261: tries along an imaginary mode
         if follow_mode and not scan and not transition:
@@ -499,6 +515,9 @@ def create_job(
                 job["stub_delay_s"] = float(os.environ["CHEMBOOK3D_LOCAL_STUB_DELAY"])
         _write(path / JOB_JSON, job)
         shutil.copyfile(WORKER_SOURCE, path / WORKER)
+        if job.get("recipe"):
+            # D318: the gate (pathtools.check) the worker judges each try by, beside it
+            shutil.copyfile(PATHTOOLS_SOURCE, path / PATHTOOLS)
     _spawn(path)
     return job_status(folder, job_id)
 
@@ -732,19 +751,23 @@ MAX_GRID_POINTS = 400
 
 
 def check_scan(
-    scan: dict[str, Any], count: int, constraints: dict[str, Any] | None
+    scan: dict[str, Any],
+    count: int,
+    constraints: dict[str, Any] | None,
+    most: int = MAX_SCAN_COORDINATES,
 ) -> dict[str, Any]:
     """D218: a relaxed scan's coordinates (atoms from 0) with their start and end values (Å or
-    degrees), driven together over its number of points, checked. D219: a grid has two
-    coordinates, each with its own number of points."""
+    degrees), driven together over its number of points, checked; at most `most` of them (a
+    scan path's recipe drives more, D318). D219: a grid has two coordinates, each with its own
+    number of points."""
     if scan.get("grid"):
         return _check_grid(scan, count, constraints)
     points = int(scan.get("points") or 0)
     if not 2 <= points <= MAX_SCAN_POINTS:
         raise LocalJobError(f"A scan has 2 to {MAX_SCAN_POINTS} points")
     coordinates = scan.get("coordinates") or []
-    if not 1 <= len(coordinates) <= MAX_SCAN_COORDINATES:
-        raise LocalJobError(f"A scan drives 1 to {MAX_SCAN_COORDINATES} coordinates")
+    if not 1 <= len(coordinates) <= most:
+        raise LocalJobError(f"A scan drives 1 to {most} coordinates")
     checked = [_check_scanned(c, count, constraints) for c in coordinates]
     keys = [(c["kind"], tuple(sorted(c["atoms"]))) for c in checked]
     if len(set(keys)) != len(keys):
@@ -1037,6 +1060,8 @@ def job_status(folder: Path, job_id: str) -> dict[str, Any]:
                 "ts_check",
                 "scan",
                 "fix_mode",  # D261: its tries and the one kept
+                "recipe",  # D318: a scan path's tries, the one kept and its gate
+                "path",
             )
         }
         found = result.get("follow_mode")
@@ -1382,6 +1407,10 @@ def _import_result(
         from chembook3d.services import scan_path
 
         ends = job["scan_path"]
+        try:
+            found = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            found = {}
         name = f"{slug(status['node_label'], 60)}-{status['method']}-scan-path.json"
         options = imports.ImportOptions(
             origin_path=str(path),
@@ -1390,7 +1419,7 @@ def _import_result(
             role=Role.UNSPECIFIED,
             status=Status.PLANNED,
             duplicate_action="new",
-            notes=scan_path_notes(job),
+            notes=scan_path_notes(job, found if isinstance(found, dict) else {}),
         )
         scan_path.place_between(session, options, ends)
     elif job.get("scan"):
@@ -2087,17 +2116,114 @@ def create_single_points(
     return started
 
 
-# ---------- D297: a scan path between two nodes on this computer ----------
+# ---------- D297, D318: a scan path between two nodes on this computer, by a recipe ----------
 
-SCAN_PATH_METHODS = {"mace-omol"}
+# D318b: the methods a scan path runs with; the method's own constant names the job's folder.
+SCAN_PATH_METHODS = {"gfn2": "GFN2-xTB", "gxtb": "g-xTB", "mace-omol": "MACE-OMOL-0"}
+SCAN_PATH_DEFAULT = "gfn2"
 SCAN_PATH_TEST_METHODS = {"stub", "mace-stub"}  # CHEMBOOK3D_LOCAL_STUB=1 only
-SCAN_PATH_POINTS = 15  # the dialog's default number of points
+SCAN_PATH_POINTS = 15  # A233 (1): the points of a stage, by default
+RECIPE_STRATEGIES = 4  # A233 (1): the recipe tries at most this many strategies ...
+RECIPE_BUDGET_S = 3600  # ... or runs this long, whichever comes first
+# The coordinates the recipe drives when it picks them itself (TS holds, bonds that form or
+# break, bonds that turn): geomeTRIC holds a dozen $set constraints at once without trouble.
+RECIPE_COORDINATES = 12
+DOWNHILL_STEP = 0.1  # Å: a TS end is pushed so far along its mode (the atom moving most)
+DOWNHILL_OPTIMIZATIONS = 2  # a downhill run's time, counted in optimizations of the structure
+# The longest recipe, for an estimate before the plan is known.
+LONGEST_RECIPE = [
+    {"name": "downhill"},
+    {"name": "concerted", "stages": [[]]},
+    {"name": "staged", "stages": [[], []]},
+    {"name": "reversed", "stages": [[]]},
+]
 
 
-def scan_path_estimate(method: str, atoms: int, cores: int, points: int) -> dict[str, Any]:
-    """D297: a local scan path's seconds: one optimization per point, at most."""
-    found = estimate(method, atoms, cores)
-    return {"seconds": round(found["seconds"] * points), "points": points}
+def scan_path_refusal(method: str) -> str | None:
+    """D318b: why a scan path cannot run with `method` on this computer, or None."""
+    if method == "gxtb" and local_tools.gxtb_binary() is None:
+        return (
+            "g-xTB is not installed on this computer: install it in Settings, Local "
+            "calculations, or run the path with GFN2-xTB"
+        )
+    if method in local_tools.MACE_METHODS and local_tools.mace_python() is None:
+        return (
+            "MACE-OMOL-0 is not installed on this computer: install it in Settings, Local "
+            "calculations, or run the path with GFN2-xTB"
+        )
+    if local_tools.worker_python(method) is None or method not in methods():
+        return _install_first(method)
+    return None
+
+
+def scan_path_estimate(
+    method: str,
+    atoms: int,
+    cores: int,
+    points: int = SCAN_PATH_POINTS,
+    strategies: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """D318, A233: a scan path's time at most: one optimization per point of each stage of
+    each strategy planned (a downhill run counts as two), capped by the recipe's budget. Without
+    `strategies`, the longest recipe (a TS end, bonds and dihedrals to drive)."""
+    per = estimate(method, atoms, cores)["seconds"]
+    tries = []
+    for strategy in (strategies if strategies is not None else LONGEST_RECIPE)[:RECIPE_STRATEGIES]:
+        name = strategy["name"]
+        count = (
+            DOWNHILL_OPTIMIZATIONS
+            if name == "downhill"
+            else points * len(strategy.get("stages") or [[]])
+        )
+        tries.append(
+            {"strategy": name, "label": RECIPE_LABELS[name], "seconds": round(per * count)}
+        )
+    total = sum(t["seconds"] for t in tries)
+    return {
+        "seconds": min(total, RECIPE_BUDGET_S),
+        "all_strategies_s": total,
+        "capped": total > RECIPE_BUDGET_S,
+        "budget_s": RECIPE_BUDGET_S,
+        "max_strategies": RECIPE_STRATEGIES,
+        "points": points,
+        "strategies": tries,
+    }
+
+
+def scan_path_status(atoms: int | None, cores: int) -> dict[str, Any]:
+    """D318b: the Scan path dialog's methods on this computer, each available or not (with
+    the reason) and with its time at most for a structure of `atoms` atoms."""
+    offered = dict(SCAN_PATH_METHODS)
+    if os.environ.get("CHEMBOOK3D_LOCAL_STUB") == "1":
+        offered.update({m: TEST_METHODS[m] for m in sorted(SCAN_PATH_TEST_METHODS)})
+    rows = []
+    for key, label in offered.items():
+        reason = scan_path_refusal(key)
+        rows.append(
+            {
+                "value": key,
+                "label": label,
+                "available": reason is None,
+                "reason": reason,
+                "estimate": scan_path_estimate(key, atoms, cores)
+                if atoms and reason is None
+                else None,
+            }
+        )
+    return {
+        "methods": rows,
+        "default": SCAN_PATH_DEFAULT,
+        "points": SCAN_PATH_POINTS,
+        "max_points": MAX_SCAN_POINTS,
+        "budget_s": RECIPE_BUDGET_S,
+        "max_strategies": RECIPE_STRATEGIES,
+    }
+
+
+def _turning(rows: list[dict[str, Any]], atoms: list[int]) -> bool:
+    """A dihedral about the same bond as one of `rows` already."""
+    middle = sorted(atoms[1:3])
+    return any(r["kind"] == "dihedral" and sorted(r["atoms"][1:3]) == middle for r in rows)
 
 
 def create_scan_path(
@@ -2113,33 +2239,37 @@ def create_scan_path(
     drive_order: str = "together",
     constrain: list[dict[str, Any]] | None = None,
     points: int = SCAN_PATH_POINTS,
-    method: str = "mace-omol",
+    method: str = SCAN_PATH_DEFAULT,
     limit: int | None = None,
+    stub_spoil: list[str] | None = None,
 ) -> dict[str, Any]:
-    """D297: a scan path between two nodes joined by an edge, run on this computer with
-    MACE-OMOL-0 as one relaxed scan (D218) from the start's structure, in its atom order (the
-    match of D113). Driven together from the start's values to the end's: the user's own
-    coordinates (D119) when given, else the coordinates held at a TS end (D114) and the bonds
-    that form or break; at most four. The coordinates to keep fixed (D196) are held at their
-    values at every point. Imported as a path node on the edge, as a cloud path is."""
+    """D297, D318b: a scan path between two nodes joined by an edge, run on this computer by
+    a fixed recipe from the start's structure, in its atom order (the match of D113), with
+    GFN2-xTB, g-xTB or MACE-OMOL-0. The coordinates driven from the start's values to the
+    end's are the user's own (D119) when given, else the coordinates held at a TS end (D114),
+    the bonds that form or break and the bonds that turn by more than 30° (D118). The recipe
+    planned here: downhill from a TS end's imaginary mode, then a concerted scan of them all
+    and a staged one (bonds, then dihedrals; the user's `drive_order` staged runs it first),
+    then the same from the end back, at most RECIPE_STRATEGIES; the coordinates to keep fixed
+    (D196) are held in each. The worker stops at the first path that passes the gate or at the
+    budget (A233). Imported as a path node on the edge, as a cloud path is. `stub_spoil`
+    (tests only) names strategies whose path the test engine spoils with a jump."""
+    from chembook3d import pathtools
     from chembook3d.services import atom_matching, scan_path
 
-    offered = SCAN_PATH_METHODS | (
+    offered = set(SCAN_PATH_METHODS) | (
         SCAN_PATH_TEST_METHODS if os.environ.get("CHEMBOOK3D_LOCAL_STUB") == "1" else set()
     )
     if method not in offered:
         raise LocalJobError(
-            f"A scan path on this computer runs with {', '.join(sorted(SCAN_PATH_METHODS))}"
+            "A scan path on this computer runs with "
+            + ", ".join(f"{k} ({v})" for k, v in SCAN_PATH_METHODS.items())
         )
     # The method's own constant from here on, not the request's text: it names the job's folder.
-    method = {m: m for m in SCAN_PATH_METHODS | SCAN_PATH_TEST_METHODS}[method]
-    if method not in methods():
-        if method in local_tools.MACE_METHODS:
-            raise LocalJobError(
-                "MACE-OMOL-0 is not installed on this computer: install it in Settings, Local "
-                "calculations, or send the path to a Claude Code cloud session (GFN2-xTB)"
-            )
-        raise LocalJobError(_install_first(method))
+    method = {m: m for m in set(SCAN_PATH_METHODS) | SCAN_PATH_TEST_METHODS}[method]
+    refusal = scan_path_refusal(method)
+    if refusal is not None:
+        raise LocalJobError(refusal)
     try:
         plan = scan_path.plan(session, start_id, end_id, pairs, start_member_id, end_member_id)
         checked_held = scan_path.check_held(plan, held or [])
@@ -2151,25 +2281,23 @@ def create_scan_path(
     if plan.species is not None:
         raise LocalJobError(
             "A scan path on this computer needs the same atoms at both ends; this edge has a "
-            "species joining or leaving. Send it to a Claude Code cloud session instead."
-        )
-    if driven and driven["order"] != "together" and len(driven["coordinates"]) > 1:
-        raise LocalJobError(
-            "On this computer the coordinates are driven together, in one concerted scan"
+            "species joining or leaving."
         )
     if not 2 <= points <= MAX_SCAN_POINTS:
         raise LocalJobError(f"A scan path has 2 to {MAX_SCAN_POINTS} points")
 
     rows: list[dict[str, Any]] = []
 
-    def add(kind: str, atoms: list[int], start: float, end: float) -> None:
+    def add(kind: str, atoms: list[int], start: float, end: float, why: str) -> None:
         if any(r["atoms"] in (atoms, atoms[::-1]) for r in rows):
             return
-        rows.append({"kind": kind, "atoms": atoms, "start": start, "end": end})
+        rows.append({"kind": kind, "atoms": atoms, "start": start, "end": end, "why": why})
 
+    summary = atom_matching.summary(plan.match)
+    changing = [[int(a) for a in pair] for pair in summary["formed"] + summary["broken"]]
     if driven:
         for d in driven["coordinates"]:
-            add(d["kind"], d["atoms"], d["from"], d["to"])
+            add(d["kind"], d["atoms"], d["from"], d["to"], "yours")
     else:
         for h in checked_held:  # from the start's value to the end's (D114's hold-then-drive)
             start_value, end_value = (
@@ -2179,16 +2307,19 @@ def create_scan_path(
             )
             if h["kind"] == "dihedral":  # the short way round, as the dialog's "to"
                 end_value = start_value + (end_value - start_value + 180.0) % 360.0 - 180.0
-            add(h["kind"], h["atoms"], start_value, end_value)
-        summary = atom_matching.summary(plan.match)
-        for pair in summary["formed"] + summary["broken"]:
-            atoms = [int(a) for a in pair]
+            add(h["kind"], h["atoms"], start_value, end_value, "held")
+        for atoms in changing:
             add(
                 "distance",
                 atoms,
                 scan_path.value(plan.start_rows, atoms),
                 scan_path.value(plan.renumbered, atoms),
+                "bond",
             )
+        # D118: the bonds that turn by more than 30°, one dihedral each, largest turn first
+        for turn in pathtools.diff(plan.start_rows, plan.renumbered)["rotations"]:
+            if not _turning(rows, turn["atoms"]):
+                add("dihedral", turn["atoms"], turn["scan"][0], turn["scan"][1], "turn")
     rows = [
         {**r, "start": round(float(r["start"]), 4), "end": round(float(r["end"]), 4)}
         for r in rows
@@ -2196,16 +2327,30 @@ def create_scan_path(
     ]
     if not rows:
         raise LocalJobError(
-            "Nothing changes between the ends to drive: no bond forms or breaks and no "
+            "Nothing changes between the ends to drive: no bond forms, breaks or turns and no "
             "coordinate is held at a TS. Add the coordinates to drive."
         )
-    if len(rows) > MAX_SCAN_COORDINATES:
-        names = ", ".join(f"{r['kind']} {'–'.join(map(str, r['atoms']))}" for r in rows)
+    names = ", ".join(f"{r['kind']} {'–'.join(map(str, r['atoms']))}" for r in rows)
+    if driven and len(rows) > MAX_SCAN_COORDINATES:
         raise LocalJobError(
             f"On this computer a scan path drives at most {MAX_SCAN_COORDINATES} coordinates "
-            f"together; this one would drive {len(rows)} ({names}). Pick up to "
+            f"of yours; this one would drive {len(rows)} ({names}). Pick up to "
             f"{MAX_SCAN_COORDINATES} under Drive these."
         )
+    left_free: list[dict[str, Any]] = []
+    if len(rows) > RECIPE_COORDINATES:
+        # the bonds that turn least are left free; the TS holds and changing bonds never are
+        firm = [r for r in rows if r["why"] != "turn"]
+        if len(firm) > RECIPE_COORDINATES:
+            raise LocalJobError(
+                f"On this computer a scan path drives at most {RECIPE_COORDINATES} "
+                f"coordinates; this one would drive {len(rows)} ({names}). Pick up to "
+                f"{MAX_SCAN_COORDINATES} under Drive these."
+            )
+        turns = [r for r in rows if r["why"] == "turn"]
+        room = RECIPE_COORDINATES - len(firm)
+        left_free = turns[room:]
+        rows = firm + turns[:room]
     constraints: dict[str, Any] | None = None
     if fixed:
         constraints = {"frozen": [], "distances": [], "angles": [], "dihedrals": []}
@@ -2213,22 +2358,79 @@ def create_scan_path(
             constraints[c["kind"] + "s"].append(
                 {"atoms": [a - 1 for a in c["atoms"]], "value": c["value"]}
             )
-    scan = {
-        "coordinates": [
+
+    def coordinates(chosen: list[dict[str, Any]], back: bool = False) -> list[dict[str, Any]]:
+        return [
             {
                 "kind": r["kind"],
                 "atoms": [a - 1 for a in r["atoms"]],
-                "start": r["start"],
-                "end": r["end"],
+                "start": r["end"] if back else r["start"],
+                "end": r["start"] if back else r["end"],
             }
-            for r in rows
-        ],
-        "points": points,
-    }
+            for r in chosen
+        ]
+
+    # D318b: the recipe, in the order the worker tries it
+    strategies: list[dict[str, Any]] = []
+    for which in ("start", "end"):
+        if which in plan.modes and plan.modes[which][0] < 0:
+            wavenumber, vectors = plan.modes[which]
+            strategies.append(
+                {
+                    "name": "downhill",
+                    "ts": which,
+                    "wavenumber": float(wavenumber),
+                    "mode": [[round(float(v), 6) for v in atom] for atom in vectors],
+                    "step": DOWNHILL_STEP,
+                }
+            )
+            break
+    forward = [{"name": "concerted", "from": "start", "stages": [coordinates(rows)]}]
+    backward = [{"name": "reversed", "from": "end", "stages": [coordinates(rows, True)]}]
+    bonds = [r for r in rows if r["kind"] != "dihedral"]
+    dihedrals = [r for r in rows if r["kind"] == "dihedral"]
+    if bonds and dihedrals:  # staged only with both kinds to drive
+        stages = [coordinates(bonds), coordinates(dihedrals)]
+        back = [coordinates(bonds, True), coordinates(dihedrals, True)]
+        forward.append({"name": "staged", "from": "start", "stages": stages})
+        backward.append({"name": "reversed-staged", "from": "end", "stages": back})
+        if driven and driven["order"] == "staged":
+            forward.reverse()
+            backward.reverse()
+    strategies = (strategies + forward + backward)[:RECIPE_STRATEGIES]
+
     start, end = plan.start.node, plan.end.node
     atoms = node_service.atoms_of(start)
     if [a.element for a in atoms] != [r[0] for r in plan.start_rows]:
         raise LocalJobError(f'"{start.label}" has no coordinates in the order the path needs')
+    cores = local_tools.resources().cores
+    planned = scan_path_estimate(method, len(atoms), cores, points, strategies)
+    if limit is not None and planned["seconds"] > limit:
+        raise LocalJobError(
+            f"This scan path is estimated at up to {_duration(planned['seconds'])}, over the "
+            f"{_duration(limit)} the user allows for a job you start on your own. Use fewer "
+            "points or a faster method, or leave it and tell the user, who can start it or "
+            "raise the limit."
+        )
+    # D118: the atoms the end is judged on, from the bonds that change and the coordinates held
+    # at a TS or the user drives
+    active = pathtools.active_atoms(
+        plan.start_rows,
+        plan.renumbered,
+        changing,
+        [r["atoms"] for r in rows if r["why"] in ("held", "yours")],
+    )
+    recipe: dict[str, Any] = {
+        "strategies": strategies,
+        "points": points,
+        "budget_s": RECIPE_BUDGET_S,
+        "end": [[round(float(v), 8) for v in r[1:4]] for r in plan.renumbered],
+        "active": active,
+        "constrain": [{"atoms": c["atoms"], "value": c["value"]} for c in fixed],
+        "estimate": planned,
+    }
+    if method in SCAN_PATH_TEST_METHODS and stub_spoil:
+        recipe["stub_spoil"] = [s for s in stub_spoil if s in RECIPE_LABELS]
     ends = {
         "start_id": start.id,
         "end_id": end.id,
@@ -2236,8 +2438,10 @@ def create_scan_path(
         "end_label": end.label,
         "edge_id": plan.edge.id,
         "driven": rows,  # atoms from 1, as the dialog shows them
+        "left_free": left_free,
         "constrain": fixed,
         "own": bool(driven),
+        "order": driven["order"] if driven else "together",
         "match_rmsd": round(float(plan.match.rmsd), 3),
     }
     return create_job(
@@ -2247,37 +2451,120 @@ def create_scan_path(
         plan.charge,
         plan.multiplicity,
         constraints,
-        scan=scan,
-        limit=limit,
+        scan={"coordinates": coordinates(rows), "points": points},
         scan_path=ends,
+        recipe=recipe,
     )
 
 
-def scan_path_notes(job: dict[str, Any]) -> str:
-    """D297: what a local scan path ran, for its node's notes."""
+def _row_text(row: dict[str, Any]) -> str:
+    return f"{row['kind']} {'–'.join(map(str, row['atoms']))}"
+
+
+def _try_text(number: int, found: dict[str, Any]) -> str:
+    """One try of the recipe for the notes: its strategy, how the gate judged it, its time."""
+    label = found.get("label") or RECIPE_LABELS.get(found.get("strategy", ""), "")
+    if found.get("passed"):
+        verdict = "passed"
+    else:
+        problems = [str(p) for p in found.get("problems") or []]
+        verdict = "missed" + (f" ({'; '.join(problems)})" if problems else "")
+    if found.get("cut"):
+        verdict += ", cut short by the time budget"
+    seconds = found.get("seconds")
+    took = f", {_duration(float(seconds))}" if isinstance(seconds, int | float) else ""
+    return f"{number}. {label}: {verdict}{took}"
+
+
+def scan_path_notes(job: dict[str, Any], result: dict[str, Any] | None = None) -> str:
+    """D297, D318: what a local scan path ran, every try of its recipe with the gate's
+    verdict, and for a path that missed the reasons, for its node's notes."""
     ends = job.get("scan_path") or {}
     level = job.get("level") or job.get("method")
     scan = job.get("scan") or {}
-    lines = [
+    result = result or {}
+    recipe = result.get("recipe") if isinstance(result.get("recipe"), dict) else None
+    head = (
         f"Scan path from “{ends.get('start_label')}” to “{ends.get('end_label')}”, local job "
-        f"{job['id']} (D297): one relaxed scan with {level}, {scan.get('points')} points."
-    ]
+        f"{job['id']} (D297, D318) with {level}"
+    )
+    lines = []
+    tries = recipe.get("tries") if recipe else None
+    if not isinstance(tries, list) or not tries:
+        lines.append(f"{head}: one relaxed scan, {scan.get('points')} points.")
+    else:
+        picked_at = recipe.get("picked") if isinstance(recipe.get("picked"), int) else 0
+        picked = tries[min(max(picked_at, 0), len(tries) - 1)]
+        label = str(picked.get("label") or picked.get("strategy") or "").lower()
+        passed = recipe.get("gate") == "passed"
+        if passed:
+            lines.append(
+                f"{head}, by the fixed recipe: the {label} is imported; it passed the quality "
+                "check (D116, D118)."
+            )
+        else:
+            problems = "; ".join(str(p) for p in picked.get("problems") or [])
+            lines.append(
+                f"{head}, by the fixed recipe: no try passed the quality check (D116, D118), "
+                f"so the closest, the {label}, is imported as missed"
+                + (f": {problems}." if problems else ".")
+            )
+        gate = picked.get("gate") if isinstance(picked.get("gate"), dict) else {}
+        if isinstance(gate.get("active_end_rmsd"), int | float):
+            which = "Start" if picked.get("reversed") else "End"  # checked from the end back
+            reached = "reached" if gate.get("reached") else "not reached"
+            on = "over the reacting atoms" if gate.get("judged_on") == "the reacting atoms" else ""
+            whole = (
+                f", {float(gate['end_rmsd']):.2f} Å over all atoms"
+                if on and isinstance(gate.get("end_rmsd"), int | float)
+                else ""
+            )
+            jump = gate.get("largest_jump")
+            jump_text = (
+                f"; largest jump between neighbours {float(jump):.2f} Å"
+                if isinstance(jump, int | float)
+                else ""
+            )
+            lines.append(
+                f"{which} {reached}{' ' + on if on else ''} (RMSD "
+                f"{float(gate['active_end_rmsd']):.2f} Å{whole}){jump_text}."
+            )
+        lines.append(
+            "Tries: " + "; ".join(_try_text(n, t) for n, t in enumerate(tries, start=1)) + "."
+        )
+        if recipe.get("out_of_time"):
+            lines.append(
+                f"The recipe's budget of {_duration(float(recipe.get('budget_s') or 0))} ran "
+                "out; the last try is judged as it stood (A233)."
+            )
+        barrier = (result.get("path") or {}).get("barrier_kcal")
+        if isinstance(barrier, int | float):
+            lines.append(
+                f"Highest point {float(barrier):.1f} kcal/mol above the path's first structure "
+                f"({level})."
+            )
     driven = "; ".join(
-        f"{r['kind']} {'–'.join(map(str, r['atoms']))} {_value_text(r['kind'], r['start'])} → "
-        f"{_value_text(r['kind'], r['end'])}"
+        f"{_row_text(r)} {_value_text(r['kind'], r['start'])} → {_value_text(r['kind'], r['end'])}"
         for r in ends.get("driven") or []
     )
-    whose = "your coordinates" if ends.get("own") else "the bonds that change and TS holds"
-    lines.append(f"Driven together ({whose}): {driven}.")
+    whose = (
+        "your coordinates"
+        if ends.get("own")
+        else "the bonds that change, TS holds and bonds that turn over 30°"
+    )
+    lines.append(f"Driven ({whose}): {driven}.")
+    free = ends.get("left_free") or []
+    if free:
+        lines.append(
+            f"Left free (at most {RECIPE_COORDINATES} coordinates are driven): "
+            + "; ".join(_row_text(r) for r in free)
+            + "."
+        )
     fixed = ends.get("constrain") or []
     if fixed:
         lines.append(
             "Kept fixed: "
-            + "; ".join(
-                f"{c['kind']} {'–'.join(map(str, c['atoms']))} at "
-                f"{_value_text(c['kind'], c['value'])}"
-                for c in fixed
-            )
+            + "; ".join(f"{_row_text(c)} at {_value_text(c['kind'], c['value'])}" for c in fixed)
             + "."
         )
     if job.get("method") in local_tools.MACE_METHODS:

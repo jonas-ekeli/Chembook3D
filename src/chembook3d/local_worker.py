@@ -35,6 +35,7 @@ import sys
 import threading
 import time
 import traceback
+import types
 from pathlib import Path
 
 HARTREE_TO_KCAL = 627.509474
@@ -389,9 +390,15 @@ def _mace(numbers, start, charge: int, multiplicity: int, job: dict):
 def _engine(method: str, numbers, start, job: dict, folder: Path, delay: bool = True):
     """One method on one system (atomic numbers, starting coordinates in Bohr); `delay` lets a
     test engine wait as the job asks (not while it computes a Hessian)."""
+    import numpy as np
+
     wait = float(job.get("stub_delay_s", 0)) if delay else 0.0
     charge = int(job.get("charge", 0))
     unpaired = int(job.get("multiplicity", 1)) - 1
+    if method in STUB_METHODS and job.get("recipe"):
+        # D318: a scan path's stand-in pulls every distance toward the end's, so the end is its
+        # minimum and a scan to the end's values reaches it
+        return _stub(np.array(job["recipe"]["end"], float) / BOHR_TO_ANGSTROM, 1.0, 0.1, wait)
     if method == "stub":
         return _stub(start, 0.98, 0.1, wait)
     if method == "stub-saddle":
@@ -1272,6 +1279,274 @@ def fix_mode(fix: dict, start, optimize_from, frequencies_at, progress) -> dict:
     }
 
 
+# ---------- D318: a scan path between two structures by a fixed recipe ----------
+
+# The recipe's strategies (D318b), in words for the progress, the notes and the job's list.
+RECIPE_LABELS = {
+    "downhill": "Downhill from the TS",
+    "concerted": "Concerted scan",
+    "staged": "Staged scan",
+    "reversed": "Reversed concerted scan",
+    "reversed-staged": "Reversed staged scan",
+}
+STUB_METHODS = ("stub", "mace-stub")  # the methods a test's `stub_spoil` is honoured for
+SPOIL_SHIFT = 2.0  # Å: a spoiled try's middle structure has one atom moved this far (tests)
+KIND_OF = {2: "distance", 3: "angle", 4: "dihedral"}
+
+
+class OutOfTime(Exception):
+    """D318, A233: the recipe's time budget ran out in the middle of a try."""
+
+
+def load_pathtools(folder: Path):
+    """The app's `pathtools.py` (standard library only), copied beside this worker: the gate
+    of D114, D116 and D118 that the cloud's paths were judged by. The worker runs isolated
+    (`-I`), so its folder is not on the path."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("chembook3d_pathtools", folder / "pathtools.py")
+    if spec is None or spec.loader is None:
+        raise RuntimeError("pathtools.py is missing from the job's folder")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _rows(symbols, coords) -> list:
+    return [[s, *(float(v) for v in c)] for s, c in zip(symbols, coords, strict=True)]
+
+
+def _wrap(change: float) -> float:
+    return (change + 180.0) % 360.0 - 180.0
+
+
+def gate_summary(tools, report: dict, frames: list, reverse: bool) -> tuple[dict, list[str]]:
+    """D318: a try's `pathtools.check` report, its structures numbered as the path is stored
+    (start to end; a try run from the end was checked the other way round), and what it
+    missed in plain words."""
+    n = report["structures"]
+
+    def stored(k: int) -> int:
+        return n + 1 - k if reverse else k
+
+    problems = []
+    target = "start" if reverse else "end"
+    reacting = report["judged_on"] == "the reacting atoms"
+    on = "on the reacting atoms" if reacting else "over all atoms"
+    if not report["reached_end"]:
+        problems.append(f"{target} not reached by {report['active_end_rmsd']:.2f} Å (RMSD {on})")
+    after = report["largest_jump_after"]
+    if after is not None:
+        after = n - after if reverse else after
+    if report["largest_jump"] > tools.GOOD_JUMP and after is not None:
+        problems.append(f"a jump of {report['largest_jump']:.2f} Å after structure {after}")
+    stray, seen = [], set()
+    for item in report["stray_bond_changes"]:
+        a, b = item["atoms"]
+        if (a, b) in seen:
+            continue
+        seen.add((a, b))
+        formed = (a - 1, b - 1) in tools._bonds(frames[item["structure"] - 1][1])
+        stray.append({"atoms": [a, b], "structure": stored(item["structure"]), "formed": formed})
+    for item in stray[:3]:
+        a, b = item["atoms"]
+        what = "formed" if item["formed"] else "broken"
+        problems.append(f"bond {a}–{b} {what} at structure {item['structure']}")
+    let_go = [row for row in report.get("constrained", []) if not row["kept"]]
+    for row in let_go:
+        atoms = str(row["atoms"]).split("-")
+        unit = "Å" if len(atoms) == 2 else "°"
+        problems.append(
+            f"constrained {KIND_OF.get(len(atoms), 'coordinate')} {'–'.join(atoms)} let go "
+            f"(by {row['largest_change']:.2f} {unit})"
+        )
+    gate = {
+        "passed": bool(report["good"]),
+        "reached": bool(report["reached_end"]),
+        "active_end_rmsd": round(float(report["active_end_rmsd"]), 3),
+        "end_rmsd": round(float(report["end_rmsd"]), 3),
+        "judged_on": report["judged_on"],
+        "largest_jump": round(float(report["largest_jump"]), 3),
+        "largest_jump_after": after,
+        "stray": stray[:10],
+        "let_go": let_go,
+    }
+    return gate, problems
+
+
+def _downhill(strategy: dict, symbols, start, end, tools, ops, label: str):
+    """D318b: the TS end pushed a little along its imaginary mode toward the other end and
+    relaxed freely (the coordinates kept fixed still held). The path runs from the TS down."""
+    import numpy as np
+
+    ts, toward = (start, end) if strategy["ts"] == "start" else (end, start)
+    mode = (float(strategy["wavenumber"]), strategy["mode"])
+    pushed = tools.displace(
+        _rows(symbols, ts), mode, _rows(symbols, toward), float(strategy.get("step", 0.1))
+    )
+    path = [{"coords": ts, "energy": ops.energy_at(ts), "converged": True, "criteria": []}]
+    out = ops.relax(np.array([r[1:4] for r in pushed], float), [], label, 1)
+    found = zip(out["frames"], out["energies"], out["criteria"], strict=True)
+    for coords, energy, criteria in found:
+        path.append({"coords": coords, "energy": energy, "converged": True, "criteria": criteria})
+    return path, out["cut"]
+
+
+def _stages(strategy: dict, symbols, start, end, points: int, tools, ops, label: str):
+    """D318b: relaxed scans of the strategy's stages, one constrained optimization per point,
+    each from the structure before. The first stage goes from its planned values; a later one
+    from the values its first structure has (a dihedral the short way to its target), holding
+    what the stages before reached. Stops at the budget (`ops.deadline`), between points too."""
+    import numpy as np
+
+    x = np.array(end if strategy.get("from") == "end" else start, float)
+    stages = strategy["stages"]
+    path: list = []
+    carried: list = []
+    for s, coordinates in enumerate(stages, start=1):
+        if s == 1:
+            columns = [np.linspace(c["start"], c["end"], points) for c in coordinates]
+        else:
+            rows = _rows(symbols, x)
+            columns = []
+            for c in coordinates:
+                now_value = tools.measure(rows, [int(a) + 1 for a in c["atoms"]])
+                goal = float(c["end"])
+                if c["kind"] == "dihedral":
+                    goal = now_value + _wrap(goal - now_value)
+                columns.append(np.linspace(now_value, goal, points + 1)[1:])
+        part = f", stage {s} of {len(stages)}" if len(stages) > 1 else ""
+        for k in range(points):
+            if time.time() >= ops.deadline:
+                return path, True
+            value = [float(column[k]) for column in columns]
+            held = carried + [
+                (c["kind"], c["atoms"], v) for c, v in zip(coordinates, value, strict=True)
+            ]
+            out = ops.relax(x, held, f"{label}{part}, point {k + 1} of {points}", len(path) + 1)
+            if out["cut"] and not out["frames"]:
+                return path, True
+            x = np.asarray(out["coords"], float)
+            path.append(
+                {
+                    "coords": x,
+                    "energy": out["energy"],
+                    "converged": out["converged"],
+                    "criteria": out["criteria"][-1] if out["criteria"] else [],
+                }
+            )
+            ops.note_point(len(path), path[-1])
+            if out["cut"]:
+                return path, True
+        rows = _rows(symbols, x)
+        carried += [
+            (c["kind"], c["atoms"], tools.measure(rows, [int(a) + 1 for a in c["atoms"]]))
+            for c in coordinates
+        ]
+    return path, False
+
+
+def run_recipe(job: dict, symbols, tools, ops) -> dict:
+    """D318b, A233: a scan path by the recipe job.json's `recipe` plans (the app chose its
+    strategies and their order). Each try is checked by `pathtools.check` (D114, D116, D118:
+    the end reached on the reacting atoms within 0.5 Å, no jump over 0.5 Å between
+    neighbouring structures, no other bond formed or broken, the constrained coordinates
+    kept); the first that passes is kept and the rest are not run. With none passing, the
+    closest (lowest RMSD at its end, then fewest problems) is kept as missed. A try cut by the
+    budget is judged as it stands. A try run from the end is checked from there and kept
+    reversed, so every path reads from the start to the end."""
+    import numpy as np
+
+    plan = job["recipe"]
+    start = np.array(job["coordinates"], float)
+    end = np.array(plan["end"], float)
+    points = int(plan["points"])
+    spoil = set(plan.get("stub_spoil") or []) if job["method"] in STUB_METHODS else set()
+    tries: list[dict] = []
+    kept: list[list] = []
+    out_of_time = False
+    for number, strategy in enumerate(plan["strategies"], start=1):
+        if time.time() >= ops.deadline:
+            out_of_time = True
+            break
+        name = strategy["name"]
+        label = RECIPE_LABELS.get(name, name)
+        began = time.time()
+        ops.begin_try(number)
+        reverse = strategy.get("from") == "end" or strategy.get("ts") == "end"
+        origin, target = (end, start) if reverse else (start, end)
+        error = None
+        try:
+            if name == "downhill":
+                path, cut = _downhill(strategy, symbols, start, end, tools, ops, label)
+            else:
+                path, cut = _stages(strategy, symbols, start, end, points, tools, ops, label)
+        except Cancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a try that fails is recorded; the next runs
+            path, cut, error = [], False, f"{type(exc).__name__}: {exc}"
+            traceback.print_exc(file=ops.log)
+        if name in spoil and len(path) >= 3:  # tests: a jump in the middle of the path
+            middle = path[len(path) // 2]
+            middle["coords"] = np.array(middle["coords"], float)
+            middle["coords"][-1] = middle["coords"][-1] + [SPOIL_SHIFT, 0.0, 0.0]
+        record: dict = {
+            "strategy": name,
+            "label": label,
+            "seconds": round(time.time() - began, 1),
+            "points": len(path),
+            "cut": cut,
+            "reversed": reverse,  # run from the end: checked from there, kept turned round
+        }
+        if error:
+            record["error"] = error
+        if path:
+            frames = [
+                (
+                    f" energy: {p['energy']:.12f}" if p["energy"] is not None else "",
+                    _rows(symbols, p["coords"]),
+                )
+                for p in path
+            ]
+            report = tools.check(
+                frames,
+                _rows(symbols, origin),
+                _rows(symbols, target),
+                active=plan.get("active") or None,
+                constrain=plan.get("constrain") or None,
+            )
+            record["gate"], record["problems"] = gate_summary(tools, report, frames, reverse)
+            record["passed"] = record["gate"]["passed"]
+        else:
+            record["passed"] = False
+            record["problems"] = [error or "no structure"]
+        tries.append(record)
+        kept.append(path[::-1] if reverse else path)
+        out_of_time = out_of_time or cut
+        if record["passed"] or cut:
+            break
+    passed = [n for n, t in enumerate(tries) if t["passed"]]
+    candidates = [n for n, path in enumerate(kept) if path]
+    if not candidates:
+        reasons = "; ".join(t.get("error") or "no structure" for t in tries) or "no time left"
+        raise RuntimeError(f"no try of the recipe gave a path ({reasons})")
+    picked = (
+        passed[0]
+        if passed
+        else min(
+            candidates,
+            key=lambda n: (tries[n]["gate"]["active_end_rmsd"], len(tries[n]["problems"]), n),
+        )
+    )
+    return {
+        "tries": tries,
+        "picked": picked,
+        "passed": bool(passed),
+        "out_of_time": out_of_time,
+        "path": kept[picked],
+    }
+
+
 def run(folder: Path, lock: Path | None) -> int:
     import numpy as np
 
@@ -1307,6 +1582,7 @@ def run(folder: Path, lock: Path | None) -> int:
     frame_points: list[int] = []  # D218: per frame, the scan point it belongs to (from 1)
     criteria: list[list] = []  # D220: per frame, the criteria geomeTRIC judged it by
     point = {"index": 1}
+    budget: dict = {"at": None, "gradients": 0}  # D318: the recipe's deadline, its gradients
     t_run = None
     try:
         queue = Queue(lock)
@@ -1402,6 +1678,9 @@ def run(folder: Path, lock: Path | None) -> int:
                 def calc_new(self, coords, dirname):
                     if cancel_file.exists():
                         raise Cancelled()
+                    if budget["at"] is not None and time.time() > budget["at"]:
+                        raise OutOfTime()
+                    budget["gradients"] += 1
                     x = np.asarray(coords, float).reshape(-1, 3)
                     energy, grad = calculate(x)
                     grad = np.asarray(grad, float).reshape(-1, 3)
@@ -1510,7 +1789,133 @@ def run(folder: Path, lock: Path | None) -> int:
             converged = True
             _redirect_geometric_log(log)
             scan = job.get("scan")
-            if scan:
+            if job.get("recipe") and scan:
+                # D318b: a scan path between two structures by the recipe in job.json; each try
+                # has its own frames and files, so a running job's Inspect shows the one running
+                tools = load_pathtools(folder)
+                budget["at"] = t_run + float(job["recipe"]["budget_s"])
+                points_file = folder / SCAN_POINTS
+                union = scan["coordinates"]
+
+                def measured(coords) -> list[float]:
+                    rows = _rows(symbols, coords)
+                    return [
+                        round(float(tools.measure(rows, [int(a) + 1 for a in c["atoms"]])), 6)
+                        for c in union
+                    ]
+
+                def begin_try(_number: int) -> None:
+                    for kept_values in lists:
+                        kept_values.clear()
+                    for path in (traj, judged, points_file):
+                        path.write_text("", encoding="utf-8")
+                    last["energy"] = None
+
+                def relax(x_start, held, phase: str, number: int) -> dict:
+                    """One optimization from `x_start` (Å), `held` [(kind, atoms from 0, value)]
+                    set beside the job's constraints; cut when the budget runs out."""
+                    point["index"] = number
+                    progress.update(phase=phase)
+                    text = read_constraints(job, held)
+                    if text:
+                        (folder / "constraints.txt").write_text(text, encoding="utf-8")
+                        options["constraints"] = str(folder / "constraints.txt")
+                    else:
+                        options.pop("constraints", None)
+                    first = len(frames)
+                    last["coords"] = np.asarray(x_start, float)
+                    molecule.xyzs = [np.asarray(x_start, float).copy()]
+                    options["customengine"] = Engine(molecule)
+                    done = cut = False
+                    try:
+                        geometric.optimize.run_optimizer(**options)
+                        done = True
+                    except geometric.errors.GeomOptNotConvergedError:
+                        pass
+                    except OutOfTime:
+                        cut = True
+                    finally:
+                        _close_geometric_logs()
+                    return {
+                        "coords": np.asarray(last["coords"], float).copy(),
+                        "energy": last["energy"],
+                        "converged": done,
+                        "cut": cut,
+                        "frames": [np.asarray(f, float) for f in frames[first:]],
+                        "energies": list(energies[first:]),
+                        "criteria": list(criteria[first:]),
+                    }
+
+                def energy_at(coords) -> float:
+                    if cancel_file.exists():
+                        raise Cancelled()
+                    budget["gradients"] += 1
+                    return float(calculate(np.asarray(coords, float) / BOHR_TO_ANGSTROM)[0])
+
+                def note_point(number: int, found: dict) -> None:
+                    line = {
+                        "values": measured(found["coords"]),
+                        "frame": len(frames) - 1,
+                        "energy": found["energy"],
+                        "converged": found["converged"],
+                    }
+                    with points_file.open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(line) + "\n")  # D220: for the Inspect window
+
+                ops = types.SimpleNamespace(
+                    relax=relax,
+                    energy_at=energy_at,
+                    begin_try=begin_try,
+                    note_point=note_point,
+                    deadline=budget["at"],
+                    log=log,
+                )
+                found = run_recipe(job, symbols, tools, ops)
+                budget["at"] = None
+                path = found["path"]
+                frames[:] = [np.asarray(p["coords"], float).round(6).tolist() for p in path]
+                energies[:] = [p["energy"] for p in path]
+                criteria[:] = [p["criteria"] for p in path]
+                frame_points[:] = list(range(1, len(path) + 1))
+                result["scan"] = {
+                    **scan,
+                    "points": [
+                        {
+                            "values": measured(p["coords"]),
+                            "frame": k,
+                            "energy": p["energy"],
+                            "converged": p["converged"],
+                        }
+                        for k, p in enumerate(path)
+                    ],
+                }
+                last["coords"], last["energy"] = np.asarray(path[-1]["coords"]), path[-1]["energy"]
+                picked = found["tries"][found["picked"]]
+                gate = picked.get("gate") or {}
+                known = [e for e in energies if e is not None]
+                result["recipe"] = {
+                    "tries": found["tries"],
+                    "picked": found["picked"],
+                    "strategy": picked["strategy"],
+                    "gate": "passed" if found["passed"] else "missed",
+                    "budget_s": job["recipe"]["budget_s"],
+                    "out_of_time": found["out_of_time"],
+                }
+                # the cloud path's `path` record (D116), which the edge's chip reads
+                result["path"] = {
+                    "gate": result["recipe"]["gate"],
+                    "strategy": picked["strategy"],
+                    "reached_end": gate.get("reached"),
+                    "active_end_rmsd": gate.get("active_end_rmsd"),
+                    "end_rmsd": gate.get("end_rmsd"),
+                    "judged_on": gate.get("judged_on"),
+                    "barrier_kcal": round((max(known) - known[0]) * HARTREE_TO_KCAL, 2)
+                    if known and energies[0] is not None
+                    else None,
+                }
+                converged = found["passed"]
+                progress.update(phase=None)
+            elif scan:
                 # D218: a relaxed scan, one constrained optimization per point, each started from
                 # the one before; a point that does not converge is kept and the scan goes on.
                 values = scan_values(scan)
@@ -1626,6 +2031,8 @@ def run(folder: Path, lock: Path | None) -> int:
         result["error"] = f"{type(exc).__name__}: {exc}"
         log.write(traceback.format_exc())
     result["cycles"] = len(energies)
+    if budget["gradients"]:
+        result["gradients"] = budget["gradients"]  # D318: every try's, for the calibration
     result["energies"] = energies
     result["frames"] = frames
     result["criteria"] = criteria

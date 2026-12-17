@@ -260,6 +260,28 @@ export function scanText(job: LocalJob): string | null {
   return `${head}; the energy spans ${span.toFixed(1)} kcal/mol.`
 }
 
+/** D318b: the strategies a scan path job will try, in order, for its line in the list. */
+export function recipePlanText(job: LocalJob): string | null {
+  const names = job.recipe?.strategies?.map((s) => (s.label ?? s.name).toLowerCase())
+  return names?.length ? `recipe: ${names.join(', ')}` : null
+}
+
+/** D318b: what a finished scan path's recipe did: the strategy imported, whether it passed the
+ * quality check or was missed (with the problems), and the tries before it; null when the job
+ * is no scan path or has no result yet. */
+export function scanPathText(job: LocalJob): string | null {
+  const found = job.result?.recipe
+  if (!found?.tries?.length) return null
+  const picked = found.tries[Math.min(Math.max(found.picked, 0), found.tries.length - 1)]
+  const name = (picked.label || picked.strategy).toLowerCase()
+  const before = found.tries.filter((t) => t !== picked)
+  const others = before.length ? ` ${before.length} other ${before.length === 1 ? 'try' : 'tries'}: ${before.map((t) => `${t.label.toLowerCase()} ${t.passed ? 'passed' : 'missed'}`).join(', ')}.` : ''
+  if (found.gate === 'passed') return `Imported the ${name}: it passed the quality check.${others}`
+  const problems = (picked.problems ?? []).join('; ')
+  const cut = found.out_of_time ? ' The time ran out.' : ''
+  return `Missed: no try passed the quality check; imported the closest, the ${name}${problems ? ` (${problems})` : ''}.${cut}${others}`
+}
+
 /** D261: what a "Fix imaginary mode" job did: its tries both ways along the mode and the one
  * kept, in a sentence; null when the job is no fix or has no result yet. */
 export function fixModeText(job: LocalJob): string | null {

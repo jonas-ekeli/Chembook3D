@@ -215,6 +215,34 @@ def _job_results(folder: Path) -> dict[str, dict[str, Any]]:
         path = result.get("path") if isinstance(result, dict) else None
         if isinstance(path, dict):
             found[node_id] = path
+    found.update(_local_results(folder))
+    return found
+
+
+def _local_results(folder: Path) -> dict[str, dict[str, Any]]:
+    """D318: the `path` record (its gate) of each imported local scan path's result.json, by
+    node id, as the cloud's."""
+    from chembook3d import local_jobs
+
+    base = local_jobs.jobs_dir(folder)
+    found: dict[str, dict[str, Any]] = {}
+    if not base.is_dir():
+        return found
+    for child in base.iterdir():
+        try:
+            job = json.loads((child / local_jobs.JOB_JSON).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        node_id = (job.get("imported") or {}).get("node_id") if isinstance(job, dict) else None
+        if not job.get("recipe") or not isinstance(node_id, str):
+            continue
+        try:
+            result = json.loads((child / local_jobs.RESULT).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        path = result.get("path") if isinstance(result, dict) else None
+        if isinstance(path, dict):
+            found[node_id] = path
     return found
 
 
