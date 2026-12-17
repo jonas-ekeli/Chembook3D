@@ -109,7 +109,7 @@ def scan_request(attempt="2" * 32, request="3" * 32, **changes):
 @linux
 def test_scan_is_generated_checked_and_counted_on_its_own(pilot):  # noqa: F811
     helper.enroll_jobs("min-project.jd", "ts-project.jd")
-    prepared = helper.node_operation(scan_request(), pilot.policy)
+    prepared = helper.dispatch(scan_request(), pilot.policy)
     assert prepared["kind"] == "scan" and prepared["freeze"] is None
     assert prepared["constraints"] == ["B 1 3 S 10 0.025", "A 2 1 3 F"]
     assert prepared["coordinate"] == {"type": "bond", "start": 0.9579, "end": 1.2079}
@@ -118,17 +118,17 @@ def test_scan_is_generated_checked_and_counted_on_its_own(pilot):  # noqa: F811
     assert text.endswith("\nB 1 3 S 10 0.025\nA 2 1 3 F\n\n") and "Freq" not in text
     assert prepared["job_file"] == "min-project.jd" and prepared["limits"] == helper.NODE_LIMITS
     # A lost reply returns the same preview; other arguments for the attempt are refused.
-    assert helper.node_operation(scan_request(), pilot.policy) == prepared
+    assert helper.dispatch(scan_request(), pilot.policy) == prepared
     assert _calls(pilot.home / "generator-calls") == ["guess.xyz"]
     with pytest.raises(ValueError, match="different arguments"):
-        helper.node_operation(scan_request(hold=[]), pilot.policy)
+        helper.dispatch(scan_request(hold=[]), pilot.policy)
     receipt = submit(pilot, prepared)
     assert receipt["state"] == "submitted"
-    second = helper.node_operation(scan_request(attempt="4" * 32, hold=[]), pilot.policy)
+    second = helper.dispatch(scan_request(attempt="4" * 32, hold=[]), pilot.policy)
     assert submit(pilot, second)["state"] == "submitted"
     # Two scans per request (D277c), beside its parents, which still start.
     with pytest.raises(ValueError, match="started its 2 relaxed scans"):
-        helper.node_operation(scan_request(attempt="5" * 32), pilot.policy)
+        helper.dispatch(scan_request(attempt="5" * 32), pilot.policy)
     parent = prepare(pilot, attempt="6" * 32)
     assert submit(pilot, parent)["state"] == "submitted"
     state = json.loads((pilot.control / ("node-request-" + "3" * 32 + ".json")).read_bytes())
@@ -160,7 +160,7 @@ def test_scan_is_generated_checked_and_counted_on_its_own(pilot):  # noqa: F811
 def test_scan_preparation_refuses_wrong_arguments(pilot, change, message):  # noqa: F811
     helper.enroll_jobs("min-project.jd", "ts-project.jd")
     with pytest.raises(ValueError, match=message):
-        helper.node_operation(scan_request(**change), pilot.policy)
+        helper.dispatch(scan_request(**change), pilot.policy)
     assert not (pilot.control / ("node-" + "2" * 32 + ".done")).exists()
 
 

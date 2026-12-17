@@ -35,7 +35,7 @@ def slurm(monkeypatch):
 
 
 def budget(pilot):  # noqa: F811
-    return helper.node_operation({"operation": "node_budget"}, pilot.policy)["budget"]
+    return helper.dispatch({"operation": "node_budget"}, pilot.policy)["budget"]
 
 
 def signed(pilot, request):  # noqa: F811
@@ -48,7 +48,7 @@ def signed(pilot, request):  # noqa: F811
 def cancel(pilot, prepared, **changes):  # noqa: F811
     request = {"operation": "cancel_node", "attempt": prepared["attempt"],
                "revision": prepared["revision"]}  # fmt: skip
-    return helper.node_operation({**signed(pilot, request), **changes}, pilot.policy)
+    return helper.dispatch({**signed(pilot, request), **changes}, pilot.policy)
 
 
 @linux
@@ -111,19 +111,19 @@ def test_submissions_past_the_budget_are_refused_with_the_renewal(
     monkeypatch.setattr(helper, "refuse_paused", held)
     with pytest.raises(ValueError, match=r"^Saga jobs are paused \(resume them in Chembook"):
         submit(pilot, first)
-    status = helper.node_operation({"operation": "node_budget"}, pilot.policy)
+    status = helper.dispatch({"operation": "node_budget"}, pilot.policy)
     assert status["paused"] is True and status["budget"]["in_flight"] == 0
     # The person's Resume and Pause from the app are signed with the node enrollment's key.
     resume = {"operation": "resume_node_jobs"}
     for bad in ({**resume, "signature": "0" * 64}, resume, {**signed(pilot, resume), "x": 1}):
         with pytest.raises(ValueError, match="authorization|Unexpected fields"):
-            helper.node_operation(bad, pilot.policy)
-    assert helper.node_operation(signed(pilot, resume), pilot.policy) == {"paused": False}
+            helper.dispatch(bad, pilot.policy)
+    assert helper.dispatch(signed(pilot, resume), pilot.policy) == {"paused": False}
     assert not (pilot.control / helper.PAUSE_FILE).exists()
     assert budget(pilot)["in_flight"] == 0
     pause = signed(pilot, {"operation": "pause_node_jobs"})
-    assert helper.node_operation(pause, pilot.policy) == {"paused": True}
-    assert helper.node_operation(pause, pilot.policy) == {"paused": True}  # stays paused
+    assert helper.dispatch(pause, pilot.policy) == {"paused": True}
+    assert helper.dispatch(pause, pilot.policy) == {"paused": True}  # stays paused
     with pytest.raises(ValueError, match="^Saga jobs are paused"):
         submit(pilot, first)
     assert helper.set_pause(False) is False  # the operator's resume
@@ -229,7 +229,7 @@ def test_the_persons_stop_cancels_the_receipts_job_and_is_never_retried(
     with pytest.raises(ValueError, match="Invalid submission authorization"):
         cancel(pilot, parent, signature="0" * 64)
     with pytest.raises(ValueError, match="Unexpected fields"):
-        helper.node_operation(
+        helper.dispatch(
             {"operation": "cancel_node", "attempt": parent["attempt"],
              "revision": parent["revision"]},
             pilot.policy,

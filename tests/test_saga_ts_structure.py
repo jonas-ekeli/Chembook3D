@@ -59,7 +59,7 @@ def structure(pilot, attempt="8" * 32, request="3" * 32, **changes):  # noqa: F8
         **changes,
     }
     fields = {k: v for k, v in fields.items() if v is not None}
-    return helper.node_operation(fields, pilot.policy)
+    return helper.dispatch(fields, pilot.policy)
 
 
 @linux
@@ -167,12 +167,12 @@ def test_a_third_ts_child_of_any_kind_is_refused(pilot):  # noqa: F811
     structure share the request's 2 TS children, at preparation and at submission."""
     helper.enroll_jobs("min-project.jd", "ts-project.jd")
     write_chosen(pilot)
-    scan = helper.node_operation(
+    scan = helper.dispatch(
         scan_request(scan={"atoms": [1, 2], "steps": 4, "step": 0.025}, hold=[]), pilot.policy
     )
     submit(pilot, scan)
     output, _ = finish_scan(scan)
-    top = helper.node_operation(top_request(scan, output, attempt="b" * 32), pilot.policy)
+    top = helper.dispatch(top_request(scan, output, attempt="b" * 32), pilot.policy)
     chosen = structure(pilot, request=scan["request"])
     late = structure(pilot, attempt="c" * 32, request=scan["request"])
     parent = prepare(pilot, attempt="d" * 32, request=scan["request"])

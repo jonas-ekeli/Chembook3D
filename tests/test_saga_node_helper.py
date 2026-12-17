@@ -2,8 +2,10 @@
 
 import gzip
 import hmac
+import inspect
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -184,7 +186,7 @@ def prepare(pilot, attempt="2" * 32, request="3" * 32, **changes):
         **changes,
     }
     fields = {k: v for k, v in fields.items() if v is not None}
-    return helper.node_operation(fields, pilot.policy)
+    return helper.dispatch(fields, pilot.policy)
 
 
 def submit(pilot, prepared, *, key=None, **changes):
@@ -198,12 +200,23 @@ def submit(pilot, prepared, *, key=None, **changes):
     enabled = json.loads((pilot.control / helper.NODE_MARKER).read_bytes())
     signed = json.dumps(request, sort_keys=True, separators=(",", ":")).encode()
     request["signature"] = hmac.digest(bytes.fromhex(key or enabled["key"]), signed, "sha256").hex()
-    return helper.node_operation(request, pilot.policy)
+    return helper.dispatch(request, pilot.policy)
 
 
 def status(pilot, prepared):
     request = {"operation": "node_status", "attempt": prepared["attempt"]}
-    return helper.node_operation({**request, "revision": prepared["revision"]}, pilot.policy)
+    return helper.dispatch({**request, "revision": prepared["revision"]}, pilot.policy)
+
+
+def test_every_node_operation_is_routed_to_node_operation():
+    """main() routes by NODE_OPERATIONS; an operation node_operation answers but the list lacks
+    falls through to file_operation's refusal (prepare_node_ts_structure, 2026-12-17)."""
+    source = inspect.getsource(helper.node_operation)
+    named = set(re.findall(r'operation == "(\w+)"', source))
+    for group in re.findall(r"operation in \(([^)]*)\)", source):
+        named |= set(re.findall(r'"(\w+)"', group))
+    assert "prepare_node_ts_structure" in named
+    assert named <= helper.NODE_OPERATIONS, named - helper.NODE_OPERATIONS
 
 
 @linux
@@ -402,7 +415,7 @@ def child(pilot, parent, output, checkpoint, attempt="8" * 32, **changes):
         "checkpoint_sha256": checkpoint,
         **changes,
     }
-    return helper.node_operation(fields, pilot.policy)
+    return helper.dispatch(fields, pilot.policy)
 
 
 @linux
@@ -584,7 +597,7 @@ def sp(pilot, source, output, checkpoint, attempt="c" * 32, **changes):
         "checkpoint_sha256": checkpoint,
         **changes,
     }
-    return helper.node_operation(fields, pilot.policy)
+    return helper.dispatch(fields, pilot.policy)
 
 
 def _verified_child(pilot):
@@ -784,7 +797,7 @@ def test_parent_freeze_outside_the_rules_is_refused(pilot, freeze, message):
         "freeze": freeze,
     }
     with pytest.raises(ValueError, match=message):
-        helper.node_operation(fields, pilot.policy)
+        helper.dispatch(fields, pilot.policy)
     assert not (pilot.control / ("node-" + "2" * 32 + ".done")).exists()
     assert not (pilot.root / ("node-" + "2" * 32)).exists()  # refused before the builder runs
     assert _calls(pilot.home / "generator-calls") == []

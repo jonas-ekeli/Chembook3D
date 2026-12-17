@@ -98,7 +98,7 @@ def test_preparations_pin_the_values_in_force_and_submit_with_them(pilot):  # no
     assert calls(pilot) == ["guess.inp -n 1 -c 20 -t 48", "guess.inp -n 1 -c 40 -t 24"]
     status = {"operation": "node_status", "attempt": after["attempt"],
               "revision": after["revision"]}  # fmt: skip
-    assert values(helper.node_operation(status, pilot.policy)) == values(after)
+    assert values(helper.dispatch(status, pilot.policy)) == values(after)
 
 
 @linux
@@ -109,7 +109,7 @@ def test_a_kinds_own_values_and_an_enrollment_from_before(pilot):  # noqa: F811
     enabled = json.loads(marker.read_bytes())
     helper.atomic_write(marker, json.dumps({**enabled, **DEFAULT}).encode())
     helper.set_resources("scan", "1", "40", "48")
-    scan = helper.node_operation(scan_request(), pilot.policy)
+    scan = helper.dispatch(scan_request(), pilot.policy)
     parent = prepare(pilot, attempt="4" * 32)
     assert values(scan) == {"nodes": 1, "cores": 40, "hours": 48} and values(parent) == DEFAULT
     assert submit(pilot, scan, hours=48)["state"] == "submitted"
@@ -142,15 +142,15 @@ def test_the_budget_charges_each_job_its_own_values(pilot, slurm):  # noqa: F811
     with pytest.raises(ValueError, match="at least 1920 core-hours"):
         helper.set_budget(4, 1919)
     helper.set_budget(4, 2600)
-    found = helper.node_operation({"operation": "node_budget"}, pilot.policy)
+    found = helper.dispatch({"operation": "node_budget"}, pilot.policy)
     assert found["budget"]["allocation"] == 1920
     assert found["resources"]["parent"] == {"nodes": 1, "cores": 20, "hours": 24}
     assert found["resources"]["scan"] == {"nodes": 1, "cores": 40, "hours": 48}
     parent = prepare(pilot)
     submit(pilot, parent, cores=20)
-    scan = helper.node_operation(scan_request(attempt="4" * 32), pilot.policy)
+    scan = helper.dispatch(scan_request(attempt="4" * 32), pilot.policy)
     submit(pilot, scan, hours=48)
-    budget = helper.node_operation({"operation": "node_budget"}, pilot.policy)["budget"]
+    budget = helper.dispatch({"operation": "node_budget"}, pilot.policy)["budget"]
     assert budget["spent"] == 480 + 1920 and budget["left"] == 200
     charges = json.loads((pilot.control / helper.BUDGET_FILE).read_bytes())["ledger"][1:]
     assert [values(line) for line in charges] == [

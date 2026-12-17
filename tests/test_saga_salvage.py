@@ -59,13 +59,13 @@ def scancel(running, tmp_path, monkeypatch):  # noqa: F811
 def salvage(scan, exception=STOP, key=None):
     request = {"operation": "salvage_node", "attempt": scan["attempt"],
                "revision": scan["revision"], "exception": exception}  # fmt: skip
-    return helper.node_operation(signed(request, key), helper_policy())
+    return helper.dispatch(signed(request, key), helper_policy())
 
 
 def failure(scan):
     request = {"operation": "node_failure", "attempt": scan["attempt"],
                "revision": scan["revision"]}  # fmt: skip
-    return helper.node_operation(request, helper_policy())
+    return helper.dispatch(request, helper_policy())
 
 
 @linux
@@ -130,7 +130,7 @@ def test_no_stop_when_the_first_snapshot_fails(running, scancel):  # noqa: F811
     (running.run / "guess.out").write_text(running.text)
     request = {"operation": "cancel_node", "attempt": running.scan["attempt"],
                "revision": running.scan["revision"]}  # fmt: skip
-    helper.node_operation(signed(request), helper_policy())
+    helper.dispatch(signed(request), helper_policy())
     assert failure(running.scan)["class"] == "cancelled"
     with pytest.raises(ValueError, match="stopped already"):
         salvage(running.scan)
@@ -172,21 +172,21 @@ def test_scan_top_from_the_salvage_snapshot_needs_no_second_approval(running, sc
     early = snapshot(running.scan)  # a running scan's snapshot (scan_top), before the stop
     # not salvaged yet: no top from a snapshot without the person's approval
     with pytest.raises(ValueError, match="Only a scan stopped to salvage"):
-        helper.node_operation(
+        helper.dispatch(
             top_request(running.scan, early["sha256"], snapshot="latest"), helper_policy()
         )
     found = salvage(running.scan)
     last = found["snapshots"][-1]
     assert last["name"] == "guess-3.out"
     with pytest.raises(ValueError, match="Name a salvage snapshot"):
-        helper.node_operation(
+        helper.dispatch(
             top_request(running.scan, early["sha256"], snapshot=early["name"]), helper_policy()
         )
     request = top_request(running.scan, last["sha256"], snapshot="latest")
-    child = helper.node_operation(request, helper_policy())
+    child = helper.dispatch(request, helper_policy())
     assert child["top"] == {"point": 3, "energy": -76.38} and child["snapshot"] == last
     assert "exception" not in child
-    assert helper.node_operation(request, helper_policy()) == child  # a repeat recovers it
+    assert helper.dispatch(request, helper_policy()) == child  # a repeat recovers it
 
 
 @linux
@@ -197,17 +197,17 @@ def test_scan_continuation_from_the_salvage_snapshot(running, scancel):  # noqa:
     (running.run / "guess.out").write_text(text)
     # not salvaged: no continuation from a snapshot
     with pytest.raises(ValueError, match="Only a scan stopped to salvage"):
-        helper.node_operation(
+        helper.dispatch(
             next_request(running.scan, "0" * 64, "continue", snapshot="latest"), helper_policy()
         )
     found = salvage(running.scan)
     taken = found["snapshots"][-1]
     request = next_request(running.scan, taken["sha256"], "continue", snapshot="latest")
-    scan = helper.node_operation(request, helper_policy())
+    scan = helper.dispatch(request, helper_policy())
     assert scan["from_point"]["point"] == 4 and scan["snapshot"] == taken
-    assert helper.node_operation(request, helper_policy()) == scan  # a repeat recovers it
+    assert helper.dispatch(request, helper_policy()) == scan  # a repeat recovers it
     with pytest.raises(ValueError, match="Unexpected fields"):
-        helper.node_operation({**request, "exception": STOP}, helper_policy())
+        helper.dispatch({**request, "exception": STOP}, helper_policy())
 
 
 # ---------- A220 (T-SSH-63): a wall-time stop's output, copied from the run directory ----------
@@ -230,7 +230,7 @@ def timed_out(running, text=None, log=None):  # noqa: F811
 def retry(scan, attempt="d" * 32):
     request = {"operation": "prepare_node_retry", "request": scan["request"],
                "attempt": attempt, "retry_of": scan["attempt"]}  # fmt: skip
-    return helper.node_operation(request, helper_policy())
+    return helper.dispatch(request, helper_policy())
 
 
 @linux
@@ -256,11 +256,11 @@ def test_a_scan_timed_out_past_its_top_goes_on_from_its_time_limit_copy(running,
     with pytest.raises(ValueError, match="past its top.*time-limit copy"):
         retry(running.scan)
     request = top_request(running.scan, copy["sha256"], snapshot="latest")
-    child = helper.node_operation(request, helper_policy())
+    child = helper.dispatch(request, helper_policy())
     assert child["top"] == {"point": 3, "energy": -76.38} and child["snapshot"] == copy
     assert "exception" not in child
     with pytest.raises(ValueError, match="Name the scan's time-limit copy"):
-        helper.node_operation(
+        helper.dispatch(
             top_request(running.scan, copy["sha256"], attempt="9" * 32, snapshot="guess-2.out"),
             helper_policy(),
         )
@@ -291,7 +291,7 @@ def test_a_scan_timed_out_without_a_top_retries_from_its_copy(running):  # noqa:
     )
     # no top in it: no scan top from it
     with pytest.raises(ValueError, match="No TS child"):
-        helper.node_operation(
+        helper.dispatch(
             top_request(running.scan, found["copy"]["sha256"], snapshot="latest"),
             helper_policy(),
         )
@@ -305,7 +305,7 @@ def test_without_the_scratch_root_a_wall_time_stop_keeps_no_output(running):  # 
     assert "copy" not in found and "enroll-scratch PATH" in found["evidence"]
     assert not (Path(running.scan["directory"]) / "salvage").exists()
     with pytest.raises(ValueError, match="Only a scan stopped to salvage, or one stopped"):
-        helper.node_operation(top_request(running.scan, "0" * 64, snapshot="latest"),
+        helper.dispatch(top_request(running.scan, "0" * 64, snapshot="latest"),
                               helper_policy())  # fmt: skip
 
 
@@ -342,7 +342,7 @@ def test_a_persons_stop_at_the_wall_time_takes_no_copy(running, scancel):  # noq
     helper.enroll_scratch(str(running.scratch))
     request = {"operation": "cancel_node", "attempt": running.scan["attempt"],
                "revision": running.scan["revision"]}  # fmt: skip
-    helper.node_operation(signed(request), helper_policy())
+    helper.dispatch(signed(request), helper_policy())
     timed_out(running)
     assert failure(running.scan)["class"] == "cancelled"
     assert not (Path(running.scan["directory"]) / "salvage").exists()

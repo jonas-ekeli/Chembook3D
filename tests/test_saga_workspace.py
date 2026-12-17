@@ -66,7 +66,7 @@ def test_switch_waits_for_running_jobs_then_moves_the_enrollment(pilot, slurm): 
     kept = json.loads((pilot.control / helper.NODE_MARKER).read_bytes())
     assert set(kept) == {"generator_sha256"}
     with pytest.raises(ValueError, match="not enrolled the project job descriptions"):
-        helper.node_operation({"operation": "node_budget"}, policy)
+        helper.dispatch({"operation": "node_budget"}, policy)
     helper.enroll_jobs("min-project.jd", "ts-project.jd")
     (target / "geometries/guess.xyz").write_text(XYZ)
     pilot.policy = policy

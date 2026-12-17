@@ -5180,6 +5180,47 @@ def builder_text(found, enrolled):
     return "\n".join(lines)
 
 
+# Every operation node_operation answers. main() routes by this one list, so an operation added
+# to node_operation is reachable; before, prepare_node_ts_structure (D303b) was left out of
+# main()'s own copy and fell through to file_operation's refusal.
+NODE_OPERATIONS = frozenset(
+    {
+        "prepare_node",
+        "prepare_node_child",
+        "prepare_node_sp",
+        "prepare_node_retry",
+        "prepare_node_scan",  # D277
+        "prepare_node_scan_top",
+        "prepare_node_scan_next",
+        "prepare_node_ts_structure",  # D303b
+        "submit_node",
+        "node_status",
+        "node_failure",
+        "node_budget",  # D272b
+        "cancel_node",
+        "node_progress",  # D303c
+        "snapshot_node_output",  # D303d
+        "salvage_node",  # D303e
+        "pause_node_jobs",  # D312e
+        "resume_node_jobs",
+    }
+)
+
+
+def dispatch(request, policy):
+    """One request from the keeper to the operation that answers it."""
+    operation = request.get("operation") if isinstance(request, dict) else None
+    if operation == "prepare_minimum":
+        return prepare(request, policy)
+    if operation in ("submit_minimum", "minimum_status"):
+        return minimum_operation(request, policy)
+    if operation in ("prepare_ts", "submit_ts", "ts_status"):
+        return ts_operation(request, policy)
+    if isinstance(operation, str) and operation in NODE_OPERATIONS:
+        return node_operation(request, policy)
+    return file_operation(request, policy)
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "setup":
         print("Enrolled manual reference SHA-256:", install(Path(sys.argv[2])))
@@ -5276,41 +5317,7 @@ def main():
         )
     request = parse_request(sys.stdin.buffer.read(JSON_LIMIT + 1))
     policy = json.loads(read_file(control_dir() / MARKER, 4096))
-    if isinstance(request, dict) and request.get("operation") == "prepare_minimum":
-        result = prepare(request, policy)
-    elif isinstance(request, dict) and request.get("operation") in (
-        "submit_minimum",
-        "minimum_status",
-    ):
-        result = minimum_operation(request, policy)
-    elif isinstance(request, dict) and request.get("operation") in (
-        "prepare_ts",
-        "submit_ts",
-        "ts_status",
-    ):
-        result = ts_operation(request, policy)
-    elif isinstance(request, dict) and request.get("operation") in (
-        "prepare_node",
-        "prepare_node_child",
-        "prepare_node_sp",
-        "prepare_node_retry",
-        "prepare_node_scan",
-        "prepare_node_scan_top",
-        "prepare_node_scan_next",
-        "submit_node",
-        "node_status",
-        "node_failure",
-        "node_budget",
-        "cancel_node",
-        "node_progress",
-        "snapshot_node_output",
-        "salvage_node",
-        "pause_node_jobs",
-        "resume_node_jobs",
-    ):
-        result = node_operation(request, policy)
-    else:
-        result = file_operation(request, policy)
+    result = dispatch(request, policy)
     print(json.dumps({"ok": True, "result": result}))
 
 
