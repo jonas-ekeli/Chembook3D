@@ -23,6 +23,7 @@ from chembook3d.api.builds import Builds
 from chembook3d.api.calculation_removal import router as removal_router
 from chembook3d.api.claude import Panel
 from chembook3d.api.claude import router as claude_router
+from chembook3d.api.conformer_search import router as conformer_search_router
 from chembook3d.api.crystals import router as crystals_router
 from chembook3d.api.energies import router as energy_router
 from chembook3d.api.energy_profiles import router as energy_profile_router
@@ -250,6 +251,7 @@ def create_app(launched: bool = False, notices: list[str] | None = None) -> Fast
     app.include_router(lookup_router)  # D282
     app.include_router(job_router)
     app.include_router(scan_path_router)  # D114
+    app.include_router(conformer_search_router)  # D318
     app.include_router(irc_router)  # D131
     app.include_router(view_state_router)  # D105
     app.include_router(live_router)

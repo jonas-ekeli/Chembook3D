@@ -8,7 +8,7 @@ own page is on a loopback address.
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from chembook3d import cloud_jobs
@@ -175,6 +175,27 @@ def message_session(job_id: str, body: MessageIn, request: Request) -> dict[str,
         return cloud_jobs.send_message(folder, job_id, body.text)
     except cloud_jobs.CloudJobError as exc:
         raise _refused(exc) from exc
+
+
+@router.get("/{job_id}/ensemble")
+def conformer_ensemble(job_id: str, request: Request) -> Response:
+    """D318: a fetched conformer search's `crest_conformers.xyz`, which the page opens in the
+    CREST import preview (Claude imports the fetched file with import_file instead)."""
+    folder = _investigation(request).folder
+    try:
+        record = cloud_jobs.read_job(folder, job_id)
+    except cloud_jobs.CloudJobError as exc:
+        raise _refused(exc) from exc
+    if record.get("kind") != "conformer_search":
+        raise HTTPException(422, "This job is not a conformer search")
+    found = sorted(
+        (cloud_jobs.job_dir(folder, job_id) / cloud_jobs.OUTPUTS).rglob("crest_conformers.xyz")
+    )
+    if not found:
+        raise HTTPException(
+            422, "The ensemble is not on this computer yet: fetch the job's results first"
+        )
+    return Response(found[0].read_bytes(), media_type="text/plain; charset=utf-8")
 
 
 @router.post("/{job_id}/import-path")

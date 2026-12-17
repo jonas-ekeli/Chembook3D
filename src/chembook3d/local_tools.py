@@ -75,6 +75,19 @@ GXTB = {
     ),
 }
 GXTB_MARKER = "chembook3d-gxtb.json"
+# D318, A233: CREST 3.0.2 from conda-forge, in the Linux tools environment only (the lock file
+# `linux-64.txt`). An environment installed before it was added has no `crest` until the tools
+# are updated (`up_to_date` is false, the list's hash differing).
+CREST_VERSION = "3.0.2"
+CREST_PLATFORMS = ("linux-64",)
+# A233-4: set to the reason when a CREST release crashes with g-xTB, which then shows greyed.
+# Trial 2026-12-17: conda-forge 3.0.2 and the GitHub release 3.0.2 both ran g-xTB through the
+# first ANCopt stages on butanol (the 2026-12-15 crash did not show), so it is offered.
+CREST_GXTB_BLOCKED: str | None = None
+CREST_NO_WINDOWS = (
+    "CREST does not run on native Windows. Run Chembook inside WSL (Windows Subsystem for "
+    "Linux), where it runs on this computer, or use the Claude Code cloud session (Q168)."
+)
 # D237: MACE-OMOL-0 (mace-torch's `mace_omol`), its model file pinned by SHA-256.
 MACE_VERSION = "mace-omol-0-1"  # bumped when the lists or the model change
 MACE_MODEL_FILE = "MACE-omol-0-extra-large-1024.model"
@@ -473,6 +486,63 @@ def gxtb_binary() -> Path | None:
     return path if path.is_file() else None
 
 
+def on_windows() -> bool:
+    """Native Windows (not WSL, which is Linux); the tests patch this."""
+    return sys.platform == "win32"
+
+
+def crest_binary() -> Path | None:
+    """The CREST program of the tools environment (`CHEMBOOK3D_CREST` in tests), or None."""
+    if os.environ.get("CHEMBOOK3D_CREST"):
+        return Path(os.environ["CHEMBOOK3D_CREST"])
+    if conda_platform() not in CREST_PLATFORMS or not (env_dir() / MARKER).is_file():
+        return None
+    path = env_dir() / "bin" / "crest"
+    return path if path.is_file() else None
+
+
+def crest_status() -> dict[str, Any]:
+    """D318, FR-LOC-26: whether CREST runs on this computer, and per level why not. `levels`
+    lists GFN2-xTB and g-xTB with `available` and, when not, the `reason`."""
+    windows = on_windows()
+    linux = conda_platform() in CREST_PLATFORMS or bool(os.environ.get("CHEMBOOK3D_CREST"))
+    gxtb = gxtb_binary() is not None
+    found = crest_binary()
+    installed = worker_python() is not None
+    reason: str | None = None
+    if windows:
+        reason = CREST_NO_WINDOWS
+    elif not linux:
+        reason = "CREST on this computer is offered on Linux (x86-64) only."
+    elif not installed:
+        reason = "The tools for local calculations are not installed: install them in Settings."
+    elif found is None:
+        reason = (
+            "Your installed tools do not include CREST, which came with a later version of "
+            "Chembook3D: update the tools in Settings › Local calculations."
+        )
+    gxtb_reason = reason
+    if gxtb_reason is None and CREST_GXTB_BLOCKED:
+        gxtb_reason = CREST_GXTB_BLOCKED
+    elif gxtb_reason is None and not gxtb:
+        gxtb_reason = "g-xTB is not installed: install it in Settings › Local calculations."
+    return {
+        "supported": not windows and linux,
+        "available": reason is None,
+        "reason": reason,
+        "version": CREST_VERSION,
+        "levels": [
+            {"value": "gfn2", "label": "GFN2-xTB", "available": reason is None, "reason": reason},
+            {
+                "value": "gxtb",
+                "label": "g-xTB",
+                "available": gxtb_reason is None,
+                "reason": gxtb_reason,
+            },
+        ],
+    }
+
+
 def gxtb_status() -> dict[str, Any]:
     try:
         marker = json.loads((gxtb_dir() / GXTB_MARKER).read_text(encoding="utf-8"))
@@ -752,6 +822,7 @@ def status(installer: Installer | None = None) -> dict[str, Any]:
         "total_memory_mb": total_memory_mb(),
         "gxtb": gxtb_status(),
         "mace": mace_status(),
+        "crest": crest_status(),
     }
 
 

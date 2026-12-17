@@ -11,7 +11,7 @@ from dataclasses import asdict
 from typing import Any, Literal
 
 import numpy as np
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from pydantic.json_schema import SkipJsonSchema
 
@@ -711,6 +711,17 @@ def cancel_job(job_id: str, request: Request) -> dict[str, Any]:
         return local_jobs.cancel(_investigation(request).folder, job_id)
     except local_jobs.LocalJobError as exc:
         raise _refused(exc) from exc
+
+
+@router.get("/jobs/{job_id}/ensemble")
+def conformer_ensemble(job_id: str, request: Request) -> Response:
+    """D318: a finished conformer search's `crest_conformers.xyz`, which the page opens in the
+    CREST import preview (Claude imports `ensemble_path` with import_file instead)."""
+    try:
+        path = local_jobs.ensemble_file(_investigation(request).folder, job_id)
+    except local_jobs.LocalJobError as exc:
+        raise _refused(exc) from exc
+    return Response(path.read_bytes(), media_type="text/plain; charset=utf-8")
 
 
 class ImportJobIn(BaseModel):

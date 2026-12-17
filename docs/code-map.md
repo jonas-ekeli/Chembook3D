@@ -626,6 +626,7 @@ Routes for all of these are in `api/pathway.py`.
 - `Installer` runs that in a thread (`app.state.local_tools`, held in `Lifetime.holds` so a launched app waits for it). `python -m chembook3d.local_tools install` does it without the app (CI).
 - g-xTB (D216) is a second install (`install_gxtb`, `Installer("gxtb")`, `GXTB` pins per platform, `gxtb_binary`), offered as the method `gxtb` once there (`install-gxtb` for CI).
 - MACE-OMOL-0 (D237) is a third install (`install_mace`, `Installer("mace")`, which needs `accept`): its own environment in `mace/env` from `assets/local-tools/mace-<platform>.txt` plus pip's `mace-wheels.txt` (both made by `scripts/make_local_tools_lock.py --mace`), the model `MACE_MODEL_FILE` beside it (`MACE_MODEL_SHA256`), checked by `MACE_CHECK`. `MACE_METHODS` run with `mace_python()` (`worker_python(method)`); `install-mace --accept-licence` for CI (job "MACE tools").
+- CREST (D318): conda-forge `crest` in the Linux lock file only; `crest_status` is the tools' status's `crest` (see "CREST conformer search").
 - `local.json` there holds cores and memory (`resources`).
 
 ### Jobs and the worker
@@ -712,6 +713,15 @@ Routes for all of these are in `api/pathway.py`.
 - The open investigation's check for finished scan paths (`cloudJobs.ts`) never starts while the last is still going.
 - Routes in `api/jobs.py` (quiet for the change counter, refused from foreign origins); MCP tools `*_cloud_job*` in `mcp_tools.py`; the hand-off steps in the panel's CLAUDE.md (`claude_panel.NOTEBOOK_GUIDE`).
 - Tests use `tests/fake_claude_cloud.py` and a local bare repository.
+
+## CREST conformer search (D318d, A233, FR-LOC-26, FR-CLOUD-16)
+
+- `services/conformer_search.py`: the choices both places share (`check` → `Choices`: level `gfn2`/`gxtb`, window 6 kcal/mol default, charge and multiplicity from the node, parity checked) and `solvent_for` (the node's latest calculation's implicit solvent through `scan_path.SOLVENT_NAMES`/`ALPB_SOLVENTS`; one ALPB lacks, or none, is gas phase and the note says so; g-xTB is always gas phase). `cloud_brief`/`create_cloud_job` write the D93 job.
+- `api/conformer_search.py`: `GET /api/conformer-search/plan` (MCP `plan_conformer_search`: per level the solvent and whether it runs here and why not; per place available or the reason, the cloud's missing needs named as `cloud_jobs.start_job` names them) and `POST /api/conformer-search` (MCP `start_conformer_search`: `where` local or cloud). `GET /api/local/jobs/{id}/ensemble` and `GET /api/jobs/{id}/ensemble` serve `crest_conformers.xyz` to the page (left out of the MCP tools: Claude imports `ensemble_path`).
+- Local: `local_tools.crest_binary`/`crest_status` (also `crest` in the tools' status; `on_windows` is what tests patch; `CREST_GXTB_BLOCKED` greys g-xTB with a reason if a release crashes with it, A233-4; `CHEMBOOK3D_CREST` is the tests' stand-in). CREST is in `assets/local-tools/linux-64.txt` only (`PLATFORM_SPECS` in `scripts/make_local_tools_lock.py`); a tools environment installed before that has no `crest` until the tools are updated, and the status says so. `local_jobs.create_conformer_search` writes a job of kind `conformer_search` (`method` `crest`); `job_status` marks it `nothing_to_import` (never imported by itself) and gives `ensemble_path`. `local_worker.run_crest` runs `crest start.xyz` in `crest/` (`crest_command`: `--gfn2 [--alpb s]` or `--input gxtb.toml`, `--chrg`, `--uhf` multiplicity − 1, `--ewin`, `-T` cores; `OPENBLAS_NUM_THREADS=1`), sets the progress phase from CREST's headings (`crest_phase`), stops it on cancel and keeps `crest_conformers.xyz`, `crest.energies`, `crest.out`.
+- Cloud: a D93 job of kind `conformer_search` (job.json holds the choices and `needs_gxtb`); `cloud_templates.SETUP_TEXT` installs xTB and CREST and, when a job in `jobs/` has `"needs_gxtb": true`, the pinned g-xTB build (`GXTB_*` from `local_tools.GXTB`, exported as `GXTB_XTB`).
+- Frontend: `components/ConformerSearchDialog.tsx` (node menu and the inspector's ⋯ menu); Local jobs' and Cloud jobs' "Open ensemble" (`LocalJobsDialog`, `CloudJobsDialog`) go through `App.openEnsemble` to `ImportDialog`'s `ensemble` prop (method, charge, multiplicity preset), the CREST import preview (FR-IMP-10).
+- Tests: `tests/test_conformer_search.py` (T-LOC-63, stand-in `tests/fake_crest.py`), `tests/test_cloud_jobs.py` (T-CLOUD-11), `e2e/refine-local.spec.ts` (T-UI-128's conformer half).
 
 ## Scan path job (D114, A60)
 

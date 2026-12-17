@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from 'react'
 import { api, type FollowModeEnds, type LocalJob } from '../api'
-import { fixModeText, followModeText, localStatusText, progressText, recipePlanText, scanPathText, scanText, tsCheckText, tsGuessText } from '../localJobs'
+import { conformerSearchText, fixModeText, followModeText, localStatusText, progressText, recipePlanText, scanPathText, scanText, tsCheckText, tsGuessText } from '../localJobs'
 import { Modal } from './Modal'
 import { errorText, withDisplacements } from '../util'
 import { Viewer3D } from './Viewer3D'
@@ -22,6 +22,7 @@ export function LocalJobsDialog({
   onSelectNode,
   onSettings,
   onInspect,
+  onOpenEnsemble,
 }: {
   jobs: LocalJob[]
   onChanged: () => void
@@ -31,6 +32,8 @@ export function LocalJobsDialog({
   onSettings: () => void
   /** D220: open the job in the Inspect window */
   onInspect: (job: LocalJob) => void
+  /** D318: open a finished conformer search's ensemble in the CREST import preview */
+  onOpenEnsemble: (job: LocalJob) => Promise<void>
 }) {
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -78,6 +81,21 @@ export function LocalJobsDialog({
           {busy === `cancel:${job.id}` ? 'Stopping…' : 'Cancel'}
         </button>
       )
+    if (job.kind === 'conformer_search')
+      return job.ensemble_path && job.status === 'converged' ? (
+        <button
+          disabled={disabled}
+          title="Choose the conformers to keep in the CREST import preview"
+          onClick={() =>
+            act(`ensemble:${job.id}`, async () => {
+              await onOpenEnsemble(job)
+              onClose()
+            })
+          }
+        >
+          Open ensemble
+        </button>
+      ) : null
     if (job.imported?.present)
       return (
         <button
@@ -171,6 +189,7 @@ export function LocalJobsDialog({
                 const fixed = fixModeText(job)
                 const followedText = followModeText(job, ends[job.id])
                 const guess = tsGuessText(job)
+                const conformers = conformerSearchText(job)
                 return (
                   <Fragment key={job.id}>
                     <tr aria-label={job.id}>
@@ -192,6 +211,7 @@ export function LocalJobsDialog({
                             ` · follow the ${Math.abs(job.follow_mode.wavenumber).toFixed(0)}i cm⁻¹ mode both ways (result not imported)`}
                           {job.kind === 'single_point' && ' · single point'}
                           {job.scan_path && recipePlan && ` · ${recipePlan}`}
+                          {job.kind === 'conformer_search' && ' · conformer search'}
                           {job.scan &&
                             (job.scan.grid
                               ? ` · 2D grid scan, ${job.scan.points} points`
@@ -259,6 +279,11 @@ export function LocalJobsDialog({
                             {recipeDone}
                           </div>
                         )}
+                        {conformers && (
+                          <div className="small" aria-label="Conformer search">
+                            {conformers}
+                          </div>
+                        )}
                         {scanned && (
                           <div className="small" aria-label="Scan">
                             {scanned}
@@ -273,7 +298,7 @@ export function LocalJobsDialog({
                         {problem && <div className="small cloud-job-problem">{problem}</div>}
                       </td>
                       <td className="cloud-job-actions">
-                        {job.status !== 'starting' && job.status !== 'queued' && (
+                        {job.kind !== 'conformer_search' && job.status !== 'starting' && job.status !== 'queued' && (
                           <button
                             onClick={() => onInspect(job)}
                             title={

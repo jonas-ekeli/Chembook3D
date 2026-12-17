@@ -36,6 +36,8 @@ SPECS = [
     "tblite-python",
     "geometric=1.1",
 ]
+# D318: CREST (conformer search) runs on Linux only, so only its list has it.
+PLATFORM_SPECS = {"linux-64": ["crest=3.0.2"]}
 # D237: the MACE environment adds these to SPECS (everything mace-torch imports).
 MACE_SPECS = [
     "pytorch=2.9.*=cpu*",
@@ -115,8 +117,11 @@ def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     specs = SPECS + MACE_SPECS if mace else SPECS
     for platform in PLATFORMS:
-        packages = solve(micromamba, platform, specs)
-        wanted = {spec.split("=")[0] for spec in (["python", "pytorch", "ase"] if mace else SPECS)}
+        extra = [] if mace else PLATFORM_SPECS.get(platform, [])
+        packages = solve(micromamba, platform, specs + extra)
+        wanted = {
+            spec.split("=")[0] for spec in (["python", "pytorch", "ase"] if mace else SPECS + extra)
+        }
         chosen = [p for p in packages if p["name"] in wanted]
         title = "MACE-OMOL-0 environment (D237)" if mace else "local tools (D213)"
         lines = [

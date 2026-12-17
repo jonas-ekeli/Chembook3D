@@ -1000,6 +1000,17 @@ export type ScanPathRequest = {
   clearance?: number
 }
 
+/** D318: what a CREST conformer search runs with (the local job's and the cloud job's record). */
+export type ConformerSearchSpec = {
+  level: 'gfn2' | 'gxtb'
+  level_label: string
+  solvent: string | null
+  solvent_note: string
+  window: number
+  charge?: number
+  multiplicity?: number
+}
+
 /** D93: a calculation job handed to a Claude Code cloud session, as the app records it. */
 export type CloudJob = {
   id: string
@@ -1015,11 +1026,36 @@ export type CloudJob = {
   /** the launch's screen while it waits for an answer in the Claude panel */
   question?: string | null
   kind?: string
+  /** D318: a CREST conformer search: its choices, and the node it searched */
+  conformer_search?: ConformerSearchSpec | null
+  node_id?: string
+  node_label?: string
   scan_path?: { start_id: string; end_id: string; start_label: string; end_label: string }
   /** D115: the node a scan path's result was imported as */
   imported?: { node_id: string; at: string; present?: boolean } | null
   /** D115: why the path could not be imported; the app does not try again by itself */
   import_error?: string | null
+}
+
+/** D318: the Conformer search dialog's plan for a node. */
+export type ConformerPlan = {
+  node_id: string
+  node_label: string
+  atoms: number
+  charge: number
+  multiplicity: number
+  window: number
+  max_window: number
+  crest_version: string
+  levels: {
+    value: 'gfn2' | 'gxtb'
+    label: string
+    solvent: string | null
+    solvent_note: string
+    local_available: boolean
+    local_reason: string | null
+  }[]
+  where: { value: 'local' | 'cloud'; label: string; available: boolean; reason: string | null }[]
 }
 
 /** D213: the tools for calculations on this computer, as the settings section shows them. */
@@ -1045,6 +1081,14 @@ export type LocalTools = {
     version: string | null
     up_to_date: boolean
     install: { state: 'idle' | 'running' | 'done' | 'failed'; step: string; error: string | null }
+  }
+  /** D318: whether CREST conformer searches run on this computer, per level, and why not */
+  crest: {
+    supported: boolean
+    available: boolean
+    reason: string | null
+    version: string
+    levels: { value: 'gfn2' | 'gxtb'; label: string; available: boolean; reason: string | null }[]
   }
   /** D237: MACE-OMOL-0, an optional install of its own (its environment and the model) */
   mace: {
@@ -1195,7 +1239,10 @@ export type TsGuessFound = {
 
 export type LocalJob = {
   id: string
-  kind: 'refine' | 'ts_guess' | 'single_point' | 'follow_mode'
+  kind: 'refine' | 'ts_guess' | 'single_point' | 'follow_mode' | 'conformer_search'
+  /** D318: a CREST conformer search's choices, and its ensemble file once it has one */
+  conformer_search?: ConformerSearchSpec | null
+  ensemble_path?: string | null
   /** D240: a single point's level */
   single_point?: { level: string; label: string } | null
   /** D238: a TS guess between two structures joined by an edge */
@@ -1289,6 +1336,8 @@ export type LocalJob = {
       budget_s?: number
       out_of_time?: boolean
     } | null
+    /** D318: the ensemble CREST wrote */
+    conformer_search?: (ConformerSearchSpec & { conformers: number; lowest_energy: number | null; ensemble: string }) | null
     /** D218: a scan's points: the coordinates' values, the energy and whether it converged */
     scan?: {
       coordinates: LocalScan['coordinates']
@@ -2989,6 +3038,15 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
   return result
 }
 
+/** GET a text file. A refusal throws an ApiError. */
+async function requestText(path: string): Promise<string> {
+  const generation = investigationGeneration
+  const response = await fetch(`/api${path}`, { headers: { 'X-Chembook-Client': CLIENT_ID, ...notebookHeaders(path) } })
+  checkResponseIdentity(path, generation)
+  if (!response.ok) throw await apiError(response)
+  return await response.text()
+}
+
 /** The backend's error as an ApiError, with its JSON `detail` when it sent one. */
 async function apiError(response: Response): Promise<ApiError> {
   let detail: unknown = null
@@ -3729,6 +3787,14 @@ export const api = {
     charge?: number | null
     multiplicity?: number | null
   }) => request<LocalCore>('POST', '/local/core', body),
+  /** D318: what a CREST conformer search of the node would use, and where it can run */
+  conformerPlan: (nodeId: string) =>
+    request<ConformerPlan>('GET', `/conformer-search/plan?node_id=${encodeURIComponent(nodeId)}`),
+  startConformerSearch: (body: { node_id: string; level: string; window: number; where: 'local' | 'cloud' }) =>
+    request<{ where: 'local' | 'cloud'; job: LocalJob | CloudJob; start_error: string | null }>('POST', '/conformer-search', body),
+  /** D318: a finished search's crest_conformers.xyz, to open in the CREST import preview */
+  localEnsemble: (id: string) => requestText(`/local/jobs/${encodeURIComponent(id)}/ensemble`),
+  cloudEnsemble: (id: string) => requestText(`/jobs/${encodeURIComponent(id)}/ensemble`),
   cancelLocalJob: (id: string) => request<LocalJob>('POST', `/local/jobs/${encodeURIComponent(id)}/cancel`),
   importLocalJob: (id: string, derived = false) =>
     request<LocalJob>('POST', `/local/jobs/${encodeURIComponent(id)}/import`, derived ? { derived } : undefined),

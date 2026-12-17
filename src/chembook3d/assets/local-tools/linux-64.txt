@@ -1,5 +1,5 @@
 # Chembook3D local tools (D213), made by scripts/make_local_tools_lock.py
-# gcp-correction 2.3.1, simple-dftd3 1.7.0, python 3.12.16, geometric 1.1.1, dftd4-python 4.3.1, tblite-python 0.8.0, dftd3-python 1.7.0, psi4 1.11
+# crest 3.0.2, gcp-correction 2.3.1, simple-dftd3 1.7.0, python 3.12.16, geometric 1.1.1, dftd4-python 4.3.1, tblite-python 0.8.0, dftd3-python 1.7.0, psi4 1.11
 # platform: linux-64
 @EXPLICIT
 https://conda.anaconda.org/conda-forge/linux-64/llvm-openmp-23.1.4-h7148c6a_0.conda#ad441557f951f09d7e4c79731a6a34dc
@@ -120,3 +120,6 @@ https://conda.anaconda.org/conda-forge/noarch/qcengine-0.52.0-pyhd8ed1ab_0.conda
 https://conda.anaconda.org/conda-forge/noarch/qcmanybody-0.8.0-pyhd8ed1ab_0.conda#2f3712c6046be1efce5e0fdd15690d6c
 https://conda.anaconda.org/conda-forge/noarch/optking-0.5.0-pyhd8ed1ab_0.conda#6b9b0454c9085a3b125a1c749ed64e98
 https://conda.anaconda.org/conda-forge/linux-64/psi4-1.11-py312h39b40a1_4.conda#ecda3e02c01ee2dcc590aedba86a58a0
+https://conda.anaconda.org/conda-forge/linux-64/tcm-1.6.0-haa8c3ee_0.conda#1c2cc3a11420cd61c1a3622eab220abd
+https://conda.anaconda.org/conda-forge/linux-64/xtb-6.8.0-gfortran_hdf8bc47_0.conda#213b5e4d200fd06bd3a8b0a9759057c8
+https://conda.anaconda.org/conda-forge/linux-64/crest-3.0.2-h8876d29_1.conda#18858ac36b3ced56e7b3b32a4b200fc4

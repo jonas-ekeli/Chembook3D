@@ -163,6 +163,7 @@ export function NodeInspector({
   onMerge,
   onFixMode,
   onSinglePoint,
+  onConformerSearch,
   onEditStructure,
   energy,
   levelLabel,
@@ -198,6 +199,8 @@ export function NodeInspector({
   onFixMode?: (job: LocalJob) => void
   /** D240: a single point of the structure on this computer */
   onSinglePoint?: () => void
+  /** D318: the CREST conformer search dialog */
+  onConformerSearch?: () => void
   /** D139: open the Edit structure window. */
   onEditStructure?: () => void
   /** D179: the energy view as the canvas has it (level, type, reference), for the stat strip. */
@@ -405,6 +408,14 @@ export function NodeInspector({
       icon: 'flask',
       title: 'The energy of the structure as it is, with Psi4 on this computer (D240)',
       onSelect: onSinglePoint,
+    })
+  }
+  if (onConformerSearch && node.atom_count > 0) {
+    moreItems.push({
+      label: 'Conformer search (CREST)…',
+      icon: 'flask',
+      title: 'A CREST conformer search of the structure, on this computer or in a Claude Code cloud session (D318)',
+      onSelect: onConformerSearch,
     })
   }
   if (isSpecies && onMerge && node.atom_count > 0) {
