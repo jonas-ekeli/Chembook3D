@@ -1,7 +1,8 @@
 """Calculations handed to Claude Code cloud sessions (D93, FR-CLOUD).
 
-The app still runs no calculation on this computer (X1). When the user asks for one, Claude
-(in the Claude panel, through the MCP tools of D91) writes a job folder into the investigation,
+Since D318 the only calculation sent to a cloud session is a CREST conformer search (every other
+calculation runs on this computer, X1); jobs made before D318 stay listed and fetchable but
+cannot be started. The app writes a job folder into the investigation,
 `jobs/<date>-<name>/` with `job.md` (what to run and return), `job.json` (the app's record) and
 `inputs/`. Starting it commits only that folder (plus the cloud files of `cloud_templates`),
 pushes it to the investigation's private GitHub repository (D71) and runs
@@ -75,6 +76,20 @@ _UPLOADED = re.compile(
 )
 MAX_MESSAGE = 4000
 MESSAGE_TIMEOUT = 180.0
+
+
+ONLY_CONFORMER_SEARCH = (
+    "Since D318 a Claude Code cloud session runs only a CREST conformer search. Use a calculation "
+    "on this computer instead: an optimization, a TS search, a scan or frequencies from the "
+    "node's menu (Refine), or the Scan path on this computer for a path between two nodes."
+)
+OLD_JOB_NOT_STARTED = (
+    "This job was made before D318, when a cloud session could run any xTB calculation. It "
+    "cannot be started or restarted now; what it returned can still be fetched and imported. "
+    "Run the calculation on this computer instead: an optimization, a TS search, a scan or "
+    "frequencies from the node's menu, or the Scan path on this computer for a path between "
+    "two nodes."
+)
 
 
 class CloudJobError(Exception):
@@ -218,7 +233,10 @@ def create_job(
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write a new job folder on this computer. Nothing leaves it until `start_job`. `extra`
-    goes into the record as it is (a scan path's ends, D114)."""
+    goes into the record as it is. D318: only a CREST conformer search (`extra["kind"]`) is made;
+    anything else is refused with what to use instead."""
+    if (extra or {}).get("kind") != "conformer_search":
+        raise CloudJobError(ONLY_CONFORMER_SEARCH)
     name = " ".join(name.split())
     if not name or len(name) > 80:
         raise CloudJobError("Give the job a short name (up to 80 characters)")
@@ -284,8 +302,6 @@ def write_cloud_files(folder: Path) -> list[str]:
     folder = Path(folder)
     wanted = {
         cloud_templates.SETUP_SCRIPT: cloud_templates.SETUP_TEXT,
-        cloud_templates.PATHTOOLS: cloud_templates.PATHTOOLS_TEXT,
-        cloud_templates.TOOLS_IGNORE: cloud_templates.TOOLS_IGNORE_TEXT,
         cloud_templates.INSTRUCTIONS: cloud_templates.instructions_text(
             cloud_templates.github_https(sync.remote_url(folder))
         ),
@@ -630,6 +646,8 @@ def start_job(
     """Push the job and start a cloud session on it with the user's own Claude Code.
     `started_by`: "claude" when Claude started it, for its stop check (D231)."""
     folder = Path(folder)
+    if read_job(folder, job_id).get("kind") != "conformer_search":
+        raise CloudJobError(OLD_JOB_NOT_STARTED)  # D318e, A233-6
     executable = claude_panel.find_claude()
     if executable is None:
         raise CloudJobError(
@@ -863,6 +881,8 @@ def job_status(
     out["launcher_output"] = run.output() if run and not record.get("session_id") else None
     out["question"] = run.output() if run and run.waiting else None
     out["fetch_error"] = fetch_error
+    # D318e: a job made before D318 can be fetched and imported but not started again
+    out["start_refused"] = None if record.get("kind") == "conformer_search" else OLD_JOB_NOT_STARTED
     out["result"] = None
     out["result_branch"] = None
     if refs:

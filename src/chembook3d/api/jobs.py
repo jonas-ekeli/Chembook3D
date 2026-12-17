@@ -16,8 +16,6 @@ from chembook3d.api.live import own_origin
 from chembook3d.api.routes import DbSession, _investigation
 from chembook3d.models import Node
 from chembook3d.services import history, scan_path
-from chembook3d.services import nodes as node_service
-from chembook3d.services.records import get
 
 router = APIRouter(prefix="/api/jobs")
 
@@ -71,24 +69,6 @@ class JobIn(BaseModel):
     )
 
 
-def _node_input(session, item: NodeInput) -> cloud_jobs.InputFile:
-    node = get(session, Node, item.node_id, "Node")
-    if not node_service.atoms_of(node):
-        raise HTTPException(422, f'Node "{node.label}" has no coordinates')
-    atoms = len(node_service.atoms_of(node))
-    name = item.file or f"{cloud_jobs.slug(node.label, 60)}.xyz"
-    return cloud_jobs.InputFile(
-        name=name,
-        text=node_service.to_xyz(node),
-        description=f'node "{node.label}", {atoms} atoms, '
-        + ", ".join(
-            f"{what} {value}" if value is not None else f"{what} not recorded (see below)"
-            for what, value in (("charge", node.charge), ("multiplicity", node.multiplicity))
-        ),
-        node_id=node.id,
-    )
-
-
 @router.get("")
 def list_jobs(
     request: Request, session: DbSession, detail: bool = False, refresh: bool = False
@@ -112,21 +92,12 @@ def list_jobs(
 
 
 @router.post("")
-def create_job(body: JobIn, request: Request, session: DbSession) -> dict[str, Any]:
+def create_job(body: JobIn, request: Request) -> dict[str, Any]:
+    """D318c, FR-CLOUD-16: a free-form job is refused with what to use instead; a CREST conformer
+    search is written by `POST /api/conformer-search`."""
     _local_page_only(request)
-    investigation = _investigation(request)
-    inputs = [_node_input(session, item) for item in body.nodes]
-    inputs += [
-        cloud_jobs.InputFile(name=f.name, text=f.content, description="text file")
-        for f in body.files
-    ]
-    try:
-        record = cloud_jobs.create_job(
-            investigation.folder, body.name, body.instructions, inputs, investigation.name
-        )
-    except cloud_jobs.CloudJobError as exc:
-        raise _refused(exc) from exc
-    return cloud_jobs.job_status(investigation.folder, record["id"], launcher(request), fetch=False)
+    _investigation(request)
+    raise HTTPException(422, cloud_jobs.ONLY_CONFORMER_SEARCH)
 
 
 @router.get("/{job_id}")

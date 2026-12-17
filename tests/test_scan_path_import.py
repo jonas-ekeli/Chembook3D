@@ -1,4 +1,6 @@
-"""A scan path job's result imported as a new node between its ends (D115, A61; T-PATH-07…08)."""
+"""A scan path job's result imported as a new node between its ends (D115, A61; T-PATH-07…08).
+The jobs are ones made before D318: written on disk (`write_old_job`), refused to start (T-CLOUD-11)
+but fetched and imported as before."""
 
 import json
 
@@ -6,6 +8,7 @@ import numpy as np
 import pytest
 
 from chembook3d import cloud_jobs, pathtools
+from tests.old_cloud_jobs import write_old_job
 from tests.test_cloud_jobs import (  # noqa: F401  (fixtures)
     app_client,
     fake_claude,
@@ -42,6 +45,7 @@ def cloud_returns(origin, tmp_path, job_id: str, result: dict, path: str | None)
     git(tmp_path, "clone", "-q", str(origin), str(work))
     git(work, "checkout", "-q", "-b", "claude/scan-path-x1")
     base = work / "jobs" / job_id
+    base.mkdir(parents=True, exist_ok=True)
     if path is not None:
         (base / "outputs").mkdir(parents=True)
         (base / "outputs" / "path.xyz").write_text(path, encoding="utf-8")
@@ -75,14 +79,23 @@ def setup(client) -> dict:
         assert response.status_code == 200, response.text
     edge = client.post("/api/transitions", json={"source_id": ids["A"], "target_id": ids["B"]})
     assert edge.status_code == 201, edge.text
-    sent = client.post(
-        "/api/scan-paths",
-        json={"start_id": ids["A"], "end_id": ids["B"], "pairs": [[2, 1]], "solvent": "toluene"},
+    # A job made before D318, as it is on disk: its session was started and pushed its result.
+    job = write_old_job(
+        folder_of(client),
+        "Path A to B",
+        "scan_path",
+        "started",
+        scan_path={
+            "start_id": ids["A"],
+            "end_id": ids["B"],
+            "start_label": "A",
+            "end_label": "B",
+            "edge_id": edge.json()["id"],
+        },
+        session_id="session_01Old",
+        session_url="https://claude.ai/code/session_01Old",
     )
-    assert sent.status_code == 200, sent.text
-    out = sent.json()
-    assert out["start_error"] is None, out["start_error"]
-    return {**ids, "step": step["id"], "branch": branch["id"], "job": out["job"]["id"]}
+    return {**ids, "step": step["id"], "branch": branch["id"], "job": job["id"]}
 
 
 RESULT = {
@@ -108,6 +121,10 @@ def test_the_path_comes_back_as_a_new_node(linked_client, remote, fake_claude, t
     job_id = made["job"]
     listed = client.get("/api/jobs", params={"detail": True}).json()
     assert [j["status"] for j in listed] == ["running"] and listed[0]["kind"] == "scan_path"
+    # T-CLOUD-11: it can no longer be started or restarted, and says why in the list
+    assert "made before D318" in listed[0]["start_refused"]
+    refused = client.post(f"/api/jobs/{job_id}/start")
+    assert refused.status_code == 422 and "made before D318" in refused.text
     early = client.post(f"/api/jobs/{job_id}/import-path")
     assert early.status_code == 422 and "No result" in early.text
     cloud_returns(remote, tmp_path, job_id, {"job": job_id, **RESULT}, path_text())

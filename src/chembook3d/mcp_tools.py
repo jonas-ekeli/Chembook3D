@@ -2171,14 +2171,16 @@ TOOLS: list[ToolSpec] = [
             "true); false leaves them out.",
         },
     ),
-    # ---------- calculations in Claude Code cloud sessions (D93) ----------
+    # ---------- calculations in Claude Code cloud sessions (D93, D318: CREST only) ----------
     T(
         "list_cloud_jobs",
         "read",
         "GET",
         "/api/jobs",
-        "The calculation jobs of this investigation (folders in jobs/), as recorded on this "
-        "computer: name, state, cloud session link. get_cloud_job tells where each stands.",
+        "The cloud jobs of this investigation (folders in jobs/), as recorded on this "
+        "computer: name, kind, state, cloud session link. Since D318 a new one is only a CREST "
+        "conformer search; jobs made before (xTB, scan paths) stay listed and their results "
+        "import, but cannot be started again. get_cloud_job tells where each stands.",
     ),
     T(
         "get_cloud_job",
@@ -2202,12 +2204,12 @@ TOOLS: list[ToolSpec] = [
         "write",
         "POST",
         "/api/jobs",
-        "Write a calculation job for a Claude Code cloud session (xTB or CREST): a folder "
-        "jobs/<date>-<name>/ in the investigation with the nodes' coordinates as XYZ inputs "
-        "(their charge and multiplicity go into job.md; where a node has none recorded, give "
-        "them in the instructions), any other input files, and what to run and return. "
-        "Nothing leaves this computer yet: show the user the job (program, "
-        "method, settings, inputs) and start it with start_cloud_job only when they agree.",
+        "Refused since D318 (FR-CLOUD-16): a Claude Code cloud session runs only a CREST conformer "
+        "search, which start_conformer_search writes (where cloud; plan_conformer_search first). "
+        "Free-form xTB jobs end: run an optimization, TS search, scan or frequencies on this "
+        "computer (start_local_refine, start_local_ts_guess and the other start_local_* "
+        "tools), and a scan path with send_scan_path (the recipe, on this computer). The "
+        "answer says so.",
         help={
             "nodes": "Nodes whose coordinates go in, each {node_id, file (optional name)}.",
             "files": "Other text inputs, each {name, content}; e.g. an xcontrol file.",
@@ -2218,7 +2220,9 @@ TOOLS: list[ToolSpec] = [
         "write",
         "POST",
         "/api/jobs/{job_id}/start",
-        "Start a job in a Claude Code cloud session on the user's account: commits only the job "
+        "Start a CREST conformer search job (start_conformer_search with start false made it) in a "
+        "Claude Code cloud session on the user's account; a job made before D318 is refused with "
+        "the reason, as it cannot be started again. Commits only the job "
         "folder (and the cloud setup files in .claude/), pushes it to the investigation's "
         "GitHub repository and runs `claude --cloud` (in auto mode, so the session runs to the "
         "end). Answers with the session link for the user, who can follow or steer it on "

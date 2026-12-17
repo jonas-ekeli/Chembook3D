@@ -282,8 +282,9 @@ text made by `tests/gaussian_text.py`.
   shown as printed, labelled with its model. No frequency scale factor is applied to G_qh; the
   frequencies are used as the program printed them.
 - **Not a workflow engine:** apart from Claude's optional Gaussian jobs on Saga, the app does not
-  submit or monitor jobs on clusters. It reads what they produce. Optional local jobs (GFN2-xTB, g-xTB, MACE-OMOL-0, fast DFT) and cloud xTB/CREST jobs are
-  for quick structures, not production runs.
+  submit or monitor jobs on clusters. It reads what they produce. Optional local jobs (GFN2-xTB, g-xTB, MACE-OMOL-0, fast DFT, a scan path by a fixed
+  recipe, and a CREST conformer search on Linux, WSL included) and a cloud CREST conformer
+  search are for quick structures, not production runs.
 - **One user, one computer at a time.** No login, no server to share. Sync keeps several
   computers in step through git, one at a time.
 - **Platforms:** tested on Windows and Linux (including WSL). macOS is untested.

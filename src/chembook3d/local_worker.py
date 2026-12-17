@@ -1925,6 +1925,7 @@ def run(folder: Path, lock: Path | None) -> int:
                 first = numerical_hessian(hessian_engine, x0, progress, "Starting Hessian")
                 np.savetxt(folder / "hessian.txt", first)
                 options["hessian"] = "file:" + str(folder / "hessian.txt")
+                result["ts_hessian"] = job.get("ts_hessian_label")  # D318a: named in the result
                 result["ts_check"] = {"start": mode_check(symbols, x0, first, job.get("reacting"))}
                 result["ts_check"]["start"].pop("mode", None)  # only the final mode is shown
                 progress.update(phase=None)
@@ -2191,7 +2192,9 @@ def run(folder: Path, lock: Path | None) -> int:
                 final = numerical_hessian(hessian_engine, x1, progress, "Final Hessian")
                 result["ts_check"]["end"] = mode_check(symbols, x1, final, job.get("reacting"))
                 name = job.get("ts_hessian", "gfn2")
-                result["ts_check"]["level"] = METHOD_LABELS.get(name, (name, name))[1]
+                result["ts_check"]["level"] = (
+                    job.get("ts_hessian_label") or METHOD_LABELS.get(name, (name, name))[1]
+                )
             progress.update(phase=None)
     except Cancelled:
         result["state"] = "cancelled"

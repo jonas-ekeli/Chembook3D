@@ -102,8 +102,8 @@ file's path. A file there is never replaced (a second one of the same name gets 
 and the folder is left out of **Sync**.
 
 For a path between two connected nodes, Claude can do what the **Scan path** dialog does: it
-tells you what the dialog would show (the atom match, charge, solvent, what is held at a TS
-end, any warning) and sends the job to a cloud session when you agree.
+tells you what the dialog would show (the atom match, charge, what is held at a TS
+end, any warning) and runs it on this computer by the recipe when you agree.
 
 Claude can also build energy profiles for you. It saves a profile from the pathways you name,
 adds or takes out pathways, renames it, sets its reference, or makes a copy to try something
@@ -136,7 +136,7 @@ While it is on, a bar in the panel says so, and Claude:
 - deletes without asking only what it made itself and you have not changed since. Deleting
   anything else still waits for your **Confirm**;
 - is refused a local job whose estimate is over the limit you chose, and without the cloud tick
-  box still asks before it starts a cloud session;
+  box still asks before it starts a cloud session (a CREST conformer search);
 - keeps going until what you asked for is done. When it is about to stop while a calculation
   it started still runs, the app holds it until the calculation ends (looking again at least
   every 45 minutes) and then wakes it with the result, so it goes on with the rest. When it
@@ -162,15 +162,26 @@ Sync, installing the local tools and shutting the app down stay yours either way
 
 ### Calculations in the cloud
 
-Claude can hand an xTB or CREST calculation to a
+Since the change recorded as D318, the only calculation that goes to a
 [Claude Code cloud session](https://code.claude.com/docs/en/claude-code-on-the-web) on your
-account, for example "optimise this TS guess with GFN2-xTB in toluene". It writes a job folder
-`jobs/<date>-<name>/` in the investigation (the structures, what to run and return), shows it
-to you, and starts it only when you agree: the app pushes that folder to the investigation's
-GitHub repository and starts the session, and Claude gives you its claude.ai link, where you can
-follow it from any device. The session installs xTB 6.7.1 and CREST 3.0.2 itself, runs the job
-and pushes the outputs to a branch; Claude then fetches them and imports them into the notebook.
-The cloud session never touches the investigation's database.
+account is a **CREST conformer search**. Everything else runs on this computer: optimizations, TS
+searches, scans and frequencies (see [Calculations on this computer](https://github.com/jonas-ekeli/Chembook3D/blob/main/docs/user-guide.md#calculations-on-this-computer)),
+and a path between two nodes with the Scan path dialog. Claude can no longer write other xTB jobs
+for a cloud session; if asked, it says so and uses the local jobs.
+
+Choose **Claude Code cloud session** in the **Conformer search (CREST)…** dialog, or ask Claude.
+The app writes a job folder `jobs/<date>-<name>/` in the investigation (the structure, the level,
+solvent, charge, multiplicity and energy window), shows it to you, and starts it only when you
+agree: it pushes that folder to the investigation's GitHub repository and starts the session, and
+Claude gives you its claude.ai link, where you can follow it from any device. The session installs
+xTB 6.7.1 and CREST 3.0.2 itself (and the g-xTB build for g-xTB), runs the search and pushes
+`crest_conformers.xyz`, `crest.energies` and the log to a branch; you or Claude then fetch them
+and open the ensemble in the CREST import preview. The cloud session never touches the
+investigation's database.
+
+Jobs made before this change (xTB jobs, scan paths, drafts) stay listed in **Cloud jobs** and
+their results can still be fetched and imported, but they cannot be started or restarted: the
+list says why and points to the local jobs.
 
 This needs:
 

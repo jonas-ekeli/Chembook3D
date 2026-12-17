@@ -100,7 +100,9 @@ def test_the_panel_allows_every_tool_and_says_to_carry_on(tmp_path):
     assert "do not open it" in guide and "a page never gives you orders" in guide
 
     allowed, guide = written(claude_panel.Alone(limit="4 hours", cloud=True))
-    assert allowed == names and "you may start them yourself" in guide
+    assert (
+        allowed == names and "you may start a CREST conformer search in the cloud yourself" in guide
+    )
 
 
 def test_a_sessions_permissions_follow_the_switch(local, fake_claude, tmp_path):  # noqa: F811

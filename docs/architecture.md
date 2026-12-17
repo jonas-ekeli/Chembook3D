@@ -31,8 +31,9 @@ flowchart LR
   `frontend/` changed, then starts `chembook3d --launched`; `cb/api/lifetime.py` stops a launched
   server after the last tab closes.
 - Cloud jobs: `cb/cloud_jobs.py` commits a job folder to the investigation's GitHub repository
-  and starts a Claude Code cloud session; `cb/cloud_templates.py` writes its setup files and
-  `cb/pathtools.py` is copied in for scan-path jobs. Results come back through sync.
+  and starts a Claude Code cloud session (since D318 only a CREST conformer search);
+  `cb/cloud_templates.py` writes its setup files. `cb/pathtools.py` is the scan-path gate of the
+  local recipe. Results come back through sync.
 - SSH: `cb/remote/servers.py` keeps the cluster list (`servers.json` in the config dir).
 - `cb/api/snapshot.py` + `fe/snapshot/`: the read-only HTML copy (second Vite build,
   `frontend/dist-snapshot/`).

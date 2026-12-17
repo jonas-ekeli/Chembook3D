@@ -1,5 +1,6 @@
-"""Scan path between two connected nodes (D114, A60): the plan the dialog shows, and the cloud
-job it sends (D93). The rules are in `services/scan_path.py`."""
+"""Scan path between two connected nodes (D114, A60): the plan the dialog shows, and the run on
+this computer by the recipe (D318b). The cloud send (`POST /api/scan-paths`) ended with D318c; the
+rules are in `services/scan_path.py`."""
 
 from typing import Any, Literal
 
@@ -7,8 +8,8 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 from pydantic.json_schema import SkipJsonSchema
 
-from chembook3d import cloud_jobs, local_jobs, xyz
-from chembook3d.api.jobs import _local_page_only, launcher, started_by
+from chembook3d import local_jobs, xyz
+from chembook3d.api.jobs import _local_page_only
 from chembook3d.api.local import _claude_limit, _refused
 from chembook3d.api.pathway import AtomMatchOut, atom_match_out
 from chembook3d.api.routes import DbSession, _investigation
@@ -120,23 +121,6 @@ class ConstrainIn(BaseModel):
     )
 
 
-class JobIn(PlanIn):
-    held: list[HeldIn] = Field(default_factory=list)
-    drive: list[DriveIn] = Field(
-        default_factory=list,
-        description="D119: the user's own coordinates, run first as given; empty: the agent's.",
-    )
-    drive_order: Literal["together", "staged"] = Field(
-        "together", description="One concerted scan, or one stage per coordinate in order."
-    )
-    constrain: list[ConstrainIn] = Field(
-        default_factory=list,
-        description="D196: coordinates kept fixed along the whole path, in every strategy.",
-    )
-    solvent: str | None = None
-    start: bool = Field(True, description="Start the cloud session at once.")
-
-
 def _end_out(end: scan_path.End) -> EndOut:
     return EndOut(
         node_id=end.node.id,
@@ -218,34 +202,6 @@ def plan(body: PlanIn, session: DbSession):
         warnings=p.warnings,
         species=_species_out(p),
     )
-
-
-@router.post("")
-def send(body: JobIn, request: Request, session: DbSession) -> dict[str, Any]:
-    """D114: write the scan path job and, unless `start` is false, start its cloud session.
-    A job that cannot start stays a draft and says why (`start_error`)."""
-    _local_page_only(request)
-    investigation = _investigation(request)
-    p = _plan(body, session)
-    record = scan_path.create_job(
-        investigation.folder,
-        investigation.name,
-        p,
-        [h.model_dump() for h in body.held],
-        body.solvent,
-        [{"atoms": d.atoms, "from": d.from_value, "to": d.to_value} for d in body.drive],
-        body.drive_order,
-        [{"atoms": c.atoms, "value": c.value} for c in body.constrain],
-    )
-    folder = investigation.folder
-    start_error = None
-    if body.start:
-        try:
-            cloud_jobs.start_job(folder, record["id"], launcher(request), started_by=started_by())
-        except cloud_jobs.CloudJobError as exc:
-            start_error = str(exc)
-    job = cloud_jobs.job_status(folder, record["id"], launcher(request), fetch=False)
-    return {"job": job, "start_error": start_error}
 
 
 class LocalPathIn(BaseModel):

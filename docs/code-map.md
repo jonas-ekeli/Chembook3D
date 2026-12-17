@@ -676,7 +676,7 @@ Routes for all of these are in `api/pathway.py`.
 
 ### TS search and frequencies (D215, D217)
 
-- A TS search (`job.json` `transition`) hands geomeTRIC a `numerical_hessian` of the `ts_hessian` engine (GFN2-xTB; `stub-saddle` in tests) as `hessian.txt` and checks the result with `mode_check` (`result.json` `ts_check`). The final check keeps its `mode`, which `job_status` sends with `final_xyz`.
+- A TS search (`job.json` `transition`) hands geomeTRIC a `numerical_hessian` of the `ts_hessian` engine (GFN2-xTB; `stub-saddle` in tests) as `hessian.txt` and checks the result with `mode_check` (`result.json` `ts_check`). D318a, T-LOC-64: the second method is always named: `create_job` writes `ts_hessian_label` (`local_jobs.ts_hessian_label`: GFN2-xTB for a DFT or ONIOM search) and `ts_check_label` (the job's own level when its same-level frequencies run) into job.json, `job_status` (also for older jobs) and the result's `ts_hessian`; `localJobs.tsMethodsText` shows them in Local jobs, and `parsers/local_result` puts them in the imported calculation's route ("starting Hessian GFN2-xTB, TS check GFN2-xTB"). The Refine dialog names it too (D215). The final check keeps its `mode`, which `job_status` sends with `final_xyz`.
 - Frequencies at the result (`job.json` `frequencies`, set by `create_job` for `local_jobs.FREQUENCY_METHODS`; `OWN_HESSIAN` methods start a TS search from their own Hessian) are `harmonic` of the job's own engine's `numerical_hessian` (`result.json` `frequencies`).
 - `parsers/local_result.frequency_step` imports them as a second, frequency step (`rotor` gives the mass and rotational temperatures).
 
@@ -705,14 +705,15 @@ Routes for all of these are in `api/pathway.py`.
 
 ## Cloud calculation jobs (D93, A40)
 
-- `cloud_jobs.py` writes `jobs/<date>-<name>/` (`job.md`, `job.json`, `inputs/`), commits only that folder and the cloud files of `cloud_templates.py`, and pushes. The cloud files: `.claude/settings.json` SessionStart hook, `.claude/chembook3d/setup-tools.sh` installing pinned xtb and crest, `.claude/CLAUDE.md` with the rules the cloud session follows.
+- D318c: the only new cloud job is a CREST conformer search. `cloud_jobs.create_job` refuses anything whose `extra["kind"]` is not `conformer_search` with `ONLY_CONFORMER_SEARCH` (what to use instead); `POST /api/jobs` (MCP `create_cloud_job`, kept so Claude gets the reason) always refuses with it. `start_job` refuses a job of another kind (made before D318) with `OLD_JOB_NOT_STARTED`, and `job_status` gives `start_refused` (None for a conformer search) which `CloudJobsDialog.tsx` shows with a disabled Start. Old jobs stay listed and `fetch_results`/`scan_path.import_result` still work on them; `tests/old_cloud_jobs.py` writes one on disk for tests.
+- `cloud_jobs.py` writes `jobs/<date>-<name>/` (`job.md`, `job.json`, `inputs/`), commits only that folder and the cloud files of `cloud_templates.py`, and pushes. The cloud files: `.claude/settings.json` SessionStart hook, `.claude/chembook3d/setup-tools.sh` installing pinned xtb and crest, `.claude/CLAUDE.md` with the rules the cloud session follows (the conformer search only). `pathtools.py` is no longer written into the repository.
 - It runs `claude --cloud` in a `claude_panel.Terminal` (it refuses without a TTY; `--permission-mode auto`).
 - `Launcher` reads the session id and link from the screen and answers no questions. A launch whose screen stays still is `waiting`; the Claude panel shows its screen through `GET /api/claude/launches` and the `/api/claude/launch-view` WebSocket (`components/LaunchQuestion.tsx`), so the user answers there.
 - The cloud instructions name the repository's https address (`cloud_templates.github_https`) because an uploaded folder has no origin. `send_message` passes Claude's message to `claude -p --cloud <session>` on its input.
 - Results are found as `jobs/<id>/result.json` on any branch (`_results_on_branches` and `_read_results`: one `for-each-ref` and one `cat-file --batch-check`, then one `cat-file --batch`, for every job at once). `job_statuses` lists them with these, so `GET /api/jobs?detail=true` costs a few git calls whatever the number of jobs and branches. Only `outputs/` and `result.json` are copied back.
-- The open investigation's check for finished scan paths (`cloudJobs.ts`) never starts while the last is still going.
-- Routes in `api/jobs.py` (quiet for the change counter, refused from foreign origins); MCP tools `*_cloud_job*` in `mcp_tools.py`; the hand-off steps in the panel's CLAUDE.md (`claude_panel.NOTEBOOK_GUIDE`).
-- Tests use `tests/fake_claude_cloud.py` and a local bare repository.
+- The open investigation's check for finished scan paths of jobs made before D318 (`cloudJobs.ts`) never starts while the last is still going.
+- Routes in `api/jobs.py` (quiet for the change counter, refused from foreign origins); MCP tools `*_cloud_job*` in `mcp_tools.py`; the hand-off steps in the panel's CLAUDE.md (`claude_panel.NOTEBOOK_GUIDE`, CREST conformer search only since D318).
+- Tests use `tests/fake_claude_cloud.py` and a local bare repository; `test_cloud_jobs.new_job` makes a conformer search draft.
 
 ## CREST conformer search (D318d, A233, FR-LOC-26, FR-CLOUD-16)
 
@@ -729,9 +730,9 @@ Routes for all of these are in `api/pathway.py`.
 
 - `services/scan_path.py` resolves the ends (a group stands for its representative or a chosen member; an edge through a member's group counts), checks them and matches atoms (D113).
 - It suggests the coordinates to hold at a TS end: the imaginary mode, else the guess's partial bonds for the user to tick.
-- It writes a D93 job with `create_job(..., extra)`: `kind: "scan_path"` in job.json; inputs start.xyz, end.xyz renumbered, mapping.json, path.json; instructions in `INSTRUCTIONS`.
-- `pathtools.py` (standard library only; atoms from 1 everywhere, dihedrals in xTB's and IUPAC's sign as `chem.ts`; commands diff, rmsd, measure, frames, trace, pathfinder, join, check, mode, displace) is written into the repository as `.claude/chembook3d/pathtools.py` with the cloud files (and a `.gitignore` for `__pycache__/`) and tested against the app.
-- Routes `POST /api/scan-paths/plan` (MCP read tool `plan_scan_path`) and `POST /api/scan-paths` (old cloud jobs only, D318e; the dialog no longer sends one) in `api/scan_paths.py`. `components/ScanPathDialog.tsx`, opened by the selection inspector's "Scan path…".
+- Since D318c it writes no cloud job (the brief `INSTRUCTIONS`, `create_job` and `POST /api/scan-paths` are gone); a job made before is a D93 job with `kind: "scan_path"` and `scan_path` (ends, edge) in job.json, which `import_result` still reads.
+- `pathtools.py` (standard library only; atoms from 1 everywhere, dihedrals in xTB's and IUPAC's sign as `chem.ts`; commands diff, rmsd, measure, frames, trace, pathfinder, join, check, mode, displace) is the local recipe's gate (copied beside `worker.py`); it is no longer written into the investigation's repository (D318c), and is tested against the app.
+- Routes `POST /api/scan-paths/plan` (MCP read tool `plan_scan_path`) and `POST /api/scan-paths/local` in `api/scan_paths.py`; the cloud send `POST /api/scan-paths` is removed. `components/ScanPathDialog.tsx`, opened by the selection inspector's "Scan path…".
 
 ### On this computer by the recipe (D297, D318b, A212, A233)
 
@@ -742,12 +743,14 @@ Routes for all of these are in `api/pathway.py`.
 - `GET /api/local/tools` gives `scan_path` (`scan_path_status`: each method `available`, `reason`, `estimate`; `default`, `points`, `budget_s`). The dialog (`ScanPathDialog.tsx`) runs on this computer only (D318b; no "Run with", no solvent): a Method select from `scan_path.methods` (an unavailable one disabled, its `reason` as the option's title and a line under the select), Points and the time at most from the method's `estimate` (the downhill run as it is, the stages scaled by the points), the "concerted first"/"staged first" choice as `drive_order`, and a refusal line for an edge with a species joining or leaving. It starts with `api.startLocalScanPath`; `App`'s `onLocalScanPath` refreshes Local jobs, whose list (`localJobs.ts` `recipePlanText`, `scanPathText`, `LocalJobsDialog.tsx`) shows the recipe's phase while running and the strategy imported with its pass or miss when done.
 - Tests: `tests/test_local_scan_path.py` (T-LOC-61, T-LOC-62).
 
-### The brief and the coordinates (D116, D118, D119, D196)
+### The coordinates and the gate (D116, D118, D119, D196)
 
-- Brief and TS mode (D116, A62): `INSTRUCTIONS` carries xTB's `$scan` crib, the carried restraints, hold-then-drive, the strategy order (downhill from a TS first, `TS_FIRST`), the budget and the `gate`. `Plan.modes` sends a TS end's mode as `inputs/<end>_mode.json` (turned with the end, `_turned`). Held rows carry `other_value`. `Plan.warnings` warns when no bond changes. `_notes` writes a missed gate, the conformer note and the TS check.
-- Reacting atoms (D118, A64): `pathtools.active_atoms` (two bonds out) goes into path.json as `active`. `check(..., active)` judges the end on them (`active_end_rmsd`); `diff` gives `rotations` and a `scan_block`; `trace_input` reads a stage's scan.inp; `path_finder` converts `xtbpath.xyz` (kcal/mol) to Eh; `_notes` gives both RMSDs and names `outputs/feedback.md`.
-- The user's own coordinates (D119, A65): `scan_path.check_drive` checks the dialog's "Drive these" rows into `drive` (path.json and job.json; `order` together or staged, each row `from` and `to`). The brief runs them first (`DRIVE`, `USER_FIRST`) and asks for `path.user_strategy`, which `_notes` reports. `pathtools.followed` is `check`'s `drive` report, and `pathtools._side_on` lets `diff` list the turn of an η² ligand about its metal.
-- Coordinates kept fixed (D196, A131): `scan_path.check_constrain` checks the dialog's "Constrain these" rows into `constrain` (path.json and job.json; each row `value`, the start's by default; never a held, driven or changing bond). The brief's `CONSTRAIN` (`_constrain_brief`, refilled by `_wrapped`) puts them in every xtb call. `pathtools.kept` is `check`'s `constrained` report (a path that lets one go is not `good`), and `_constrain_note` names them in the import notes.
+The cloud brief these once fed ended with D318c; the local recipe uses the same checks and the gate.
+
+- TS mode (D116, A62): `Plan.modes` gives a TS end's imaginary mode, which the recipe's downhill try displaces along (`pathtools.displace`). `Plan.warnings` warns when no bond changes. `_notes` writes a missed gate, the conformer note and the TS check of an imported path.
+- Reacting atoms (D118, A64): `pathtools.active_atoms` (two bonds out); `check(..., active)` judges the end on them (`active_end_rmsd`); `diff` gives `rotations`; `path_finder` converts `xtbpath.xyz` (kcal/mol) to Eh. `_notes` gives both RMSDs and names `outputs/feedback.md` of an old job.
+- The user's own coordinates (D119, A65): `scan_path.check_drive` checks the dialog's "Drive these" rows (each row `from` and `to`, `order` together or staged). `pathtools.followed` is `check`'s `drive` report, and `pathtools._side_on` lets `diff` list the turn of an η² ligand about its metal.
+- Coordinates kept fixed (D196, A131): `scan_path.check_constrain` checks the dialog's "Constrain these" rows (each row `value`, the start's by default; never a held, driven or changing bond). `pathtools.kept` is `check`'s `constrained` report (a path that lets one go is not `good`), and `_constrain_note` names them in the import notes.
 
 ### A free species joining or leaving (D120, A66, A67)
 
@@ -755,11 +758,11 @@ Routes for all of these are in `api/pathway.py`.
 - It matches the side without it, put `beside` the species, to the bound side in three passes (`matched`: species heavy atoms, then complex and species apart).
 - It builds the separated end (`separate`: own geometries fitted, the species pulled out along the line from what it binds to until `clearance`).
 - `scan_path.plan` keeps it in `Plan.species`, `Plan.start_rows` (the path's start in the start's numbering) and `Plan.match_rows` (what the review shows). The dialog's `ScanPathSpecies.tsx` shows the structure apart. The atoms the species binds to are `loose` in `atom_matching.match` (a metal may change shape).
-- Sent (A67): the separated end is `start.xyz` or `end.xyz`; `path.json` gets `species` (`_species_settings`, with `scan_species.approach`); `complex.xyz` and `species.xyz` go along; the brief gets `SPECIES` and `SPECIES_FIRST` (refilled by `_wrapped`). `pathtools.check(species=, apart=)` judges the separated end (`separated_end`, `--apart` for `leftover_kcal`), and `_species_note` names it in the import notes.
+- The local recipe refuses such an edge (both ends need the same atoms); the cloud brief for it ended with D318c. `pathtools.check(species=, apart=)` and `_species_note` still judge and name an old job's separated end.
 
 ### Coming back (D115, A61)
 
-- `scan_path.import_result` (`POST /api/jobs/{id}/import-path`, MCP write tool `import_scan_path`; `again` only after its node was removed) fetches the result and imports `outputs/path.xyz` through `imports.commit` as a new node (`ImportOptions` carries `step_id`, `branch_id`, `notes`), recording `imported` or `import_error` in job.json (`cloud_jobs.update_job`).
+- `scan_path.import_result` (an old cloud job's result, D318e; `POST /api/jobs/{id}/import-path`, MCP write tool `import_scan_path`; `again` only after its node was removed) fetches the result and imports `outputs/path.xyz` through `imports.commit` as a new node (`ImportOptions` carries `step_id`, `branch_id`, `notes`), recording `imported` or `import_error` in job.json (`cloud_jobs.update_job`).
 - `GET /api/jobs?detail&refresh` fetches once for all.
 - In the frontend `cloudJobs.ts` (`useScanPathImports`, mounted in `App`) checks every `CHECK_EVERY` ms, and `components/CloudJobsDialog.tsx` is the header's "Cloud jobs" list.
 

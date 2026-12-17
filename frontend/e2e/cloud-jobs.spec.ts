@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 import { E2E_DIR, startPage } from './helpers.ts'
 
-// T-UI-19, D115: a scan path that came back from its cloud session is imported by itself as a
+// T-UI-19, D115: a scan path that came back from its cloud session (a job made before D318) is imported by itself as a
 // node between its two ends, shown as its edge's chip (D121), and the Cloud jobs list shows where each job stands.
 
 const START = [
@@ -64,16 +64,40 @@ test('a finished scan path is imported by itself and listed under Cloud jobs', a
     })
     ids.push(((await response.json()) as { id: string }).id)
   }
-  expect((await page.request.post('/api/transitions', { data: { source_id: ids[0], target_id: ids[1] } })).ok()).toBe(true)
-  const sent = await page.request.post('/api/scan-paths', {
-    data: { start_id: ids[0], end_id: ids[1], pairs: [], held: [], solvent: null, start: false },
-  })
-  expect(sent.ok()).toBe(true)
-  const jobId = ((await sent.json()) as { job: { id: string } }).job.id
+  const edge = await page.request.post('/api/transitions', { data: { source_id: ids[0], target_id: ids[1] } })
+  expect(edge.ok()).toBe(true)
+  const edgeId = ((await edge.json()) as { id: string }).id
+  // A scan path job made before D318 (it can no longer be sent), as it is on disk.
+  const folder = ((await (await page.request.get('/api/investigation')).json()) as { folder: string }).folder
+  const jobId = `${new Date().toISOString().slice(0, 10)}-path-a-to-b`
+  const record = join(folder, 'jobs', jobId, 'job.json')
+  mkdirSync(join(folder, 'jobs', jobId), { recursive: true })
+  writeFileSync(join(folder, 'jobs', jobId, 'job.md'), '# Scan path A to B\n')
+  writeFileSync(
+    record,
+    JSON.stringify({
+      id: jobId,
+      name: 'Path A to B',
+      created: new Date().toISOString(),
+      inputs: [],
+      state: 'draft',
+      started: null,
+      branch: null,
+      commit: null,
+      session_id: null,
+      session_url: null,
+      launch_error: null,
+      fetched: null,
+      kind: 'scan_path',
+      scan_path: { start_id: ids[0], end_id: ids[1], start_label: 'A', end_label: 'B', edge_id: edgeId },
+    }),
+  )
+  // It cannot be started again, whatever its state (A233-6).
+  const refused = await page.request.post(`/api/jobs/${jobId}/start`)
+  expect(refused.status()).toBe(422)
+  expect(await refused.text()).toContain('before D318')
 
   // As if its cloud session had started (D93) and then pushed its result to a branch.
-  const folder = ((await (await page.request.get('/api/investigation')).json()) as { folder: string }).folder
-  const record = join(folder, 'jobs', jobId, 'job.json')
   const job = JSON.parse(readFileSync(record, 'utf-8')) as Record<string, unknown>
   writeFileSync(
     record,
@@ -92,6 +116,15 @@ test('a finished scan path is imported by itself and listed under Cloud jobs', a
   git(cloud, 'commit', '-q', '-m', 'Scan path')
   git(cloud, 'push', '-q', 'origin', 'claude/scan-path')
 
+  // A draft xTB job made before D318 stays listed, with its Start disabled and the reason shown.
+  const draftId = `${new Date().toISOString().slice(0, 10)}-old-xtb-optimization`
+  mkdirSync(join(folder, 'jobs', draftId), { recursive: true })
+  writeFileSync(join(folder, 'jobs', draftId, 'job.md'), '# Old xTB optimization\n')
+  writeFileSync(
+    join(folder, 'jobs', draftId, 'job.json'),
+    JSON.stringify({ id: draftId, name: 'Old xTB optimization', created: new Date().toISOString(), inputs: [], state: 'draft', fetched: null }),
+  )
+
   // Opening the investigation checks at once (then every few minutes).
   await page.reload()
   await expect(
@@ -108,6 +141,9 @@ test('a finished scan path is imported by itself and listed under Cloud jobs', a
   await expect(row).toContainText('Imported')
   await expect(row).toContainText('One scan of the O–H distance reached the end.')
   await expect(row.getByRole('link', { name: 'Open' })).toHaveAttribute('href', 'https://claude.ai/code/session_01E2EScanPath')
+  const draft = jobs.getByRole('row', { name: /Old xTB optimization/ })
+  await expect(draft.getByRole('button', { name: 'Start' })).toBeDisabled()
+  await expect(draft).toContainText('made before D318')
   await row.getByRole('button', { name: 'Show node' }).click()
   await expect(jobs).toHaveCount(0)
   await expect(page.getByLabel('Node inspector')).toBeVisible()

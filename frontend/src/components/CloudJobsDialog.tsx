@@ -71,7 +71,12 @@ export function CloudJobsDialog({
     const disabled = busy !== null
     if (job.status === 'draft' || job.status === 'launch_failed')
       out.push(
-        <button key="start" disabled={disabled} onClick={() => act(`start:${job.id}`, () => api.startJob(job.id).then(() => null))}>
+        <button
+          key="start"
+          disabled={disabled || !!job.start_refused}
+          title={job.start_refused ?? undefined}
+          onClick={() => act(`start:${job.id}`, () => api.startJob(job.id).then(() => null))}
+        >
           Start
         </button>,
       )
@@ -219,6 +224,11 @@ export function CloudJobsDialog({
                   </td>
                   <td>
                     {job.imported ? (job.imported.present ? 'Imported' : 'Imported, node removed') : statusText(job)}
+                    {job.start_refused && (job.status === 'draft' || job.status === 'launch_failed') && (
+                      <div className="small cloud-job-problem" aria-label="Cannot be started">
+                        {job.start_refused}
+                      </div>
+                    )}
                     {problems(job).map((p) => (
                       <div key={p} className="small cloud-job-problem">
                         {p}

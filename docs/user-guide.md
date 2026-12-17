@@ -183,9 +183,9 @@ optimization and frequency job at each end. The chart joins both directions thro
 
 **Scan editor.** The **Scan editor** in the top bar joins several scan outputs into one path,
 which can be reversed, trimmed and split, and saves it; files can come from this computer or from an SSH server (see
-[Join scans](#join-scans)). **Scan path…** on two nodes joined by a transition asks a cloud session
-for an xTB path between them (see [Calculations in the cloud](#calculations-in-the-cloud)), or runs
-one MACE-OMOL-0 scan on this computer (see [Calculations on this computer](#calculations-on-this-computer)).
+[Join scans](#join-scans)). **Scan path…** on two nodes joined by a transition runs on this computer, by a
+fixed recipe with GFN2-xTB, g-xTB or MACE-OMOL-0 (see
+[Calculations on this computer](#calculations-on-this-computer)).
 
 **Inspect** reads an output file without importing it: the job steps, the optimization with its
 energy and convergence criteria, and the normal modes. It is offered in the import dialog's file
@@ -238,16 +238,40 @@ single points** (off by default) adds about half an hour for a 70-atom complex: 
 held at six lengths from the saddle toward the separated end, and the frame with the highest
 PBE-D3M(BJ)/def2-SVP energy comes back as a second TS node below the first.
 
-**Scan path with MACE on this computer.** In the **Scan path…** dialog, choose **MACE-OMOL-0 on
-this computer** under **Run with** (after **Install MACE-OMOL-0**). Instead of a cloud session
-designing the path, one relaxed scan runs here: it drives the bonds that form or break, and any
-coordinate held at a TS end, together from the start's values to the end's, or only your own
-coordinates under **Drive these** when you give some (at most four). **Constrain these** are held
-fixed at every point. Give the number of **Points** (15 by default); each is one MACE
-optimization, started from the one before, so the dialog's estimate is per point times the
-points. Both ends need the same atoms, so an edge where a species joins or leaves still goes to
-the cloud. The path comes back on the edge, like a cloud path, with notes on what was driven; its
-top locates the TS, but its energies are not for comparison with DFT.
+**Scan path on this computer.** The **Scan path…** dialog runs on this computer only, by a fixed
+recipe, and no Claude session designs the path. Choose the **Method**: GFN2-xTB (the default),
+g-xTB or MACE-OMOL-0 (one that is not installed is greyed, with the reason). The recipe stops at
+the first path that passes its check or at its budget (at most four strategies or 60 minutes,
+which the dialog shows as **Time at most**): for a TS end with an imaginary mode, downhill from
+the TS first; then one concerted relaxed scan of the coordinates driven together, from the start's
+values to the end's (the bonds that form or break, the bonds that turn by more than 30°, and any
+coordinate held at a TS end), or only your own under **Drive these** when you give some (at most
+four); then the same in stages (bonds first, then dihedrals), each stage starting from the values
+reached; then the same from the end back to the start. **Staged first** in the dialog puts the
+staged scans first. **Constrain these** are held fixed in every try. Give the number of
+**Points** a stage (15 by default); each is one constrained optimization, started from the one
+before, so the dialog's estimate is per point times the points.
+
+A path passes when it reaches the end on the reacting atoms (within 0.5 Å), has no jump over 0.5 Å
+between neighbours, forms or breaks no other bond, and keeps the held and constrained
+coordinates. Among paths that pass, the one with the lowest top comes back; when none passes, the
+closest comes back marked as missed, with the reasons in its notes. Both ends need the same
+atoms, so an edge where a species joins or leaves is refused. The path comes back on the edge, as
+a path node with a chip, with notes on every strategy tried and what was driven; its top locates
+the TS, but its energies are not for comparison with DFT. Paths sent to a cloud session before
+this change stay listed under Cloud jobs and their results still import, but they cannot be
+started again.
+
+**Conformer search (CREST).** **Conformer search (CREST)…** on a node with coordinates (right-click
+menu or the inspector's **⋯** menu) runs CREST's default conformer search on its structure with
+GFN2-xTB (with the ALPB solvent of the node's level when ALPB knows it, otherwise gas phase) or
+g-xTB (gas phase), the node's charge and multiplicity, and an energy window (6 kcal/mol by
+default). It runs **on this computer** on Linux, which includes Chembook run inside WSL, with CREST
+from the local tools (update the tools if they were installed before CREST was added); native
+Windows shows this place unavailable, with the reason. It can also run in a **Claude Code cloud
+session** on every system (see [Calculations in the cloud](#calculations-in-the-cloud)). Nothing is
+imported by itself: **Open ensemble** in Local jobs or Cloud jobs opens the ensemble in the CREST
+import preview, where you choose the conformers to keep.
 
 **Single points.** **Single point on this computer…** on a node (right-click menu or inspector), or
 **Single points on this computer…** for several selected nodes and groups (**Single points of the
@@ -864,8 +888,8 @@ file's path. A file there is never replaced (a second one of the same name gets 
 and the folder is left out of **Sync**.
 
 For a path between two connected nodes, Claude can do what the **Scan path** dialog does: it
-tells you what the dialog would show (the atom match, charge, solvent, what is held at a TS
-end, any warning) and sends the job to a cloud session when you agree.
+tells you what the dialog would show (the atom match, charge, what is held at a TS
+end, any warning) and runs it on this computer by the recipe when you agree.
 
 Claude can also build energy profiles for you. It saves a profile from the pathways you name,
 adds or takes out pathways, renames it, sets its reference, or makes a copy to try something
@@ -898,7 +922,7 @@ While it is on, a bar in the panel says so, and Claude:
 - deletes without asking only what it made itself and you have not changed since. Deleting
   anything else still waits for your **Confirm**;
 - is refused a local job whose estimate is over the limit you chose, and without the cloud tick
-  box still asks before it starts a cloud session;
+  box still asks before it starts a cloud session (a CREST conformer search);
 - keeps going until what you asked for is done. When it is about to stop while a calculation
   it started still runs, the app holds it until the calculation ends (looking again at least
   every 45 minutes) and then wakes it with the result, so it goes on with the rest. When it
@@ -924,15 +948,26 @@ Sync, installing the local tools and shutting the app down stay yours either way
 
 ### Calculations in the cloud
 
-Claude can hand an xTB or CREST calculation to a
+Since the change recorded as D318, the only calculation that goes to a
 [Claude Code cloud session](https://code.claude.com/docs/en/claude-code-on-the-web) on your
-account, for example "optimise this TS guess with GFN2-xTB in toluene". It writes a job folder
-`jobs/<date>-<name>/` in the investigation (the structures, what to run and return), shows it
-to you, and starts it only when you agree: the app pushes that folder to the investigation's
-GitHub repository and starts the session, and Claude gives you its claude.ai link, where you can
-follow it from any device. The session installs xTB 6.7.1 and CREST 3.0.2 itself, runs the job
-and pushes the outputs to a branch; Claude then fetches them and imports them into the notebook.
-The cloud session never touches the investigation's database.
+account is a **CREST conformer search**. Everything else runs on this computer: optimizations, TS
+searches, scans and frequencies (see [Calculations on this computer](#calculations-on-this-computer)),
+and a path between two nodes with the Scan path dialog. Claude can no longer write other xTB jobs
+for a cloud session; if asked, it says so and uses the local jobs.
+
+Choose **Claude Code cloud session** in the **Conformer search (CREST)…** dialog, or ask Claude.
+The app writes a job folder `jobs/<date>-<name>/` in the investigation (the structure, the level,
+solvent, charge, multiplicity and energy window), shows it to you, and starts it only when you
+agree: it pushes that folder to the investigation's GitHub repository and starts the session, and
+Claude gives you its claude.ai link, where you can follow it from any device. The session installs
+xTB 6.7.1 and CREST 3.0.2 itself (and the g-xTB build for g-xTB), runs the search and pushes
+`crest_conformers.xyz`, `crest.energies` and the log to a branch; you or Claude then fetch them
+and open the ensemble in the CREST import preview. The cloud session never touches the
+investigation's database.
+
+Jobs made before this change (xTB jobs, scan paths, drafts) stay listed in **Cloud jobs** and
+their results can still be fetched and imported, but they cannot be started or restarted: the
+list says why and points to the local jobs.
 
 This needs:
 

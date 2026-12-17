@@ -33,10 +33,16 @@ test('a question before a cloud job starts is answered in the Claude panel', asy
   const node = await page.request.post('/api/nodes', {
     data: { label: 'TS guess', xyz: WATER, charge: 0, multiplicity: 1 },
   })
-  const job = await page.request.post('/api/jobs', {
-    data: { name: 'Scan', instructions: 'GFN2-xTB relaxed scan.', nodes: [{ node_id: (await node.json()).id }] },
+  // D318: the only cloud job is a CREST conformer search, written here as a draft.
+  const made = await page.request.post('/api/conformer-search', {
+    data: { node_id: (await node.json()).id, where: 'cloud', start: false },
   })
-  const jobId = (await job.json()).id as string
+  expect(made.ok()).toBe(true)
+  const jobId = (await made.json()).job.id as string
+  // A free-form job is refused with what to use instead (T-CLOUD-11).
+  const refused = await page.request.post('/api/jobs', { data: { name: 'Scan', instructions: 'GFN2-xTB relaxed scan.' } })
+  expect(refused.status()).toBe(422)
+  expect(await refused.text()).toContain('conformer search')
   // As Claude's start_cloud_job does: it answers once Claude Code waits for an answer.
   const started = await page.request.post(`/api/jobs/${jobId}/start`, { timeout: 120_000 })
   expect((await started.json()).status).toBe('waiting_for_answer')
@@ -44,12 +50,12 @@ test('a question before a cloud job starts is answered in the Claude panel', asy
   const panel = page.getByRole('complementary', { name: 'Claude' })
   await expect(panel).toBeVisible({ timeout: 15_000 }) // opened by the question
   const question = panel.getByRole('region', { name: 'Claude Code asks before starting the cloud job' })
-  await expect(question).toContainText('Before it starts the cloud job “Scan”')
+  await expect(question).toContainText('Before it starts the cloud job “TS guess conformer search”')
   const screen = question.getByTestId('launch-question')
   await expect(screen).toContainText('Yes, I trust this folder')
   await screen.click()
   await page.keyboard.press('Enter')
-  await expect(question).toContainText('The cloud session for “Scan” has started.')
+  await expect(question).toContainText('The cloud session for “TS guess conformer search” has started.')
   await expect(question.getByRole('link', { name: 'Open it on claude.ai' })).toHaveAttribute(
     'href',
     /^https:\/\/claude\.ai\/code\/session_01FakeCloudJob42/,
