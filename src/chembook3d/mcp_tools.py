@@ -2498,13 +2498,17 @@ TOOLS: list[ToolSpec] = [
         "write",
         "POST",
         "/api/local/jobs/{job_id}/ends/{end}/node",
-        "Make a node from an end of a mode-follow job that matches nothing (D263c): its "
-        "coordinates only (a partial relaxation is a guess, so no calculation), a planned "
-        "minimum labelled '<TS> end +' or 'end −' beside the TS on its canvas, with the TS's "
-        "charge and multiplicity. Refused when the end matches a node, or has a node's bonds "
-        "within 1.0 Å (another conformer of it, A193), naming it, unless anyway is true. "
-        "Only when get_follow_mode_ends says the end matches nothing and the "
-        "mechanism needs it.",
+        "Make a node from an end of a mode-follow job that matches nothing (D263c, D319): a "
+        "planned minimum labelled '<TS> end +' or 'end −' beside the TS on its canvas, with the "
+        "TS's charge and multiplicity, tagged mode-follow. A converged end already carries its "
+        "MACE optimization (imported from the job's result, no frequencies; the calculation "
+        "list tags it 'Mode-follow end'), so refine it only for a higher level; an end that "
+        "did not converge is coordinates only (a partial relaxation is a guess, so no "
+        "calculation): start_local_refine on it. Asked again for a node this job made without a "
+        "calculation, a converged end's optimization is imported onto it. Refused when the end "
+        "matches a node, or has a node's bonds within 1.0 Å (another conformer of it, A193), "
+        "naming it, unless anyway is true. Only when get_follow_mode_ends says the end matches "
+        "nothing and the mechanism needs it.",
         help={"end": "+ or - (plus or minus)."},
     ),
     T(

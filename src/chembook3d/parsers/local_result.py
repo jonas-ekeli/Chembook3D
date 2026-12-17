@@ -43,6 +43,7 @@ a partial Hessian gives no ZPE or G.
 """
 
 import json
+import re
 
 from chembook3d.parsers.common import (
     Criterion,
@@ -299,12 +300,23 @@ def _atoms(elements: list, frames: list) -> list[list[Atom]]:
     ]
 
 
+RELAXATION_TEXT = "local {method} relaxation of the mode's {end} end"
+_RELAXATION = re.compile(r"^local .* relaxation of the mode's ([+-]) end$")
+
+
+def mode_follow_end(route: str | None) -> str | None:
+    """D319: "+" or "-" when this route text is a mode-follow end's relaxation (written by
+    `_relaxation`), else None; the calculation list tags it "Mode-follow end"."""
+    found = _RELAXATION.match(route or "")
+    return found.group(1) if found else None
+
+
 def _relaxation(data: dict, index: int, name: str, end: dict, state: object) -> ParsedStep:
     """D263c: one end of a mode-follow as an optimization step of its own."""
     elements = data.get("elements") or []
     geometries = _atoms(elements, end.get("frames") or [])
     route = Route(
-        text=f"local {data.get('method', '')} relaxation of the mode's {name} end",
+        text=RELAXATION_TEXT.format(method=data.get("method", ""), end=name),
         method=data.get("level") or data.get("method"),
         basis="",
     )

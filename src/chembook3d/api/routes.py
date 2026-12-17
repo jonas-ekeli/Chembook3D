@@ -42,6 +42,7 @@ from chembook3d.models import (
     SourceFile,
     Transition,
 )
+from chembook3d.parsers import local_result
 from chembook3d.services import (
     archive,
     basis_sets,
@@ -381,6 +382,9 @@ class CalculationOut(BaseModel):
     # whether another one's final structure (same atoms) can be made the node's geometry.
     node_geometry: bool = False
     can_be_node_geometry: bool = False
+    # D319: "+" or "-" for a converged relaxation from following a TS's mode (the "Mode-follow
+    # end" tag), read from the route text `parsers.local_result` writes.
+    mode_follow_end: str | None = None
     warnings: list[WarningOut]
     source_file: SourceFileOut | None
     result: ResultOut | None
@@ -1549,6 +1553,7 @@ def _calculation_out(request: Request, calculation: Calculation) -> CalculationO
         pre_optimization=levels.continued_by(calculation) is not None,
         node_geometry=is_node_geometry,
         can_be_node_geometry=levels.can_give_node_geometry(calculation),
+        mode_follow_end=local_result.mode_follow_end(calculation.route),
         warnings=[
             WarningOut(**w.as_dict())
             for w in warning_service.calculation_warnings(calculation, calculation.node)

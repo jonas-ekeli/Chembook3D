@@ -786,8 +786,9 @@ def make_node_from_end(
     session: DbSession,
     body: EndNodeIn | None = None,
 ) -> dict[str, Any]:
-    """D263c: a new node from an end of a mode-follow that matches nothing: coordinates only,
-    a planned minimum beside the TS with its charge and multiplicity."""
+    """D263c: a new node from an end of a mode-follow that matches nothing: a planned minimum
+    beside the TS with its charge and multiplicity, a converged end with its optimization (D319),
+    one that did not converge coordinates only."""
     _local_page_only(request)
     body = body or EndNodeIn()
     try:
