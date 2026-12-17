@@ -1,7 +1,30 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { newInvestigation, canvasNode } from './helpers.ts'
 
 // T-UI-18, D114: a scan path between two nodes joined by an edge, one of them a TS guess.
+// D318b: it runs on this computer only, by the recipe (the run itself is T-LOC-62's).
+
+type StartBody = {
+  method: string
+  points: number
+  drive_order: string
+  held: { end: string; atoms: number[] }[]
+  drive: { atoms: number[]; from: number; to: number }[]
+  constrain: { atoms: number[]; value: number }[]
+}
+
+/** Answers the dialog's Start with a refusal and keeps what it sent: the tests that look at the request need no job. */
+async function refuseStart(page: Page): Promise<() => StartBody> {
+  let body: StartBody | null = null
+  await page.route('**/api/scan-paths/local', async (route) => {
+    body = route.request().postDataJSON() as StartBody
+    await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ detail: 'stand-in refusal' }) })
+  })
+  return () => {
+    expect(body).not.toBeNull()
+    return body as unknown as StartBody
+  }
+}
 
 // Glycerol, the first conformer of the CREST fixture.
 const GLYCEROL = [
@@ -28,7 +51,7 @@ function xyz(atoms: readonly (readonly [string, number, number, number])[]): str
 /** The atoms in reverse order, turned 90° about z and shifted. */
 const reversed = [...GLYCEROL].reverse().map(([e, x, y, z]) => [e, -y + 2, x - 1, z + 3] as const)
 
-test('a scan path to a TS guess asks for its coordinates and sends the job', async ({ page }) => {
+test('a scan path to a TS guess asks for its coordinates and starts on this computer', async ({ page }) => {
   test.slow() // software WebGL is slow on the Windows runners
   await newInvestigation(page, 'Scan path test')
   // The end is the start numbered backwards with one O–H stretched to a partial bond: a guess.
@@ -54,7 +77,18 @@ test('a scan path to a TS guess asks for its coordinates and sends the job', asy
   await expect(dialog.getByLabel('Scan path plan')).toContainText('From “start” to “guess”')
   await expect(dialog.getByLabel('Match summary')).toContainText('1 bond breaks')
   await expect(dialog.getByText('“guess” is a TS guess with no imaginary mode to read')).toBeVisible()
-  const send = dialog.getByRole('button', { name: 'Send' })
+  // T-UI-128, D318b: only this computer, with the three methods; the ones not installed are
+  // greyed with their reason (the stand-in tools have neither g-xTB nor MACE-OMOL-0).
+  await expect(dialog.getByRole('radiogroup', { name: 'Run with' })).toHaveCount(0)
+  await expect(dialog.getByLabel('Solvent')).toHaveCount(0)
+  const method = dialog.getByLabel('Method')
+  for (const name of ['GFN2-xTB', 'g-xTB', 'MACE-OMOL-0']) await expect(method.locator('option', { hasText: name })).toHaveCount(1)
+  const gxtb = method.locator('option', { hasText: 'g-xTB' })
+  await expect(gxtb).toBeDisabled()
+  await expect(gxtb).toHaveAttribute('title', /g-xTB is not installed/)
+  await expect(method.locator('option', { hasText: 'MACE-OMOL-0' })).toBeDisabled()
+  await expect(dialog.getByLabel('Scan path estimate')).toContainText('at most 4 strategies within 60 minutes')
+  const send = dialog.getByRole('button', { name: 'Start' })
   await expect(send).toBeDisabled()
   const held = dialog.getByLabel('Held at the end')
   const boxes = held.getByRole('checkbox')
@@ -66,16 +100,14 @@ test('a scan path to a TS guess asks for its coordinates and sends the job', asy
   await dialog.getByLabel('Atoms to hold').fill('1 2 3')
   await dialog.getByRole('button', { name: 'Add', exact: true }).click()
   await expect(held.getByRole('checkbox', { name: 'Hold angle 1–2–3' })).toBeChecked()
-  await expect(dialog.getByLabel('Solvent')).toHaveValue('')
-  await dialog.getByLabel('Solvent').selectOption('toluene')
+  // Two points keep the stand-in job short; it runs for real and is listed under Local jobs.
+  await dialog.getByLabel('Points').fill('2')
   await send.click()
-  // The demo investigation is not linked to GitHub: the job is kept and the reason given.
-  await expect(dialog.getByRole('alert')).toContainText('is saved but could not be started')
-  const jobs = (await (await page.request.get('/api/jobs')).json()) as { kind: string; scan_path: { solvent: string; held: { atoms: number[] }[] } }[]
+  await expect(dialog).toBeHidden()
+  const jobs = (await (await page.request.get('/api/local/jobs')).json()) as { kind: string; scan_path: { start_label: string } | null; recipe: { strategies: { name: string }[] } }[]
   expect(jobs).toHaveLength(1)
-  expect(jobs[0].kind).toBe('scan_path')
-  expect(jobs[0].scan_path.solvent).toBe('toluene')
-  expect(jobs[0].scan_path.held.map((h) => h.atoms)).toEqual([[1, 2, 3]])
+  expect(jobs[0].scan_path?.start_label).toBe('start')
+  expect(jobs[0].recipe.strategies.map((t) => t.name)).toContain('concerted')
 })
 
 test('a coordinate typed by hand is held at a TS that is the start of the path', async ({ page }) => {
@@ -114,7 +146,7 @@ test('a coordinate typed by hand is held at a TS that is the start of the path',
   await atoms.press('Enter')
   await expect(held.getByRole('checkbox', { name: /^Hold distance (2–3|3–2)$/ })).toHaveCount(1)
   await expect(typed).toBeChecked()
-  await expect(dialog.getByRole('button', { name: 'Send' })).toBeEnabled()
+  await expect(dialog.getByRole('button', { name: 'Start' })).toBeEnabled()
 })
 
 test('two conformers get a warning that no bond changes', async ({ page }) => {
@@ -140,10 +172,10 @@ test('two conformers get a warning that no bond changes', async ({ page }) => {
   const dialog = page.getByRole('dialog', { name: 'Scan path' })
   await expect(dialog.getByLabel('Scan path plan')).toContainText('From “one” to “two”')
   await expect(dialog.getByLabel('Scan path warning')).toContainText('No bond forms or breaks')
-  await expect(dialog.getByRole('button', { name: 'Send' })).toBeEnabled()
+  await expect(dialog.getByRole('button', { name: 'Start' })).toBeEnabled()
 })
 
-test('your own coordinates to drive are sent with the job', async ({ page }) => {
+test('your own coordinates to drive are sent with the request', async ({ page }) => {
   // T-UI-22, D119: rows typed under "Drive these", a dihedral the other way round, a held TS
   // coordinate shown greyed and refused as a row, "in this order", and the job's `drive`.
   test.slow() // software WebGL is slow on the Windows runners
@@ -191,25 +223,24 @@ test('your own coordinates to drive are sent with the job', async ({ page }) => 
   await atoms.fill('1 3')
   await dialog.getByRole('button', { name: 'Add a coordinate to drive' }).click()
   await drive.getByLabel('From distance 1–3').fill('2.6')
-  await drive.getByText('in this order').click()
+  await drive.getByText('staged first').click()
   await drive.getByRole('button', { name: 'Move distance 1–3 up' }).click()
   await expect(drive.getByRole('row').nth(2)).toContainText('1. distance')
-  await dialog.getByRole('button', { name: 'Send' }).click()
-  await expect(dialog.getByRole('alert')).toContainText('is saved but could not be started')
-  const jobs = (await (await page.request.get('/api/jobs')).json()) as {
-    scan_path: { drive: { order: string; coordinates: { atoms: number[]; from: number; to: number }[] } }
-  }[]
-  const sent = jobs[0].scan_path.drive
-  expect(sent.order).toBe('staged')
-  expect(sent.coordinates.map((c) => c.atoms)).toEqual([
+  // D318b: "staged first" is offered on this computer too, and goes with the request.
+  const request = await refuseStart(page)
+  await dialog.getByRole('button', { name: 'Start' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('stand-in refusal')
+  const sent = request()
+  expect(sent.drive_order).toBe('staged')
+  expect(sent.drive.map((c) => c.atoms)).toEqual([
     [1, 3],
     [4, 1, 2, 6],
   ])
-  expect(sent.coordinates[0].from).toBeCloseTo(2.6, 3)
-  expect(sent.coordinates[1].to).toBeCloseTo(long, 1)
+  expect(sent.drive[0].from).toBeCloseTo(2.6, 3)
+  expect(sent.drive[1].to).toBeCloseTo(long, 1)
 })
 
-test('coordinates to keep fixed are sent with the job', async ({ page }) => {
+test('coordinates to keep fixed are sent with the request', async ({ page }) => {
   // T-UI-72, D196: rows typed under "Constrain these", at the start's value unless typed, a
   // note when the end differs, refused when held at the TS or driven, and the job's `constrain`.
   test.slow() // software WebGL is slow on the Windows runners
@@ -261,19 +292,18 @@ test('coordinates to keep fixed are sent with the job', async ({ page }) => {
   const row = fixed.getByLabel('Constrain distance 2–6')
   await expect(row.getByRole('note')).toHaveCount(0)
   await bond.fill('')
-  await expect(dialog.getByRole('button', { name: 'Send' })).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: 'Start' })).toBeDisabled()
   await bond.fill('1.6')
   await expect(row.getByRole('note')).toContainText('the end differs here')
-  await dialog.getByRole('button', { name: 'Send' }).click()
-  await expect(dialog.getByRole('alert')).toContainText('is saved but could not be started')
-  const jobs = (await (await page.request.get('/api/jobs')).json()) as {
-    scan_path: { constrain: { atoms: number[]; value: number; start_value: number }[] }
-  }[]
-  const sent = jobs[0].scan_path.constrain
+  const dihedral = Number(await fixed.getByLabel('Keep dihedral 4–1–2–6 at').inputValue())
+  const request = await refuseStart(page)
+  await dialog.getByRole('button', { name: 'Start' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('stand-in refusal')
+  const sent = request().constrain
   expect(sent.map((c) => c.atoms)).toEqual([
     [2, 6],
     [4, 1, 2, 6],
   ])
   expect(sent[0].value).toBeCloseTo(1.6, 3)
-  expect(sent[1].value).toBeCloseTo(sent[1].start_value, 1)
+  expect(sent[1].value).toBeCloseTo(dihedral, 1)
 })

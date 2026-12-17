@@ -95,7 +95,7 @@ export function selectionActions(nodes: Node[], groups: Group[], canvas: Canvas)
       label: 'Scan path…',
       disabled: !scanEnds,
       title: scanEnds
-        ? 'A path of xTB structures from one to the other, designed and run by a Claude Code cloud session (D114)'
+        ? 'A path of structures from one to the other, run on this computer by a fixed recipe with GFN2-xTB, g-xTB or MACE-OMOL-0 (D318)'
         : 'Select two nodes or groups joined by an edge',
     },
     {
