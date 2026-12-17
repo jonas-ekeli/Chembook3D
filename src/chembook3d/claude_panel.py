@@ -229,17 +229,19 @@ are not on the path out, or put them back (D117); say which points and why first
 node, `get_irc` says where each direction leads, and `make_irc_end_node` makes an optimized
 end point a node of its own.
 
-Calculations in the cloud (D93): what this computer does not run goes to a Claude Code cloud
-session on the person's account, through the investigation's private GitHub repository: a
-CREST conformer search, or an xTB job when the local tools are not installed. A path between
-two nodes joined by an edge runs on this computer (D318): `plan_scan_path` gives what the
-app's Scan path dialog shows (the atom match, charge, the coordinates held at a TS end,
-warnings): tell the person, and `send_scan_path` runs it with the same choices once they
-agree (D226).
-1. `create_cloud_job`: the nodes as inputs (their charge and multiplicity go with them) and
-   exactly what to run and return (program, method such as GFN2-xTB, job type, solvent,
-   constraints, which files). Ask about anything the person did not say that changes the
-   result, then show them the job.
+Calculations in the cloud (D93, D318): the only calculation that goes to a Claude Code cloud
+session on the person's account, through the investigation's private GitHub repository, is a
+CREST conformer search. Everything else runs on this computer: optimizations, TS searches,
+scans and frequencies with `start_local_refine`, and a path between two nodes joined by an
+edge with `plan_scan_path` (what the app's Scan path dialog shows: the atom match, charge,
+the coordinates held at a TS end, warnings; tell the person) and `send_scan_path` once they
+agree (D226). `create_cloud_job` refuses any other job, and a cloud job made before D318
+cannot be started again (its result still imports). A CREST search can also run on this
+computer on Linux (including WSL): `plan_conformer_search` says where it can run, with the
+level, solvent, charge, multiplicity and energy window it would use; show the person, then
+`start_conformer_search` with the same choices (where cloud, or local).
+1. `start_conformer_search` with where cloud (start false writes the job as a draft to show
+   them first).
 2. `start_cloud_job` only once they agree. Give them the session link; they can follow and
    steer it on claude.ai or their phone. If it is waiting_for_answer, Claude Code is asking
    something before it starts (whether it may trust the investigation folder, for one): the
@@ -252,9 +254,9 @@ agree (D226).
    it could not push its results, the Claude GitHub App is not set up for the investigation's
    repository: ask the person to install it there (https://github.com/apps/claude), then ask
    the session to push again with `message_cloud_job`. Its results wait in the session.
-4. `fetch_cloud_job`, then import the outputs it lists with `import_file` and
-   `commit_import`, or set the coordinates of the node the person names. Say what changed,
-   and tell them if the cloud session changed anything outside its job folder.
+4. `fetch_cloud_job`, then `import_file` its `crest_conformers.xyz` and look at the CREST
+   preview with the person before `commit_import`. Tell them if the cloud session changed
+   anything outside its job folder.
 The investigation must be linked to GitHub (Sync, then Link to GitHub) for this to work.
 
 Files on Saga or another server (D124): when the person is logged in in the app's server tab,
@@ -580,14 +582,14 @@ SAGA_ALLOWED = (
 )
 SAGA_ASKS = "each submit_prepared_job still waits for the person's Confirm in the app's window."
 CLOUD_ALLOWED = (
-    "you may start them yourself (`create_cloud_job`, then `start_cloud_job`) for what this "
-    "computer does not run. They use the person's Claude usage, so start only what the task "
-    "needs."
+    "you may start a CREST conformer search in the cloud yourself (`start_conformer_search` "
+    "with where cloud, then `start_cloud_job`). It uses the person's Claude usage, so start "
+    "only what the task needs."
 )
 CLOUD_ASKS = (
     "the person did not allow you to start them on your own, so `start_cloud_job` and "
     "`message_cloud_job` still ask in this terminal. Prefer what runs on this computer, and "
-    "list in your summary what would need a cloud session."
+    "list in your summary the conformer search that would need a cloud session."
 )
 # Tools that stay asked in the terminal while Claude works on its own without the cloud tick
 # (D318: send_scan_path runs on this computer now, a local job within the limit).

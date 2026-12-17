@@ -1,22 +1,20 @@
-"""A species joining or leaving, sent as a scan path job (D120, T-PATH-23…26): path.json's
-`species`, the separated end in start.xyz or end.xyz, the brief's association strategies,
-`pathtools.py check` on the separated end with the leftover interaction, a metal that changes
-shape as it gains a ligand, and the import notes. The structures are made up: the small
-ruthenium alkylidene of `olefin_complex`, and RuCl2(PH3)(=CH2) with ethylene optimised here with
-GFN2-xTB 6.7.1; never one of Jonas's structures."""
+"""A species joining or leaving a scan path (D120, T-PATH-25, T-PATH-26): a metal that changes
+shape as it gains a ligand, `pathtools.py check` on the separated end with the leftover
+interaction, and the import notes. D318c ended the cloud brief that T-PATH-23 and T-PATH-24
+tested; an edge with a species cannot run on this computer by the recipe. The structures are
+made up: the small ruthenium alkylidene of `olefin_complex`, and RuCl2(PH3)(=CH2) with
+ethylene optimised here with GFN2-xTB 6.7.1; never one of Jonas's structures."""
 
 import json
 
 import numpy as np
 import pytest
 
-from chembook3d import cloud_jobs, pathtools
+from chembook3d import pathtools
 from chembook3d.services import atom_matching, scan_path
 from tests.test_overlay import xyz_text
 from tests.test_pathway import edge, node
-from tests.test_scan_path import rows_of
-from tests.test_scan_path_drive import send
-from tests.test_scan_path_species import attach, binding, plan, same
+from tests.test_scan_path_species import plan
 from tests.test_species import put
 
 # RuCl2(PH3)(=CH2), its ethylene π-complex and ethylene, each optimised alone (GFN2-xTB).
@@ -59,95 +57,6 @@ ETHYLENE = [
     ["H", 2.1250, -0.9180, -1.2567],
 ]
 ENERGIES = {"14e": -19.519891647558, "ethylene": -6.271260262119}  # Eh, GFN2-xTB
-
-
-def _job(client, body: dict) -> tuple[dict, dict, str, object]:
-    job = send(client, body)["job"]
-    folder = cloud_jobs.jobs_dir(client.app.state.investigation.folder) / job["id"]
-    settings = json.loads((folder / "inputs" / "path.json").read_text(encoding="utf-8"))
-    text = (folder / "job.md").read_text(encoding="utf-8")
-    return job, settings, " ".join(text.split()), folder  # the brief's words, lines aside
-
-
-def test_a_species_that_joins_is_sent_apart(open_client):
-    # T-PATH-23 (D120): start.xyz is the separated structure the dialog showed, path.json's
-    # `species` names its atoms, bonds (bound and separated lengths), the separated end, the
-    # charges alone and a two-stage approach, and the brief pulls it out from the bound end
-    # first; the complex and the species alone go along for the leftover interaction.
-    ids = binding(open_client)
-    attach(open_client, ids)
-    body = {"start_id": ids["start"], "end_id": ids["end"], "clearance": 5}
-    planned = plan(open_client, body)
-    job, settings, text, folder = _job(open_client, body)
-    joining = settings["species"]
-    assert job["scan_path"]["species"] == joining
-    assert joining["label"] == "ethylene" and joining["direction"] == "joins"
-    assert joining["separated"] == "start" and joining["atoms"] == [7, 8, 9, 10, 11, 12]
-    assert [b["atoms"] for b in joining["bonds"]] == [[4, 8], [4, 10]]
-    for bond in joining["bonds"]:
-        assert bond["bound"] == pytest.approx(2.214, abs=0.01) and bond["separated"] > 5
-    assert joining["anchor"] == [4] and joining["clearance"] == 5
-    assert joining["closest"] == pytest.approx(5.0, abs=0.03)
-    assert joining["complex"] == {"label": "alkylidene", "charge": 0, "uhf": 0}
-    assert joining["alone"] == {"charge": 0, "uhf": 0}
-    approach = joining["approach"]
-    anchor, centre = approach["distance"]["atoms"]
-    assert anchor == 4 and centre in (8, 10) and approach["distance"]["to"] == 3.5
-    assert approach["angle"]["atoms"][:2] == [4, centre]
-    assert approach["dihedral"]["atoms"][1:3] == [4, centre]
-    assert approach["dihedral"]["atoms"][0] not in joining["atoms"]
-
-    inputs = folder / "inputs"
-    start = pathtools.read_xyz(str(inputs / "start.xyz"))
-    assert same(start, rows_of(planned["species"]["separated_xyz"]))
-    assert same(
-        pathtools.read_xyz(str(inputs / "end.xyz")), rows_of(planned["match"]["renumbered_xyz"])
-    )
-    assert len(pathtools.read_xyz(str(inputs / "complex.xyz"))) == 6
-    assert len(pathtools.read_xyz(str(inputs / "species.xyz"))) == 6
-
-    assert "## A species joins: “ethylene”" in text
-    assert "`inputs/start.xyz`: “alkylidene”, with “ethylene” apart" in text
-    assert "it is apart at the start and bound at the end, by 4–8, 4–10." in text
-    pull = text.index("**Pull it out from the bound end and turn it round.**")
-    assert pull < text.index("**Bring it in.**") < text.index("**In two stages.**")
-    assert pull < text.index("- One concerted scan of the bonds that form and break")
-    assert "It runs from the end back, so join it with `--reverse`." in text
-    assert f"distance 4–{centre} from " in text and "to 3.50 Å" in text
-    assert "`--apart complex/xtbopt.xyz species/xtbopt.xyz`" in text
-    assert "The path must start there." in text
-    assert "`species` reports the separated end from `check`" in text
-    brief = (folder / "job.md").read_text(encoding="utf-8")
-    section = brief[brief.index("## A species joins") : brief.index("## Running xTB scans")]
-    assert max(len(line) for line in section.splitlines()) <= 95  # filled again once named
-
-
-def test_a_species_that_leaves_is_sent_bound(open_client):
-    # T-PATH-24 (D120): read the other way, the start is the bound complex as it is and the
-    # end the separated structure; the separated end stands in for the end's RMSD, and the
-    # mapping note says where the species' own atoms begin.
-    ids = binding(open_client, scramble=False)
-    attach(open_client, ids)
-    body = {"start_id": ids["end"], "end_id": ids["start"]}
-    planned = plan(open_client, body)
-    _, settings, text, folder = _job(open_client, body)
-    joining = settings["species"]
-    assert joining["direction"] == "leaves" and joining["separated"] == "end"
-    assert joining["atoms"] == [1, 2, 9, 10, 11, 12] and joining["anchor"] == [6]
-    inputs = folder / "inputs"
-    assert same(
-        pathtools.read_xyz(str(inputs / "end.xyz")), rows_of(planned["species"]["separated_xyz"])
-    )
-    assert same(
-        pathtools.read_xyz(str(inputs / "start.xyz")), rows_of(planned["match"]["start_xyz"])
-    )
-    assert "## A species leaves: “ethylene”" in text
-    assert "`inputs/end.xyz`: “alkylidene”, with “ethylene” apart" in text
-    assert "For this end it stands in for `active_end_rmsd`." in text
-    assert "past 6 it is “ethylene”'s own order" in text
-    assert "**Pull it out from the bound end.**" in text
-    assert "starting from `inputs/start.xyz`" in text
-    assert "It runs from the end back: join it with `--reverse`." in text
 
 
 def _ru_ids(client) -> dict:
@@ -200,11 +109,23 @@ def test_check_judges_the_separated_end(open_client, tmp_path):
     # species' closest contact, and `--apart` gives the leftover interaction from the complex
     # and the species each optimised alone; the import notes name the species.
     ids = _ru_ids(open_client)
-    _, settings, _, folder = _job(open_client, {"start_id": ids["start"], "end_id": ids["end"]})
-    inputs = folder / "inputs"
+    planned = plan(open_client, {"start_id": ids["start"], "end_id": ids["end"]})
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    (inputs / "start.xyz").write_text(planned["species"]["separated_xyz"], encoding="utf-8")
+    (inputs / "end.xyz").write_text(planned["match"]["renumbered_xyz"], encoding="utf-8")
     start = pathtools.read_xyz(str(inputs / "start.xyz"))
     end = pathtools.read_xyz(str(inputs / "end.xyz"))
-    joining = settings["species"]
+    # what a cloud job's path.json held for the species (D120), written as it was
+    joining = {
+        "label": "ethylene",
+        "direction": "joins",
+        "separated": "start",
+        "atoms": planned["species"]["atoms"],
+        "closest": planned["species"]["closest"],
+    }
+    settings = {"species": joining, "active": None}
+    (inputs / "path.json").write_text(json.dumps(settings), encoding="utf-8")
     atoms = [a - 1 for a in joining["atoms"]]
     path = tmp_path / "path.xyz"
     path.write_text(_pulled(start, end, atoms), encoding="utf-8")

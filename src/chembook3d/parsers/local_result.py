@@ -392,7 +392,15 @@ def parse_data(data: object) -> ParsedFile:
     if data.get("scan"):
         return _scan(data, geometries, energies)
     method = data.get("level") or data.get("method")
-    route = Route(text=f"local {data.get('method', '')} optimization", method=method, basis="")
+    text = f"local {data.get('method', '')} optimization"
+    if data.get("transition") and data.get("ts_hessian"):
+        # D318a: the second method of the search is named where the calculation is read
+        check = (data.get("ts_check") or {}).get("level") or data["ts_hessian"]
+        text = (
+            f"local {data.get('method', '')} TS search, starting Hessian {data['ts_hessian']}, "
+            f"TS check {check}"
+        )
+    route = Route(text=text, method=method, basis="")
     route.job_type = "ts_optimization" if data.get("transition") else "optimization"
     step = ParsedStep(
         index=1,

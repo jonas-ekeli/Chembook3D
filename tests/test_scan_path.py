@@ -1,5 +1,6 @@
-"""Scan path between two connected nodes as a cloud job (D114, A60; T-PATH-01…05), and the
-helper the cloud session uses (`pathtools.py`)."""
+"""Scan path between two connected nodes (D114, A60; T-PATH-01…03): the plan, the notes of an
+imported path and the helper `pathtools.py`, which the local recipe's gate uses (D318b). The
+cloud brief and the cloud send ended with D318c."""
 
 import json
 import math
@@ -7,7 +8,7 @@ import math
 import numpy as np
 import pytest
 
-from chembook3d import cloud_jobs, cloud_templates, pathtools
+from chembook3d import pathtools
 from chembook3d.parsers import xtb
 from chembook3d.services import atom_matching, geometry, scan_path
 from tests.test_atom_matching import FIXTURES, frames, scrambled
@@ -113,9 +114,10 @@ def test_a_ts_guess_must_be_ticked_and_the_ends_are_checked(open_client):
     assert ts_end["guess"] and not ts_end["frequency_job"]
     assert ts_end["suggested"] and not any(s["ticked"] for s in ts_end["suggested"])
     assert any(sorted(s["atoms"]) == [1, stretched] for s in ts_end["suggested"])
-    body = {"start_id": a["id"], "end_id": b["id"], "start": False}
-    refused = open_client.post("/api/scan-paths", json=body)
-    assert refused.status_code == 422 and "tick the coordinates" in refused.text
+    with open_client.app.state.investigation.sessions.begin() as db:
+        guess = scan_path.plan(db, a["id"], b["id"], [], None, None, 1.5)
+        with pytest.raises(scan_path.RecordError, match="tick the coordinates"):
+            scan_path.check_held(guess, [])  # the run needs them ticked
 
     patch(open_client, f"/nodes/{b['id']}", {"charge": 1, "multiplicity": 2})
     assert (
@@ -154,72 +156,6 @@ def test_a_group_end_stands_for_its_representative(open_client):
     assert plan(open_client, {"start_id": a["id"], "end_id": b["id"]})["end"]["node_id"] == b["id"]
 
 
-def test_sending_writes_the_job(open_client):
-    # T-PATH-04: the job carries the start, the end in the start's order, the match, the held
-    # coordinates and settings, and instructions; it is recorded as a scan path job.
-    a, b = water_pair(open_client, role="transition_state")
-    edge(open_client, a["id"], b["id"])
-    body = {
-        "start_id": a["id"],
-        "end_id": b["id"],
-        "pairs": [[2, 1]],  # the stretched hydrogen, fixed by hand
-        "held": [{"end": "end", "atoms": [1, 2]}],
-        "solvent": "Dichloromethane",
-        "start": False,
-    }
-    response = open_client.post("/api/scan-paths", json=body)
-    assert response.status_code == 200, response.text
-    out = response.json()
-    assert out["start_error"] is None and out["job"]["status"] == "draft"
-    job = out["job"]
-    assert job["kind"] == "scan_path"
-    assert job["scan_path"]["start_id"] == a["id"] and job["scan_path"]["end_id"] == b["id"]
-    assert job["scan_path"]["solvent"] == "ch2cl2" and job["scan_path"]["uhf"] == 0
-    folder = cloud_jobs.jobs_dir(open_client.app.state.investigation.folder) / job["id"]
-    end_rows = pathtools.read_xyz(folder / "inputs" / "end.xyz")
-    assert [r[0] for r in end_rows] == ["O", "H", "H"]
-    assert pathtools.distance(end_rows[0], end_rows[1]) == pytest.approx(
-        np.linalg.norm(np.array(WATER_B[0][1:]) - np.array(WATER_B[1][1:])), abs=1e-6
-    )
-    mapping = json.loads((folder / "inputs" / "mapping.json").read_text(encoding="utf-8"))
-    assert mapping["mapping"] == [2, 1, 3] and mapping["fixed"] == [[2, 1]]
-    assert mapping["end"]["label"] == "B"
-    settings = json.loads((folder / "inputs" / "path.json").read_text(encoding="utf-8"))
-    assert settings["held"][0]["atoms"] == [1, 2] and settings["held"][0]["kind"] == "distance"
-    text = (folder / "job.md").read_text(encoding="utf-8")
-    assert "scan path job" in text and "--chrg 0 --uhf 0 --alpb ch2cl2" in text
-    assert "At the end (“B”, a TS): distance 1–2 = " in text
-    assert "A TS end that is only a guess" in text
-
-    bad = dict(body, solvent="lava")
-    assert "no solvent" in open_client.post("/api/scan-paths", json=bad).text
-    bad = dict(body, held=[{"end": "start", "atoms": [1, 2]}])
-    assert (
-        "only at an end that is a transition state"
-        in open_client.post("/api/scan-paths", json=bad).text
-    )
-
-
-def test_sending_starts_the_job_or_says_why_not(open_client):
-    # T-PATH-05: without a GitHub link the job is kept as a draft and the reason given.
-    a, b = water_pair(open_client)
-    edge(open_client, a["id"], b["id"])
-    response = open_client.post("/api/scan-paths", json={"start_id": a["id"], "end_id": b["id"]})
-    assert response.status_code == 200, response.text
-    out = response.json()
-    assert out["job"]["status"] == "draft"
-    assert (
-        "not linked to a GitHub repository" in out["start_error"]
-        or "Claude Code" in out["start_error"]
-    )
-    other = open_client.post(
-        "/api/scan-paths",
-        json={"start_id": a["id"], "end_id": b["id"]},
-        headers={"Origin": "https://example.com"},
-    )
-    assert other.status_code == 403
-
-
 # ---------- pathtools ----------
 
 
@@ -233,10 +169,6 @@ def test_pathtools_agrees_with_the_app():
     assert pathtools.bonds(complex_) == {
         (int(i) + 1, int(j) + 1) for i, j in np.argwhere(np.triu(same))
     }
-    # Written into the repository with the other cloud files, word for word.
-    assert cloud_templates.PATHTOOLS_TEXT == (
-        __import__("pathlib").Path(pathtools.__file__).read_text(encoding="utf-8")
-    )
 
 
 def scan_log(rows_list, energies) -> str:
@@ -355,7 +287,6 @@ def test_pathtools_frames_trace_and_spikes(tmp_path, capsys):
     assert report["top_without_spikes"] is None and not report["good"]
     smooth = pathtools.check(str(log), start, stretched)
     assert smooth["spikes"] == [] and smooth["top"] == smooth["top_without_spikes"] == 3
-    assert cloud_templates.TOOLS_IGNORE_TEXT.strip() == "__pycache__/"
 
 
 def g98_text(wavenumbers, modes, numbers) -> str:
@@ -372,90 +303,35 @@ def g98_text(wavenumbers, modes, numbers) -> str:
     return "\n".join(lines) + "\n"
 
 
-def test_a_ts_end_sends_its_mode_and_the_session_can_read_it(open_client, tmp_path):
-    # T-PATH-11 (D116): a TS end with a frequency job sends its imaginary mode in the start's
-    # numbering, turned with the end as it is placed on the start, so pathtools finds the
-    # held distance along it; the brief puts the downhill run first (reversed when the TS is
-    # the end) and explains xTB's scan input; a held coordinate carries both ends' values; a
-    # g98.out gives the same mode, and the push goes toward the other end.
-    ts, ts_rows, mode = ts_and_mode(open_client)
-    pushed = [[e, *(np.array(r) + 0.6 * m)] for (e, *r), m in zip(ts_rows, mode, strict=True)]
-    start_rows, _ = scrambled(pushed, seed=4)
-    start = node(open_client, label="before", xyz=xyz_text(start_rows), role="minimum",
-                 charge=ts["charge"], multiplicity=ts["multiplicity"])  # fmt: skip
-    edge(open_client, start["id"], ts["id"])
-    out = plan(open_client, {"start_id": start["id"], "end_id": ts["id"]})
-    held = [s for s in out["ts_ends"][0]["suggested"] if s["ticked"]]
-    body = {
-        "start_id": start["id"],
-        "end_id": ts["id"],
-        "held": [{"end": "end", "atoms": s["atoms"]} for s in held],
-        "start": False,
-    }
-    response = open_client.post("/api/scan-paths", json=body)
-    assert response.status_code == 200, response.text
-    job = response.json()["job"]
-    folder = cloud_jobs.jobs_dir(open_client.app.state.investigation.folder) / job["id"]
-    end_rows = pathtools.read_xyz(folder / "inputs" / "end.xyz")
-    wavenumber, vectors = pathtools.read_mode(folder / "inputs" / "end_mode.json")
-    assert wavenumber == out["ts_ends"][0]["imaginary"] and len(vectors) == len(end_rows)
-    assert not (folder / "inputs" / "start_mode.json").exists()
-    report = pathtools.mode_report(end_rows, (wavenumber, vectors), [s["atoms"] for s in held])
-    assert report["imaginary"] and report["runs_along"] is True
-    top = report["top_distances"][0]["atoms"]
-    assert top == "-".join(map(str, sorted(held[0]["atoms"])))
-    assert report["coordinates"][0]["share"] == pytest.approx(1.0)
-    # Pushed along the mode, the TS comes closer to the start than it was.
-    start_xyz = pathtools.read_xyz(folder / "inputs" / "start.xyz")
-    downhill = pathtools.displace(end_rows, (wavenumber, vectors), start_xyz, 0.2)
-    assert pathtools.rmsd(downhill, start_xyz) < pathtools.rmsd(end_rows, start_xyz)
-    settings = json.loads((folder / "inputs" / "path.json").read_text(encoding="utf-8"))
-    first = settings["held"][0]
-    assert first["value"] == pytest.approx(held[0]["end_value"])
-    assert first["other_value"] == pytest.approx(held[0]["start_value"])
-    text = (folder / "job.md").read_text(encoding="utf-8")
-    for words in (
-        "Downhill from the TS first",
-        "displace inputs/end.xyz inputs/end_mode.json --toward inputs/start.xyz",
-        "join it with `--reverse`",
-        "by their **position in\nthe `$constrain` block**",
-        "A later stage keeps what earlier stages did",
-        "about 60 minutes of xTB time and at most 6 strategies",
-        '"gate": "missed"',
-        "inputs/end_mode.json`: the end's imaginary mode",
-    ):
-        assert words in text, words
-    assert "A TS end that is only a guess" not in text
-
-    # The session's own frequency job reads the same: g98.out holds the mode among others.
-    numbers = [{"C": 6, "H": 1, "O": 8, "N": 7}.get(r[0], 6) for r in end_rows]
-    others = [[[0.1, 0.0, 0.0]] * len(end_rows), [[0.0, 0.1, 0.0]] * len(end_rows)]
+def test_a_g98_file_gives_the_same_imaginary_mode_as_the_job_did(tmp_path):
+    # T-PATH-11 (D116): the helper reads an imaginary mode from a g98.out (the local gate and
+    # old cloud sessions use it) and `mode` reports whether it runs along the held coordinate.
+    end_rows = [["O", 0.0, 0.0, 0.1173], ["H", 0.0, 1.2, -0.3], ["H", 0.0, -0.7572, -0.4692]]
+    vectors = [[0.0, 0.0, 0.0], [0.0, 0.7, 0.2], [0.0, 0.0, 0.0]]
+    wavenumber = -412.3
+    numbers = [8, 1, 1]
+    others = [[[0.1, 0.0, 0.0]] * 3, [[0.0, 0.1, 0.0]] * 3]
     g98 = tmp_path / "g98.out"
     g98.write_text(g98_text([35.0, wavenumber, 80.0], [others[0], vectors, others[1]], numbers))
     read = pathtools.read_mode(g98)
     assert read[0] == pytest.approx(wavenumber, abs=1e-3)
     assert np.allclose(read[1], vectors, atol=0.006)
-    assert pathtools.main(["mode", str(folder / "inputs" / "end.xyz"), str(g98), "--atoms",
-                           *map(str, held[0]["atoms"])]) == 0  # fmt: skip
+    (tmp_path / "end.xyz").write_text(pathtools.format_frame(end_rows, "end"), encoding="utf-8")
+    assert pathtools.main(["mode", str(tmp_path / "end.xyz"), str(g98), "--atoms", "1", "2"]) == 0
+    report = pathtools.mode_report(end_rows, read, [[1, 2]])
+    assert report["imaginary"] and report["runs_along"] is True
 
 
 def test_ends_without_a_bond_change_are_flagged_and_a_missed_gate_is_noted(open_client):
-    # T-PATH-12 (D116): two conformers (no bond forms or breaks) get a warning in the plan and
-    # a line in the brief; a path that missed the quality check, with a conformer note and a
-    # TS check from `pathtools.py mode`, says so in the new node's notes.
+    # T-PATH-12 (D116): two conformers (no bond forms or breaks) get a warning in the plan;
+    # a path that missed the quality check, with a conformer note and a TS check from
+    # `pathtools.py mode`, says so in the new node's notes.
     a = node(open_client, label="A", xyz=xyz_text(WATER_A), charge=0, multiplicity=1)
     turned = [list(WATER_A[0]), ["H", 0.0, 0.70, -0.52], list(WATER_A[2])]
     b = node(open_client, label="B", xyz=xyz_text(turned), charge=0, multiplicity=1)
     edge(open_client, a["id"], b["id"])
     out = plan(open_client, {"start_id": a["id"], "end_id": b["id"]})
     assert out["warnings"] and "No bond forms or breaks" in out["warnings"][0]
-    response = open_client.post(
-        "/api/scan-paths", json={"start_id": a["id"], "end_id": b["id"], "start": False}
-    )
-    folder = cloud_jobs.jobs_dir(open_client.app.state.investigation.folder)
-    text = (folder / response.json()["job"]["id"] / "job.md").read_text(encoding="utf-8")
-    assert "mostly a change of conformation" in text and "Downhill" not in text
-    assert "Neither end is a transition state" in text
 
     result = {
         "summary": "The closest path stops in a nearby rotamer.",
@@ -624,42 +500,9 @@ def _saved(folder, start, end) -> list[str]:
     return [str(folder / "s.xyz"), str(folder / "e.xyz")]
 
 
-def test_the_job_names_the_reacting_atoms(open_client):
-    # T-PATH-16 (D118): path.json lists the atoms the end is judged on, the brief gates on
-    # them and gives the tested path finder settings, the stage checks and the feedback file;
-    # the notes give both RMSDs and point at the session's feedback.
-    a, b = water_pair(open_client, role="transition_state")
-    edge(open_client, a["id"], b["id"])
-    body = {
-        "start_id": a["id"],
-        "end_id": b["id"],
-        "pairs": [[2, 1]],
-        "held": [{"end": "end", "atoms": [1, 2]}],
-        "start": False,
-    }
-    response = open_client.post("/api/scan-paths", json=body)
-    assert response.status_code == 200, response.text
-    job = response.json()["job"]
-    folder = cloud_jobs.jobs_dir(open_client.app.state.investigation.folder) / job["id"]
-    settings = json.loads((folder / "inputs" / "path.json").read_text(encoding="utf-8"))
-    assert settings["active"] == [1, 2, 3] and job["scan_path"]["active"] == [1, 2, 3]
-    text = (folder / "job.md").read_text(encoding="utf-8")
-    for words in (
-        "`active`: the 3\n  atoms the end is judged on",
-        "(3 of 3 here)",
-        "--settings inputs/path.json",
-        "`active_end_rmsd` at most\n0.5 Å",
-        "A **strategy** is one design",
-        "kpush=0.003",
-        "pathtools.py pathfinder xtbpath.xyz path.out -o stage-1.xyz",
-        "trace stage-1/xtbscan.log --input stage-1/scan.inp",
-        "`60.0, 300.0` turns a dihedral through 180°",
-        "outputs/feedback.md",
-        "Stop early only when a path\npasses",
-    ):
-        assert words in text, words
-    assert "stop after 6 strategies" not in text
-
+def test_the_notes_give_both_rmsds_and_point_at_the_feedback():
+    # T-PATH-16 (D118): the notes give the end's RMSD over the reacting atoms and over all, and
+    # point at the session's feedback (an old cloud job's).
     result = {"path": {"reached_end": True, "active_end_rmsd": 0.18, "end_rmsd": 1.25}}
     notes = scan_path._notes({"id": "job-2"}, result, "A", "B", feedback=True)
     assert "End reached over the reacting atoms (RMSD 0.18 Å, 1.25 Å over all atoms)." in notes

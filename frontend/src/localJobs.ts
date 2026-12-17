@@ -368,6 +368,14 @@ export function tsGuessText(job: LocalJob): { summary: string | null; warnings: 
   return { summary, warnings }
 }
 
+/** D318a: the methods of a TS search other than the job's own, always named: the starting Hessian and the final check. */
+export function tsMethodsText(job: LocalJob): string {
+  const start = job.ts_hessian_label
+  if (!start) return ''
+  const check = job.ts_check_label ?? start
+  return check === start ? `, starting Hessian and check: ${start}` : `, starting Hessian: ${start}, check: ${check}`
+}
+
 export function tsCheckText(job: LocalJob): string | null {
   const check = job.result?.ts_check
   const end = check?.end

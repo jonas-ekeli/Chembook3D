@@ -129,6 +129,33 @@ def test_frequencies_after_a_minimum_on_request(open_client):
     found = wait_for(open_client, asked.json()["id"], finished)["result"]["frequencies"]
     assert found["imaginary"] == [] and found["count"] == 3
 
+    # T-LOC-64, D318a: a DFT-like TS search (the stand-in, as r2SCAN-3c and ONIOM are) names its
+    # GFN2-xTB starting Hessian and check in the job record, the job's status, the result and
+    # the imported calculation's route; one at its own level names that level.
+    dft = open_client.post(
+        "/api/local/jobs",
+        json={
+            "node_id": node_id,
+            "method": "stub",
+            "transition": True,
+            "frequencies": False,
+            "reacting": [0, 1],
+        },
+    ).json()
+    assert dft["ts_hessian_label"] == dft["ts_check_label"] == "GFN2-xTB"
+    done = wait_for(open_client, dft["id"], finished, timeout=120)
+    assert done["ts_hessian_label"] == "GFN2-xTB" and done["result"]["ts_hessian"] == "GFN2-xTB"
+    assert done["result"]["ts_check"]["level"] == "GFN2-xTB"
+    stored = json.loads(
+        (folder_of(open_client) / "local-jobs" / dft["id"] / "job.json").read_text()
+    )
+    assert stored["ts_hessian_label"] == "GFN2-xTB"
+    assert open_client.post(f"/api/local/jobs/{dft['id']}/import").status_code == 200
+    routes = [c["route"] for c in open_client.get(f"/api/nodes/{node_id}/calculations").json()]
+    assert any("starting Hessian GFN2-xTB, TS check GFN2-xTB" in (r or "") for r in routes), routes
+    own = open_client.get(f"/api/local/jobs/{off.json()['id']}").json()
+    assert own["ts_hessian_label"] == own["ts_check_label"] == "stub-saddle"
+
 
 @pytest.mark.usefixtures("stub_tools")
 def test_reacting_atoms_come_from_the_nodes_imaginary_mode(open_client):

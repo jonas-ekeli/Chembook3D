@@ -19,6 +19,7 @@ from chembook3d.app import create_app
 from chembook3d.investigation import DB_NAME
 
 from .conftest import WATER
+from .old_cloud_jobs import write_old_job
 
 APP = "http://127.0.0.1:8765"
 ORIGIN = {"origin": APP}
@@ -96,17 +97,14 @@ def new_node(client, label="TS1-2 guess", xyz=WATER, **fields) -> str:
     return response.json()["id"]
 
 
-def new_job(client, **body) -> dict:
-    node = new_node(client, charge=0, multiplicity=1)
-    payload = {
-        "name": "TS guess opt",
-        "instructions": "GFN2-xTB optimisation with ALPB(toluene). Return opt.out and xtbopt.xyz.",
-        "nodes": [{"node_id": node}],
-        **body,
-    }
-    response = client.post("/api/jobs", json=payload)
+def new_job(client, name="TS1-2 guess", **choices) -> dict:
+    """A cloud job as D318 allows: a CREST conformer search of a new node, written as a draft."""
+    node = new_node(client, label=name, charge=0, multiplicity=1)
+    response = client.post(
+        "/api/conformer-search", json={"node_id": node, "where": "cloud", "start": False, **choices}
+    )
     assert response.status_code == 200, response.text
-    return response.json()
+    return response.json()["job"]
 
 
 def cloud_pushes(remote: Path, tmp_path: Path, job_id: str, result: dict, extra=None) -> None:
@@ -135,44 +133,45 @@ DONE = {
 
 
 def test_create_writes_the_job_folder(app_client):
-    # T-CLOUD-01, FR-CLOUD-01
-    job = new_job(app_client, files=[{"name": "xcontrol", "content": "$fix\n atoms: 1\n$end"}])
+    # T-CLOUD-01, FR-CLOUD-01, FR-CLOUD-16
+    job = new_job(app_client)
     assert job["status"] == "draft" and job["state"] == "draft"
-    assert job["id"].endswith("-ts-guess-opt")
+    assert job["id"].endswith("-ts1-2-guess-conformer-search")
     folder = Path(job["folder"])
     assert folder.parent == folder_of(app_client) / "jobs"
     text = (folder / "job.md").read_text(encoding="utf-8")
     assert "inputs/ts1-2-guess.xyz" in text and "charge 0, multiplicity 1" in text
-    assert "ALPB(toluene)" in text and "inputs/xcontrol" in text
+    assert "GFN2-xTB" in text and "CREST" in text
     assert (folder / "inputs" / "ts1-2-guess.xyz").read_text(encoding="utf-8").startswith("3\n")
-    assert (folder / "inputs" / "xcontrol").read_text(encoding="utf-8") == "$fix\n atoms: 1\n$end\n"
     again = new_job(app_client)
     assert again["id"] == job["id"] + "-2"
     listed = app_client.get("/api/jobs").json()
     assert [j["id"] for j in listed] == [job["id"], again["id"]]
+    assert job["start_refused"] is None
 
 
-@pytest.mark.parametrize("name", ["../evil.xyz", "job.md", ".hidden", "a b.xyz", "outputs"])
-def test_input_names_are_checked(app_client, name):
-    # T-CLOUD-01
-    node = new_node(app_client)
+def test_a_free_form_job_is_refused_with_what_to_use_instead(app_client):
+    # T-CLOUD-11, FR-CLOUD-16, D318c: an xTB optimization brief, by the route and by the code
+    node = new_node(app_client, charge=0, multiplicity=1)
     response = app_client.post(
         "/api/jobs",
-        json={"name": "x", "instructions": "run", "nodes": [{"node_id": node, "file": name}]},
+        json={
+            "name": "TS guess opt",
+            "instructions": "GFN2-xTB optimisation with ALPB(toluene). Return opt.out.",
+            "nodes": [{"node_id": node}],
+        },
     )
     assert response.status_code == 422
-    assert not (folder_of(app_client) / "jobs").exists() or not list(
-        (folder_of(app_client) / "jobs").iterdir()
-    )
-
-
-def test_a_node_without_coordinates_cannot_go_in(app_client):
-    response = app_client.post("/api/nodes", json={"label": "planned"})
-    node = response.json()["id"]
-    response = app_client.post(
-        "/api/jobs", json={"name": "x", "instructions": "run", "nodes": [{"node_id": node}]}
-    )
-    assert response.status_code == 422 and "no coordinates" in response.text
+    for words in ("conformer search", "on this computer", "optimization", "Scan path"):
+        assert words in response.text
+    folder = folder_of(app_client)
+    with pytest.raises(cloud_jobs.CloudJobError, match="only a CREST conformer search"):
+        cloud_jobs.create_job(folder, "x", "run xtb", [], "Metathesis")
+    with pytest.raises(cloud_jobs.CloudJobError, match="only a CREST conformer search"):
+        cloud_jobs.create_job(folder, "x", "run xtb", [], "Metathesis", {"kind": "scan_path"})
+    assert not (folder / "jobs").exists() or not list((folder / "jobs").iterdir())
+    # the cloud scan path route is gone with the dialog's send
+    assert app_client.post("/api/scan-paths", json={}).status_code in (404, 405)
 
 
 def test_other_web_pages_cannot_create_or_start(app_client):
@@ -189,7 +188,7 @@ def test_other_web_pages_cannot_create_or_start(app_client):
         assert app_client.post(f"/api/jobs/{job['id']}/fetch", headers=evil).status_code == 403
     page = {"Origin": "http://127.0.0.1"}  # the test client's port is 80
     made = app_client.post("/api/jobs", json={"name": "y", "instructions": "r"}, headers=page)
-    assert made.status_code == 200, made.text
+    assert made.status_code == 422 and "conformer search" in made.text  # D318c
 
 
 def test_start_needs_github(app_client, fake_claude):
@@ -232,8 +231,6 @@ def test_round_trip_through_a_cloud_session(linked_client, remote, fake_claude, 
         cloud_templates.SETUP_SCRIPT,
         cloud_templates.INSTRUCTIONS,
         cloud_templates.SETTINGS,
-        cloud_templates.PATHTOOLS,
-        cloud_templates.TOOLS_IGNORE,
     }
     assert DB_NAME not in pushed
     assert all(p.startswith(("jobs/", ".claude/")) for p in pushed)
@@ -339,7 +336,7 @@ def test_a_question_is_answered_in_the_claude_panel(local_client, fake_claude, m
     out = client.get(f"/api/jobs/{job['id']}", params={"wait": 0.3, "refresh": False}).json()
     assert out["status"] == "waiting_for_answer"
     (waiting,) = client.get("/api/claude/launches").json()
-    assert waiting["job_id"] == job["id"] and waiting["name"] == "TS guess opt"
+    assert waiting["job_id"] == job["id"] and waiting["name"] == "TS1-2 guess conformer search"
     assert "trust this folder" in waiting["screen"]
     # Only the app's page may answer (Claude's requests carry no origin)
     view = f"/api/claude/launches/{job['id']}/view"
@@ -661,5 +658,16 @@ def test_a_conformer_search_cloud_job_holds_the_choices_and_its_ensemble_imports
         "/api/imports", params={"filename": "TS guess CREST.xyz"}, content=got.content
     )
     assert staged.status_code == 200 and staged.json()["ensemble"]["conformers"]
-    # a job that is not a conformer search has no ensemble
-    assert client.get(f"/api/jobs/{new_job(client)['id']}/ensemble").status_code == 422
+    # a job that is not a conformer search has no ensemble, and one made before D318 (xTB or a
+    # scan path) is listed but cannot be started or restarted, whatever its state (A233-6)
+    old = write_old_job(folder, "Old xTB optimization")
+    assert "not a conformer search" in client.get(f"/api/jobs/{old['id']}/ensemble").text
+    listed = {j["id"]: j for j in client.get("/api/jobs", params={"detail": True}).json()}
+    assert listed[old["id"]]["start_refused"] and listed[job["id"]]["start_refused"] is None
+    for kind, state in ((None, "draft"), ("scan_path", "draft"), ("scan_path", "started")):
+        made = write_old_job(folder, "Old", kind, state)
+        refused = client.post(f"/api/jobs/{made['id']}/start")
+        assert refused.status_code == 422 and "made before D318" in refused.text
+        assert "node's menu" in refused.text
+    assert not fake_claude.read_text(encoding="utf-8").count(old["id"])  # nothing was launched
+    assert cloud_jobs.read_job(folder, old["id"])["state"] == "draft"

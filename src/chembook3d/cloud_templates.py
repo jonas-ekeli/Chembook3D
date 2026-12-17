@@ -1,5 +1,6 @@
 """What a Claude Code cloud session needs in an investigation's repository to run a calculation
 job (D93): instructions it reads first, and a SessionStart hook that installs xTB and CREST.
+Since D318 the only job is a CREST conformer search.
 
 `cloud_jobs.write_cloud_files` writes these into the investigation folder and commits them with
 the first job, so the private repository is ready without any environment settings on
@@ -8,7 +9,6 @@ claude.ai. They are rewritten whenever this version of the app differs from what
 
 import json
 import re
-from pathlib import Path
 from typing import Any
 
 from chembook3d import local_tools
@@ -17,11 +17,6 @@ from chembook3d.investigation import BACKUP_DIR, DB_NAME, FILES_DIR
 SETUP_SCRIPT = ".claude/chembook3d/setup-tools.sh"
 INSTRUCTIONS = ".claude/CLAUDE.md"
 SETTINGS = ".claude/settings.json"
-PATHTOOLS = ".claude/chembook3d/pathtools.py"  # the scan path helper (D114)
-PATHTOOLS_TEXT = (Path(__file__).parent / "pathtools.py").read_text(encoding="utf-8")
-# Python caches a module it imports beside it; kept out of the repository's untracked files.
-TOOLS_IGNORE = ".claude/chembook3d/.gitignore"
-TOOLS_IGNORE_TEXT = "__pycache__/\n"
 HOOK_COMMAND = f'bash "$CLAUDE_PROJECT_DIR/{SETUP_SCRIPT}"'
 HOOK_TIMEOUT = 300  # seconds; the downloads are about 36 MB
 
@@ -101,8 +96,9 @@ _INSTRUCTIONS = f"""\
 This repository is a Chembook3D investigation: a notebook of a computational chemistry
 mechanism study, kept in the database file `{DB_NAME}` and the copied output files in
 `{FILES_DIR}/`. The Chembook3D app on the user's computer has it open; it hands calculations
-to cloud sessions as job folders in `jobs/`. A session started for a job runs that job and
-returns its outputs. The app imports them into the notebook; you never change the notebook.
+to cloud sessions as job folders in `jobs/`: since D318 only a CREST conformer search. A
+session started for a job runs that job and returns its outputs. The app imports them into
+the notebook; you never change the notebook.
 
 ## Rules
 
@@ -117,9 +113,8 @@ returns its outputs. The app imports them into the notebook; you never change th
 - A CREST conformer search job (D318) says so in its `job.md`, which names the level, solvent,
   charge, multiplicity and energy window and the three files to return. For g-xTB the
   g-xTB build of xtb is installed too (`$GXTB_XTB`); CREST runs it through a TOML level.
-- A scan path job (D114) says so in its `job.md`, which describes it in full; the helper
-  `.claude/chembook3d/pathtools.py` (standard library Python) compares structures by the
-  app's own rules.
+- Run only what the job's `job.md` asks: a CREST conformer search, at the level it names. Do not
+  add other calculations.
 - Run every calculation in a scratch folder outside the repository (for example
   `$HOME/scratch/<job>/<name>`), with `ulimit -s unlimited` first. Copy back only what
   the job asks for.
@@ -128,13 +123,10 @@ returns its outputs. The app imports them into the notebook; you never change th
 
 1. Read `jobs/<job>/job.md`. The structures are in `jobs/<job>/inputs/` (XYZ in Å). The charge
    and multiplicity it gives go to xTB as `--chrg <charge> --uhf <multiplicity - 1>`.
-2. Run what it asks. Keep xTB's and CREST's full standard output: redirect it to a file
-   (`xtb input.xyz --opt > opt.out 2>&1`). Chembook3D imports that `.out` file (it reads the
-   command line, method, solvation, energies and, for an optimisation, the final structure).
-3. Copy the results into `jobs/<job>/outputs/`, one subfolder per calculation when there
-   are several: each `.out` file; for an optimisation also `xtbopt.xyz`; for CREST its
-   output, `crest_conformers.xyz` and `crest_best.xyz`; and whatever else `job.md` asks for.
-   No file over 50 MB.
+2. Run what it asks. Keep CREST's full standard output: redirect it to a file
+   (`crest input.xyz ... > crest.out 2>&1`). Chembook3D imports the ensemble from it.
+3. Copy the results into `jobs/<job>/outputs/`: `crest.out`, `crest_conformers.xyz` and
+   `crest.energies`, and whatever else `job.md` asks for. No file over 50 MB.
 4. Write `jobs/<job>/result.json`:
 
    ```json
@@ -143,8 +135,8 @@ returns its outputs. The app imports them into the notebook; you never change th
      "status": "done",
      "summary": "Two or three sentences on what ran and what came out.",
      "outputs": [
-       {{"file": "outputs/opt/opt.out", "program": "xtb", "input": "inputs/ts-guess.xyz",
-        "note": "GFN2-xTB optimisation, ALPB(toluene), normal termination"}}
+       {{"file": "outputs/crest.out", "program": "crest", "input": "inputs/node.xyz",
+        "note": "CREST conformer search, GFN2-xTB, ALPB(toluene), normal termination"}}
      ]
    }}
    ```

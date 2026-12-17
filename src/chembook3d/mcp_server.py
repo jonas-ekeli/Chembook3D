@@ -77,12 +77,14 @@ Rules:
   optimized end point of a TS node's IRC a node of its own.
 - A path between two nodes joined by an edge runs on this computer (D318, D226):
   plan_scan_path, tell the user what it found, and send_scan_path once they agree.
-- What this computer does not run goes to a Claude Code cloud session (D93): a CREST conformer
-  search, or any xTB job when the local tools are not installed. Anything else: create_cloud_job
-  (nodes as inputs, what to run and return), show the user the job and start it only when
-  they agree (start_cloud_job, give them the session link), get_cloud_job with `wait` until
-  it is finished, fetch_cloud_job, then import the outputs (import_file, commit_import) or
-  set coordinates on the node the user names.
+- Since D318 the only calculation that goes to a Claude Code cloud session (D93) is a CREST
+  conformer search (it also runs on this computer on Linux, WSL included):
+  plan_conformer_search, show the user the level, solvent, window and where, then
+  start_conformer_search once they agree. For where cloud: start_cloud_job (give the user the
+  session link), get_cloud_job with `wait` until it is finished, fetch_cloud_job, then
+  import_file its crest_conformers.xyz and look at the preview with the user before
+  commit_import. create_cloud_job refuses any other job: optimizations, TS searches, scans
+  and frequencies run on this computer (start_local_refine, and send_scan_path for a path).
 - Analyses (D83, D86, D171, D81): selectivities, turnovers, conformer equilibria and steric
   profiles are saved records you create from the nodes or pathway the user names and then read
   the result of; overlay_structures and alignment sets compare structures, and

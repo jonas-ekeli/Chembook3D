@@ -115,6 +115,16 @@ TEST_METHODS = {
 # one starts from its own Hessian and ends with frequencies at that level (on by default for a
 # TS search, offered for a minimum); DFT and ONIOM keep the GFN2-xTB check instead.
 FREQUENCY_METHODS = {"gfn2", "gxtb", "stub", "stub-saddle", "mace-omol", "mace-stub"}
+# D318a: what a TS search's Hessian method is called to the user (the tests' stand-in for the
+# GFN2-xTB Hessian is named as the method it stands for).
+TS_HESSIAN_LABELS = {"gfn2": "GFN2-xTB", "stub-low": "GFN2-xTB"}
+
+
+def ts_hessian_label(name: str) -> str:
+    """The method of a TS search's starting Hessian and final check, by name (D318a)."""
+    return TS_HESSIAN_LABELS.get(name) or METHOD_LABELS.get(name, (name, name))[1]
+
+
 OWN_HESSIAN = {"gfn2", "gxtb", "stub-saddle", "mace-omol", "mace-stub"}
 
 _records = threading.Lock()
@@ -491,11 +501,18 @@ def create_job(
                 if method in OWN_HESSIAN
                 else ("stub-low" if method in TEST_METHODS else "gfn2")
             )
+            # D318a: the second method of a DFT or ONIOM search is named in the job record
+            job["ts_hessian_label"] = ts_hessian_label(str(job["ts_hessian"]))
             job["reacting"] = sorted(set(reacting)) if reacting else None
         if frequencies is None:
             frequencies = transition
         if frequencies and method in FREQUENCY_METHODS:
             job["frequencies"] = True  # D217: same-level frequencies at the result
+        if transition:
+            # D318a: the final check is read from the same-level frequencies when they run
+            job["ts_check_label"] = (
+                ts_hessian_label(method) if job.get("frequencies") else job["ts_hessian_label"]
+            )
         if scan:
             job["scan"] = scan  # D218: a relaxed scan, imported as a node of its own
             if scan_path:
@@ -1030,6 +1047,13 @@ def job_status(folder: Path, job_id: str) -> dict[str, Any]:
         out["fix_mode"] = {k: v for k, v in job["fix_mode"].items() if k != "mode"}
     if job.get("follow_mode"):  # D263c: likewise
         out["follow_mode"] = {k: v for k, v in job["follow_mode"].items() if k != "mode"}
+    if job.get("transition") and not job.get("ts_hessian_label"):  # a job made before D318a
+        out["ts_hessian_label"] = ts_hessian_label(str(job.get("ts_hessian") or "gfn2"))
+        out["ts_check_label"] = (
+            ts_hessian_label(str(job.get("method")))
+            if job.get("frequencies")
+            else out["ts_hessian_label"]
+        )
     out["atoms"] = len(job.get("elements") or [])
     out["status"] = status
     out["active"] = status in ("starting", "queued", "running", "cancelling")
@@ -1058,6 +1082,7 @@ def job_status(folder: Path, job_id: str) -> dict[str, Any]:
                 "program",
                 "level",
                 "ts_check",
+                "ts_hessian",  # D318a: the method of the starting Hessian
                 "scan",
                 "fix_mode",  # D261: its tries and the one kept
                 "recipe",  # D318: a scan path's tries, the one kept and its gate

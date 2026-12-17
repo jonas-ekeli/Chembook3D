@@ -1,5 +1,5 @@
-"""The user's own coordinates for a scan path (D119, T-PATH-17…19): checked and sent as
-`drive`, run first by the brief, followed by `pathtools.py check`, named in the notes; and the
+"""The user's own coordinates for a scan path (D119, T-PATH-17…19): checked as `drive` (the
+local recipe runs them first), followed by `pathtools.py check`, named in the notes; and the
 helper's rotation of a ligand bound side-on to a metal."""
 
 import json
@@ -7,7 +7,7 @@ import math
 
 import pytest
 
-from chembook3d import cloud_jobs, pathtools
+from chembook3d import pathtools
 from chembook3d.services import scan_path
 from tests.test_overlay import xyz_text
 from tests.test_pathway import edge, node
@@ -79,14 +79,32 @@ def complex_pair(client, role: str = "minimum") -> tuple[dict, dict]:
 
 
 def send(client, body: dict, status: int = 200) -> dict:
-    response = client.post("/api/scan-paths", json={"start": False, **body})
-    assert response.status_code == status, response.text
-    return response.json()
+    """What the local run checks of a scan path's choices (`scan_path.check_held`, `check_drive`
+    and `check_constrain`, D119, D196), as the job records them; for a refusal `detail` says
+    why. The cloud send they were made for ended with D318c."""
+    with client.app.state.investigation.sessions.begin() as db:
+        found = scan_path.plan(db, body["start_id"], body["end_id"], body.get("pairs") or [])
+        try:
+            held = scan_path.check_held(found, body.get("held") or [])
+            drive = [
+                {"atoms": d["atoms"], "from": d.get("from"), "to": d.get("to")}
+                for d in body.get("drive") or []
+            ]
+            driven = scan_path.check_drive(found, drive, body.get("drive_order", "together"), held)
+            constrain = [
+                {"atoms": c["atoms"], "value": c.get("value")} for c in body.get("constrain") or []
+            ]
+            constrained = scan_path.check_constrain(found, constrain, held, driven)
+        except scan_path.RecordError as exc:
+            assert status == 422, str(exc)
+            return {"detail": str(exc)}
+    assert status == 200, "accepted"
+    return {"scan_path": {"held": held, "drive": driven, "constrain": constrained}}
 
 
 def test_the_users_coordinates_go_first(open_client):
     # T-PATH-18 (D119): rows default to the ends' values, a dihedral may go the other way
-    # round, and path.json, job.json and the brief carry them as strategy 1; held coordinates
+    # round, and the job records them; held coordinates
     # are not driven twice, and bad rows are refused.
     a, b = complex_pair(open_client, role="transition_state")
     start, end = olefin_complex(0.0), olefin_complex(math.radians(80))
@@ -98,39 +116,17 @@ def test_the_users_coordinates_go_first(open_client):
         "held": [{"end": "end", "atoms": [1, 6]}],
         "drive": [{"atoms": [2, 1, 6, 3], "to": other_way}, {"atoms": [1, 3]}],
     }
-    job = send(open_client, body)["job"]
-    folder = cloud_jobs.jobs_dir(open_client.app.state.investigation.folder) / job["id"]
-    settings = json.loads((folder / "inputs" / "path.json").read_text(encoding="utf-8"))
-    drive = settings["drive"]
-    assert drive["order"] == "together" and job["scan_path"]["drive"] == drive
+    drive = send(open_client, body)["scan_path"]["drive"]
+    assert drive["order"] == "together"
     dihedral, distance = drive["coordinates"]
     assert dihedral["kind"] == "dihedral" and dihedral["to"] == pytest.approx(other_way, abs=1e-3)
     assert dihedral["from"] == pytest.approx(pathtools.measure(start, [2, 1, 6, 3]), abs=1e-3)
     assert distance["from"] == distance["start_value"]
     assert distance["to"] == pytest.approx(pathtools.measure(end, [1, 3]), abs=1e-3)
-    # The reacting atoms take in no driven atom by themselves; the gate is unchanged.
-    text = (folder / "job.md").read_text(encoding="utf-8")
-    assert "## Coordinates the user asked to drive" in text
-    assert "drive these coordinates together, in one concerted scan" in text
-    assert f"- dihedral 2, 1, 6, 3: from {dihedral['from']:.3f} to {other_way:.3f} °" in text
-    first = text.index("**The user's design first, run as given.**")
-    assert first < text.index("**Then downhill from the TS.**")
-    assert "The TS is the end here: you may run it from the end back" in text
-    assert "`user_strategy` reports the user's design either way" in text
-    assert "With the user's own coordinates, `drive` too" in text
-
-    staged = send(open_client, dict(body, drive_order="staged"))["job"]
-    folder = cloud_jobs.jobs_dir(open_client.app.state.investigation.folder) / staged["id"]
-    text = (folder / "job.md").read_text(encoding="utf-8")
-    assert "1. dihedral 2, 1, 6, 3" in text and "2. distance 1, 3" in text
-    assert "One stage per line, in the order given" in text
-
-    # Without rows the brief is what it was.
-    plain = send(open_client, dict(body, drive=[]))["job"]
-    folder = cloud_jobs.jobs_dir(open_client.app.state.investigation.folder) / plain["id"]
-    text = (folder / "job.md").read_text(encoding="utf-8")
-    assert "user asked to drive" not in text and "**Downhill from the TS first.**" in text
-    assert "drive" not in json.loads((folder / "inputs" / "path.json").read_text("utf-8"))
+    staged = send(open_client, dict(body, drive_order="staged"))["scan_path"]["drive"]
+    assert staged["order"] == "staged"
+    # Without rows nothing is driven: the recipe picks the coordinates itself.
+    assert send(open_client, dict(body, drive=[]))["scan_path"]["drive"] is None
 
     for rows, words in (
         ([{"atoms": [6, 1]}], "is held at the TS"),

@@ -60,16 +60,40 @@ single points** (off by default) adds about half an hour for a 70-atom complex: 
 held at six lengths from the saddle toward the separated end, and the frame with the highest
 PBE-D3M(BJ)/def2-SVP energy comes back as a second TS node below the first.
 
-**Scan path with MACE on this computer.** In the **Scan path…** dialog, choose **MACE-OMOL-0 on
-this computer** under **Run with** (after **Install MACE-OMOL-0**). Instead of a cloud session
-designing the path, one relaxed scan runs here: it drives the bonds that form or break, and any
-coordinate held at a TS end, together from the start's values to the end's, or only your own
-coordinates under **Drive these** when you give some (at most four). **Constrain these** are held
-fixed at every point. Give the number of **Points** (15 by default); each is one MACE
-optimization, started from the one before, so the dialog's estimate is per point times the
-points. Both ends need the same atoms, so an edge where a species joins or leaves still goes to
-the cloud. The path comes back on the edge, like a cloud path, with notes on what was driven; its
-top locates the TS, but its energies are not for comparison with DFT.
+**Scan path on this computer.** The **Scan path…** dialog runs on this computer only, by a fixed
+recipe, and no Claude session designs the path. Choose the **Method**: GFN2-xTB (the default),
+g-xTB or MACE-OMOL-0 (one that is not installed is greyed, with the reason). The recipe stops at
+the first path that passes its check or at its budget (at most four strategies or 60 minutes,
+which the dialog shows as **Time at most**): for a TS end with an imaginary mode, downhill from
+the TS first; then one concerted relaxed scan of the coordinates driven together, from the start's
+values to the end's (the bonds that form or break, the bonds that turn by more than 30°, and any
+coordinate held at a TS end), or only your own under **Drive these** when you give some (at most
+four); then the same in stages (bonds first, then dihedrals), each stage starting from the values
+reached; then the same from the end back to the start. **Staged first** in the dialog puts the
+staged scans first. **Constrain these** are held fixed in every try. Give the number of
+**Points** a stage (15 by default); each is one constrained optimization, started from the one
+before, so the dialog's estimate is per point times the points.
+
+A path passes when it reaches the end on the reacting atoms (within 0.5 Å), has no jump over 0.5 Å
+between neighbours, forms or breaks no other bond, and keeps the held and constrained
+coordinates. Among paths that pass, the one with the lowest top comes back; when none passes, the
+closest comes back marked as missed, with the reasons in its notes. Both ends need the same
+atoms, so an edge where a species joins or leaves is refused. The path comes back on the edge, as
+a path node with a chip, with notes on every strategy tried and what was driven; its top locates
+the TS, but its energies are not for comparison with DFT. Paths sent to a cloud session before
+this change stay listed under Cloud jobs and their results still import, but they cannot be
+started again.
+
+**Conformer search (CREST).** **Conformer search (CREST)…** on a node with coordinates (right-click
+menu or the inspector's **⋯** menu) runs CREST's default conformer search on its structure with
+GFN2-xTB (with the ALPB solvent of the node's level when ALPB knows it, otherwise gas phase) or
+g-xTB (gas phase), the node's charge and multiplicity, and an energy window (6 kcal/mol by
+default). It runs **on this computer** on Linux, which includes Chembook run inside WSL, with CREST
+from the local tools (update the tools if they were installed before CREST was added); native
+Windows shows this place unavailable, with the reason. It can also run in a **Claude Code cloud
+session** on every system (see [Calculations in the cloud](https://github.com/jonas-ekeli/Chembook3D/blob/main/docs/user-guide.md#calculations-in-the-cloud)). Nothing is
+imported by itself: **Open ensemble** in Local jobs or Cloud jobs opens the ensemble in the CREST
+import preview, where you choose the conformers to keep.
 
 **Single points.** **Single point on this computer…** on a node (right-click menu or inspector), or
 **Single points on this computer…** for several selected nodes and groups (**Single points of the

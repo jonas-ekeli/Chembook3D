@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from 'react'
 import { api, type FollowModeEnds, type LocalJob } from '../api'
-import { conformerSearchText, fixModeText, followModeText, localStatusText, progressText, recipePlanText, scanPathText, scanText, tsCheckText, tsGuessText } from '../localJobs'
+import { conformerSearchText, fixModeText, followModeText, localStatusText, progressText, recipePlanText, scanPathText, scanText, tsCheckText, tsGuessText, tsMethodsText } from '../localJobs'
 import { Modal } from './Modal'
 import { errorText, withDisplacements } from '../util'
 import { Viewer3D } from './Viewer3D'
@@ -205,7 +205,9 @@ export function LocalJobsDialog({
                           {job.start &&
                             ` · from ${job.start.from === 'geometry' ? `its ${job.start.label ?? 'other'} geometry` : 'a structure'}`}
                           {job.constraints && ' · with constraints'}
-                          {job.transition && job.kind !== 'ts_guess' && ' · TS search'}
+                          {job.transition &&
+                            job.kind !== 'ts_guess' &&
+                            ` · TS search${tsMethodsText(job)}`}
                           {job.fix_mode && ` · fix the ${Math.abs(job.fix_mode.wavenumber).toFixed(0)}i cm⁻¹ mode`}
                           {job.follow_mode &&
                             ` · follow the ${Math.abs(job.follow_mode.wavenumber).toFixed(0)}i cm⁻¹ mode both ways (result not imported)`}

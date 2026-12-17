@@ -1026,6 +1026,8 @@ export type CloudJob = {
   /** the launch's screen while it waits for an answer in the Claude panel */
   question?: string | null
   kind?: string
+  /** D318e: a job made before D318 cannot be started or restarted; why */
+  start_refused?: string | null
   /** D318: a CREST conformer search: its choices, and the node it searched */
   conformer_search?: ConformerSearchSpec | null
   node_id?: string
@@ -1263,6 +1265,9 @@ export type LocalJob = {
   /** D215: a transition state search, and the atoms that react */
   transition?: boolean
   reacting?: number[] | null
+  /** D318a: the method of the TS search's starting Hessian and final check, always named */
+  ts_hessian_label?: string
+  ts_check_label?: string
   /** D218: a relaxed scan, imported as a node of its own */
   scan?: LocalScan | null
   /** D318b: a scan path's recipe, the strategies it will try in order */
