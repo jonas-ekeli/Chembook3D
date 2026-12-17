@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from chembook3d import local_tools
 from chembook3d.investigation import BACKUP_DIR, DB_NAME, FILES_DIR
 
 SETUP_SCRIPT = ".claude/chembook3d/setup-tools.sh"
@@ -37,6 +38,11 @@ CREST_URL = (
     f"v{CREST_VERSION}/crest-gnu-12-ubuntu-latest.tar.xz"
 )
 CREST_SHA256 = "8e5bd18b06f99741ebd7bb71b3a996295f391b2f076aaeab739740f709e9554d"
+# D318: the g-xTB build (an xtb 6.7.1 with `--gxtb`, D216), pinned as the app pins it for this
+# computer; fetched only when a job in jobs/ says it needs it (`"needs_gxtb": true`).
+GXTB_FILE, GXTB_SHA256, GXTB_BINARY = local_tools.GXTB["linux-64"]
+GXTB_URL = local_tools.GXTB_URL.format(commit=local_tools.GXTB_COMMIT, file=GXTB_FILE)
+GXTB_FOLDER = f"gxtb-{local_tools.GXTB_VERSION}"
 
 SETUP_TEXT = f"""\
 #!/usr/bin/env bash
@@ -64,15 +70,28 @@ fetch "{XTB_URL}" "{XTB_SHA256}" "xtb-{XTB_VERSION}"
 fetch "{CREST_URL}" "{CREST_SHA256}" "crest-{CREST_VERSION}"
 xtb_bin="$tools/xtb-{XTB_VERSION}/xtb-dist/bin"
 crest_bin="$tools/crest-{CREST_VERSION}/crest"
+gxtb_xtb=""
+# A CREST conformer search at g-xTB (D318) runs the g-xTB build's xtb through CREST's TOML level.
+if grep -qs '"needs_gxtb": true' "${{CLAUDE_PROJECT_DIR:-.}}"/jobs/*/job.json; then
+  fetch "{GXTB_URL}" "{GXTB_SHA256}" "{GXTB_FOLDER}"
+  gxtb_xtb="$tools/{GXTB_FOLDER}/{GXTB_BINARY}"
+fi
 if [ -n "${{CLAUDE_ENV_FILE:-}}" ]; then
   {{
     echo "export PATH=\\"$xtb_bin:$crest_bin:\\$PATH\\""
     echo "export XTBPATH=\\"$tools/xtb-{XTB_VERSION}/xtb-dist/share/xtb\\""
     echo "export OMP_NUM_THREADS=$(nproc)"
     echo "export OMP_STACKSIZE=1G"
+    echo "export OPENBLAS_NUM_THREADS=1"
+    if [ -n "$gxtb_xtb" ]; then
+      echo "export GXTB_XTB=\\"$gxtb_xtb\\""
+    fi
   }} >> "$CLAUDE_ENV_FILE"
 fi
 echo "Chembook3D: xtb {XTB_VERSION} and crest {CREST_VERSION} are installed ($xtb_bin, $crest_bin)."
+if [ -n "$gxtb_xtb" ]; then
+  echo "Chembook3D: the g-xTB build of xtb is installed ($gxtb_xtb)."
+fi
 """
 
 _INSTRUCTIONS = f"""\
@@ -95,6 +114,9 @@ returns its outputs. The app imports them into the notebook; you never change th
 - xTB {XTB_VERSION} (`xtb`) and CREST {CREST_VERSION} (`crest`) are installed when the session
   starts (`.claude/chembook3d/setup-tools.sh`). If they are missing, run that script with
   `CLAUDE_CODE_REMOTE=true`, then check `xtb --version` and `crest --version`.
+- A CREST conformer search job (D318) says so in its `job.md`, which names the level, solvent,
+  charge, multiplicity and energy window and the three files to return. For g-xTB the
+  g-xTB build of xtb is installed too (`$GXTB_XTB`); CREST runs it through a TOML level.
 - A scan path job (D114) says so in its `job.md`, which describes it in full; the helper
   `.claude/chembook3d/pathtools.py` (standard library Python) compares structures by the
   app's own rules.

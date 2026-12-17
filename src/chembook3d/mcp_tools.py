@@ -2258,9 +2258,12 @@ TOOLS: list[ToolSpec] = [
         "(with their versions, and an install under way), whether the optional g-xTB is "
         "installed, the cores and memory a job may use, and `methods`: the methods "
         "start_local_refine takes here. With `atoms` (a structure's atom count) each method "
-        "carries a time estimate on this computer. Call it before the first local job of a "
+        "carries a time estimate on this computer. `crest` (D318) says whether CREST conformer "
+        "searches run here, per level (GFN2-xTB, g-xTB) with the reason when one does not. "
+        "Call it before the first local job of a "
         "conversation: when the tools are not installed, tell the user to install them in "
-        "Settings, Local calculations (you cannot), or use a cloud job instead.",
+        "Settings, Local calculations (you cannot); a CREST conformer search can run in a cloud "
+        "session instead (start_conformer_search where cloud).",
         help={
             "atoms": "Atom count of the structure, for the time estimates.",
             "model": "oniom only: atoms in the DFT core plus its link atoms, for its estimate "
@@ -2405,6 +2408,35 @@ TOOLS: list[ToolSpec] = [
         "itself as a path node on the edge; MACE energies only locate the top. Its time at "
         "most is get_local_tools?atoms=N's scan_path estimate: only start one the user asked "
         "for.",
+    ),
+    T(
+        "plan_conformer_search",
+        "read",
+        "GET",
+        "/api/conformer-search/plan",
+        "What a CREST conformer search of a node would use and where it can run (D318d): per "
+        "level (GFN2-xTB, g-xTB) the ALPB solvent of the node's level when xTB knows it, else "
+        "gas phase, and whether it runs on this computer and why not; the node's charge and "
+        "multiplicity, the default energy window (6 kcal/mol) and, per place (local, cloud), "
+        "whether it is available and why not (native Windows has no local CREST: run Chembook "
+        "in WSL or use the cloud; the cloud needs Claude Code signed in, the investigation "
+        "linked to GitHub and the Claude GitHub App on the repository). Changes nothing; "
+        "start_conformer_search starts it.",
+    ),
+    T(
+        "start_conformer_search",
+        "write",
+        "POST",
+        "/api/conformer-search",
+        "Start a CREST conformer search of a node's structure, as the app's Conformer search "
+        "(CREST)… dialog does (D318d): level gfn2 (GFN2-xTB, with the node's ALPB solvent when "
+        "xTB knows it) or gxtb (g-xTB, gas phase), charge and multiplicity from the node, the "
+        "energy window (default 6 kcal/mol), and where: local (a local job on this computer, "
+        "Linux only) or cloud (a Claude Code cloud session; start false writes the job as a "
+        "draft). Minutes to hours: call plan_conformer_search first, show the user the choices "
+        "and start only when they agree. Nothing is imported by itself: when a local job "
+        "has finished, import_file its `ensemble_path` (from get_local_job) and look at the "
+        "preview with the user before commit_import; for a cloud job fetch_cloud_job first.",
     ),
     T(
         "start_local_fix_mode",

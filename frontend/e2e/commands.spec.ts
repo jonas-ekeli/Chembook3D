@@ -75,6 +75,7 @@ test('right-click menus on a node, an arrow, the canvas and a selection', async 
     'Edit structure in 3D…',
     'Refine geometry…',
     'Single point on this computer…',
+    'Conformer search (CREST)…',
     'IRC…',
     'Add to energy profile',
     'Add to group',

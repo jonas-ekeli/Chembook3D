@@ -32,6 +32,20 @@ function fakeClaude(): string {
   return path
 }
 
+// D318: a CREST conformer search runs tests/fake_crest.py, a stand-in that writes a small ensemble.
+function fakeCrest(): string {
+  const root = resolve(import.meta.dirname, '..')
+  const windows = process.platform === 'win32'
+  const python = venvPython()
+  const script = join(root, 'tests', 'fake_crest.py')
+  const folder = join(process.env.E2E_DIR!, 'bin')
+  mkdirSync(folder, { recursive: true })
+  const path = join(folder, windows ? 'crest.cmd' : 'crest')
+  writeFileSync(path, windows ? `@"${python}" "${script}" %*\r\n` : `#!/bin/sh\nexec "${python}" "${script}" "$@"\n`)
+  if (!windows) chmodSync(path, 0o755)
+  return path
+}
+
 export default defineConfig({
   testDir: './e2e',
   globalSetup: './e2e/global-setup.ts',
@@ -70,6 +84,7 @@ export default defineConfig({
         // more with `stub_delay_s` in the job's start request (local-jobs.spec.ts).
         CHEMBOOK3D_LOCAL_STUB_DELAY: '0.15',
         CHEMBOOK3D_TOOLS_DIR: join(process.env.E2E_DIR, 'tools'),
+        CHEMBOOK3D_CREST: fakeCrest(),
         // D235g: Discard moves playgrounds here, not to this computer's recycle bin
         CHEMBOOK3D_TRASH_DIR: join(process.env.E2E_DIR, 'trash'),
       },

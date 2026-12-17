@@ -332,6 +332,7 @@ export function ImportDialog({
   inspection = null,
   irc = null,
   pathEdge = null,
+  ensemble = null,
   canvasId = null,
   onClose,
   onImported,
@@ -348,6 +349,8 @@ export function ImportDialog({
   irc?: { part: 'path' | 'end'; direction: IrcDirection | null } | null
   /** D137: the imported scan path is shown on this edge only (D121). */
   pathEdge?: string | null
+  /** D318: a conformer search's ensemble: the level, charge and multiplicity it was run with */
+  ensemble?: { method: string; charge: number; multiplicity: number } | null
   /** D193: the canvas a new node goes on (the one open; none: the main canvas). */
   canvasId?: string | null
   target: Node | null
@@ -381,6 +384,7 @@ export function ImportDialog({
     irc_direction: irc?.direction ?? null,
     canvas_id: canvasId,
     ...(pathEdge ? { path_edge_id: pathEdge, on_edge_only: true } : {}),
+    ...(ensemble ? { method: ensemble.method, charge: ensemble.charge, multiplicity: ensemble.multiplicity } : {}),
   })
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)

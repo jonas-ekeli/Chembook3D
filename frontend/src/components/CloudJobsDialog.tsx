@@ -17,11 +17,14 @@ export function CloudJobsDialog({
   onClose,
   onImported,
   onSelectNode,
+  onOpenEnsemble,
 }: {
   linked: boolean
   onClose: () => void
   onImported: (label: string, nodeId: string, onEdge: boolean) => void
   onSelectNode: (id: string) => void
+  /** D318: open a conformer search's fetched ensemble in the CREST import preview */
+  onOpenEnsemble: (job: CloudJob) => Promise<void>
 }) {
   const [jobs, setJobs] = useState<CloudJob[] | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -113,7 +116,25 @@ export function CloudJobsDialog({
             {job.import_error ? 'Try import again' : 'Import path'}
           </button>,
         )
-    } else if (job.status === 'finished')
+    } else if (job.kind === 'conformer_search' && (job.status === 'finished' || job.status === 'fetched'))
+      out.push(
+        <button
+          key="ensemble"
+          disabled={disabled || job.result?.status === 'failed'}
+          title="Fetch the result if needed and open the ensemble in the CREST import preview"
+          onClick={() =>
+            act(`ensemble:${job.id}`, async () => {
+              if (job.status === 'finished') await api.fetchJob(job.id)
+              await onOpenEnsemble(job)
+              onClose()
+              return null
+            })
+          }
+        >
+          {busy === `ensemble:${job.id}` ? 'Opening…' : 'Open ensemble'}
+        </button>,
+      )
+    else if (job.status === 'finished')
       out.push(
         <button
           key="fetch"
@@ -188,7 +209,9 @@ export function CloudJobsDialog({
                     <div className="muted small">
                       {job.scan_path
                         ? `Scan path from “${job.scan_path.start_label}” to “${job.scan_path.end_label}”`
-                        : 'Calculation'}
+                        : job.kind === 'conformer_search' && job.conformer_search
+                          ? `CREST conformer search of “${job.node_label}”, ${job.conformer_search.level_label}${job.conformer_search.solvent ? `, ALPB(${job.conformer_search.solvent})` : ', gas phase'}, window ${job.conformer_search.window} kcal/mol`
+                          : 'Calculation'}
                       {' · '}
                       {created(job)}
                     </div>

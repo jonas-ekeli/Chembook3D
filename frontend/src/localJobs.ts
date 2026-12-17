@@ -35,7 +35,7 @@ export function localStatusText(job: LocalJob): string {
     case 'cancelling':
       return 'Stopping'
     case 'converged':
-      return job.kind === 'single_point' || job.kind === 'follow_mode' ? 'Done' : 'Converged'
+      return job.kind === 'single_point' || job.kind === 'follow_mode' || job.kind === 'conformer_search' ? 'Done' : 'Converged'
     case 'not_converged':
       // D263c: a mode-follow's ends stop at their step limit (60, A188) on purpose
       return job.kind === 'follow_mode' ? 'Done' : 'Stopped before converging'
@@ -72,6 +72,16 @@ export function progressText(job: LocalJob): string | null {
     if (!Number.isNaN(started)) parts.push(`${duration((Date.now() - started) / 1000)} so far`)
   }
   return parts.join(' · ')
+}
+
+/** D318: what a finished conformer search found, and what it ran with. */
+export function conformerSearchText(job: LocalJob): string | null {
+  const spec = job.conformer_search
+  if (job.kind !== 'conformer_search' || !spec) return null
+  const run = `${spec.level_label}${spec.solvent ? `, ALPB(${spec.solvent})` : ', gas phase'}, window ${spec.window} kcal/mol`
+  const found = job.result?.conformer_search
+  if (found && job.status === 'converged') return `${found.conformers} conformer${found.conformers === 1 ? '' : 's'} within the window (${run}). Not imported: open the ensemble to choose.`
+  return run
 }
 
 export function awaitingLocalImport(job: LocalJob): boolean {

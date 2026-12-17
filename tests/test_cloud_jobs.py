@@ -434,6 +434,9 @@ def test_setup_script_is_pinned_and_only_runs_in_the_cloud(tmp_path):
     # T-CLOUD-07
     text = cloud_templates.SETUP_TEXT
     assert cloud_templates.XTB_SHA256 in text and cloud_templates.CREST_SHA256 in text
+    # D318: the g-xTB build is pinned as the app pins it, and fetched only for a job that needs it
+    assert cloud_templates.GXTB_SHA256 in text and cloud_templates.GXTB_URL in text
+    assert "needs_gxtb" in text and "GXTB_XTB" in text
     assert "sha256sum -c" in text and 'CLAUDE_CODE_REMOTE:-}" != "true"' in text
     assert "\r" not in text
     if sys.platform != "win32" and shutil.which("bash"):
@@ -586,3 +589,77 @@ def test_job_list_looks_up_results_in_a_fixed_number_of_git_calls(tmp_path, monk
     # One job alone gives the same as before
     assert cloud_jobs._result_refs(folder, ids[0]) == refs[ids[0]]
     assert cloud_jobs._read_result(folder, "refs/heads/older", ids[0])["summary"] == "old"
+
+
+def test_a_conformer_search_cloud_job_holds_the_choices_and_its_ensemble_imports(
+    linked_client, remote, fake_claude, tmp_path
+):
+    # T-CLOUD-11, FR-CLOUD-16: GFN2-xTB with a solvent, then g-xTB; the setup installs CREST
+    client = linked_client
+    node = new_node(client, label="TS guess", charge=-1, multiplicity=2)
+    plan = client.get("/api/conformer-search/plan", params={"node_id": node}).json()
+    assert [(w["value"], w["available"]) for w in plan["where"]][1] == ("cloud", True)
+    folder = folder_of(client)
+    made = client.post(
+        "/api/conformer-search",
+        json={"node_id": node, "level": "gfn2", "window": 5, "where": "cloud", "start": False},
+    )
+    assert made.status_code == 200, made.text
+    job = made.json()["job"]
+    record = json.loads((folder / "jobs" / job["id"] / "job.json").read_text(encoding="utf-8"))
+    assert record["kind"] == "conformer_search" and record["node_id"] == node
+    assert record["conformer_search"] == {
+        "level": "gfn2",
+        "level_label": "GFN2-xTB",
+        "level_text": "GFN2-xTB, gas phase",
+        "solvent": None,
+        "solvent_note": "The node's level has no implicit solvent: the search runs in gas phase.",
+        "charge": -1,
+        "multiplicity": 2,
+        "window": 5.0,
+    }
+    brief = (folder / "jobs" / job["id"] / "job.md").read_text(encoding="utf-8")
+    assert "--gfn2 --chrg -1 --uhf 1 --ewin 5 -T $(nproc)" in brief
+    assert "crest_conformers.xyz" in brief and "crest.energies" in brief and "crest.out" in brief
+    assert "GFN2-xTB, gas phase" in brief and "Charge -1, multiplicity 2" in brief
+    assert not record["needs_gxtb"]
+
+    # g-xTB: the brief gives the TOML level, and the job asks the setup for the g-xTB build
+    second = client.post(
+        "/api/conformer-search", json={"node_id": node, "level": "gxtb", "where": "cloud"}
+    )
+    assert second.status_code == 200, second.text
+    job = second.json()["job"]
+    assert job["status"] == "running" and second.json()["start_error"] is None
+    text = (folder / "jobs" / job["id"] / "job.json").read_text(encoding="utf-8")
+    assert '"needs_gxtb": true' in text  # what the setup script greps for
+    brief = (folder / "jobs" / job["id"] / "job.md").read_text(encoding="utf-8")
+    assert "--input gxtb.toml" in brief and 'flags = "--gxtb"' in brief and "$GXTB_XTB" in brief
+    assert "--gfn2" not in brief
+    pushed = git(remote, "show", "--name-only", "--format=", "main").split()
+    assert cloud_templates.SETUP_SCRIPT in pushed
+    pushed_setup = git(remote, "show", f"main:{cloud_templates.SETUP_SCRIPT}")
+    assert (
+        cloud_templates.CREST_SHA256 in pushed_setup and cloud_templates.GXTB_SHA256 in pushed_setup
+    )
+
+    # the result comes back through the CREST import preview (FR-IMP-10)
+    ensemble = (FIXTURES / "crest" / "crest_conformers.xyz").read_text(encoding="utf-8")
+    assert client.get(f"/api/jobs/{job['id']}/ensemble").status_code == 422  # not fetched yet
+    cloud_pushes(
+        remote,
+        tmp_path,
+        job["id"],
+        {**DONE, "job": job["id"]},
+        extra={f"jobs/{job['id']}/outputs/crest_conformers.xyz": ensemble},
+    )
+    assert client.post(f"/api/jobs/{job['id']}/fetch").status_code == 200
+    got = client.get(f"/api/jobs/{job['id']}/ensemble")
+    # git may check the file out with CRLF on Windows; the import reads either
+    assert got.status_code == 200 and got.text.replace("\r\n", "\n") == ensemble
+    staged = client.post(
+        "/api/imports", params={"filename": "TS guess CREST.xyz"}, content=got.content
+    )
+    assert staged.status_code == 200 and staged.json()["ensemble"]["conformers"]
+    # a job that is not a conformer search has no ensemble
+    assert client.get(f"/api/jobs/{new_job(client)['id']}/ensemble").status_code == 422

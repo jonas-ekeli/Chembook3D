@@ -48,6 +48,7 @@ import { CloudJobsDialog } from './components/CloudJobsDialog'
 import { useScanPathImports } from './cloudJobs'
 import { LocalJobsDialog } from './components/LocalJobsDialog'
 import { RefineDialog } from './components/RefineDialog'
+import { ConformerSearchDialog } from './components/ConformerSearchDialog'
 import { MergeNodesDialog, UndoNodeMergeDialog } from './components/MergeNodesDialog'
 import { SinglePointDialog } from './components/SinglePointDialog'
 import { scanText, tsCheckText, useLocalJobs } from './localJobs'
@@ -157,6 +158,8 @@ type ImportRequest = {
   inspection?: { id: string; name: string }
   /** D137: a joined scan from the scan editor, shown on this edge only. */
   pathEdge?: string | null
+  /** D318: a conformer search's ensemble, with the level, charge and multiplicity it ran with. */
+  ensemble?: { method: string; charge: number; multiplicity: number }
 }
 
 /** An edge's end as the scan editor lists it: the node's label, or the group's. */
@@ -234,6 +237,7 @@ function App() {
   const [archiving, setArchiving] = useState<{ server: string | null; run: number | null } | null>(null)
   const [archiveOffer, setArchiveOffer] = useState<{ server: string; run: number | null } | null>(null)
   const [refineNode, setRefineNode] = useState<string | null>(null) // D213: its Refine geometry dialog
+  const [conformerNode, setConformerNode] = useState<string | null>(null) // D318: its Conformer search dialog
   // D262: the Merge window: the node kept, and the one merged into it (null: picked, for a free species)
   const [nodeMerge, setNodeMerge] = useState<[Node, Node | null] | null>(null)
   const [singlePoint, setSinglePoint] = useState<string[] | null>(null) // D240: the nodes of a single point dialog
@@ -709,6 +713,13 @@ function App() {
   )
 
   // D213: a refine run on this computer is imported onto its node when it is done.
+  /** D318: a conformer search's crest_conformers.xyz in the CREST import preview (FR-IMP-10). */
+  const openEnsemble = (text: string, label: string, method: string, charge: number, multiplicity: number) => {
+    const file = new File([text], `${label || 'node'} CREST.xyz`, { type: 'chemical/x-xyz' })
+    setView('canvas')
+    setImportRequest({ targetId: null, files: [file], position: null, ensemble: { method, charge, multiplicity } })
+  }
+
   const localImported = (job: LocalJob) => {
     reload()
     if (job.awaiting_choice && !job.imported) {
@@ -1468,6 +1479,11 @@ function App() {
             setView('canvas')
             selectNode(id, true)
           }}
+          onOpenEnsemble={async (job) => {
+            const text = await api.cloudEnsemble(job.id)
+            const spec = job.conformer_search
+            openEnsemble(text, job.node_label ?? job.name, spec?.level_label ?? 'GFN2-xTB', spec?.charge ?? 0, spec?.multiplicity ?? 1)
+          }}
         />
       )}
       {archiving && investigation && (
@@ -1490,6 +1506,11 @@ function App() {
             selectNode(id, true)
           }}
           onInspect={(job) => inspect([{ path: `${job.node_label} · ${job.level}`, job: job.id }])}
+          onOpenEnsemble={async (job) => {
+            // D318: the search's ensemble goes to the CREST import preview, with the level it ran at
+            const text = await api.localEnsemble(job.id)
+            openEnsemble(text, job.node_label, job.conformer_search?.level_label ?? 'GFN2-xTB', job.charge, job.multiplicity)
+          }}
           onSettings={() => {
             setShowLocalJobs(false)
             setSettingsSection('local')
@@ -1539,6 +1560,27 @@ function App() {
           }}
           onSettings={() => {
             setRefineNode(null)
+            setSettingsSection('local')
+            setShowSettings(true)
+          }}
+        />
+      )}
+      {conformerNode && investigation && nodeOrSpecies(conformerNode) && (
+        <ConformerSearchDialog
+          key={conformerNode}
+          node={nodeOrSpecies(conformerNode)!}
+          onClose={() => setConformerNode(null)}
+          onStarted={(where) => {
+            localJobs.refresh()
+            const label = nodeOrSpecies(conformerNode)?.label ?? 'the node'
+            setNotice(
+              where === 'local'
+                ? `CREST conformer search of “${label}” started on this computer; Local jobs shows how it goes and opens the ensemble when it is done.`
+                : `CREST conformer search of “${label}” written as a cloud job; Cloud jobs shows where it stands and opens the ensemble when it is done.`,
+            )
+          }}
+          onSettings={() => {
+            setConformerNode(null)
             setSettingsSection('local')
             setShowSettings(true)
           }}
@@ -1644,11 +1686,12 @@ function App() {
       )}
       {importRequest && investigation && (
         <ImportDialog
-          key={`${importRequest.targetId}-${importRequest.files.length}-${importRequest.files[0]?.name ?? ''}-${importRequest.remote?.path ?? ''}-${importRequest.inspection?.id ?? ''}-${importRequest.pathEdge ?? ''}`}
+          key={`${importRequest.targetId}-${importRequest.files.length}-${importRequest.files[0]?.name ?? ''}-${importRequest.ensemble?.method ?? ''}-${importRequest.remote?.path ?? ''}-${importRequest.inspection?.id ?? ''}-${importRequest.pathEdge ?? ''}`}
           file={importRequest.files[0] ?? null}
           remote={importRequest.remote ?? null}
           inspection={importRequest.inspection ?? null}
           pathEdge={importRequest.pathEdge ?? null}
+          ensemble={importRequest.ensemble ?? null}
           canvasId={openCanvas}
           target={[...canvas.nodes, ...canvas.species].find((n) => n.id === importRequest.targetId) ?? null}
           nodes={[...canvas.nodes, ...canvas.species]}
@@ -2336,6 +2379,7 @@ function App() {
       { label: 'Edit structure in 3D…', icon: 'pencil', onSelect: () => setEditingNode(node.id) },
       node.atom_count > 0 && { label: 'Refine geometry…', icon: 'flask', onSelect: () => setRefineNode(node.id) },
       node.atom_count > 0 && { label: 'Single point on this computer…', icon: 'flask', onSelect: () => setSinglePoint([node.id]) },
+      node.atom_count > 0 && { label: 'Conformer search (CREST)…', icon: 'flask', onSelect: () => setConformerNode(node.id) },
       species &&
         node.atom_count > 0 && {
           label: 'Merge another species into this one…',
@@ -2952,6 +2996,7 @@ function App() {
           )
         }}
         onSinglePoint={() => setSinglePoint([selectedNode.id])}
+        onConformerSearch={() => setConformerNode(selectedNode.id)}
         onEditStructure={() => setEditingNode(selectedNode.id)}
         energy={canvasEnergy}
         levelLabel={levelLabel}

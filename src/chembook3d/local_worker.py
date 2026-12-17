@@ -11,6 +11,9 @@ Files in the job folder:
 - ``job.json`` (written by the app): method, charge, multiplicity, cores, memory, elements and
   coordinates in Angstrom, optional constraints; D240: a ``single_point`` job computes the
   energy of those coordinates only (Psi4), its level in ``job["single_point"]``.
+  D318: a ``conformer_search`` job runs CREST in the subfolder ``crest/`` (job["conformer_search"]
+  holds the level, solvent and energy window), never optimizes anything itself, and keeps
+  ``crest/crest_conformers.xyz``, ``crest.energies`` and ``crest.out``.
 - ``progress.json`` (rewritten here): state (queued, running), pid, cycle, energy, largest
   gradient component, and a heartbeat time renewed every few seconds while the process lives.
 - ``trajectory.xyz``: one frame per optimizer step, the comment holding the energy (and, D220,
@@ -30,6 +33,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 import threading
@@ -66,6 +70,7 @@ METHOD_LABELS = {
     "mace-stub": ("stub", "mace-stub"),
     "psi4-sp": ("Psi4", "single point"),  # D240: the level is in the job
     "stub-sp": ("stub", "single point"),
+    "crest": ("CREST", "CREST"),  # D318: a conformer search; the level is in the job
 }
 
 
@@ -1547,6 +1552,162 @@ def run_recipe(job: dict, symbols, tools, ops) -> dict:
     }
 
 
+# D318: the headings CREST prints, in the order it passes them, and what the job says of each.
+CREST_PHASES = (
+    (re.compile(r"Initial Geometry Optimization"), "Optimizing the start structure"),
+    (re.compile(r"Meta-Dynamics Iteration\s+(\d+)"), "Metadynamics, iteration {0}"),
+    (re.compile(r"Multilevel Ensemble Optimization"), "Optimizing the ensemble"),
+    (re.compile(r"Additional regular MDs"), "Regular molecular dynamics"),
+    (re.compile(r"Structure Crossing"), "Genetic structure crossing"),
+    (re.compile(r"Final Geometry Optimization"), "Final optimization"),
+    (re.compile(r"Final Ensemble Information"), "Sorting the final ensemble"),
+)
+CREST_MTD_TOTAL = re.compile(r"\((\d+) MTDs\)")
+CREST_MTD_DONE = re.compile(r"^\*MTD\s+\d+\s+(?:completed|terminated)", re.M)
+CREST_KEEP = {
+    "crest_conformers.xyz",
+    "crest.energies",
+    "crest.out",
+    "crest_best.xyz",
+    "start.xyz",
+    "gxtb.toml",
+}
+CREST_TAIL = 400_000  # bytes of the log read for its phase
+
+
+def crest_phase(text: str) -> str | None:
+    """What CREST is doing, from its log: the last heading it has printed, and during the
+    metadynamics how many of the iteration's runs have ended."""
+    best: tuple[int, str] | None = None
+    for pattern, label in CREST_PHASES:
+        found = list(pattern.finditer(text))
+        if found and (best is None or found[-1].start() > best[0]):
+            groups = found[-1].groups()
+            best = (found[-1].start(), label.format(*groups))
+    if best is None:
+        return None
+    label = best[1]
+    if label.startswith("Metadynamics"):
+        total = CREST_MTD_TOTAL.search(text)
+        if total:
+            done = len(CREST_MTD_DONE.findall(text[best[0] :]))
+            label += f" ({min(done, int(total.group(1)))} of {total.group(1)} runs)"
+    return label
+
+
+def crest_command(job: dict, workdir: Path) -> list[str]:
+    """D318: the CREST command line of a conformer search: GFN2-xTB with `--alpb <solvent>`
+    when the job has one, or g-xTB as a TOML level that runs the g-xTB build's xtb with
+    `--gxtb`; charge, `--uhf` (multiplicity − 1), the energy window and the threads."""
+    search = job["conformer_search"]
+    argv = [str(job["crest"]), "start.xyz"]
+    if search["level"] == "gxtb":
+        (workdir / "gxtb.toml").write_text(
+            "[calculation]\n[[calculation.level]]\n"
+            'method = "xtb"\n'
+            f"binary = {json.dumps(str(job['gxtb']))}\n"
+            'flags = "--gxtb"\n',
+            encoding="utf-8",
+        )
+        argv += ["--input", "gxtb.toml"]
+    else:
+        argv.append("--gfn2")
+        if search.get("solvent"):
+            argv += ["--alpb", search["solvent"]]
+    argv += ["--chrg", str(int(job.get("charge", 0)))]
+    argv += ["--uhf", str(int(job.get("multiplicity", 1)) - 1)]
+    argv += ["--ewin", f"{float(search['window']):g}", "-T", str(int(job.get("cores", 1)))]
+    return argv
+
+
+def run_crest(job: dict, symbols, start, folder: Path, progress, cancel_file: Path) -> dict:
+    """D318: run CREST in `folder/crest/`, report its phase, stop it when cancelled and keep
+    only the ensemble, its energies and the log."""
+    import subprocess
+
+    workdir = folder / "crest"
+    shutil.rmtree(workdir, ignore_errors=True)
+    workdir.mkdir()
+    (workdir / "start.xyz").write_text(
+        xyz_frame(symbols, start, "chembook3d conformer search start"), encoding="utf-8"
+    )
+    argv = crest_command(job, workdir)
+    env = dict(os.environ)
+    binary = Path(job["crest"])
+    env["PATH"] = str(binary.parent) + os.pathsep + env.get("PATH", "")
+    env["OPENBLAS_NUM_THREADS"] = "1"  # with more, conda's CREST crashes in OpenBLAS
+    env["OMP_STACKSIZE"] = "1G"
+    log_path = workdir / "crest.out"
+
+    def unlimited_stack():  # xTB needs a large stack; best effort
+        try:
+            import resource
+
+            resource.setrlimit(resource.RLIMIT_STACK, (resource.RLIM_INFINITY,) * 2)
+        except (ImportError, ValueError, OSError):
+            pass
+
+    with log_path.open("w", encoding="utf-8") as out:
+        # Not a session of its own: the app's cancel ends the worker's whole process group.
+        process = subprocess.Popen(  # noqa: S603 - the tools environment's CREST
+            argv,
+            cwd=workdir,
+            env=env,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            preexec_fn=unlimited_stack if os.name != "nt" else None,  # noqa: PLW1509
+        )
+        waited = 0.0
+        while process.poll() is None:
+            if cancel_file.exists():
+                process.terminate()
+                try:
+                    process.wait(10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                raise Cancelled()
+            time.sleep(0.2)
+            waited += 0.2
+            if waited >= 2.0:
+                waited = 0.0
+                try:
+                    with log_path.open("rb") as fh:
+                        fh.seek(max(0, log_path.stat().st_size - CREST_TAIL))
+                        phase = crest_phase(fh.read().decode("utf-8", errors="replace"))
+                except OSError:
+                    phase = None
+                if phase:
+                    progress.update(phase=phase)
+    tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-6:]
+    ensemble = workdir / "crest_conformers.xyz"
+    if process.returncode != 0 or not ensemble.is_file():
+        raise RuntimeError(f"CREST failed (exit {process.returncode}): " + " | ".join(tail))
+    lines = ensemble.read_text(encoding="utf-8").splitlines()
+    count = len(symbols) + 2
+    conformers = len(lines) // count if count else 0
+    lowest = None
+    try:
+        lowest = float(lines[1].split()[0])
+    except (IndexError, ValueError):
+        pass
+    for child in workdir.iterdir():  # the dynamics and optimization files are large
+        if child.name not in CREST_KEEP:
+            if child.is_dir():
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                child.unlink(missing_ok=True)
+    return {
+        **job["conformer_search"],
+        "command": " ".join(argv),
+        "ensemble": "crest/crest_conformers.xyz",
+        "energies": "crest/crest.energies" if (workdir / "crest.energies").is_file() else None,
+        "log": "crest/crest.out",
+        "conformers": conformers,
+        "lowest_energy": lowest,
+    }
+
+
 def run(folder: Path, lock: Path | None) -> int:
     import numpy as np
 
@@ -1590,6 +1751,8 @@ def run(folder: Path, lock: Path | None) -> int:
         progress.update(state="running", started_at=now())
         t_run = time.time()  # D240: the time computing, without the wait for other jobs
         result["versions"] = versions(method)
+        if job.get("kind") == "conformer_search":
+            result["versions"].pop("geometric", None)
         if job.get("gxtb_version"):
             result["versions"]["xtb"] = job["gxtb_version"]
         if method == "mace-omol":  # D237: the version a MACE level is read with
@@ -1607,6 +1770,12 @@ def run(folder: Path, lock: Path | None) -> int:
             found = sys.modules.get("psi4")  # it has no package metadata for versions()
             if found is not None and not result["versions"].get("psi4"):
                 result["versions"]["psi4"] = str(getattr(found, "__version__", ""))
+        elif job.get("kind") == "conformer_search":
+            found = run_crest(job, symbols, start, folder, progress, cancel_file)
+            result["conformer_search"] = found
+            result["versions"]["crest"] = found.get("crest_version")
+            last["energy"] = found["lowest_energy"]
+            result["state"] = "converged"
         elif job.get("kind") == "ts_guess":
             calculate = make_calculator(job, numbers, folder)
             # D238: a TS guess between two minima instead of one optimization

@@ -76,6 +76,9 @@ NOT_OFFERED = re.compile(
     # D213: installing the local tools and setting their cores and memory (PUT) are the
     # settings' own; reading their state is get_local_tools (D222)
     r"|local/tools(/install|/gxtb|/mace)?"
+    # D318: the conformer search's ensemble file the page opens in the CREST import preview;
+    # Claude imports `ensemble_path` / the fetched file with import_file
+    r"|(local/)?jobs/[^/]+/ensemble"
     # D264: the review of Claude's proposed edges is the user's; Claude never accepts its own
     r"|transitions/(accept-high|[^/]+/(accept|reject|fix))"
     # D272b: the person's Stop of an unattended Saga job is the panel's own

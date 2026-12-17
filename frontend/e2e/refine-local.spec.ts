@@ -328,6 +328,80 @@ test('single points on this computer are added to their nodes', async ({ page })
   await expect(rows.getByText(/single point/).first()).toBeVisible()
 })
 
+// T-UI-128, D318, FR-LOC-26: Conformer search (CREST)… on a node, with the stand-in crest. On
+// Linux This computer runs it as a local job whose ensemble Local jobs opens in the CREST import
+// preview; with Windows' tools status (the plan's answer changed here) This computer is greyed
+// with the reason and the cloud session is the other choice. The Scan path half of T-UI-128 is in
+// scan-path.spec.ts.
+test('a conformer search runs on this computer and opens its ensemble in the import preview', async ({ page }) => {
+  test.slow()
+  await newInvestigation(page, 'Local conformer search')
+  const response = await page.request.post('/api/nodes', {
+    data: { label: 'water', xyz: WATER, pos_x: 100, pos_y: 100, charge: 0, multiplicity: 1 },
+  })
+  expect(response.ok()).toBeTruthy()
+  await page.reload()
+
+  // The inspector's ⋯ menu offers it too
+  await canvasNode(page, 'water').click()
+  await page.getByLabel('Node inspector').getByRole('button', { name: 'More node actions' }).click()
+  await page.getByRole('menuitem', { name: 'Conformer search (CREST)…' }).click()
+  let dialog = page.getByRole('dialog', { name: 'Conformer search of “water”' })
+  if (process.platform !== 'win32') {
+    // Linux: This computer is available; g-xTB is greyed until it is installed; the solvent,
+    // charge and multiplicity are shown
+    await expect(dialog.getByRole('radio', { name: /^GFN2-xTB/ })).toBeChecked()
+    await expect(dialog.getByRole('radio', { name: /^g-xTB/ })).toBeDisabled()
+    await expect(dialog.getByRole('radiogroup', { name: 'Level' })).toContainText('g-xTB is not installed')
+    await expect(dialog.getByLabel('Solvent')).toContainText('none (gas phase)')
+    await expect(dialog.getByLabel('Charge and multiplicity')).toContainText('Charge 0, multiplicity 1')
+    await expect(dialog.getByRole('radio', { name: /^This computer/ })).toBeChecked()
+    await expect(dialog.getByRole('radio', { name: /^Claude Code cloud session/ })).toBeDisabled() // not linked
+    await expect(dialog.getByLabel('Energy window')).toHaveValue('6')
+    await dialog.getByLabel('Energy window').fill('4')
+    await dialog.getByRole('button', { name: 'Start' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(page.getByText(/conformer search of “water” started on this computer/)).toBeVisible()
+
+    await page.getByRole('button', { name: /^Local jobs/ }).click()
+    const jobs = page.getByRole('dialog', { name: 'Local jobs' })
+    const row = jobs.getByRole('table', { name: 'Local jobs' }).getByRole('row', { name: /water/ })
+    // Done, and not imported by itself: it offers the ensemble
+    await expect(row.getByLabel('Conformer search')).toContainText('3 conformers within the window', { timeout: 60_000 })
+    await expect(row).toContainText('Done')
+    await row.getByRole('button', { name: 'Open ensemble' }).click()
+    const preview = page.getByRole('dialog', { name: /Import/ })
+    await expect(preview).toContainText('Creates a group with one node per ticked conformer (3 of 3')
+    await expect(preview.getByLabel('Method')).toHaveValue('GFN2-xTB')
+    await preview.getByRole('button', { name: 'Cancel' }).click()
+  } else {
+    // Native Windows: the real plan already greys This computer; close it for the stand-in below
+    await expect(dialog.getByRole('radio', { name: /^This computer/ })).toBeDisabled()
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(dialog).toHaveCount(0)
+  }
+
+  // Windows' tools status: This computer is greyed with the reason, the cloud is the choice left
+  await page.route('**/api/conformer-search/plan*', async (route) => {
+    const plan = await (await route.fetch()).json()
+    const reason = 'CREST does not run on native Windows. Run Chembook inside WSL, or use the Claude Code cloud session.'
+    plan.where = [
+      { ...plan.where[0], available: false, reason },
+      { value: 'cloud', label: 'Claude Code cloud session', available: true, reason: null },
+    ]
+    plan.levels = plan.levels.map((l: object) => ({ ...l, local_available: false, local_reason: reason }))
+    await route.fulfill({ json: plan })
+  })
+  await canvasNode(page, 'water').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Conformer search (CREST)…' }).click()
+  dialog = page.getByRole('dialog', { name: 'Conformer search of “water”' })
+  await expect(dialog.getByRole('radio', { name: /^This computer/ })).toBeDisabled()
+  await expect(dialog.getByRole('radiogroup', { name: 'Where' })).toContainText('Run Chembook inside WSL')
+  await expect(dialog.getByRole('radio', { name: /^Claude Code cloud session/ })).toBeChecked()
+  await expect(dialog.getByRole('button', { name: 'Start' })).toBeEnabled()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+})
+
 // T-UI-112, D258: Refine geometry starts from a pasted structure instead of the node's
 // coordinates; a structure with the atoms in another order is refused in the dialog.
 test('a refine starts from a pasted structure', async ({ page }) => {

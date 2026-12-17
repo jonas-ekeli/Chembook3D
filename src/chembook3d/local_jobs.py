@@ -53,7 +53,7 @@ from chembook3d.local_worker import (
 )
 from chembook3d.models import Calculation, Node, Role, Status
 from chembook3d.parsers import local_result
-from chembook3d.services import history, imports, levels, oniom
+from chembook3d.services import conformer_search, history, imports, levels, oniom
 from chembook3d.services import nodes as node_service
 from chembook3d.services.geometry import matches as same_geometry
 from chembook3d.services.records import RecordError
@@ -1062,6 +1062,7 @@ def job_status(folder: Path, job_id: str) -> dict[str, Any]:
                 "fix_mode",  # D261: its tries and the one kept
                 "recipe",  # D318: a scan path's tries, the one kept and its gate
                 "path",
+                "conformer_search",  # D318: the ensemble's files and size
             )
         }
         found = result.get("follow_mode")
@@ -1094,7 +1095,11 @@ def job_status(folder: Path, job_id: str) -> dict[str, Any]:
         if (result.get("ts_check") or {}).get("end", {}).get("mode"):
             out["result"]["final_xyz"] = _xyz(result)  # D217: to animate the checked mode
     # D263c: a mode-follow's result is information: nothing to import (`follow_mode.ends`)
-    out["nothing_to_import"] = job.get("kind") == FOLLOW_MODE
+    # D318: a conformer search's ensemble is opened in the CREST import preview by the user
+    out["nothing_to_import"] = job.get("kind") in (FOLLOW_MODE, CONFORMER_SEARCH)
+    out["ensemble_path"] = None
+    if job.get("kind") == CONFORMER_SEARCH and (path / ENSEMBLE_FILE).is_file():
+        out["ensemble_path"] = str(path / ENSEMBLE_FILE)
     out["importable"] = (
         status in ("converged", "not_converged")
         and not job.get("imported")
@@ -1218,6 +1223,8 @@ def inspect_data(folder: Path, job_id: str) -> tuple[dict[str, Any], dict[str, A
     status and the bytes read."""
     path = job_dir(folder, job_id)
     status = job_status(folder, job_id)
+    if status.get("kind") == CONFORMER_SEARCH:  # D318: no steps, its log and ensemble are files
+        raise JobNotFound("A conformer search has no steps to inspect; its ensemble is a file")
     result = _read(path / RESULT)
     if result is not None:
         return result, status, (path / RESULT).stat().st_size
@@ -1371,6 +1378,13 @@ def _import_result(
     the user's confirm), False makes a derived node as usual; None does as the job asked: a
     job started with replace waits for the user's choice when its result would replace."""
     status = job_status(folder, job_id)
+    if status.get("kind") == CONFORMER_SEARCH:
+        raise LocalJobError(
+            "A conformer search is never imported by itself: its ensemble is opened in the CREST "
+            "import preview (Open ensemble in Local jobs), or import its file "
+            f"({status.get('ensemble_path') or 'crest/crest_conformers.xyz in the job folder'}) "
+            "with import_file and commit_import after the user has seen the preview"
+        )
     if status.get("nothing_to_import"):
         raise LocalJobError(
             "A mode-follow job's result is information and is never imported: its ends are "
@@ -2114,6 +2128,96 @@ def create_single_points(
         _spawn(path)
         started.append(job_status(folder, job_id))
     return started
+
+
+# ---------- D318: a CREST conformer search on this computer ----------
+
+CONFORMER_SEARCH = conformer_search.KIND
+ENSEMBLE_FILE = "crest/crest_conformers.xyz"
+
+
+def conformer_search_status() -> dict[str, Any]:
+    """FR-LOC-26: whether CREST runs here (the tools' status's `crest`), per level."""
+    return local_tools.crest_status()
+
+
+def create_conformer_search(
+    folder: Path,
+    node: Node,
+    level: str = conformer_search.DEFAULT_LEVEL,
+    window: float | None = None,
+    charge: int | None = None,
+    multiplicity: int | None = None,
+) -> dict[str, Any]:
+    """D318d: a CREST conformer search of the node's structure on this computer, a job of kind
+    `conformer_search` run by the worker in `local-jobs/<id>/crest/`. GFN2-xTB uses the ALPB
+    solvent of the node's level when ALPB knows it, g-xTB runs in gas phase through a TOML
+    level. Nothing is imported by itself: the ensemble is opened in the CREST import preview
+    (FR-IMP-10). Refused where CREST does not run (native Windows, Q168) with the reason; the
+    cloud session is the way there (`where` cloud)."""
+    try:
+        choices = conformer_search.check(node, level, window, charge, multiplicity)
+    except RecordError as exc:
+        raise LocalJobError(str(exc)) from exc
+    status = local_tools.crest_status()
+    if not status["available"]:
+        raise LocalJobError(f"{status['reason']} The cloud session can run it: where=cloud.")
+    chosen = next(item for item in status["levels"] if item["value"] == choices.level)
+    if not chosen["available"]:
+        raise LocalJobError(f"{chosen['label']} cannot run in CREST here: {chosen['reason']}")
+    if local_tools.worker_python("crest") is None:
+        raise LocalJobError(_install_first("crest"))
+    atoms = node_service.atoms_of(node)
+    resources = local_tools.resources()
+    with _records:
+        job_id = _new_id(folder, f"{node.label} conformer search")
+        path = jobs_dir(folder) / job_id
+        path.mkdir(parents=True)
+        job = {
+            "id": job_id,
+            "kind": CONFORMER_SEARCH,
+            "node_id": node.id,
+            "node_label": node.label,
+            "method": "crest",
+            "level": f"CREST {local_tools.CREST_VERSION}, {choices.level_text}",
+            "charge": choices.charge,
+            "multiplicity": choices.multiplicity,
+            "cores": resources.cores,
+            "memory_mb": resources.memory_mb,
+            "elements": [a.element for a in atoms],
+            "coordinates": [[a.x, a.y, a.z] for a in atoms],
+            "constraints": None,
+            "created": _now(),
+            "crest": str(local_tools.crest_binary()),
+            "conformer_search": {
+                "level": choices.level,
+                "level_label": choices.level_label,
+                "solvent": choices.solvent,
+                "solvent_note": choices.solvent_note,
+                "window": choices.window,
+                "crest_version": local_tools.CREST_VERSION,
+            },
+        }
+        if choices.level == "gxtb":
+            job["gxtb"] = str(local_tools.gxtb_binary())
+            job["gxtb_version"] = local_tools.gxtb_status().get("version")
+        if history.SOURCE.get() != "manual":
+            job["started_by"] = history.SOURCE.get()  # D223
+        _write(path / JOB_JSON, job)
+        shutil.copyfile(WORKER_SOURCE, path / WORKER)
+    _spawn(path)
+    return job_status(folder, job_id)
+
+
+def ensemble_file(folder: Path, job_id: str) -> Path:
+    """The finished conformer search's `crest_conformers.xyz`, to open in the CREST import."""
+    job = read_job(folder, job_id)
+    if job.get("kind") != CONFORMER_SEARCH:
+        raise LocalJobError("This job is not a conformer search")
+    path = job_dir(folder, job_id) / ENSEMBLE_FILE
+    if not path.is_file():
+        raise LocalJobError("This conformer search has not produced an ensemble (yet)")
+    return path
 
 
 # ---------- D297, D318: a scan path between two nodes on this computer, by a recipe ----------
