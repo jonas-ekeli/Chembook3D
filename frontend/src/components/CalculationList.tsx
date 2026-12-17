@@ -622,7 +622,7 @@ export function CalculationList({
               {c.mode_follow_end && (
                 <span
                   className="badge"
-                  title="A short MACE relaxation from following a TS's imaginary mode to this end, converged; no frequencies (D319)"
+                  title="A short relaxation (the job's method) after following a TS's imaginary mode to this end; converged, no frequencies (D319)"
                 >
                   Mode-follow end {c.mode_follow_end === '-' ? '−' : '+'}
                 </span>

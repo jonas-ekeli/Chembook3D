@@ -819,7 +819,9 @@ def make_node(
         calculation_ids = list(committed.calculation_ids)
         if repair is not None:
             node_service.update(
-                session, node.id, {"tags": [*node.tags, TAG], "notes": fields["notes"]}
+                session,
+                node.id,
+                {"tags": [*[t for t in node.tags if t != TAG], TAG], "notes": fields["notes"]},
             )
         else:
             node_service.update(
