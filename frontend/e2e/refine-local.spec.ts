@@ -374,6 +374,11 @@ test('a conformer search runs on this computer and opens its ensemble in the imp
     await expect(preview).toContainText('Creates a group with one node per ticked conformer (3 of 3')
     await expect(preview.getByLabel('Method')).toHaveValue('GFN2-xTB')
     await preview.getByRole('button', { name: 'Cancel' }).click()
+  } else {
+    // Native Windows: the real plan already greys This computer; close it for the stand-in below
+    await expect(dialog.getByRole('radio', { name: /^This computer/ })).toBeDisabled()
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(dialog).toHaveCount(0)
   }
 
   // Windows' tools status: This computer is greyed with the reason, the cloud is the choice left
