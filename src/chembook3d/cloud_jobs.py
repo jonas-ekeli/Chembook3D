@@ -104,8 +104,12 @@ def jobs_dir(folder: Path) -> Path:
 def job_dir(folder: Path, job_id: str) -> Path:
     if not _JOB_ID.match(job_id):
         raise JobNotFound(f"No job {job_id!r}")
-    path = jobs_dir(folder) / job_id
-    if not (path / JOB_JSON).is_file():
+    # The folder is the one found in jobs/, never a path built from the request's text.
+    try:
+        path = next((p for p in jobs_dir(folder).iterdir() if p.name == job_id), None)
+    except OSError:
+        path = None
+    if path is None or not (path / JOB_JSON).is_file():
         raise JobNotFound(f"No job {job_id!r}")
     return path
 
