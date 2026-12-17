@@ -556,8 +556,9 @@ def _ts_end_holes(
                 + ("" if mode is not None else ", and it has no imaginary mode to follow")
                 + ".",
                 "start_local_follow_mode on it first (cheapest evidence), then find_gaps again: "
-                "an end that matches nothing becomes the filled minimum (make_node_from_end, "
-                f"then {REFINE})."
+                "an end that matches nothing becomes the filled minimum (make_node_from_end; "
+                f"a converged end carries its MACE optimization, an unconverged one needs "
+                f"{REFINE})."
                 if mode is not None
                 else "Flag it: without an imaginary mode there is nothing to follow.",
                 bonds=bonds,
@@ -608,8 +609,10 @@ def _follow_end_hole(
         "Flag it: a failed follow says nothing about this side (find_ts_partners may still "
         "settle it); make no node from this end."
         if weak
-        else f"make_node_from_end (job {job_id}, end {name}), then {REFINE} on it, then "
-        "propose_mechanism with the edge, low, hole set, and filled naming the new node.",
+        else f"make_node_from_end (job {job_id}, end {name}): a converged end already carries "
+        f"its MACE optimization (D319), so refine only an unconverged end ({REFINE} on it) or "
+        "when a higher level is wanted; then propose_mechanism with the edge, low, hole set, "
+        "and filled naming the new node.",
         bonds=bonds,
         evidence=ends["verdict"],
         weight=_end_weight(linked) + (0 if end.get("converged") else 0.5),

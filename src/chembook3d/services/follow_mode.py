@@ -24,10 +24,12 @@ within 0.5 Å) says `mirror_of`: that node's mirror image is missing.
 
 The verdict: both ends each matching one structure links them (high confidence, A184); both
 matching the same one is flagged; both returned to a TS is said; an end that matches nothing
-even within 1.0 Å may become a node of its own (`make_node`), coordinates only: a partial
-relaxation is a guess, never a result.
+even within 1.0 Å may become a node of its own (`make_node`): D319, a converged end is imported
+from the job's result as its optimization (no frequencies; tagged "Mode-follow end"), one that
+did not converge is coordinates only, a guess, never a result.
 """
 
+import platform
 import threading
 from collections import Counter
 from dataclasses import dataclass
@@ -43,6 +45,7 @@ from chembook3d.services import (
     atom_matching,
     batch_import,
     folder_survey,
+    imports,
     irc_ends,
     levels,
     thermo_settings,
@@ -691,6 +694,42 @@ def ends(session: Session, folder: Path, job_id: str) -> dict[str, Any]:
     }
 
 
+TAG = "mode-follow"  # D319: on a node made from an end, found in the node search
+
+
+def _import_end(
+    session: Session,
+    folder: Path,
+    job_id: str,
+    found: _Job,
+    name: str,
+    options: imports.ImportOptions,
+) -> imports.CommitResult:
+    """D319: the end's relaxation imported from the job's result.json as the optimization it is,
+    by the normal import: only the end's own step (`options.step`) is written, since the other
+    end's geometry is not the node's (its step stays in the preview)."""
+    path = local_jobs.job_dir(folder, job_id) / local_jobs.RESULT
+    method = found.job.get("method") or "local"
+    file_name = (
+        f"{local_jobs.slug(found.ts_label, 60)}-{method}-follow-"
+        f"{'plus' if name == '+' else 'minus'}-end.json"
+    )
+    options.step = [n for n in ENDS if n in found.ends].index(name) + 1
+    options.origin_path = str(path)
+    options.original_name = file_name
+    staging = imports.Staging()
+    try:
+        staged = staging.add(
+            path.read_bytes(), file_name, str(path), device=platform.node() or "this computer"
+        )
+        try:
+            return imports.commit(session, folder, staged, options)
+        except (imports.ImportBlocked, imports.ImportFailed) as exc:
+            raise local_jobs.LocalJobError(str(exc)) from exc
+    finally:
+        staging.clear()
+
+
 def make_node(
     session: Session,
     folder: Path,
@@ -699,9 +738,13 @@ def make_node(
     label: str | None = None,
     anyway: bool = False,
 ) -> dict[str, Any]:
-    """D263c: a new node from an end that matches nothing: its coordinates only (a partial
-    relaxation is a guess: no calculation), a planned minimum beside the TS on its canvas, with
-    the TS's charge and multiplicity. Refused when the end matches a node, unless `anyway`."""
+    """D263c, D319: a new node from an end that matches nothing, a planned minimum beside the TS
+    on its canvas, with the TS's charge and multiplicity, tagged "mode-follow". A converged end
+    is imported from the job's result as its optimization (no frequencies); one that did not
+    converge is its coordinates only (a partial relaxation is a guess: no calculation).
+    Refused when the end matches a node, unless `anyway`; except that a node this job made
+    earlier with no calculations (D263c made them coordinates only) gets the converged end's
+    optimization when asked again."""
     name = NAMES.get(end.strip().lower())
     if name is None:
         raise local_jobs.LocalJobError(f"The end is + or -, not {end!r}")
@@ -709,36 +752,46 @@ def make_node(
     rows = _end_rows(found, name)
     charge, multiplicity = found.job["charge"], found.job["multiplicity"]
     ts = found.ts_node
+    state = found.ends[name]
+    converged = bool(state.get("converged"))
+    made = dict(found.job.get("made") or {})
+    held = session.get(Node, made[name]) if name in made else None
+    repair = held if converged and held is not None and not held.calculations else None
     candidates = _node_candidates(session, ts.id if ts else None)
     matches = _matches(rows, charge, multiplicity, candidates)
-    if matches and not anyway:
-        names = ", ".join(f"{_name(m)} ({m['rmsd']:.2f} Å)" for m in matches[:4])
-        raise local_jobs.LocalJobError(
-            f"The {SHOWN[name]} end matches {names}: use that node, or pass anyway to make a "
-            "node all the same"
-        )
-    near = [] if anyway else _wider(rows, charge, multiplicity, candidates)
-    if near:  # A193: another conformer of a molecule the investigation has
-        names = ", ".join(f"{_name(m)} ({m['rmsd']:.2f} Å)" for m in near[:4])
-        raise local_jobs.LocalJobError(
-            f"The {SHOWN[name]} end has the bonds of {names}, within {SOFT_RMSD} Å: another "
-            "conformer of that molecule (A193). Link that node or its group, or pass anyway "
-            "to make a node all the same"
-        )
-    state = found.ends[name]
+    if repair is None:
+        if matches and not anyway:
+            names = ", ".join(f"{_name(m)} ({m['rmsd']:.2f} Å)" for m in matches[:4])
+            raise local_jobs.LocalJobError(
+                f"The {SHOWN[name]} end matches {names}: use that node, or pass anyway to make "
+                "a node all the same"
+            )
+        near = [] if anyway else _wider(rows, charge, multiplicity, candidates)
+        if near:  # A193: another conformer of a molecule the investigation has
+            names = ", ".join(f"{_name(m)} ({m['rmsd']:.2f} Å)" for m in near[:4])
+            raise local_jobs.LocalJobError(
+                f"The {SHOWN[name]} end has the bonds of {names}, within {SOFT_RMSD} Å: another "
+                "conformer of that molecule (A193). Link that node or its group, or pass "
+                "anyway to make a node all the same"
+            )
+    made_from = (
+        f"Made from the {SHOWN[name]} end of following the "
+        f"{abs(float(found.follow.get('wavenumber') or 0)):.0f}i cm⁻¹ mode of "
+        f"“{found.ts_label}” (local job {job_id}): displaced {state.get('shift')} Å and "
+        f"relaxed {state.get('cycles')} steps with {found.job.get('level')}, "
+    )
     fields: dict[str, Any] = {
         "label": label or f"{found.ts_label} end {SHOWN[name]}",
         "role": Role.MINIMUM.value,
         "status": Status.PLANNED.value,
         "charge": charge,
         "multiplicity": multiplicity,
-        "notes": (
-            f"Made from the {SHOWN[name]} end of following the "
-            f"{abs(float(found.follow.get('wavenumber') or 0)):.0f}i cm⁻¹ mode of "
-            f"“{found.ts_label}” (local job {job_id}): displaced {state.get('shift')} Å and "
-            f"relaxed {state.get('cycles')} steps with {found.job.get('level')}, "
-            f"{'converged' if state.get('converged') else 'not converged'}. Coordinates only: "
-            "a guess, not a result (D263c)."
+        "tags": [TAG],
+        "notes": made_from
+        + (
+            "converged, imported as that optimization (no frequencies; D319)."
+            if converged
+            else "not converged. Coordinates only: a guess, not a result (D263c)."
         ),
     }
     if ts is not None:
@@ -746,16 +799,63 @@ def make_node(
         fields["pos_y"] = ts.pos_y + NODE_DY
         if ts.canvas_id is not None:
             fields["canvas_id"] = ts.canvas_id
-    atoms = [xyz.Atom(r[0], r[1], r[2], r[3]) for r in rows]
-    node = node_service.create(session, fields, xyz.format_xyz(atoms))
-    made = dict(found.job.get("made") or {})
+    calculation_ids: list[str] = []
+    if converged:
+        options = imports.ImportOptions(
+            target_node_id=repair.id if repair is not None else None,
+            duplicate_action="new",
+            **(
+                {}
+                if repair is not None
+                else {
+                    k: fields[k]
+                    for k in ("label", "role", "status", "notes", "pos_x", "pos_y", "canvas_id")
+                    if k in fields
+                }
+            ),
+        )
+        committed = _import_end(session, folder, job_id, found, name, options)
+        node = session.get(Node, committed.node_id)
+        calculation_ids = list(committed.calculation_ids)
+        if repair is not None:
+            node_service.update(
+                session, node.id, {"tags": [*node.tags, TAG], "notes": fields["notes"]}
+            )
+        else:
+            node_service.update(
+                session, node.id, {"tags": [TAG], "charge": charge, "multiplicity": multiplicity}
+            )
+    else:
+        atoms = [xyz.Atom(r[0], r[1], r[2], r[3]) for r in rows]
+        node = node_service.create(session, fields, xyz.format_xyz(atoms))
     made[name] = node.id
-    local_jobs.update_job(folder, job_id, made=made)
+    update: dict[str, Any] = {"made": made}
+    if calculation_ids:
+        update["made_calculations"] = {
+            **(found.job.get("made_calculations") or {}),
+            name: calculation_ids,
+        }
+    local_jobs.update_job(folder, job_id, **update)
+    if repair is not None:
+        summary = (
+            f"Imported the {SHOWN[name]} end's optimization onto “{node.label}”, which this "
+            "job made without a calculation."
+        )
+    elif converged:
+        summary = (
+            f"Made “{node.label}” from the {SHOWN[name]} end, a planned minimum beside "
+            f"“{found.ts_label}” with the end's converged optimization (no frequencies)."
+        )
+    else:
+        summary = (
+            f"Made “{node.label}” from the {SHOWN[name]} end, a planned minimum beside "
+            f"“{found.ts_label}” with coordinates only (the end did not converge)."
+        )
     return {
         "node_id": node.id,
         "label": node.label,
         "end": SHOWN[name],
         "matched": matches,
-        "summary": f"Made “{node.label}” from the {SHOWN[name]} end, a planned minimum beside "
-        f"“{found.ts_label}” with coordinates only.",
+        "calculation_ids": calculation_ids,
+        "summary": summary,
     }

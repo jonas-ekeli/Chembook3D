@@ -8,11 +8,13 @@ its top at the TS and wells 0.5 Å either side: the + end breaks the contact (2.
 end makes the bond (1.5 Å). Minimum nodes made from the two wells are what the ends match.
 """
 
+import json
+
 import anyio
 import numpy as np
 import pytest
 
-from chembook3d import local_worker
+from chembook3d import local_jobs, local_worker
 from chembook3d.claude_panel import NOTEBOOK_GUIDE
 from chembook3d.mcp_server import INSTRUCTIONS
 from chembook3d.mcp_tools import BY_NAME, PANEL_ALLOWED
@@ -172,8 +174,10 @@ def test_both_ends_of_the_mode_are_relaxed_and_matched(open_client, tmp_path):
 
 @pytest.mark.usefixtures("stub_tools")
 def test_an_end_that_matches_nothing_becomes_a_node(open_client):
-    """T-LOC-52: with no minimum there, no end matches; the − end is made a planned minimum
-    beside the TS (coordinates only, the TS's charge and multiplicity), which it then matches,
+    """T-LOC-52, T-LOC-65: with no minimum there, no end matches; the − end is made a planned
+    minimum beside the TS (the TS's charge and multiplicity, tagged mode-follow) with its
+    converged optimization imported from the job's result (one calculation, the job's level,
+    "Mode-follow end −"), which it then matches,
     so a second one is refused unless asked anyway; with node A the TS links A and the new
     node, and a duplicate of the new node makes the − end the nearest of two (A191: medium)."""
     ts_id, _ = import_ts(open_client)
@@ -193,7 +197,12 @@ def test_an_end_that_matches_nothing_becomes_a_node(open_client):
     assert (node["charge"], node["multiplicity"]) == (0, 1)
     assert node["pos_x"] == ts["pos_x"] - follow_mode.NODE_DX
     assert node["canvas_id"] == ts["canvas_id"]
-    assert open_client.get(f"/api/nodes/{made['node_id']}/calculations").json() == []
+    assert node["tags"] == ["mode-follow"] and "Coordinates only" not in node["notes"]
+    calculations = open_client.get(f"/api/nodes/{made['node_id']}/calculations").json()
+    assert [c["type"] for c in calculations] == ["optimization"]
+    assert calculations[0]["mode_follow_end"] == "-"
+    assert calculations[0]["route"] == "local stub-saddle relaxation of the mode's - end"
+    assert made["calculation_ids"] == [calculations[0]["id"]]
     history = open_client.get("/api/history").json()
     assert any(h["record_id"] == made["node_id"] and h["action"] == "create" for h in history)
 
@@ -217,10 +226,39 @@ def test_an_end_that_matches_nothing_becomes_a_node(open_client):
     )
     assert anyway.status_code == 201 and anyway.json()["label"] == "B2"
     matched = ends(open_client, done["id"])  # A191: the nearest of one molecule's two
-    assert matched["outcome"] == "links" and matched["confidence"] == "medium"
+    # A194, D319: the two nodes now hold MACE optimizations, a lower level than the DFT TS's:
+    # the link is low, not medium
+    assert matched["outcome"] == "links" and matched["confidence"] == "low"
     assert matched["ends"]["-"]["settled"]["as"] == "nearest"
-    assert "matches 2 conformers of one molecule" in matched["flags"][0]
+    assert "and 1 other conformer of the same molecule" in matched["flags"][0]
+    assert "A194" in matched["flags"][0]
     assert "and 1 other conformer of the same molecule" in matched["verdict"]
+
+    # D319: a node this job made before it imported ends (no calculation) gets the converged
+    # end's optimization when asked again; one that already has calculations is not touched.
+    folder = folder_of(open_client)
+    b2 = anyway.json()["node_id"]
+    for c in open_client.get(f"/api/nodes/{b2}/calculations").json():
+        assert open_client.delete(f"/api/calculations/{c['id']}").status_code == 200
+    assert open_client.get(f"/api/nodes/{b2}/calculations").json() == []
+    repaired = open_client.post(f"/api/local/jobs/{done['id']}/ends/-/node")
+    assert repaired.status_code == 201, repaired.text
+    assert repaired.json()["node_id"] == b2 and "Imported" in repaired.json()["summary"]
+    node = open_client.get(f"/api/nodes/{b2}").json()
+    assert node["tags"] == ["mode-follow"]
+    assert len(open_client.get(f"/api/nodes/{b2}/calculations").json()) == 1
+    assert open_client.post(f"/api/local/jobs/{done['id']}/ends/-/node").status_code == 422
+
+    # an end that did not converge stays coordinates only (and tagged)
+    path = local_jobs.job_dir(folder, done["id"]) / local_jobs.RESULT
+    result = json.loads(path.read_text(encoding="utf-8"))
+    result["follow_mode"]["ends"]["+"]["converged"] = False
+    path.write_text(json.dumps(result), encoding="utf-8")
+    plus = open_client.post(f"/api/local/jobs/{done['id']}/ends/+/node", json={"anyway": True})
+    assert plus.status_code == 201, plus.text
+    node = open_client.get(f"/api/nodes/{plus.json()['node_id']}").json()
+    assert node["tags"] == ["mode-follow"] and "Coordinates only" in node["notes"]
+    assert open_client.get(f"/api/nodes/{node['id']}/calculations").json() == []
 
 
 @pytest.mark.usefixtures("stub_tools")

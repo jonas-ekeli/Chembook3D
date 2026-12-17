@@ -619,6 +619,14 @@ export function CalculationList({
                   Node geometry
                 </span>
               )}
+              {c.mode_follow_end && (
+                <span
+                  className="badge"
+                  title="A short MACE relaxation from following a TS's imaginary mode to this end, converged; no frequencies (D319)"
+                >
+                  Mode-follow end {c.mode_follow_end === '-' ? '−' : '+'}
+                </span>
+              )}
               {c.pre_optimization && (
                 <span
                   className="badge"

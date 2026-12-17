@@ -1886,6 +1886,9 @@ export type Calculation = {
    * structure (same atoms) can be made the node's geometry (absent in a read-only copy). */
   node_geometry?: boolean
   can_be_node_geometry?: boolean
+  /** D319: "+" or "-" when this is the relaxation of a TS's mode-follow end (absent in a
+   * read-only copy made before it). */
+  mode_follow_end?: '+' | '-' | null
   warnings: Finding[]
   source_file: SourceFile | null
   result: CalculationResult | null

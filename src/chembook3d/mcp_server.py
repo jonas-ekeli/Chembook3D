@@ -141,7 +141,8 @@ Rules:
   import_folder after showing the user the plan. A TS that no IRC and no bond check along
   its mode settles (D263c): start_local_follow_mode relaxes both ends of its mode briefly,
   get_follow_mode_ends matches them against the nodes (A184) and gives the verdict, and
-  make_node_from_end makes a node only from an end that matches nothing. In a playground,
+  make_node_from_end makes a node only from an end that matches nothing (a converged end
+  carries its MACE optimization; an unconverged one is coordinates only). In a playground,
   propose_mechanism writes the edges with a confidence (A184) and evidence each, open for
   the user to review, and places nodes in steps and groups; then call tidy_canvas. Never
   accept your own proposals; list_proposals gives those still open (D264).

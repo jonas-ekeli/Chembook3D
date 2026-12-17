@@ -404,7 +404,8 @@ leaving, a conformation or coordination change), by the core's RMSD;
 A TS that neither an IRC nor the bond check along its mode settles (D263c):
 `start_local_follow_mode` relaxes both ends of its mode briefly, `get_follow_mode_ends` matches
 them against the nodes (A184) with a verdict, and `make_node_from_end` makes a node only from
-an end that matches nothing; a TS still unsettled is flagged, never guessed.
+an end that matches nothing (a converged end carries its MACE optimization, an unconverged one is
+coordinates only); a TS still unsettled is flagged, never guessed.
 
 Writing new files there (D126): only when the person asks for files (inputs, job scripts, xyz,
 notes) and has turned on "Let Claude add new files on this server" in the server's tab
