@@ -90,6 +90,9 @@ NOT_OFFERED = re.compile(
     r"|archive/applies/[^/]+/undo"
     # D315d: the delete script's download is the page's; the agent saves it on this computer
     r"|archive/delete-script"
+    # D318b: a scan path runs on this computer (send_scan_path is POST /api/scan-paths/local);
+    # the cloud's Send is the dialog's own until the dialog drops it
+    r"|scan-paths"
     r"|presence(/.*)?|shutdown)$"  # D107: tabs coming and going, and the Shut down button
 )
 

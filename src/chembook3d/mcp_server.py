@@ -75,10 +75,10 @@ Rules:
   path node, else a new derived node). preview_scan_trim and trim_scan take points out of a
   scan path or put them back (D117): say which and why first. make_irc_end_node makes the
   optimized end point of a TS node's IRC a node of its own.
+- A path between two nodes joined by an edge runs on this computer (D318, D226):
+  plan_scan_path, tell the user what it found, and send_scan_path once they agree.
 - What this computer does not run goes to a Claude Code cloud session (D93): a CREST conformer
-  search, an xTB path between two nodes, or any xTB job when the local tools are not
-  installed. A path between two nodes joined by an edge (D114, D226): plan_scan_path, tell the
-  user what it found, and send_scan_path once they agree. Anything else: create_cloud_job
+  search, or any xTB job when the local tools are not installed. Anything else: create_cloud_job
   (nodes as inputs, what to run and return), show the user the job and start it only when
   they agree (start_cloud_job, give them the session link), get_cloud_job with `wait` until
   it is finished, fetch_cloud_job, then import the outputs (import_file, commit_import) or

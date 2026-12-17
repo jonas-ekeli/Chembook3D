@@ -710,30 +710,27 @@ TOOLS: list[ToolSpec] = [
         "/api/scan-paths/plan",
         "Check a scan path between two nodes or groups joined by an edge (D114): the atom "
         "match, charge, multiplicity, solvent, and for a TS end the coordinates suggested to "
-        "hold. Changes nothing; send_scan_path sends the job, as the app's Scan path dialog "
-        "does.",
+        "hold. Changes nothing; send_scan_path runs the path on this computer, as the app's "
+        "Scan path dialog does.",
     ),
     T(
         "send_scan_path",
         "write",
         "POST",
-        "/api/scan-paths",
-        "Send the scan path between two nodes or groups joined by an edge, as the Send button "
-        "of the app's Scan path dialog does (D114, D226): writes the xTB path job and starts "
-        "its Claude Code cloud session (start false writes it as a draft only). Call "
-        "plan_scan_path first and show the user what it says: warnings, the atom match, the "
-        "charge, multiplicity and solvent, and the coordinates held at a TS end. Send only "
-        "when they agree. Answers with the job (follow it with get_cloud_job) and, when the "
-        "session could not start, `start_error`; the job is then a draft start_cloud_job can "
-        "start. Needs the investigation linked to GitHub.",
+        "/api/scan-paths/local",
+        "Run the scan path between two nodes or groups joined by an edge, as the app's Scan "
+        "path dialog does (D114, D226, D318): on this computer by the fixed recipe, with the "
+        "same choices as start_local_scan_path (method gfn2 by default, gxtb or mace-omol when "
+        "installed). Call plan_scan_path first and show the user what it says: warnings, the "
+        "atom match, the charge and multiplicity, and the coordinates held at a TS end. Run it "
+        "only when they agree. Answers with the local job (follow it with get_local_job); it "
+        "imports by itself as a path node on the edge.",
         help={
             "start_id": "The edge's start: a node, or a group standing for its representative.",
             "end_id": "The edge's end: a node or a group.",
             "held": "Coordinates held at a TS end, each {end: 'start' or 'end', atoms: "
             "[1-based atom numbers]}; the dialog ticks the plan's ts_ends rows marked "
             "suggested.",
-            "solvent": "ALPB solvent name from the plan's `solvents`, or null for gas phase; "
-            "the dialog starts from the plan's `solvent`.",
         },
     ),
     # ---------- files on a logged-in server such as Saga: read (D124), new ones written (D126)
@@ -2389,18 +2386,25 @@ TOOLS: list[ToolSpec] = [
         "write",
         "POST",
         "/api/scan-paths/local",
-        "A scan path between two structures joined by an edge, on this computer (D297), with "
-        "MACE-OMOL-0 (D237; only when the user installed it): one relaxed scan from the start's "
-        "structure, in its atom order (D113's match, as plan_scan_path shows it; pairs fixes "
-        "atoms by hand, from 1), that drives together, from the start's values to the end's, "
-        "the user's coordinates in drive (D119) when given, else the coordinates held at a TS "
-        "end (held, D114) and the bonds that form or break; at most four. constrain (D196) "
-        "keeps coordinates fixed at every point; points (default 15) is the number of "
-        "constrained optimizations. Both ends need the same atoms (no species joining on the "
-        "edge; send_scan_path's cloud session handles that). Imported by itself as a path node "
-        "on the edge, its top the highest converged point; MACE energies only locate the top. "
-        "About one MACE optimization per point (get_local_tools?atoms=N gives one's time): "
-        "only start one the user asked for.",
+        "A scan path between two structures joined by an edge, on this computer (D297, D318) "
+        "by a fixed recipe, with method gfn2 (GFN2-xTB, the default), gxtb (g-xTB) or "
+        "mace-omol (MACE-OMOL-0), the last two only when installed (get_local_tools' scan_path "
+        "says which are available and why not). From the start's structure, in its atom order "
+        "(D113's match, as plan_scan_path shows it; pairs fixes atoms by hand, from 1), it "
+        "drives from the start's values to the end's the user's coordinates in drive (D119, at "
+        "most four) when given, else the coordinates held at a TS end (held, D114), the bonds "
+        "that form or break and the bonds that turn by more than 30° (D118). The recipe: "
+        "downhill from a TS end's imaginary mode first, then one concerted relaxed scan and a "
+        "staged one (bonds, then dihedrals; drive_order staged runs it first), then the same "
+        "from the end back; each try is checked (end reached on the reacting atoms within "
+        "0.5 Å, no jump over 0.5 Å, no other bond formed or broken, constrained coordinates "
+        "kept) and the first that passes is kept, else the closest as missed with the reasons "
+        "in its notes; at most four tries or 60 minutes (A233). constrain (D196) keeps "
+        "coordinates fixed in every try; points (default 15) is the constrained optimizations "
+        "a stage. Both ends need the same atoms (no species joining on the edge). Imported by "
+        "itself as a path node on the edge; MACE energies only locate the top. Its time at "
+        "most is get_local_tools?atoms=N's scan_path estimate: only start one the user asked "
+        "for.",
     ),
     T(
         "start_local_fix_mode",

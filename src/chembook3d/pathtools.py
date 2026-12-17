@@ -723,8 +723,9 @@ def check(
     is not good. With `species` (path.json's, a
     species joining or leaving, D120), its separated end is judged by `separated_end` instead,
     and with `apart` (the energies in Eh of the complex and the species each optimised alone)
-    the separated end's energy above the two apart, `leftover_kcal`."""
-    frames = read_frames(path)
+    the separated end's energy above the two apart, `leftover_kcal`. D318: `path` may also be
+    the structures themselves, as `read_frames` gives them (the local recipe's tries)."""
+    frames = path if isinstance(path, list) else read_frames(path)
     if not frames:
         raise ValueError(f"{path} holds no structure")
     allowed = {tuple(sorted((a - 1, b - 1))) for a, b in (allowed or [])}

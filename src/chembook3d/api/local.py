@@ -99,6 +99,8 @@ def _status(request: Request, atoms: int | None = None, model: int | None = None
     ]
     # D240: the single point levels, each with its estimate for `atoms`
     out["single_point_levels"] = local_jobs.sp_levels_status(atoms, out["cores"])
+    # D318b: the Scan path dialog's methods, each available or why not, with its time at most
+    out["scan_path"] = local_jobs.scan_path_status(atoms, out["cores"])
     return out
 
 
@@ -109,7 +111,7 @@ def tools_status(
     """Whether the tools are installed, their versions, an install under way, the cores and
     memory a job may use, and the methods a refine offers, each with a time estimate for a
     structure of `atoms` atoms (an ONIOM one for a DFT core and link atoms of `model`); D240:
-    the single point levels with theirs."""
+    the single point levels with theirs; D318b: the scan path's methods with theirs."""
     return _status(request, atoms, model)
 
 

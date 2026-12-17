@@ -1,6 +1,8 @@
 """D226: Claude asks the open page to do what only the page can (Tidy, open groups, show a
 record, change the view), and sends a scan path as the dialog's Send does (T-MCP-31, 32)."""
 
+import sys
+
 import anyio
 
 from chembook3d import claude_panel, sync
@@ -18,16 +20,17 @@ TURNED = "3\nturned\nO 0.0 0.0 0.1173\nH 0.0 0.70 -0.52\nH 0.0 -0.7572 -0.4692\n
 
 def test_the_page_tools_and_which_of_them_ask():
     # T-MCP-31: tools that change only what the page shows are allowed in the panel without a
-    # question; a Tidy moves the cards and sending a scan path starts a cloud session, so
-    # those ask (and the second stays asked while Claude works on its own without the tick).
+    # question; a Tidy moves the cards and sending a scan path starts a job, so those ask
+    # (D318: the path runs on this computer, so it is no cloud tool any more).
     asked = {"tidy_canvas", "undo_tidy", "send_scan_path", *EXPORT_TOOLS}
     for name in VIEW_TOOLS | asked:
         assert BY_NAME[name].kind == "write" and name not in READ_ONLY_TOOLS
     assert VIEW_TOOLS <= PANEL_ALLOWED
     assert not asked & PANEL_ALLOWED
-    assert "send_scan_path" in claude_panel.CLOUD_TOOLS
-    assert "send_scan_path" not in claude_panel.allowed_alone(cloud=False)
+    assert "send_scan_path" not in claude_panel.CLOUD_TOOLS
+    assert "send_scan_path" in claude_panel.allowed_alone(cloud=False)
     assert {"tidy_canvas", "send_scan_path"} <= set(claude_panel.allowed_alone(cloud=True))
+    assert BY_NAME["send_scan_path"].path == BY_NAME["start_local_scan_path"].path
     assert input_schema(BY_NAME["tidy_canvas"])["properties"]["mode"]["enum"] == [
         "columns",
         "springs",
@@ -36,9 +39,9 @@ def test_the_page_tools_and_which_of_them_ask():
     assert {"mode", "level", "energy_type", "reference_id", "drawer", "profile_id"} <= set(
         input_schema(BY_NAME["set_view"])["properties"]
     )
-    assert {"start_id", "end_id", "held", "solvent", "start"} <= set(
-        input_schema(BY_NAME["send_scan_path"])["properties"]
-    )
+    sent = input_schema(BY_NAME["send_scan_path"])["properties"]
+    assert {"start_id", "end_id", "held", "method", "drive_order", "points"} <= set(sent)
+    assert "stub_spoil" not in sent
     for name in ("show_in_app", "tidy_canvas", "send_scan_path", *EXPORT_TOOLS):
         assert name in claude_panel.NOTEBOOK_GUIDE
 
@@ -124,9 +127,14 @@ def test_a_command_no_tab_takes_is_given_up(tmp_path, monkeypatch):
     anyio.run(run)
 
 
-def test_claude_sends_a_scan_path_as_the_dialog_does(tmp_path):
-    # T-MCP-32: plan_scan_path, then send_scan_path writes the job (here as a draft, with no
-    # GitHub repository to start a session from).
+def test_claude_sends_a_scan_path_as_the_dialog_does(tmp_path, monkeypatch):
+    # T-MCP-32, D318b: plan_scan_path, then send_scan_path runs it on this computer with the
+    # same choices and refusals as the dialog's Run (the ends here are one water turned round,
+    # so nothing changes to drive; g-xTB is not installed).
+    monkeypatch.delenv("CHEMBOOK3D_GXTB", raising=False)
+    monkeypatch.setenv("CHEMBOOK3D_LOCAL_STUB", "1")
+    monkeypatch.setenv("CHEMBOOK3D_LOCAL_PYTHON", sys.executable)
+
     async def run():
         bridge, page = _app_bridge()
         await page.post("/api/investigations", json={"folder": str(tmp_path / "i"), "name": "T"})
@@ -140,11 +148,11 @@ def test_claude_sends_a_scan_path_as_the_dialog_does(tmp_path):
         body = {"start_id": ends[0], "end_id": ends[1]}
         plan = _json(await bridge.call("plan_scan_path", body))
         assert plan["warnings"] and plan["solvent"] is None
-        sent = _json(await bridge.call("send_scan_path", {**body, "start": False}))
-        assert sent["start_error"] is None and sent["job"]["status"] == "draft"
-        assert (tmp_path / "i" / "jobs" / sent["job"]["id"] / "job.md").is_file()
-        started = _json(await bridge.call("send_scan_path", body))
-        assert started["start_error"] and started["job"]["status"] == "draft"
+        refused = await bridge.call("send_scan_path", {**body, "method": "gxtb"})
+        assert refused.is_error and "g-xTB is not installed" in refused.content[0].text
+        nothing = await bridge.call("send_scan_path", {**body, "method": "stub"})
+        assert nothing.is_error and "Nothing changes between the ends" in nothing.content[0].text
+        assert not (tmp_path / "i" / "jobs").exists()
 
     anyio.run(run)
 

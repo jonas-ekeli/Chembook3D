@@ -231,10 +231,11 @@ end point a node of its own.
 
 Calculations in the cloud (D93): what this computer does not run goes to a Claude Code cloud
 session on the person's account, through the investigation's private GitHub repository: a
-CREST conformer search, an xTB path between two nodes, or an xTB job when the local tools are
-not installed. For a path between two nodes joined by an edge, `plan_scan_path` gives what
-the app's Scan path dialog shows (the atom match, charge, solvent, the coordinates held at a
-TS end, warnings): tell the person, and `send_scan_path` sends it once they agree (D226).
+CREST conformer search, or an xTB job when the local tools are not installed. A path between
+two nodes joined by an edge runs on this computer (D318): `plan_scan_path` gives what the
+app's Scan path dialog shows (the atom match, charge, the coordinates held at a TS end,
+warnings): tell the person, and `send_scan_path` runs it with the same choices once they
+agree (D226).
 1. `create_cloud_job`: the nodes as inputs (their charge and multiplicity go with them) and
    exactly what to run and return (program, method such as GFN2-xTB, job type, solvent,
    constraints, which files). Ask about anything the person did not say that changes the
@@ -579,18 +580,18 @@ SAGA_ALLOWED = (
 )
 SAGA_ASKS = "each submit_prepared_job still waits for the person's Confirm in the app's window."
 CLOUD_ALLOWED = (
-    "you may start them yourself (`create_cloud_job`, then `start_cloud_job`; `send_scan_path` "
-    "for a path between two nodes) for what this computer does not run. They use the person's "
-    "Claude usage, so start only what the task needs."
+    "you may start them yourself (`create_cloud_job`, then `start_cloud_job`) for what this "
+    "computer does not run. They use the person's Claude usage, so start only what the task "
+    "needs."
 )
 CLOUD_ASKS = (
-    "the person did not allow you to start them on your own, so `start_cloud_job`, "
-    "`send_scan_path` and `message_cloud_job` still ask in this terminal. Prefer what runs on "
-    "this computer, and list in your summary what would need a cloud session."
+    "the person did not allow you to start them on your own, so `start_cloud_job` and "
+    "`message_cloud_job` still ask in this terminal. Prefer what runs on this computer, and "
+    "list in your summary what would need a cloud session."
 )
 # Tools that stay asked in the terminal while Claude works on its own without the cloud tick
-# (send_scan_path starts its job's session, D226).
-CLOUD_TOOLS = frozenset({"start_cloud_job", "message_cloud_job", "send_scan_path"})
+# (D318: send_scan_path runs on this computer now, a local job within the limit).
+CLOUD_TOOLS = frozenset({"start_cloud_job", "message_cloud_job"})
 
 
 def _home_bin() -> list[Path]:
