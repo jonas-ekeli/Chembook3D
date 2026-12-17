@@ -655,7 +655,8 @@ def test_a_conformer_search_cloud_job_holds_the_choices_and_its_ensemble_imports
     )
     assert client.post(f"/api/jobs/{job['id']}/fetch").status_code == 200
     got = client.get(f"/api/jobs/{job['id']}/ensemble")
-    assert got.status_code == 200 and got.text == ensemble
+    # git may check the file out with CRLF on Windows; the import reads either
+    assert got.status_code == 200 and got.text.replace("\r\n", "\n") == ensemble
     staged = client.post(
         "/api/imports", params={"filename": "TS guess CREST.xyz"}, content=got.content
     )
