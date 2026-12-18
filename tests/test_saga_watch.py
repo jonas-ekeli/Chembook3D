@@ -642,4 +642,5 @@ def test_one_computer_follows_and_the_other_takes_over_and_recovers(
     assert saga_watch.summary(folder)["elsewhere"] == saga_lease.HANDED_OVER
     computer("a")
     saga_watch.lease_changed(folder)
-    assert asyncio.run(saga_lease.renew("saga", target, investigation))["name"] == "PC-A"
+    with pytest.raises(HTTPException, match="handed over by PC-B"):  # Take over first (D320d)
+        asyncio.run(saga_lease.renew("saga", target, investigation))

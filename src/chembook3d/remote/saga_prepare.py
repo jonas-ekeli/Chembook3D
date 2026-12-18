@@ -4124,9 +4124,9 @@ def set_pause(on, by="operator"):
 # ---------- D320c-d: one computer at a time per investigation (the Saga lease) ----------
 # Each request that acts on an investigation's node jobs names the computer and the
 # investigation (`by`, from the keeper); inside .submit-node.lock the helper refuses it when
-# another computer holds an unlapsed lease, and asks for Take over when that lease lapsed. A
-# free lease (none, or released by Hand over) is taken by the first computer that acts; the
-# holder's own act renews it. It guards against mistakes between the person's computers, not
+# another computer holds an unlapsed lease, and asks for Take over when that lease lapsed or
+# was handed over. A never-held lease is taken by the first computer that acts; the holder's own
+# act renews it. It guards against mistakes between the person's computers, not
 # against programs on them. A damaged lease file reads as a lapsed lease of an unknown computer.
 
 LEASE_LAPSE = 2 * 3600  # seconds without a renewal after which a lease lapses (D320c, A234)
@@ -4216,13 +4216,19 @@ def write_lease(control, by, now, taken):
 
 
 def check_lease(control, by, now=None):
-    """Inside .submit-node.lock: refuse another computer's lease; take a free one (first use);
-    renew the acting computer's own, lapsed or not."""
+    """Inside .submit-node.lock: refuse another computer's lease, and one another computer
+    handed over (Take over recovers what this folder may lack, D320d); take a never-held one
+    (first use); renew the acting computer's own, lapsed or not."""
     now = lease_clock() if now is None else now
     lease = read_lease(control, by["investigation"])
     held = lease is not None and lease["released"] is None
     if held and lease["computer"] != by["computer"]:
         raise ValueError(held_text(lease, now))
+    if lease is not None and not held and lease["computer"] != by["computer"]:
+        raise ValueError("The Saga jobs of this investigation were handed over by "
+                         + lease["name"] + ". The person continues them here with Take over "
+                         "in Chembook's Saga section, which also recovers jobs this copy "
+                         "lacks (D320c-d).")  # fmt: skip
     return write_lease(control, by, now, lease["taken"] if held else now)
 
 

@@ -910,8 +910,12 @@ def test_one_computer_at_a_time_holds_an_investigations_lease(pilot, monkeypatch
     assert not _calls(pilot.home / "wrapper-calls")
     assert lease(pilot, "renew_lease", PC_B)["lease"]["renewed"] == clock[0]
 
-    # Hand over on PC-B releases; PC-A's next act takes it as first use
+    # Hand over on PC-B releases; PC-A acts again only after its Take over (recovery, D320d)
     assert lease(pilot, "release_lease", PC_B)["lease"]["released"] == clock[0]
+    with pytest.raises(ValueError, match="handed over by PC-B.*Take over"):
+        submit(pilot, first)
+    assert not _calls(pilot.home / "wrapper-calls")
+    assert lease(pilot, "take_lease", BY, force=False)["previous"] is None
     assert submit(pilot, first)["state"] == "submitted"
     back = lease(pilot, "lease_status", investigation="e" * 32)["leases"][0]
     assert back["name"] == "PC-A" and back["released"] is None

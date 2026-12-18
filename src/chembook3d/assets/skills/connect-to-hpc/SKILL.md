@@ -172,10 +172,10 @@ another computer, the Saga tab says "Saga jobs followed by PC-A, last look 10:42
 follows them it says "This computer follows these Saga jobs". To move them:
 
 - **Hand over** on the first computer stops its watcher for this investigation, syncs it if it is linked to
-  GitHub, and lets the next computer that acts on the jobs follow them. If the sync does not finish, the jobs
-  stay where they are.
-- **Take over** on the second computer makes it follow them. It is offered at once when the first computer
-  has not looked for 2 hours (closed, asleep or logged out), and otherwise after a warning. Any job the first
+  GitHub, and lets another computer take them over. If the sync does not finish, the jobs stay where they
+  are.
+- **Take over** on the second computer makes it follow them. It is offered at once after a Hand over or when
+  the first computer has not looked for 2 hours (closed, asleep or logged out), and otherwise after a warning. Any job the first
   computer submitted after its last sync is then recovered from what Saga keeps and marked "recovered from
   Saga"; nothing is submitted again.
 
