@@ -664,6 +664,43 @@ What is left for the agent: Claude Code failing to apply its tool list and its d
 
 **Extra steps for the person.** None in normal use. After the build: one helper reinstall on Saga (Q150) and one new Saga login after the update. A run left to the agent for longer than the idle setting (1–72 h, default 24) since Jonas last acted ends its login; he raises the setting for such runs.
 
+### Continuing Saga work on another computer (Q169–Q174)
+
+_Proposed 2026-12-18 after Jonas asked: "is there a shared log for the agents so that something I started on one machine can be continued with ease by an agent on another machine? For example, if I have instructions to complete a node using HPC cluster, and there are some running jobs there, will another agent be able to know what to check later on?" Checked against main at 8f96bc7. Nothing is built until he answers Q169–Q174._
+
+**What happens today.** Git sync (D71) carries the investigation folder: the database with its nodes, imported calculations, notes and history, and the copied output files. Everything about Saga node jobs stays in the app's config folder (`remote/`) on the computer that prepared them:
+
+| Store | What it holds | Tied to that computer by |
+|---|---|---|
+| `prepared-jobs/<attempt>.json` | The reviewed job: node, kind, input, geometry, frozen coordinates, Saga folder, seed, parent or retry | `folder` (local path), `server_id` |
+| `saga-watch/<attempt>.json` | Slurm job ID, state, last look, ending, verdict, import result | `folder`, `server_id` |
+| `saga-node-requests/<request>.json` | The person's request for a node (D271c); its start count is counted from this computer's prepared jobs | `folder`, `server_id` |
+| `saga-node-salvage/<attempt>.json` | An approved stop and salvage (D303) | |
+| `saga-node-imports/<attempt>.json` | That the result was imported into this computer's database | |
+| `standing-rules/<investigation>.json` | Standing approvals (D306), per computer on purpose | `folder` |
+
+The signing key (`key_id`), the job descriptions, the builder, the budget (D272a), the pause (D312) and the work folder (D281) are kept by the helper on Saga, so they are the same for every computer that logs in as the same Saga user. For each attempt the helper keeps its claim and receipt files and `node-<attempt>/submission/`, but not which investigation or node the attempt belongs to. "Work on its own" (D272) lives in the running app. The panel's conversation is kept by Claude Code in a working folder named from the investigation's full path. Neither reaches another computer.
+
+So on a second computer, a node with jobs running looks like a node with nothing running. `list_saga_node_attempts` reads only that computer's records, its watcher follows only them, and nothing tells its agent what the first agent meant to do next. It could prepare and submit the same job again, within the budget and request counts. A second gap: while the first computer keeps the investigation open, the second pulls the last pushed copy, which can be hours old. If both then work, sync makes the person keep one database (D71), and the attempts recorded only in the other copy drop out of view.
+
+**Proposal.**
+
+1. *Records in the investigation folder (Q169).* Each attempt becomes one file, `saga/<attempt>.json`, holding what the prepared, watch, request and salvage records hold today, minus the local path and the local server entry. The Saga host and user stay in it, so another computer finds its own server entry for them, or says "Log in to Saga as USER to follow these jobs". Git sync carries the folder like any other file. The import marker goes: whether an attempt is imported is read from the database, which already records the attempt on the calculations it imported, so it always matches the copy in use. Each computer's own last look and paused state stay in its config folder. When the person keeps one database at a sync conflict, the other copy's attempt files are added back (attempt IDs are unique), and the watcher imports again any ended job the kept database lacks. On the first open after the build, the computer's records for that investigation move into the folder, finished at open the way D311's carry-over is. A playground merge (D311) becomes a move of files.
+
+2. *A handover note per node (Q170).* `handover/<node>.md` in the investigation folder, in two parts. The app writes the facts whenever an attempt changes: the jobs with Slurm ID, kind and state, when they were submitted and last looked at, from which computer, and when the watcher looks next. The agent writes the rest with a new MCP tool, `write_node_handover`: the goal it was given, what it tried, what it is waiting for and what to do next (for example, "when the TS child ends, check its mode; if it slipped to the π-complex, run the scan from attempt …"). The guide tells the agent to read the notes of nodes with open work when it starts and when Work on its own is switched on, and to update the note before it waits or stops. The person sees the note in the node's Saga section. It is a summary, not the conversation.
+
+3. *One computer at a time (Q171).* For each investigation one computer holds the Saga lease. The helper keeps it in its control folder on Saga: the computer's name, an ID made once per computer, the investigation ID and the time. Only the holder may follow, import, prepare, submit, retry or stop that investigation's node jobs; the helper refuses these operations from any other computer inside the lock it already takes for submissions. The watcher renews the lease at every look, and it lapses after 2 hours without a renewal (app closed, computer asleep, login ended). Another computer that opens the investigation shows "Saga jobs followed by PC-A, last look 10:42". **Take over** is the person's button. It is offered at once when the lease has lapsed, and otherwise with a warning that PC-A is still working. **Hand over** on PC-A stops its watcher for the investigation, brings the notes up to date, syncs and releases the lease. The agent can neither take nor release a lease. The lease guards against mistakes between Jonas's own computers; it is not a security boundary.
+
+4. *What Saga knows (Q172).* The helper's receipt for each attempt also stores the investigation ID and the node ID (two opaque IDs, no names). After a take-over the app asks the helper for this investigation's attempts that are unfinished or not imported. Any that the folder lacks, because PC-A submitted them after its last push, are rebuilt from the receipt and the reviewed input kept beside it, and are marked "recovered from Saga". So a missed sync never leads to a job being submitted twice.
+
+Two smaller questions: whether a linked investigation pushes on its own after Saga changes (Q173), and what happens to Saga work in a playground, which never syncs (D235, Q174).
+
+**What stays as it is.** Standing rules (D306) and Work on its own stay per computer; the person sets them again on the second computer. The panel's conversation stays where it is; the note takes its place. Local jobs (D318) run on the computer that started them and are not handed over; the note names them. Each computer keeps its own keeper and Saga login, and the idle time (D312) is per computer. An exception (D303) is approved on the computer that asks for it.
+
+**Extra steps for the person.** One helper reinstall on Saga for the lease and the receipts (Q171, Q172), as after D312. For each handover, nothing beyond Hand over on the first computer or Take over on the second.
+
+**Build order if answered as recommended.** (1) Records in the folder, imports read from the database, conflict union, move at open. (2) Lease and receipt IDs in the helper (reinstall), Take over and Hand over, recovery from Saga. (3) Handover note, `write_node_handover`, the guide, and the push after Saga changes.
+
 ### Behaviour of the supplied preparation and submission scripts
 
 `submit_all_DFT.sh` explicitly handles XYZ and SDF and invokes the configured Java generator's `PrepareInputGaussian` task, writing its output messages to `<stem>.accLog`. With one selected geometry, the `nosub` branch exits successfully without checking the generator's status or validating the new input. For agent preparation, supply one geometry and one trusted project job file in a fresh attempt directory. Verify that this invocation produced a usable input before offering it for review or submission.
