@@ -7,8 +7,9 @@ page only (`api/standing_rules.py`, NOT_OFFERED in tests/test_mcp.py); Claude ca
 never set, widen, extend or renew one.
 
 Rules are kept per investigation in `standing-rules/<investigation uuid>.json` in the app's
-config folder, beside the Saga attempt records (`prepared-jobs/`) and the watcher's
-`saga-watch/`, together with the investigation's folder: a rule applies only in that folder.
+config folder, beside this computer's last looks at Saga attempts (`saga-local.json`; the
+attempt records themselves are in the investigation, D320a), together with the
+investigation's folder: a rule applies only in that folder.
 They are not in the investigation's database, so a playground made from it (its own uuid), a
 read-only copy, a merge and Git sync never carry them; turning a playground into its own
 investigation (D236) forgets its rules (`forget`, from `playgrounds.detach`).

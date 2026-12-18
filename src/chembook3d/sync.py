@@ -57,6 +57,7 @@ LOCAL_TIMEOUT = 120
 LARGE_FILE = 100 * 1024 * 1024  # GitHub refuses larger files (FR-SYNC-09)
 NEAR_LARGE = 80 * 1024 * 1024  # FR-SYNC-10: a synced file this big is reported (A179)
 SET_ASIDE = "set-aside"
+SAGA_DIR = "saga"  # D320a: the Saga records are synced, not ignored
 
 NO_GIT = (
     "Git is not installed, or not on the PATH. Install Git (on Windows, Git for Windows) "
@@ -563,6 +564,34 @@ def clone(url: str, folder: Path) -> None:
     write_config_files(folder)  # a repository linked by hand may lack some entries
 
 
+def _saga_files(folder: Path, ref: str) -> dict[str, bytes]:
+    """D320a: the Saga records (`saga/<attempt>.json`, `saga/requests/<id>.json`) of the other
+    copy, named relative to `saga/`."""
+    listing = _run(
+        folder, ("ls-tree", "-r", "--name-only", ref, "--", SAGA_DIR), LOCAL_TIMEOUT, False
+    )
+    files = {}
+    for name in listing.stdout.splitlines() if listing.returncode == 0 else []:
+        if not name.startswith(SAGA_DIR + "/") or not name.endswith(".json"):
+            continue
+        shown = _run(folder, ("show", f"{ref}:{name}"), LOCAL_TIMEOUT, False, binary=True)
+        if shown.returncode == 0:
+            files[name[len(SAGA_DIR) + 1 :]] = shown.stdout
+    return files
+
+
+def _add_back_saga(folder: Path, ref: str) -> bool:
+    """D320a (FR-SYNC-11): the kept copy gets back the other copy's Saga records it lacks, and
+    for an attempt in both the other's when it is further along (`saga_records.further`).
+    Committed as one change; the database is never merged."""
+    from chembook3d import saga_records
+
+    counts = saga_records.union(folder, _saga_files(folder, ref))
+    return bool(counts["added"] or counts["replaced"]) and commit_all(
+        folder, "Added back the Saga records of the other copy"
+    )
+
+
 def _safe(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", text).strip("-.") or "computer"
 
@@ -608,6 +637,7 @@ def _resolve(folder: Path, keep: str, timeout: float) -> SyncStatus:
             f"Kept the copy from {host()}; the GitHub copy is kept in the history",
             upstream,
         )
+        _add_back_saga(folder, upstream)
         return _push_now(folder, timeout)
     branch = f"{SET_ASIDE}/{_safe(host())}-{stamp}"
     _git(folder, "branch", branch, "HEAD")
@@ -617,4 +647,6 @@ def _resolve(folder: Path, keep: str, timeout: float) -> SyncStatus:
     except SyncError:
         pass  # the branch and the backup stay on this computer
     _git(folder, "reset", "-q", "--hard", upstream)
+    if _add_back_saga(folder, branch):
+        return _push_now(folder, timeout)
     return status(folder, fetch=False)

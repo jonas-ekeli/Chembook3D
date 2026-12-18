@@ -9,11 +9,12 @@ import time
 import anyio
 import httpx
 
-from chembook3d import mcp_server
+from chembook3d import mcp_server, saga_records
 from chembook3d.api import hpc_jobs
 from chembook3d.app import create_app
 from chembook3d.mcp_server import MAX_ANSWER, Bridge, _fitted, _shortened_inputs, short_input
 from chembook3d.mcp_tools import BY_NAME
+from chembook3d.models import Calculation
 from chembook3d.remote import servers
 from chembook3d.services.lookup import folded
 from tests.conftest import WATER
@@ -236,12 +237,11 @@ def test_a_job_input_keeps_its_start_and_route_lines():
     assert short_input("#P HF\n\n0 1\nH 0 0 0\n") == "#P HF\n\n0 1\nH 0 0 0\n"
 
 
-def _record(investigation: str, node_id: str, **fields) -> str:
+def _record(folder, investigation: str, node_id: str, **fields) -> str:
+    """D320a: a node attempt's file in the investigation's `saga/` folder."""
     attempt = secrets.token_hex(16)
     record = {
-        "server_id": "saga",
         "pilot": "saga_node",
-        "investigation_id": investigation,
         "node_id": node_id,
         "node_label": "Ru-MCB-bridge",
         "request_id": "1" * 32,
@@ -249,9 +249,16 @@ def _record(investigation: str, node_id: str, **fields) -> str:
         "input": "%CHK=x\n" + "C 0 0 0\n" * 5000,
         **fields,
     }
-    path = hpc_jobs._record_path(attempt)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(record), "utf-8")
+    saga_records.put(
+        folder,
+        attempt,
+        {
+            "saga": {"host": "saga.example", "user": "me"},
+            "investigation_id": investigation,
+            "prepared_at": f"2026-12-02T06:00:0{len(saga_records.attempts(folder))}Z",
+            "prepared": record,
+        },
+    )
     return attempt
 
 
@@ -259,6 +266,7 @@ def test_a_nodes_saga_attempts_with_their_state(tmp_path, monkeypatch):
     """T-MCP-62: prepared, submitted and imported attempts of one node, none of another
     investigation's; through the MCP bridge the list is short and names what to submit."""
     monkeypatch.setattr(hpc_jobs, "_target", lambda server_id: ["saga.example", 22, "me"])
+    servers.save([servers.Server("saga", "Saga", "saga.example", 22, "me")])
 
     async def run():
         app = create_app()
@@ -272,30 +280,28 @@ def test_a_nodes_saga_attempts_with_their_state(tmp_path, monkeypatch):
         made = await page.post("/api/nodes", json={"label": "Ru-MCB-bridge", "xyz": WATER})
         node_id = made.json()["id"]
 
-        parent = _record(uuid, node_id, kind="parent")
-        sp = _record(uuid, node_id, kind="sp", source_attempt=parent)
-        running = _record(uuid, node_id, kind="sp", source_attempt=parent)
-        _record("f" * 32, node_id, kind="sp")  # another investigation's
-        _record(uuid, "2" * 32, kind="parent")  # another node's
-        watch = servers.folder() / "saga-watch"
-        watch.mkdir(parents=True, exist_ok=True)
-        (watch / f"{running}.json").write_text(
-            json.dumps(
-                {
-                    "attempt": running,
-                    "job_id": "21514186",
-                    "state": "submitted",
-                    "submitted": "2026-12-02T06:03:37+00:00",
-                }
-            ),  # fmt: skip
-            "utf-8",
-        )
-        imports = servers.folder() / "saga-node-imports"
-        imports.mkdir(parents=True, exist_ok=True)
-        (imports / f"{parent}.json").write_text(
-            json.dumps({"verification": {"verified": True, "reason": "verified minimum"}}),
-            "utf-8",
-        )
+        folder = app.state.investigation.folder
+        parent = _record(folder, uuid, node_id, kind="parent")
+        sp = _record(folder, uuid, node_id, kind="sp", source_attempt=parent)
+        running = _record(folder, uuid, node_id, kind="sp", source_attempt=parent)
+        _record(folder, "f" * 32, node_id, kind="sp")  # another investigation's
+        _record(folder, uuid, "2" * 32, kind="parent")  # another node's
+
+        def watched(data):
+            watch = {"job_id": "21514186", "state": "submitted"}
+            return {**data, "watch": {**watch, "submitted": "2026-12-02T06:03:37+00:00"}}
+
+        saga_records.change(folder, running, watched)
+        # D320a: imported is read from the database, where the import's notes say so
+        verdict = {"verified": True, "reason": "verified minimum"}
+        saga_records.change(folder, parent, lambda data: {**data, "verification": verdict})
+        with app.state.investigation.sessions.begin() as db:
+            db.add(
+                Calculation(
+                    node_id=node_id,
+                    notes=f"Saga node calculation (D271). Parent attempt {parent} (Slurm job 1).",
+                )
+            )
 
         result = await bridge.call("list_saga_node_attempts", {"server_id": "saga",
                                                                "node_id": node_id})  # fmt: skip
@@ -324,7 +330,7 @@ def test_a_nodes_saga_attempts_with_their_state(tmp_path, monkeypatch):
         assert len(json.loads(full.content[0].text)["attempts"]) == 4
 
         # a prepare tool's answer keeps its attempt and only the input's start
-        record = json.loads(hpc_jobs._record_path(sp).read_text("utf-8"))
+        record = saga_records.load(folder, sp)["prepared"]
         spec = BY_NAME["prepare_saga_node_sp"]
         shown = _shortened_inputs(spec, {"attempt": sp, "input": record["input"]})
         assert shown["attempt"] == sp and shown["input"].startswith("%CHK=x\nC 0 0 0")

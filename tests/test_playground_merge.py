@@ -16,7 +16,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from chembook3d import saga_carry, saga_watch
+from chembook3d import saga_carry, saga_records, saga_watch
 from chembook3d.api import hpc_jobs
 from chembook3d.app import create_app
 from chembook3d.investigation import BACKUP_DIR, DB_NAME, acquire_ownership
@@ -107,24 +107,23 @@ def _saga_job(folder: Path, node_id: str, label: str, state: str | None) -> tupl
               "revision": hashlib.sha256(text.encode()).hexdigest(),
               "directory": f"/cluster/projects/nn1/me/w/node-{attempt}/submission"}  # fmt: skip
     hpc_jobs._store_record(attempt, record)
-    os.utime(hpc_jobs._record_path(attempt), (OLD, OLD))
-    os.utime(hpc_jobs._node_request_path(request_id), (OLD, OLD))
     if state is not None:
         saga_watch.follow(attempt, record, "72412")
-        entry = json.loads(saga_watch._path(attempt).read_text("utf-8"))
+        [entry] = [e for e in saga_watch.entries(folder) if e["attempt"] == attempt]
         saga_watch.update(entry, state=state)
     return attempt, request_id
 
 
-def _saga_at(attempt: str, request_id: str) -> tuple[str, str, str]:
-    """The investigation (uuid) a job's record, watch entry and request name."""
-    record = json.loads(hpc_jobs._record_path(attempt).read_text("utf-8"))
-    request = json.loads(hpc_jobs._node_request_path(request_id).read_text("utf-8"))
-    try:
-        watched = json.loads(saga_watch._path(attempt).read_text("utf-8"))["investigation_id"]
-    except FileNotFoundError:
-        watched = None
-    return record["investigation_id"], watched, request["investigation_id"]
+def _saga_at(folder: Path, attempt: str, request_id: str) -> tuple[str, str, str]:
+    """The investigation (uuid) a job's record, watch entry and request name, in the folder's
+    `saga/` (D320a); None for a part the folder lacks."""
+    data = saga_records.load(folder, attempt)
+    request = saga_records.load_request(folder, request_id)
+    return (
+        data["investigation_id"] if data else None,
+        data["investigation_id"] if data and data.get("watch") else None,
+        request["investigation_id"] if request else None,
+    )
 
 
 def _rows(folder: Path, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
@@ -240,7 +239,7 @@ def test_preview_changes_nothing_and_merge_applies_only_the_ticked(page, tmp_pat
         "TS1": _saga_job(playground, ids["TS1"], "TS1", "ended"),
     }
     play_uuid = _rows(playground, "SELECT uuid FROM investigation_info")[0]["uuid"]
-    prepared = json.loads(hpc_jobs._record_path(jobs["new"][0]).read_text("utf-8"))
+    prepared = saga_records.load(playground, jobs["new"][0])
     started = page.post(
         "/api/playgrounds/merge/start", json={"folder": str(playground)}, headers=ORIGIN
     ).json()
@@ -326,7 +325,7 @@ def test_preview_changes_nothing_and_merge_applies_only_the_ticked(page, tmp_pat
         "are no longer followed after the merge."
     )
     assert stays in shown["warnings"]
-    assert {_saga_at(*job)[::2] for job in jobs.values()} == {(play_uuid, play_uuid)}
+    assert {_saga_at(playground, *job)[::2] for job in jobs.values()} == {(play_uuid, play_uuid)}
     assert len(saga_watch.entries(playground)) == 3
 
     done = page.post(
@@ -348,22 +347,25 @@ def test_preview_changes_nothing_and_merge_applies_only_the_ticked(page, tmp_pat
     for key in ("new", "INT1", "TS1"):
         attempt, request_id = jobs[key]
         record, _ = hpc_jobs._record("saga", attempt, here.folder, uuid, require_identity=True)
-        assert record["carried_from"] == {
-            "folder": str(playground),
+        kept = saga_records.load(here.folder, attempt)
+        assert kept["carried_from"] == {
             "investigation_id": play_uuid,
             "entry": result["history_id"],
         }
-        assert hpc_jobs._record_path(attempt).stat().st_mtime == OLD
-        assert hpc_jobs._node_request_path(request_id).stat().st_mtime == OLD
-        assert _saga_at(attempt, request_id)[::2] == (uuid, uuid)
-    record = json.loads(hpc_jobs._record_path(jobs["new"][0]).read_text("utf-8"))
-    moved = ("folder", "investigation_id", "carried_from")
+        assert kept["prepared_at"]  # its time moves with it
+        assert _saga_at(here.folder, attempt, request_id)[::2] == (uuid, uuid)
+        # D320a: a move of files; the playground's saga/ no longer holds them
+        assert saga_records.load(playground, attempt) is None
+        assert saga_records.load_request(playground, request_id) is None
+    moved = ("investigation_id", "carried_from", "updated")
+    record = saga_records.load(here.folder, jobs["new"][0])
     assert {k: v for k, v in record.items() if k not in moved} == {
         k: v for k, v in prepared.items() if k not in moved
     }
     attempt, request_id = jobs["new"]
     opened = {"server_id": "saga", "target": SAGA, "investigation_id": uuid,
-              "node_id": ids["new"], "charge": 0, "multiplicity": 1}  # fmt: skip
+              "folder": str(here.folder), "node_id": ids["new"], "charge": 0,
+              "multiplicity": 1}  # fmt: skip
     assert hpc_jobs._request_with_room(opened, "parent") == request_id
     seed = hpc_jobs.SeedIn(source="node NEW", reason="carried")
     asked = hpc_jobs.PrepareNodeIn(
@@ -371,8 +373,8 @@ def test_preview_changes_nothing_and_merge_applies_only_the_ticked(page, tmp_pat
     )
     assert hpc_jobs._open_node_request(asked, opened) == request_id
     # The job on the node left out stays with the playground.
-    assert _saga_at(*jobs["left"]) == (play_uuid,) * 3
-    with pytest.raises(HTTPException, match="Open the investigation that prepared this job"):
+    assert _saga_at(playground, *jobs["left"]) == (play_uuid,) * 3
+    with pytest.raises(HTTPException, match="Unknown prepared job"):
         hpc_jobs._record("saga", jobs["left"][0], here.folder, uuid, require_identity=True)
     assert (original / BACKUP_DIR / result["backup"]).is_file()
     assert result["backup"].startswith("investigation.sqlite.merge-")

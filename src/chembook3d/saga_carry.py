@@ -1,69 +1,56 @@
-"""D311 (Q143–Q147): a playground's Saga node jobs carried over to its original when it is
-merged, and back when the merge is undone.
+"""D311 (Q143-Q147), D320a: a playground's Saga node jobs carried over to its original when it
+is merged, and back when the merge is undone; and the records an earlier build kept in the
+config folder moved into the investigation's folder at its first open.
 
-A Saga node job is bound to an investigation only in this computer's config folder
-(`servers.folder()`), by the `folder` and `investigation_id` of three kinds of record:
-`prepared-jobs/<attempt>.json` (`api/hpc_jobs._record` refuses another folder or uuid),
-`saga-watch/<attempt>.json` (`saga_watch.entries` by folder) and
-`saga-node-requests/<id>.json` (`_open_node_request`, `_request_with_room`). The import
-markers (`saga-node-imports/`, calculation ids, which a merge keeps) and the salvage records
-(`saga-node-salvage/`) name neither, and the helper on Saga, the keeper and
-`remote/saga_access.py` never see them: moving a job is app-local.
-
-`_store_record` is write-once, so a repeat can never take over another investigation's job;
-the carry is its own deliberate rewrite, called only from the merge and its undo with
-folders they validated (the playground in `<original>/playgrounds/<name>/` and its own
-original). It changes only `folder` and `investigation_id` and adds `carried_from`
-(`{folder, investigation_id, entry}`, the merge's history entry), each record replaced whole
-(a temporary file in the same folder, then a rename) with its times kept: `_node_attempts`
-dates an attempt, and `_request_with_room` orders requests, by the file's time. A record is
-rewritten only while it still names the place it is moved from, so running a carry again
-finishes one cut short and changes nothing after a whole one.
+A Saga node attempt is bound to an investigation by its file in the investigation's `saga/`
+folder (`saga_records`: `saga/<attempt>.json`, requests in `saga/requests/<id>.json`), which
+names the investigation by `investigation_id`. The carry is therefore a move of files from the
+playground's `saga/` to the original's: each file is written whole into the target (a
+temporary file in the same folder, then a rename), then removed from the source, and gets the
+target's `investigation_id` and `carried_from` (`{investigation_id, entry}`, the merge's
+history entry). Running a carry again finishes one cut short and changes nothing after a whole
+one: a file already in the target is only removed from the source.
 
 Q143: every attempt (parent, TS child, single point, scan, retries; ended and imported too)
 whose node is in the original after the merge moves, with its node's requests, so their
 start counts go on. Q144: the others stay with the playground. The operator's test jobs
-(`saga_minimum`, `saga_ts`) belong to no node and stay too.
+(`saga_minimum`, `saga_ts`) belong to no node, are not in `saga/` and stay too.
 
-Q145 (D311c): Make its own investigation… takes every Saga record of the playground along (all
-its Saga attempts, test jobs too, and its node requests), right after the folder's last rename,
-so a record never names a folder that is not a whole investigation; its uuid stays. Records an
-earlier merge carried to the original name the original and stay. Q146 (D311d): Discard is
-refused while one of the playground's Saga jobs is unfinished (`unfinished`).
+Q145 (D311c): Make its own investigation... renames the playground's folder whole, so its
+`saga/` goes with it and its uuid stays: nothing is carried. Records an earlier merge carried
+to the original are in the original's `saga/` and stay. Q146 (D311d): Discard is refused
+while one of the playground's Saga jobs is unfinished (`unfinished`).
+
+D320a: `migrate` moves what this computer's config folder (`servers.folder()`) held under the
+older `prepared-jobs/`, `saga-watch/`, `saga-node-requests/`, `saga-node-salvage/` and
+`saga-node-imports/` for the opened investigation (matched by `folder` and `investigation_id`)
+into its `saga/` folder at its first open, and then removes them (`finish`). An import marker
+only gives its verification; whether an attempt is imported is read from the database.
 """
 
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import os
 import re
-import tempfile
 import threading
-import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from chembook3d import saga_watch
+from chembook3d import saga_records, saga_watch
 
 log = logging.getLogger(__name__)
 
 HEX32 = re.compile(r"[0-9a-f]{32}")
 UNFINISHED = saga_watch.ACTIVE  # submitted, queued, running
+SAGA_NODE = "saga_node"  # hpc_jobs._SAGA_NODE: the pilot of a node attempt's record
+SAGA_PILOTS = {"saga_minimum", "saga_ts", SAGA_NODE}
 _lock = threading.Lock()  # one carry at a time
 
 
 # ---------- reading ----------
-
-
-def _read(path: Path) -> dict | None:
-    try:
-        found = json.loads(path.read_text("utf-8"))
-    except (OSError, ValueError):
-        return None
-    return found if isinstance(found, dict) else None
 
 
 def _same(a: Any, b: Any) -> bool:
@@ -74,13 +61,6 @@ def _same(a: Any, b: Any) -> bool:
         return os.path.normcase(Path(a).resolve()) == os.path.normcase(Path(b).resolve())
     except (OSError, ValueError, RuntimeError):
         return False
-
-
-def _at(record: dict, place: dict) -> bool:
-    """Whether a record names this investigation: its uuid and its folder."""
-    return record.get("investigation_id") == place["investigation_id"] and _same(
-        record.get("folder"), place["folder"]
-    )
 
 
 def place(folder: Path | str, uuid: str) -> dict:
@@ -95,42 +75,27 @@ def name(record: dict) -> str:
 
 def attempts(folder: Path | str, uuid: str) -> list[dict]:
     """The Saga node attempts of one investigation, oldest first, as the merge review lists
-    them (SagaJobOut), with their state as `_node_attempts` reads it."""
-    from chembook3d.api import hpc_jobs
-    from chembook3d.remote import servers
-
-    here = place(folder, uuid)
-    directory = servers.folder() / "prepared-jobs"
+    them (SagaJobOut), with their state as the watcher left it."""
     found = []
-    for path in sorted(directory.glob("*.json")) if directory.is_dir() else []:
-        record = _read(path)
+    for attempt, data in saga_records.attempts(folder):
+        record = data.get("prepared")
         if (
-            record is None
-            or record.get("investigation_id") != uuid
-            or record.get("pilot") not in hpc_jobs._SAGA_PILOTS
+            not isinstance(record, dict)
+            or data.get("investigation_id") != uuid
+            or record.get("pilot") not in SAGA_PILOTS
             or not isinstance(record.get("node_id"), str)
-            or not _at(record, here)
         ):
             continue
-        try:
-            attempt = f"{int(path.stem, 16):032x}"
-            prepared = path.stat().st_mtime
-        except (OSError, ValueError):
-            continue
-        watched = _read(saga_watch._path(attempt))
-        try:
-            marker = hpc_jobs._marker(attempt)
-        except (OSError, ValueError):
-            marker = None
-        if marker or (watched or {}).get("imported"):
-            state = "imported"
-        elif watched is None:
+        watched = data.get("watch") if isinstance(data.get("watch"), dict) else None
+        if watched is None:
             state = "prepared"
+        elif watched.get("imported"):
+            state = "imported"
         else:
             state = str(watched.get("state") or "submitted")
         found.append(
             (
-                prepared,
+                saga_records.prepared_at(folder, attempt, data),
                 attempt,
                 {
                     "attempt": attempt,
@@ -149,17 +114,9 @@ def attempts(folder: Path | str, uuid: str) -> list[dict]:
 
 def requests(folder: Path | str, uuid: str) -> list[dict]:
     """The Saga node requests of one investigation: {request_id, node_id}."""
-    from chembook3d.remote import servers
-
-    here = place(folder, uuid)
-    directory = servers.folder() / "saga-node-requests"
     found = []
-    for path in sorted(directory.glob("*.json")) if directory.is_dir() else []:
-        record = _read(path)
-        if record is None or record.get("investigation_id") != uuid or not _at(record, here):
-            continue
-        request_id = record.get("request_id")
-        if isinstance(request_id, str) and HEX32.fullmatch(request_id):
+    for request_id, record in saga_records.requests(folder):
+        if record.get("investigation_id") == uuid:
             found.append({"request_id": request_id, "node_id": record.get("node_id")})
     return found
 
@@ -206,18 +163,14 @@ def merge_places(found, folder: Path, uuid: str | None) -> tuple[dict, dict]:
     return place(found.folder, found.uuid), place(folder, uuid)
 
 
-def _valid(found: dict, detached: bool = False) -> bool:
-    """A plan of a merge or its undo: between two investigations. `detached` (Q145): one
-    investigation, its uuid kept, from its folder in its original's playgrounds/ to another."""
+def _valid(found: dict) -> bool:
+    """A plan of a merge or its undo: between two investigations."""
     try:
         ends = (found["from"], found["to"])
-        same = ends[0]["investigation_id"] == ends[1]["investigation_id"]
         return (
             all(isinstance(p["folder"], str) and p["folder"] for p in ends)
             and all(isinstance(p["investigation_id"], str) and p["investigation_id"] for p in ends)
-            and same == detached
-            and (not detached or _playground_folder(ends[0]["folder"]))
-            and (not detached or not _same(ends[0]["folder"], ends[1]["folder"]))
+            and ends[0]["investigation_id"] != ends[1]["investigation_id"]
             and all(isinstance(a, str) and HEX32.fullmatch(a) for a in found["attempts"])
             and all(isinstance(r, str) and HEX32.fullmatch(r) for r in found["requests"])
         )
@@ -228,103 +181,100 @@ def _valid(found: dict, detached: bool = False) -> bool:
 # ---------- writing ----------
 
 
-def _replace(source: str, target: Path) -> None:
-    """os.replace; on Windows a reader holding the target briefly refuses it, so try again."""
-    for delay in (0.02, 0.05, 0.1, 0.2, 0.4):
-        try:
-            os.replace(source, target)
-            return
-        except PermissionError:
-            if os.name != "nt":
-                raise
-            time.sleep(delay)
-    os.replace(source, target)
+def _files(found: dict) -> list[tuple[bool, str]]:
+    """(is a request, ID) of each file a plan names."""
+    return [(False, a) for a in found["attempts"]] + [(True, r) for r in found["requests"]]
 
 
-def _publish(path: Path, record: dict) -> None:
-    """Replace a record whole, keeping its times (the new file has them before it is in place)."""
-    stat = path.stat()
-    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".carry-", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(record, stream)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.utime(temporary, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-        _replace(temporary, path)
-    finally:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(temporary)
+def _load(folder: Path | str, request: bool, identifier: str) -> dict | None:
+    return (
+        saga_records.load_request(folder, identifier)
+        if request
+        else saga_records.load(folder, identifier)
+    )
 
 
-def _move(path: Path, source: dict, target: dict, entry: Any) -> bool:
-    """One record from `source` to `target`, only while it still names `source`."""
-    record = _read(path)
-    if record is None or not _at(record, source):
+def _put(folder: Path | str, request: bool, identifier: str, data: dict) -> None:
+    if request:
+        saga_records.remove_request(folder, identifier)  # store_request writes once
+        saga_records.store_request(folder, identifier, data)
+    else:
+        saga_records.put(folder, identifier, data)
+
+
+def _drop(folder: Path | str, request: bool, identifier: str) -> None:
+    if request:
+        saga_records.remove_request(folder, identifier)
+    else:
+        saga_records.remove(folder, identifier)
+
+
+def _move(request: bool, identifier: str, source: dict, target: dict, entry: Any) -> bool:
+    """One file from the `source` investigation's folder to the `target`'s, only while it still
+    names `source`. A copy already in the target (a carry cut short) is not written again."""
+    record = _load(source["folder"], request, identifier)
+    there = _load(target["folder"], request, identifier)
+    if record is None:
         return False
-    came = {"folder": record["folder"], "investigation_id": record["investigation_id"]}
+    if there is not None:
+        if (there.get("carried_from") or {}).get("entry") == entry:
+            _drop(source["folder"], request, identifier)
+        return False
+    if record.get("investigation_id") != source["investigation_id"]:
+        return False
     moved = {
         **record,
-        "folder": target["folder"],
         "investigation_id": target["investigation_id"],
-        "carried_from": {**came, "entry": entry},
+        "carried_from": {"investigation_id": source["investigation_id"], "entry": entry},
     }
-    _publish(path, moved)
+    _put(target["folder"], request, identifier, moved)
+    _drop(source["folder"], request, identifier)
     return True
 
 
-def _move_back(path: Path, source: dict, target: dict, entry: Any) -> bool:
-    """One record carried by `entry` back from `target` to where it came from (`source`),
-    only while it still names `target`."""
-    record = _read(path)
+def _move_back(request: bool, identifier: str, source: dict, target: dict, entry: Any) -> bool:
+    """One file carried by `entry` back from `target` to where it came from (`source`), only
+    while it still names `target`, as it was, without `carried_from`."""
+    record = _load(target["folder"], request, identifier)
     came = (record or {}).get("carried_from")
     if (
         record is None
         or not isinstance(came, dict)
         or came.get("entry") != entry
         or came.get("investigation_id") != source["investigation_id"]
-        or not _same(came.get("folder"), source["folder"])
-        or not _at(record, target)
+        or record.get("investigation_id") != target["investigation_id"]
     ):
         return False
-    back = {k: v for k, v in record.items() if k != "carried_from"}
-    back.update(folder=came["folder"], investigation_id=came["investigation_id"])
-    _publish(path, back)
-    return True
+    if _load(source["folder"], request, identifier) is None:
+        back = {k: v for k, v in record.items() if k != "carried_from"}
+        back["investigation_id"] = came["investigation_id"]
+        _put(source["folder"], request, identifier, back)
+        moved = True
+    else:
+        moved = False  # a undo cut short: it is back already
+    _drop(target["folder"], request, identifier)
+    return moved
 
 
-def _files(found: dict) -> list[tuple[str, Path, bool]]:
-    """(kind, path, is a watch entry) of each record a plan names."""
-    from chembook3d.api import hpc_jobs
-
-    files = []
-    for attempt in found["attempts"]:
-        files.append(("attempt", hpc_jobs._record_path(attempt), False))
-        files.append(("watch", saga_watch._path(attempt), True))
-    files += [("request", hpc_jobs._node_request_path(r), False) for r in found["requests"]]
-    return files
-
-
-def _run(found: dict, entry: Any, step, detached: bool = False) -> int:
-    if not _valid(found, detached):
+def _run(found: dict, entry: Any, step) -> int:
+    if not _valid(found):
         raise ValueError("Not a plan of Saga jobs to move")
     moved = 0
     with _lock:
-        for kind, path, watched in _files(found):
-            with saga_watch._lock if watched else contextlib.nullcontext():
-                if step(path, found["from"], found["to"], entry) and kind == "attempt":
-                    moved += 1
+        for request, identifier in _files(found):
+            if step(request, identifier, found["from"], found["to"], entry) and not request:
+                moved += 1
     return moved
 
 
 def carry(found: dict, entry: Any) -> int:
-    """Move the plan's records from its playground to its original, tagged with `entry` (the
+    """Move the plan's files from its playground to its original, tagged with `entry` (the
     merge's history entry). Returns the attempts moved now; 0 when it was done already."""
     return _run(found, entry, _move)
 
 
 def carry_back(found: dict, entry: Any) -> int:
-    """Undo merge (D235j): move back exactly the plan's records that still name the original
+    """Undo merge (D235j): move back exactly the plan's files that still name the original
     and were carried by `entry`, as they were, without `carried_from`. Returns the attempts
     moved now; 0 when it was done already."""
     return _run(found, entry, _move_back)
@@ -334,56 +284,34 @@ def count_back(found: dict, entry: Any) -> int:
     """The attempts `carry_back` would move now (the undo's preview); nothing is written."""
     if not _valid(found):
         return 0
-    from chembook3d.api import hpc_jobs
-
     count = 0
     for attempt in found["attempts"]:
-        record = _read(hpc_jobs._record_path(attempt))
+        record = saga_records.load(found["to"]["folder"], attempt)
         came = (record or {}).get("carried_from")
         if (
             record is not None
             and isinstance(came, dict)
             and came.get("entry") == entry
-            and _at(record, found["to"])
+            and record.get("investigation_id") == found["to"]["investigation_id"]
         ):
             count += 1
     return count
 
 
-# ---------- Make its own investigation… (Q145) and Discard (Q146) ----------
-
-DETACH = "detach"  # `carried_from.entry` of a record moved with its playground
-
-
-def _playground_folder(folder: str) -> bool:
-    """A folder in an original's playgrounds/, the only place a detach moves records from."""
-    from chembook3d import playgrounds
-
-    return Path(folder).parent.name == playgrounds.PLAYGROUNDS_DIR
+# ---------- Make its own investigation... (Q145) and Discard (Q146) ----------
 
 
 def everything(folder: Path | str, uuid: str) -> dict:
     """Q145: every Saga record of the playground in `folder`: all its Saga attempts (node jobs
-    in any state and the operator's test jobs, each with its watch entry) and its node
-    requests. Taken before the folder moves; the detach's history entry keeps it, without a
-    `to`, which is wherever the investigation is opened."""
-    from chembook3d.api import hpc_jobs
-    from chembook3d.remote import servers
-
+    in any state, each with its watch part) and its node requests; what the detach dialog
+    counts. The folder is renamed whole, so they go with it."""
     here = place(folder, uuid)
-    directory = servers.folder() / "prepared-jobs"
-    found = []
-    for path in sorted(directory.glob("*.json")) if directory.is_dir() else []:
-        record = _read(path)
-        if (
-            record is None
-            or record.get("investigation_id") != uuid
-            or record.get("pilot") not in hpc_jobs._SAGA_PILOTS
-            or not _at(record, here)
-        ):
-            continue
-        with contextlib.suppress(ValueError):
-            found.append(f"{int(path.stem, 16):032x}")
+    found = [
+        attempt
+        for attempt, data in saga_records.attempts(folder)
+        if data.get("investigation_id") == uuid
+        and (data.get("prepared") or {}).get("pilot") in SAGA_PILOTS
+    ]
     return {
         "from": here,
         "attempts": found,
@@ -391,25 +319,12 @@ def everything(folder: Path | str, uuid: str) -> dict:
     }
 
 
-def carry_detached(found: dict, folder: Path | str) -> int:
-    """Q145: the playground's records (`everything`) moved to the investigation it became, in
-    `folder` now: its uuid kept, `carried_from` naming the playground's folder and DETACH.
-    Only a record still naming the playground's folder moves, so the records an earlier merge
-    carried to the original (they name the original) stay, and a repeat moves nothing.
-    Returns the attempts moved now."""
-    try:
-        uuid = found["from"]["investigation_id"]
-    except (KeyError, TypeError) as exc:
-        raise ValueError("Not a plan of Saga jobs to move") from exc
-    return _run({**found, "to": place(folder, uuid)}, DETACH, _move, detached=True)
-
-
-def _still_going(attempt: str, now: datetime) -> bool:
+def _still_going(folder: Path | str, attempt: str, now: datetime) -> bool:
     """Not stopped by the person (Stop has run scancel; only the watcher's next look records
     the end) and submitted less than `saga_watch.STALE` ago: the watcher gives a job up after
     that, and a merged playground's job left behind is never looked at, nor can it be stopped
     there (read-only), so this bounds how long it keeps Discard refused."""
-    entry = _read(saga_watch._path(attempt)) or {}
+    entry = (saga_records.load(folder, attempt) or {}).get("watch") or {}
     if entry.get("stopped"):
         return False
     submitted = saga_watch._when(entry.get("submitted"))
@@ -423,7 +338,7 @@ def unfinished(folder: Path | str, uuid: str) -> list[dict]:
     return [
         job
         for job in attempts(folder, uuid)
-        if job["unfinished"] and _still_going(job["attempt"], now)
+        if job["unfinished"] and _still_going(folder, job["attempt"], now)
     ]
 
 
@@ -448,64 +363,170 @@ def unfinished_text(name: str, jobs: list[dict], merged: bool = False) -> str | 
     return f"{jobs_are} still running in {name}: {listed}. {how}"
 
 
-# ---------- a carry cut short ----------
+# ---------- a carry cut short, and the move at first open (D320a) ----------
 
 
 def finish(folder: Path, sessions) -> int:
-    """At each open (`investigation.open_investigation`): finish a move cut short, by the
-    detach that made this investigation (`_finish_detach`) or by a merge of one of its
-    playgrounds, or that merge's undo (`_finish_merges`). Returns the attempts moved."""
-    moved = _finish_detach(folder, sessions) + _finish_merges(folder, sessions)
+    """At each open (`investigation.open_investigation`): move this computer's older records
+    of the investigation into its folder (`migrate`), and finish a move cut short by a merge
+    of one of its playgrounds, or that merge's undo (`_finish_merges`). Returns the attempts
+    moved."""
+    moved = migrate(folder, sessions) + _finish_merges(folder, sessions)
     if moved:
-        log.info("moved %d Saga job(s) a move cut short left behind, to %s", moved, folder)
+        log.info("moved %d Saga job(s) into %s", moved, folder)
     return moved
 
 
-def _finish_detach(folder: Path, sessions) -> int:
-    """Q145: Make its own investigation… cut short between the folder's last rename and the
-    records' move (the app stopped): they still name the playground's folder, which is gone.
-    Cheap: one history query by this investigation's uuid (an indexed column) for its detach
-    entry, which keeps the records' list, then one read per record named. Never from a folder
-    that still exists: a copy of an investigation's folder shares its uuid, and the records
-    are then the other folder's."""
-    from sqlalchemy import func, select
-
-    from chembook3d.models import HistoryEntry, InvestigationInfo
+def _uuid(sessions) -> str | None:
+    from chembook3d.models import InvestigationInfo
 
     with sessions() as session:
         info = session.get(InvestigationInfo, 1)
-        uuid = info.uuid if info else None
-        if not uuid:
-            return 0
+        return info.uuid if info and info.uuid else None
+
+
+def _detached_from(sessions, uuid: str) -> list[str]:
+    """Q145, from before D320a: the folders this investigation was a playground in, which are
+    gone, when a detach was cut short before it moved the records named for them."""
+    from sqlalchemy import func, select
+
+    from chembook3d.models import HistoryEntry
+
+    with sessions() as session:
         plans = (
             session.execute(
                 select(func.json_extract(HistoryEntry.new_value, "$.saga_jobs")).where(
                     HistoryEntry.record_id == uuid,
                     HistoryEntry.record_type == "playground",
-                    HistoryEntry.action == DETACH,
+                    HistoryEntry.action == "detach",
                 )
             )
             .scalars()
             .all()
         )
-    moved = 0
+    found = []
     for raw in plans:
         try:
-            found = json.loads(raw) if raw else None
-            source = found["from"]
+            source = json.loads(raw)["from"]
+            old = source["folder"]
         except (TypeError, ValueError, KeyError):
             continue
-        if (
-            not isinstance(source, dict)
-            or source.get("investigation_id") != uuid
-            or not isinstance(source.get("folder"), str)
-            or not source["folder"]
-            or Path(source["folder"]).exists()
-        ):
-            continue
-        with contextlib.suppress(ValueError):
-            moved += carry_detached(found, folder)
+        if source.get("investigation_id") == uuid and isinstance(old, str) and old:
+            if not Path(old).exists():
+                found.append(old)
+    return found
+
+
+def _legacy(name: str, attempt: str) -> Path:
+    from chembook3d.remote import servers
+
+    return servers.folder() / name / f"{int(attempt, 16):032x}.json"
+
+
+def _read(path: Path) -> dict | None:
+    return saga_records._read(path)
+
+
+def migrate(folder: Path, sessions) -> int:
+    """D320a: the attempts and requests this computer kept in its config folder for this
+    investigation (their `folder` is this one, or the folder a cut-short detach left, and their
+    `investigation_id` its uuid) written into `<folder>/saga/`, then removed there. Filling
+    only what the folder's file lacks, so a run cut short is finished by the next and never
+    undoes a later change. An attempt whose folder is gone stays where it is. The import
+    marker gives the verification only; the other fields go as they are, without the local
+    `folder` and `server_id`. Returns the attempts moved."""
+    from chembook3d.remote import servers
+
+    uuid = _uuid(sessions)
+    config = servers.folder()
+    if not uuid or not config.is_dir():
+        return 0
+    places = [str(folder)] + _detached_from(sessions, uuid)
+
+    def mine(record: dict | None) -> bool:
+        return (
+            record is not None
+            and record.get("investigation_id") == uuid
+            and any(_same(record.get("folder"), p) for p in places)
+        )
+
+    moved = 0
+    prepared = config / "prepared-jobs"
+    with _lock:
+        for path in sorted(prepared.glob("*.json")) if prepared.is_dir() else []:
+            record = _read(path)
+            if (
+                not mine(record)
+                or record.get("pilot") != SAGA_NODE
+                or not HEX32.fullmatch(path.stem)
+            ):
+                continue
+            moved += _migrate_attempt(folder, uuid, path.stem, path, record)
+        requests_dir = config / "saga-node-requests"
+        for path in sorted(requests_dir.glob("*.json")) if requests_dir.is_dir() else []:
+            record = _read(path)
+            if mine(record) and HEX32.fullmatch(path.stem):
+                _migrate_request(folder, path.stem, path, record)
+    saga_records.remember(uuid, folder)
     return moved
+
+
+def _mtime(path: Path) -> str:
+    import time
+
+    try:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(path.stat().st_mtime))
+    except OSError:
+        return ""
+
+
+def _migrate_attempt(folder: Path, uuid: str, attempt: str, path: Path, record: dict) -> int:
+    watch_path = _legacy("saga-watch", attempt)
+    salvage_path = _legacy("saga-node-salvage", attempt)
+    marker_path = _legacy("saga-node-imports", attempt)
+    watch, salvage, marker = _read(watch_path), _read(salvage_path), _read(marker_path)
+    kept = {k: v for k, v in record.items() if k not in saga_records.LOCAL_FIELDS}
+    saga = saga_records.saga_of(record["target"]) if record.get("target") else None
+    if saga is None:
+        return 0
+    came = (watch or {}).get("carried_from") or record.get("carried_from")
+    fresh: list[bool] = []
+
+    def edit(data: dict | None) -> dict | None:
+        data = dict(data or {})
+        fresh.append(not data)
+        data.setdefault("saga", saga)
+        data.setdefault("investigation_id", uuid)
+        data.setdefault("prepared_at", _mtime(path))
+        data.setdefault("prepared", kept)
+        if isinstance(came, dict) and "carried_from" not in data:
+            data["carried_from"] = {k: came.get(k) for k in ("investigation_id", "entry")}
+        if watch is not None and "watch" not in data:
+            data["watch"] = {k: v for k, v in watch.items() if k not in saga_watch.LOCAL}
+        if salvage is not None and "salvage" not in data:
+            data["salvage"] = salvage
+        if marker and marker.get("verification") and "verification" not in data:
+            data["verification"] = marker["verification"]
+        return data
+
+    saga_records.change(folder, attempt, edit)
+    if watch and watch.get("checked"):
+        saga_records.look(uuid, folder, attempt, watch["checked"])
+    for old in (path, watch_path, salvage_path, marker_path):
+        old.unlink(missing_ok=True)
+    return 1
+
+
+def _migrate_request(folder: Path, request_id: str, path: Path, record: dict) -> None:
+    if not record.get("target"):
+        return
+    data = {
+        **{k: v for k, v in record.items() if k not in ("folder", "server_id", "target")},
+        "saga": saga_records.saga_of(record["target"]),
+        "created": _mtime(path),
+    }
+    saga_records.store_request(folder, request_id, data)  # an existing file is the newer
+    path.unlink(missing_ok=True)
 
 
 def _finish_merges(folder: Path, sessions) -> int:
@@ -564,7 +585,6 @@ def _finish_merges(folder: Path, sessions) -> int:
             or not _same(source["folder"], here[row.record_id])
         ):
             continue
-        # as this open names the folder, which the watcher and `_record` compare with
         found["to"] = place(folder, uuid)
         if row.id in undone:
             moved += carry_back(found, row.id)

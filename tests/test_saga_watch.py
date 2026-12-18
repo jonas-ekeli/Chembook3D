@@ -5,17 +5,23 @@ The watcher's reads on the fake Saga are in `tests/test_remote.py`
 and the keeper without a server."""
 
 import asyncio
+import hashlib
 import io
 import json
+import secrets
 import threading
 import time
 from types import SimpleNamespace
 
 import anyio
+import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from chembook3d import keep_going, saga_watch
+from chembook3d import investigation as inv
+from chembook3d import keep_going, saga_carry, saga_records, saga_watch
 from chembook3d.api import hpc_jobs
+from chembook3d.models import Calculation, Node
 from chembook3d.remote import client, keeper, servers
 from tests.test_claude_panel import ORIGIN, local  # noqa: F401 - the fixture
 
@@ -27,8 +33,10 @@ ATTEMPT = "ab" * 16
 
 def _follow(local, attempt: str = ATTEMPT, kind: str = "parent") -> dict:  # noqa: F811
     folder = local.app.state.investigation.folder
+    servers.save([servers.Server("saga", "Saga", "saga.sigma2.no", 22, "me")])
     record = {
         "server_id": "saga",
+        "target": ["saga.sigma2.no", 22, "me"],
         "folder": str(folder),
         "investigation_id": "inv",
         "node_id": "n1",
@@ -334,3 +342,159 @@ def test_a_salvaged_job_is_told_apart_from_the_persons_stop():
     assert "Node goes on" in parent and "ts_from_structure" in parent
     stopped = saga_watch.ended_text({**base, "stopped": "2026-12-04T10:00:00Z"})
     assert "stopped by the person" in stopped and "Stop this node" in stopped
+
+
+# ---------- D320a: the records are in the investigation folder ----------
+
+HOST, USER = "saga.sigma2.no", "me"
+
+
+def _prepared(folder, uuid: str, **fields) -> dict:
+    text = "%CHK=x\n#P opt freq\n\nx\n\n0 1\nO 0 0 0\n"
+    return {
+        "pilot": "saga_node",
+        "kind": "parent",
+        "target": [HOST, 22, USER],
+        "folder": str(folder),
+        "investigation_id": uuid,
+        "node_id": "n1",
+        "node_label": "TS1",
+        "charge": 0,
+        "multiplicity": 1,
+        "request_id": "5" * 32,
+        "key_id": "1" * 64,
+        "input_name": "guess.inp",
+        "input": text,
+        "revision": hashlib.sha256(text.encode()).hexdigest(),
+        "directory": "/cluster/projects/nn1/me/w/node-x/submission",
+        **fields,
+    }
+
+
+def _computer(monkeypatch, tmp_path, name: str, user: str | None = USER, server_id="saga"):
+    """A computer: its own config folder, with a server entry for Saga as `user`."""
+    monkeypatch.setenv("CHEMBOOK3D_CONFIG_DIR", str(tmp_path / f"config-{name}"))
+    if user:
+        servers.save([servers.Server(server_id, "Saga", HOST, 22, user)])
+
+
+def test_two_computers_share_one_folders_saga_records(tmp_path, monkeypatch):
+    """T-SYNC-09, FR-SYNC-11, D320a: computer A prepares and follows an attempt; computer B,
+    with the same investigation folder (as git sync leaves it) and its own server entry, lists
+    it and follows it; the last look stays on each computer; a computer with no entry for
+    the Saga user is told to log in."""
+    folder = tmp_path / "shared"
+    investigation = inv.create_investigation(folder, "Shared")
+    uuid = investigation.info().uuid
+    attempt, request_id, text = secrets.token_hex(16), "5" * 32, None
+    _computer(monkeypatch, tmp_path, "a", server_id="a1")
+    opened = {"server_id": "a1", "target": [HOST, 22, USER], "investigation_id": uuid,
+              "folder": str(folder), "node_id": "n1", "node_label": "TS1", "charge": 0,
+              "multiplicity": 1}  # fmt: skip
+    hpc_jobs._store_node_request(request_id, opened)
+    record = _prepared(folder, uuid, server_id="a1")
+    hpc_jobs._store_record(attempt, record)
+    saga_watch.follow(attempt, record, "72412")
+    [mine] = saga_watch.entries(folder)
+    saga_watch.update(mine, checked="2026-12-18T10:00:00+00:00")
+    assert saga_watch.entries(folder)[0]["server_id"] == "a1"
+    assert saga_watch.entries(folder)[0]["checked"] == "2026-12-18T10:00:00+00:00"
+    # no local path, server entry or look in the files, and the Saga host and user stay
+    for path in (saga_records.path(folder, attempt), saga_records.request_path(folder, request_id)):
+        text = path.read_text("utf-8")
+        assert str(folder) not in text and "server_id" not in text and "a1" not in text
+        assert HOST in text and USER in text
+    assert "10:00:00" not in saga_records.path(folder, attempt).read_text("utf-8")
+    assert not (tmp_path / "config-a" / "remote" / "prepared-jobs").exists()
+
+    _computer(monkeypatch, tmp_path, "b", server_id="b9")
+    [theirs] = saga_watch.entries(folder)
+    assert theirs["server_id"] == "b9" and theirs["checked"] is None  # its own look
+    found, _ = hpc_jobs._record("b9", attempt, folder, uuid)
+    assert found["server_id"] == "b9" and found["target"] == [HOST, 22, USER]
+    [row] = hpc_jobs._node_attempts(investigation, "b9", None)
+    assert (row["attempt"], row["state"], row["job_id"]) == (attempt, "submitted", "72412")
+    again = {**opened, "server_id": "b9"}
+    assert hpc_jobs._request_with_room(again, "parent") == request_id  # the same start counts
+    saga_watch.update(theirs, checked="2026-12-18T11:00:00+00:00")
+    assert saga_watch.entries(folder)[0]["checked"] == "2026-12-18T11:00:00+00:00"
+    _computer(monkeypatch, tmp_path, "a", server_id="a1")
+    assert saga_watch.entries(folder)[0]["checked"] == "2026-12-18T10:00:00+00:00"
+
+    _computer(monkeypatch, tmp_path, "c", user="someone-else")
+    [stranger] = saga_watch.entries(folder)
+    assert stranger["server_id"] is None
+    assert saga_watch.summary(folder)["login_needed"] == [
+        "Log in to Saga as me to follow these jobs."
+    ]
+    with pytest.raises(HTTPException, match="Log in to Saga as me to follow these jobs"):
+        hpc_jobs._record("saga", attempt, folder, uuid)
+    investigation.close()
+
+
+def test_records_move_into_the_folder_at_the_first_open(tmp_path, monkeypatch):
+    """T-SYNC-09, FR-SYNC-11, D320a: a computer's older config-folder records of an
+    investigation move into its saga/ folder at open, atomically and again without harm; the
+    import marker only gives its verification (imported is read from the database); a record
+    whose folder is gone stays; a watcher imports again an ended job the database lacks."""
+    folder = tmp_path / "old"
+    created = inv.create_investigation(folder, "Old")
+    uuid = created.info().uuid
+    created.close()
+    _computer(monkeypatch, tmp_path, "a")
+    config = servers.folder()
+    attempt, other, request_id = secrets.token_hex(16), secrets.token_hex(16), "6" * 32
+    verdict = {"verified": True, "reason": "verified TS", "kind": "ts"}
+
+    def old(name, ident, data):
+        (config / name).mkdir(parents=True, exist_ok=True)
+        (config / name / f"{ident}.json").write_text(json.dumps(data), "utf-8")
+
+    old("prepared-jobs", attempt, _prepared(folder, uuid, server_id="saga"))
+    old("prepared-jobs", other, _prepared(tmp_path / "gone", uuid, server_id="saga"))
+    old("prepared-jobs", "ab" * 16, {**_prepared(folder, uuid), "pilot": "saga_minimum"})
+    watch = {"attempt": attempt, "server_id": "saga", "folder": str(folder), "state": "ended",
+             "investigation_id": uuid, "job_id": "9", "node_id": "n1", "ending": "completed",
+             "imported": {"calculation_ids": ["c1"], "node_id": "n1"},
+             "checked": "2026-12-01T00:00:00+00:00",
+             "submitted": "2026-12-01T00:00:00+00:00"}  # fmt: skip
+    old("saga-watch", attempt, watch)
+    old("saga-node-salvage", attempt, {"attempt": attempt, "snapshots": []})
+    old("saga-node-imports", attempt, {"calculation_ids": ["c1"], "verification": verdict})
+    old("saga-node-requests", request_id, {"request_id": request_id, "server_id": "saga",
+        "target": [HOST, 22, USER], "investigation_id": uuid, "folder": str(folder),
+        "node_id": "n1", "node_label": "TS1", "charge": 0, "multiplicity": 1})  # fmt: skip
+
+    opened = inv.open_investigation(folder)  # the first open after the build
+    try:
+        data = saga_records.load(folder, attempt)
+        assert data["prepared"]["input_name"] == "guess.inp" and "folder" not in data["prepared"]
+        assert data["watch"]["state"] == "ended" and data["salvage"]["snapshots"] == []
+        assert data["verification"] == verdict and data["saga"] == {"host": HOST, "user": USER}
+        assert "checked" not in data["watch"] and "server_id" not in data["watch"]
+        assert saga_records.looked(uuid, attempt) == "2026-12-01T00:00:00+00:00"
+        assert saga_records.load_request(folder, request_id)["saga"]["user"] == USER
+        for name in ("saga-watch", "saga-node-salvage", "saga-node-imports", "saga-node-requests"):
+            assert list((config / name).glob("*.json")) == []
+        left = {p.stem for p in (config / "prepared-jobs").glob("*.json")}
+        assert left == {other, "ab" * 16}  # a gone folder's, and the operator's test job
+        assert saga_records.load(folder, other) is None
+        assert saga_carry.finish(folder, opened.sessions) == 0  # again: nothing to move
+        assert saga_records.load(folder, attempt) == data
+
+        # D320a: imported is the database's; the kept database lacks the calculations
+        [entry] = saga_watch.entries(folder)
+        assert saga_watch._to_import_again(opened, [entry]) == [entry]
+        provenance = f"Saga node calculation (D271). Parent attempt {attempt} (Slurm job 9)."
+        with opened.sessions.begin() as db:
+            node = Node(label="TS1")
+            db.add(node)
+            db.flush()
+            db.add(Calculation(node_id=node.id, notes="x. Retry (D272c) of attempt " + attempt))
+            assert hpc_jobs._imported(db, attempt) == []  # a reference is not the import
+            db.add(Calculation(node_id=node.id, notes=provenance))
+            db.flush()
+            assert len(hpc_jobs._imported(db, attempt)) == 1
+        assert saga_watch._to_import_again(opened, [entry]) == []
+    finally:
+        opened.close()

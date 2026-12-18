@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from chembook3d import investigation as inv
-from chembook3d import sync
+from chembook3d import saga_records, sync
 from chembook3d.models import Node
 
 
@@ -349,3 +349,36 @@ def test_a_synced_file_near_githubs_limit_is_reported(tmp_path, remote, monkeypa
 
     monkeypatch.setattr(sync, "NEAR_LARGE", 10 * sync.LARGE_FILE)
     assert sync.size_warning(folder) is None
+
+
+@pytest.mark.parametrize("keep", ["this", "github"])
+def test_a_conflict_gives_the_kept_copy_the_other_copys_saga_records(tmp_path, remote, keep):
+    """T-SYNC-09, FR-SYNC-11, D320a: `saga/` is synced (not ignored); the kept copy gets back
+    the other copy's attempt and request files it lacks, and for an attempt in both the one
+    further along (a later watch state, then a later update)."""
+    assert "saga/" not in sync.IGNORED
+    x, y, z, request = "1" * 32, "2" * 32, "3" * 32, "4" * 32
+    saga = {"host": "saga.sigma2.no", "user": "me"}
+
+    def attempt(folder, name, state, imported=None):
+        watch = {"job_id": "9", "state": state, "imported": imported}
+        saga_records.put(folder, name, {"saga": saga, "prepared": {"input": name}, "watch": watch})
+
+    a, _ = diverged(tmp_path, remote)
+    b = tmp_path / "b"
+    attempt(a, x, "running")  # only here
+    attempt(a, z, "running")  # in both: the other copy ended and imported it
+    attempt(b, y, "submitted")  # only there
+    attempt(b, z, "ended", {"calculation_ids": ["c"]})
+    saga_records.store_request(b, request, {"saga": saga, "node_id": "n"})
+    sync.commit_all(b, "records")
+    assert sync.push(b, open_db=False).state == "up_to_date"
+
+    assert sync.resolve(a, keep).state == "up_to_date"
+    assert labels(a) == (["from a"] if keep == "this" else ["from b"])
+    kept = {name: saga_records.load(a, name) for name in (x, y, z)}
+    assert all(kept.values()), kept
+    assert kept[z]["watch"]["state"] == "ended"  # the further along copy
+    assert kept[x]["watch"]["state"] == "running"
+    assert saga_records.load_request(a, request)["node_id"] == "n"
+    assert sync.status(a, fetch=False).state == "up_to_date"
