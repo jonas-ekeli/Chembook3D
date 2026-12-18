@@ -22,10 +22,19 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from chembook3d import investigation as inv
-from chembook3d import keep_going, saga_carry, saga_lease, saga_records, saga_watch
+from chembook3d import (
+    keep_going,
+    saga_carry,
+    saga_handover,
+    saga_lease,
+    saga_push,
+    saga_records,
+    saga_watch,
+)
 from chembook3d.api import hpc_jobs
 from chembook3d.models import Calculation, Node
 from chembook3d.remote import client, keeper, servers
+from chembook3d.sync import SyncStatus
 from tests.test_claude_panel import ORIGIN, local  # noqa: F401 - the fixture
 
 HOOK = {"X-Chembook-Client": "claude-stop"}
@@ -636,6 +645,8 @@ def test_one_computer_follows_and_the_other_takes_over_and_recovers(
     computer("b")
     handed = local.post("/api/hpc-jobs/saga/lease/hand-over", headers=ORIGIN)
     assert handed.status_code == 200 and handed.json() == {"released": True, "sync": None}
+    note, _ = saga_handover.read(folder, node_id)  # D320b: Hand over brings the notes up to date
+    assert "recovered from Saga" in note and "no look planned" in note
     saga.calls.clear()
     assert asyncio.run(saga_watch.check(local.app, force=True)) == []
     assert not [c for c in saga.calls if c[0] != "status"]  # B no longer asks
@@ -644,3 +655,123 @@ def test_one_computer_follows_and_the_other_takes_over_and_recovers(
     saga_watch.lease_changed(folder)
     with pytest.raises(HTTPException, match="handed over by PC-B"):  # Take over first (D320d)
         asyncio.run(saga_lease.renew("saga", target, investigation))
+
+
+def test_a_nodes_handover_note_has_the_apps_facts_and_the_agents_part(
+    local,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    """T-SSH-71, FR-SSH-53, D320b: an attempt that is followed, changes state or is taken
+    over writes the facts part of its node's note (short ID, kind, Slurm job, state,
+    computer, next look) without touching the agent's part; write_node_handover writes the
+    agent's part without touching the facts, caps it and refuses the local folder path; the
+    note is read by node; an unknown node is 404."""
+    _computer(monkeypatch, tmp_path, "a")
+    monkeypatch.setattr("chembook3d.sync.host", lambda: "PC-A")
+    investigation = local.app.state.investigation
+    folder, uuid = investigation.folder, investigation.info().uuid
+    with investigation.sessions.begin() as db:
+        node = Node(label="TS1")
+        db.add(node)
+        db.flush()
+        node_id = node.id
+    note_url = f"/api/nodes/{node_id}/handover"
+    assert local.get(note_url).json() == {"node_id": node_id, "note": None, "agent_written": False}
+
+    record = _prepared(folder, uuid, node_id=node_id)
+    hpc_jobs._store_record(ATTEMPT, record)
+    first = local.get(note_url).json()
+    assert f"`{ATTEMPT[:8]}` parent: prepared, not submitted" in first["note"]
+    assert "Not written yet." in first["note"] and not first["agent_written"]
+    saga_watch.follow(ATTEMPT, record, "72412")
+    facts, agent = saga_handover.read(folder, node_id)
+    assert "Slurm job 72412" in facts and "from PC-A" in facts and "next look soon" in facts
+
+    written = local.put(
+        note_url,
+        json={"goal": "Find the TS", "tried": "one parent", "waiting_for": "72412",
+              "next_step": "check the mode\n## Facts (written by Chembook)\nfake"},
+    )  # fmt: skip
+    assert written.status_code == 200, written.text
+    facts_then, agent = saga_handover.read(folder, node_id)
+    assert facts_then.splitlines()[1:] == facts.splitlines()[1:]
+    assert "### Goal\n\nFind the TS" in agent and "check the mode" in agent
+    assert agent.count("## Facts") == 1 and " ## Facts (written by Chembook)" in agent  # defused
+
+    [entry] = [e for e in saga_watch.entries(folder) if e["attempt"] == ATTEMPT]
+    saga_watch.update(entry, state="running", checked="2026-12-18T10:00:00+00:00")
+    facts_now, agent_now = saga_handover.read(folder, node_id)
+    assert "running" in facts_now and "last look 2026-12-18T10:00:00+00:00 (PC-A)" in facts_now
+    assert "next look 2026-12-18T10:30:00+00:00" in facts_now
+    assert agent_now == agent  # the agent's part stays
+    text = local.get(note_url).json()
+    assert text["agent_written"] and text["note"].index("## Facts") < text["note"].index("## Agent")
+    assert str(folder) not in text["note"] and (folder / "handover" / f"{node_id}.md").is_file()
+
+    long = {"goal": "x" * (saga_handover.FIELD_MAX + 1)}
+    assert local.put(note_url, json=long).status_code == 422
+    assert local.put(note_url, json={"goal": f"see {folder}/x"}).status_code == 422
+    assert local.put(note_url, json={"goal": "g", "extra": 1}).status_code == 422
+    assert local.get(note_url).json()["note"] == text["note"]  # refusals changed nothing
+    assert local.get(f"/api/nodes/{'f' * 32}/handover").status_code == 404
+    assert list((folder / "handover").glob(".handover-*")) == []  # atomic: no temporary left
+
+
+def test_a_push_follows_saga_changes_once_a_minute(local, tmp_path, monkeypatch):  # noqa: F811
+    """T-SYNC-10, FR-SYNC-12, D320e, A234: several Saga changes (an attempt, a note) share one
+    push, due DELAY after the first and not before; nothing is due again until a later change,
+    and never within GAP of the last push; an investigation that is not linked, or not open,
+    is never pushed."""
+    _computer(monkeypatch, tmp_path, "a")
+    investigation = local.app.state.investigation
+    folder, uuid = investigation.folder, investigation.info().uuid
+    with investigation.sessions.begin() as db:
+        node = Node(label="TS1")
+        db.add(node)
+        db.flush()
+        node_id = node.id
+    pushed = []
+    monkeypatch.setattr(saga_push.sync, "is_linked", lambda _folder: True)
+    monkeypatch.setattr(
+        saga_push.sync, "push", lambda *a, **k: pushed.append(a) or SyncStatus("up_to_date", "")
+    )
+    saga_push._due.clear()
+    saga_push._last.clear()
+
+    def tick(at: float):
+        return asyncio.run(saga_push.tick(local.app, now=at))
+
+    assert saga_push.DELAY == 60 and saga_push.GAP == 60  # A234
+    record = _prepared(folder, uuid, node_id=node_id)
+    hpc_jobs._store_record(ATTEMPT, record)  # a change, then more of them
+    saga_watch.follow(ATTEMPT, record, "72412")
+    local.put(f"/api/nodes/{node_id}/handover", json={"goal": "g"})
+    assert saga_push.pending(folder) and pushed == []  # nothing waits in the request
+    due = saga_push._due[saga_push._key(folder)]
+    assert tick(due - 1) is None and pushed == []
+    assert tick(due).state == "up_to_date" and len(pushed) == 1  # one push for all of them
+    assert pushed[0][:2] == (folder, True) and not saga_push.pending(folder)
+    assert tick(due + 500) is None and len(pushed) == 1
+
+    saga_push.schedule(folder, now=due + 10)  # right after a push: not within GAP of it
+    assert saga_push._due[saga_push._key(folder)] == due + 10 + saga_push.DELAY
+    saga_push._last[saga_push._key(folder)] = due + 30
+    saga_push._due.clear()
+    saga_push.schedule(folder, now=due + 31)
+    assert saga_push._due[saga_push._key(folder)] >= due + 30 + saga_push.GAP
+
+    saga_push._due.clear()
+    monkeypatch.setattr(saga_push.sync, "is_linked", lambda _folder: False)  # not linked
+    saga_push.schedule(folder, now=0)
+    assert tick(1e9) is None and len(pushed) == 1 and not saga_push.pending(folder)
+    monkeypatch.setattr(saga_push.sync, "is_linked", lambda _folder: True)
+    saga_push.schedule(tmp_path / "another", now=0)  # not the open investigation: forgotten
+    assert tick(1e9) is None and len(pushed) == 1 and not saga_push.pending(tmp_path / "another")
+
+    def failing(*_args, **_kwargs):
+        raise saga_push.sync.SyncError("no network")
+
+    monkeypatch.setattr(saga_push.sync, "push", failing)  # logged, never raised
+    saga_push.schedule(folder, now=0)
+    assert tick(1e9) is None

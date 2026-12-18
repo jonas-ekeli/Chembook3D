@@ -312,11 +312,14 @@ slot like any other job. Every prepare answers with its attempt ID and only the 
 lines of the input (D282); the person sees the whole input in the review.
 list_saga_node_attempts lists a node's attempts with their state: submit one still 'prepared'
 with submit_prepared_job rather than preparing it again, which uses one more of the request's
-starts. When a Saga node job ends
-without importing, get_saga_node_failure says why (D272c); only after a wall-time stop or an
-unconverged optimization, retry_saga_node_job prepares its one retry; a scan that timed out
-past its top goes on with prepare_saga_scan_top from its time-limit copy instead (A220). Never
-resubmit any other job yourself: report it and stop the node.
+starts. Each node has a handover note (D320b): read_node_handover gives the app's facts about
+its attempts and what an earlier agent, perhaps on another computer, wrote. Read the notes of
+the nodes with open Saga work when you start; before you wait for a job or stop, rewrite yours
+with write_node_handover (goal, what you tried, what you wait for, the next step).
+When a Saga node job ends without importing, get_saga_node_failure says why (D272c); only
+after a wall-time stop or an unconverged optimization, retry_saga_node_job prepares its one
+retry; a scan that timed out past its top goes on with prepare_saga_scan_top from its
+time-limit copy instead (A220). Never resubmit any other job yourself: report it and stop the node.
 When a submission is refused because Saga jobs are paused (D312e), the person or the operator
 paused every Saga submission: stop all Saga work, report it to the person and wait. Only they
 resume it; never look for another way around it (no other tool, server or operator command).
@@ -543,6 +546,8 @@ to ask, to show the person something first, or to wait for them to agree.
   each one every 30 minutes, imports what completed into its node and wakes you only when one
   ends. Do not check them in a loop or wake yourself to say they still run; end the turn with
   one line. While the login is gone the app waits for the person to log in again.
+- Handover notes (D320b): when this is switched on, read_node_handover for each node with open
+  Saga work first; update yours with write_node_handover before you end the turn to wait.
 - Saga exceptions (D303): a TS child from the top of a relaxed scan that still runs is
   possible only with the person's approval in the app (prepare_saga_scan_top with
   while_running and your reason, or saga_exception); "Work on its own" never grants it, so

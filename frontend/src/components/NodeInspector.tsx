@@ -27,6 +27,7 @@ import { UndoImportDialog } from './UndoImportDialog'
 import { UndoNodeMergeDialog } from './MergeNodesDialog'
 import { Modal } from './Modal'
 import { PinnedNotesSection } from './NoteContent'
+import { NodeHandover } from './NodeHandover'
 import { SplitDialog } from './PathwayInspectors'
 import { StericsSection } from './Sterics'
 import { recordNames } from '../names'
@@ -792,6 +793,8 @@ export function NodeInspector({
           onFixMode={onFixMode}
         />
       </section>
+
+      <NodeHandover nodeId={node.id} refreshKey={refreshKey} />
 
       <div className="jump-target column" id="node-transitions" ref={target('transitions')} tabIndex={-1}>
         {isSpecies ? (

@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from chembook3d import __version__, cloud_jobs, local_tools, saga_watch
+from chembook3d import __version__, cloud_jobs, local_tools, saga_push, saga_watch
 from chembook3d.api.archive import router as archive_router
 from chembook3d.api.archive_delete import router as archive_delete_router
 from chembook3d.api.batch_imports import router as batch_router
@@ -42,6 +42,7 @@ from chembook3d.api.local import router as local_router
 from chembook3d.api.local_files import router as local_files_router
 from chembook3d.api.lookup import router as lookup_router
 from chembook3d.api.measurements import router as measurement_router
+from chembook3d.api.node_handover import router as node_handover_router
 from chembook3d.api.node_merge import router as node_merge_router
 from chembook3d.api.notes import router as note_router
 from chembook3d.api.page import router as page_router
@@ -142,8 +143,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     lifetime = app.state.lifetime
     watcher = asyncio.create_task(watch(lifetime)) if lifetime.launched else None
     saga = asyncio.create_task(saga_watch.run(app))  # D272g: follows Claude's Saga jobs
+    pusher = asyncio.create_task(saga_push.run(app))  # D320e: push after Saga changes
     yield
     saga.cancel()
+    pusher.cancel()
     if watcher is not None:
         watcher.cancel()
     app.state.claude_panel.close_all()  # stop Claude Code in any open panel (D92)
@@ -242,6 +245,7 @@ def create_app(launched: bool = False, notices: list[str] | None = None) -> Fast
     app.include_router(builder_router)  # D139
     app.include_router(server_files_router)  # D124
     app.include_router(hpc_job_router)  # D266: loopback preparation/submission pilot
+    app.include_router(node_handover_router)  # D320b
     app.include_router(saga_lease_router)  # D320c: Take over and Hand over, the person's
     app.include_router(standing_rules_router)  # D306
     app.include_router(archive_router)  # D315

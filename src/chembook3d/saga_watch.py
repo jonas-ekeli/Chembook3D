@@ -105,6 +105,7 @@ def follow(attempt: str, record: dict, job_id: str, *, unattended: bool = False)
         "salvaged": None,  # D303e: when and why it was stopped to salvage
         "input_name": record["input_name"],
         "submitted": _stamp(_now()),
+        "computer": saga_lease.computer()["name"],  # D320b: shown in the node's handover note
         "state": "submitted",
         "ending": None,  # completed, timed_out, cancelled, abnormal or unknown
         "evidence": None,

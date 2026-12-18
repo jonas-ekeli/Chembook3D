@@ -179,6 +179,14 @@ follows them it says "This computer follows these Saga jobs". To move them:
   computer submitted after its last sync is then recovered from what Saga keeps and marked "recovered from
   Saga"; nothing is submitted again.
 
+Each node has a handover note, which travels with the investigation: the app writes the facts (each Saga
+job with its Slurm ID, state, when it was submitted and from which computer, and when the app looks next, and
+the node's local jobs, which are not handed over), and Claude writes what it was asked, what it tried, what
+it waits for and what to do next. Claude reads the notes of nodes with open Saga work when it starts, and
+updates its note before it waits or stops. You see the note in the node's "Saga work" section. A linked
+investigation is pushed to GitHub by itself about a minute after a Saga change (a submission, an import, a
+stop, a note, Take over or Hand over), at most once a minute; a playground is never pushed.
+
 Only you can take over or hand over, in the app; Claude cannot. Saga jobs in a playground stay on its
 computer: merge the playground or make it its own investigation first. This needs the helper installed
 again on Saga after the update that added it ([how](https://github.com/jonas-ekeli/Chembook3D/blob/main/docs/user-guide.md#install-or-update-the-saga-helper)).
