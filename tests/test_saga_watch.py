@@ -402,8 +402,8 @@ def test_two_computers_share_one_folders_saga_records(tmp_path, monkeypatch):
     # no local path, server entry or look in the files, and the Saga host and user stay
     for path in (saga_records.path(folder, attempt), saga_records.request_path(folder, request_id)):
         text = path.read_text("utf-8")
-        local = (str(folder), json.dumps(str(folder))[1:-1], folder.as_posix(), '"a1"')
-        assert "server_id" not in text and not any(item in text for item in local)
+        kept_out = (str(folder), json.dumps(str(folder))[1:-1], folder.as_posix(), '"a1"')
+        assert "server_id" not in text and not any(item in text for item in kept_out)
         assert HOST in text and USER in text
     assert "10:00:00" not in saga_records.path(folder, attempt).read_text("utf-8")
     assert not (tmp_path / "config-a" / "remote" / "prepared-jobs").exists()
