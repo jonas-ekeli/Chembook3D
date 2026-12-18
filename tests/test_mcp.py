@@ -85,6 +85,9 @@ NOT_OFFERED = re.compile(
     r"|hpc-jobs/[^/]+/attempts/[^/]+/stop"
     # D312e: Pause, Resume and Stop all of Saga jobs are the person's, on the page only
     r"|hpc-jobs/[^/]+/(pause|resume|stop-all)"
+    # D320c: the Saga lease's state, Take over and Hand over are the person's choice, on the
+    # page only; the agent can neither take nor release a lease
+    r"|hpc-jobs/[^/]+/lease(/take|/hand-over)?"
     # D303b: reached only through saga_exception's confirmation (ts_from_structure)
     r"|hpc-jobs/[^/]+/nodes/[^/]+/ts-from-structure"
     # D306c: the person sets and ends a standing rule on the page only; Claude may list them

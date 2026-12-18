@@ -17,8 +17,10 @@ attempt file holds, under one top-level `attempt`, `investigation_id`, `prepared
   (`api/hpc_jobs._imported`), never from a file.
 
 Nothing here names a local path (NFR-PORT-01). What stays on one computer is in the config
-folder, `remote/saga-local.json`: the computer's last look at each attempt and the folder an
-investigation was last opened from, which Stop all uses to reach every investigation here.
+folder, `remote/saga-local.json`: the computer's last look at each attempt, the folder an
+investigation was last opened from, which Stop all uses to reach every investigation here, and
+whether this computer handed the investigation's jobs over (`mark`, D320c). An attempt rebuilt
+from Saga's receipt after a Take over has a top-level `"recovered": "Saga"` (D320d).
 
 One process-wide lock covers every read-modify-write: the watcher thread and the HTTP routes
 may write the same attempt file. Files are replaced whole (a temporary file in the same
@@ -419,3 +421,21 @@ def known_folders() -> list[Path]:
             if folder not in found and directory(folder).is_dir():
                 found.append(folder)
     return found
+
+
+def mark(investigation_id: str, folder: Path | str, key: str, value: Any) -> None:
+    """Set (or, with None, clear) one of this computer's own marks on an investigation, such
+    as `handed_over` (D320c)."""
+    _edit_local(
+        investigation_id,
+        folder,
+        lambda mine: mine.__setitem__(key, value) if value is not None else mine.pop(key, None),
+    )
+
+
+def marked(investigation_id: str | None, key: str) -> Any:
+    if not investigation_id:
+        return None
+    with LOCK:
+        mine = _local().get(investigation_id)
+    return mine.get(key) if isinstance(mine, dict) else None

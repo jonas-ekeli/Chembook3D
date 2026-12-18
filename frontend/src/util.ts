@@ -151,13 +151,17 @@ export function limitText(seconds: number): string {
 
 /** D272g: what the Claude panel says about the Saga jobs the app follows for Claude, or null. */
 export function sagaWatchText(
-  saga: { following: number; running: number; paused: string[]; next_check: string | null } | null | undefined,
+  saga:
+    | { following: number; running: number; paused: string[]; next_check: string | null; elsewhere?: string | null }
+    | null
+    | undefined,
   clock: (iso: string) => string = (iso) =>
     new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
 ): string | null {
   if (!saga || saga.following === 0) return null
   const jobs = saga.following === 1 ? '1 Saga job' : `${saga.following} Saga jobs`
   const running = saga.running ? ` (${saga.running} running)` : ''
+  if (saga.elsewhere) return `Not following ${jobs} here: ${saga.elsewhere}` // D320c
   if (saga.paused.length) {
     return `Following ${jobs}${running}: paused until you log in to ${saga.paused.join(', ')} again.`
   }

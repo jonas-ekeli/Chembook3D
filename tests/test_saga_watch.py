@@ -5,12 +5,15 @@ The watcher's reads on the fake Saga are in `tests/test_remote.py`
 and the keeper without a server."""
 
 import asyncio
+import base64
 import hashlib
 import io
 import json
 import secrets
+import sys
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import anyio
@@ -19,7 +22,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from chembook3d import investigation as inv
-from chembook3d import keep_going, saga_carry, saga_records, saga_watch
+from chembook3d import keep_going, saga_carry, saga_lease, saga_records, saga_watch
 from chembook3d.api import hpc_jobs
 from chembook3d.models import Calculation, Node
 from chembook3d.remote import client, keeper, servers
@@ -501,3 +504,142 @@ def test_records_move_into_the_folder_at_the_first_open(tmp_path, monkeypatch):
         assert saga_watch._to_import_again(opened, [entry]) == []
     finally:
         opened.close()
+
+
+# ---------- D320c-d: one computer at a time, Take over and recovery ----------
+
+KEY = b"k" * 32
+
+
+class _Saga:
+    """Saga as two computers' keepers reach it: the real helper's lease and attempt list on a
+    control folder, the scoped read of a reviewed input; anything else (a submission) fails."""
+
+    def __init__(self, tmp_path):
+        self.control = tmp_path / "saga" / "control"
+        self.root = tmp_path / "saga" / "work"
+        self.control.mkdir(parents=True, mode=0o700)
+        self.root.mkdir(parents=True)
+        self.calls: list[tuple[str, dict]] = []
+
+    async def call(self, op, timeout=None, **kw):
+        from chembook3d.remote import job_pilot
+        from chembook3d.remote import saga_prepare as helper
+
+        self.calls.append((op, kw))
+        if op == "status":
+            return {"sessions": [{"server": {"id": "saga"}}]}
+        if op == "read":
+            data = Path(kw["path"]).read_bytes()
+            return {"data": base64.b64encode(data).decode(), "size": len(data), "path": kw["path"]}
+        assert op == "saga_node_lease", op  # never a node job: nothing is submitted
+        request = dict(kw["request"])
+        if request["operation"] == "node_attempts":
+            found = helper.node_attempts(self.control, self.root, request["investigation"])
+            return {"result": {"attempts": found, "key_id": "1" * 64}}
+        if request["operation"] in ("take_lease", "release_lease"):
+            request["signature"] = job_pilot.signature(KEY, request)
+        try:
+            return {"result": helper.lease_operation(self.control, self.root, request, KEY.hex())}
+        except ValueError as exc:
+            raise client.KeeperError(str(exc)) from exc
+
+    def submitted_elsewhere(self, attempt, uuid, node_id, text) -> None:
+        """A job the other computer submitted after its last push: claim, receipt, prepared
+        record and reviewed input on Saga only."""
+        from chembook3d.remote import saga_prepare as helper
+
+        paths = helper.node_paths(self.control, attempt)
+        ids = {"investigation": uuid, "node": node_id}
+        helper.atomic_write(paths["submit_claim"], json.dumps(ids).encode())
+        receipt = {"state": "submitted", "job_id": "72413", "detail": None, **ids}
+        helper.atomic_write(paths["receipt"], json.dumps(receipt).encode())
+        record = {"kind": "parent", "request": "5" * 32, "attempt": attempt, "charge": 0,
+                  "multiplicity": 1, "input_name": "guess.inp", "nodes": 1, "cores": 40,
+                  "hours": 24, "revision": hashlib.sha256(text.encode()).hexdigest()}  # fmt: skip
+        helper.atomic_write(paths["done"], json.dumps(record).encode())
+        (self.root / f"node-{attempt}").mkdir()
+        (self.root / f"node-{attempt}" / "guess.inp").write_text(text)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the helper runs on Linux")
+def test_one_computer_follows_and_the_other_takes_over_and_recovers(
+    local,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    """T-SSH-69, T-SSH-70, D320c-d: B's watcher does not follow, import or renew while A holds
+    the lease; the person's Take over on B (forced past A's unlapsed lease) rebuilds the job A
+    submitted after its last push from Saga's receipt, marked recovered, without submitting
+    anything; A is then refused, Stop all on A leaves B's jobs; Hand over on B releases."""
+    saga = _Saga(tmp_path)
+    monkeypatch.setattr(client, "call", saga.call)
+    investigation = local.app.state.investigation
+    folder, uuid = investigation.folder, investigation.info().uuid
+    with investigation.sessions.begin() as db:
+        node = Node(label="TS1")
+        db.add(node)
+        db.flush()
+        node_id = node.id
+
+    def computer(name):
+        _computer(monkeypatch, tmp_path, name)
+        monkeypatch.setattr("chembook3d.sync.host", lambda: f"PC-{name.upper()}")
+
+    computer("a")
+    record = _prepared(folder, uuid, server_id="saga", node_id=node_id)
+    hpc_jobs._store_record(ATTEMPT, record)
+    saga_watch.follow(ATTEMPT, record, "72412")
+    target = [HOST, 22, USER]
+    assert asyncio.run(saga_lease.renew("saga", target, investigation))["name"] == "PC-A"
+    later = secrets.token_hex(16)
+    text = "%CHK=guess\n#P opt freq\n\nguess\n\n0 1\nO 0 0 0\n"
+    saga.submitted_elsewhere(later, uuid, node_id, text)
+
+    computer("b")
+    local.put("/api/claude/autonomy", json=ON, headers=ORIGIN)
+    saga.calls.clear()
+    assert asyncio.run(saga_watch.check(local.app, force=True)) == []
+    assert [c[1]["request"]["operation"] for c in saga.calls if c[0] != "status"] == [
+        "renew_lease"
+    ]  # refused: no look, no import
+    assert "followed by PC-A" in saga_watch.summary(folder)["elsewhere"]
+    state = local.get("/api/hpc-jobs/saga/lease", headers=ORIGIN).json()
+    assert state["lease"]["name"] == "PC-A" and not state["lease"]["mine"]
+    assert state["lease"]["lapsed"] is False and state["computer"] == "PC-B"
+    refused = local.post("/api/hpc-jobs/saga/lease/take", json={}, headers=ORIGIN)
+    assert refused.status_code == 409 and "followed by PC-A" in refused.text
+    agent = {**ORIGIN, "x-chembook-client": "claude"}
+    assert local.post("/api/hpc-jobs/saga/lease/take", json={"force": True},
+                      headers=agent).status_code == 403  # fmt: skip
+    taken = local.post("/api/hpc-jobs/saga/lease/take", json={"force": True}, headers=ORIGIN)
+    assert taken.status_code == 200, taken.text
+    answer = taken.json()
+    assert answer["previous"]["name"] == "PC-A" and answer["lease"]["mine"]
+    assert answer["recovered"] == [later] and answer["skipped"] == []
+    rebuilt = saga_records.load(folder, later)
+    assert rebuilt["recovered"] == "Saga" and rebuilt["investigation_id"] == uuid
+    assert rebuilt["prepared"]["input"] == text and rebuilt["prepared"]["node_label"] == "TS1"
+    assert rebuilt["watch"]["job_id"] == "72413" and rebuilt["watch"]["submitted"] is None
+    assert "seed" not in rebuilt["prepared"]  # unknown stays unknown
+    found, _ = hpc_jobs._record("saga", later, folder, uuid, require_identity=True)
+    assert found["revision"] == hashlib.sha256(text.encode()).hexdigest()
+    assert all(op in ("status", "saga_node_lease", "read") for op, _ in saga.calls)
+
+    computer("a")  # A wakes up: refused, and Stop all leaves B's jobs
+    assert asyncio.run(saga_watch.check(local.app, force=True)) == []
+    assert "followed by PC-B" in saga_watch.summary(folder)["elsewhere"]
+    leases = asyncio.run(hpc_jobs._leases("saga"))
+    assert hpc_jobs._unfinished("saga", leases) == []
+    assert local.post("/api/hpc-jobs/saga/lease/hand-over", headers=ORIGIN).status_code == 409
+
+    computer("b")
+    handed = local.post("/api/hpc-jobs/saga/lease/hand-over", headers=ORIGIN)
+    assert handed.status_code == 200 and handed.json() == {"released": True, "sync": None}
+    saga.calls.clear()
+    assert asyncio.run(saga_watch.check(local.app, force=True)) == []
+    assert not [c for c in saga.calls if c[0] != "status"]  # B no longer asks
+    assert saga_watch.summary(folder)["elsewhere"] == saga_lease.HANDED_OVER
+    computer("a")
+    saga_watch.lease_changed(folder)
+    assert asyncio.run(saga_lease.renew("saga", target, investigation))["name"] == "PC-A"

@@ -19,7 +19,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import select
 
-from chembook3d import saga_records
+from chembook3d import saga_lease, saga_records
 from chembook3d.api import routes
 from chembook3d.api.remote import _check, _saved
 from chembook3d.api.routes import _investigation
@@ -460,7 +460,12 @@ async def _prepare_node_job(
     try:
         try:
             reply = await client.call(
-                "saga_prepare_node", server=server_id, target=target, request=wire, timeout=115
+                "saga_prepare_node",
+                server=server_id,
+                target=target,
+                request=wire,
+                lease=saga_lease.acting(opened),  # D320c
+                timeout=115,
             )
         except client.KeeperError as exc:
             if continued is None or "(D271c)" not in str(exc):
@@ -469,7 +474,12 @@ async def _prepare_node_job(
             request_id = wire["request"] = secrets.token_hex(16)
             continued = None
             reply = await client.call(
-                "saga_prepare_node", server=server_id, target=target, request=wire, timeout=115
+                "saga_prepare_node",
+                server=server_id,
+                target=target,
+                request=wire,
+                lease=saga_lease.acting(opened),  # D320c
+                timeout=115,
             )
     except client.KeeperError as exc:
         if "Unknown operation" in str(exc):
@@ -1195,8 +1205,15 @@ def describe_submission(session, params: dict) -> tuple[str, str]:
 
 
 async def _call(
-    server_id: str, request: dict, target: list, key: bytes | None, key_id=None, directory=None
+    server_id: str,
+    request: dict,
+    target: list,
+    key: bytes | None,
+    key_id=None,
+    directory=None,
+    lease: dict | None = None,
 ) -> dict:
+    """`lease` (D320c): for a node job, the acting computer and investigation."""
     try:
         if key is None:
             ts = request["operation"] in {"submit_ts", "ts_status"}
@@ -1209,6 +1226,7 @@ async def _call(
                 key_id=key_id,
                 request=request,
                 **({"directory": directory} if ts or node else {}),
+                **({"lease": lease} if node else {}),
                 timeout=115,
             )
         else:
@@ -1311,6 +1329,7 @@ async def _saga_parent_evidence(
         None,
         parent["key_id"],
         parent["directory"],
+        saga_lease.acting(parent),  # D320c
     )
     job_id = status.get("job_id")
     if status.get("state") != "submitted" or not job_id:
@@ -1476,7 +1495,13 @@ async def _action(request: Request, server_id: str, attempt: str, operation: str
         if ts:
             payload.update({k: record[k] for k in ("review_sha256", "checkpoint_sha256")})
     result = await _call(
-        server_id, payload, record["target"], key, record["key_id"], record["directory"]
+        server_id,
+        payload,
+        record["target"],
+        key,
+        record["key_id"],
+        record["directory"],
+        saga_lease.acting(record) if record.get("pilot") == _SAGA_NODE else None,
     )
     if record.get("pilot") == _SAGA_TS and any(
         result.get(k) != record[k]
@@ -1583,6 +1608,7 @@ async def _prepare_saga_child(server_id: str, parent_attempt: str, parent: dict,
             server=server_id,
             target=parent["target"],
             request=wire,
+            lease=saga_lease.acting(parent),
             timeout=115,
         )
     except client.KeeperError as exc:
@@ -1786,7 +1812,12 @@ async def _prepare_top(
         fields = fields | {"exception"}
     try:
         reply = await client.call(
-            "saga_prepare_node", server=server_id, target=scan["target"], request=wire, timeout=115
+            "saga_prepare_node",
+            server=server_id,
+            target=scan["target"],
+            request=wire,
+            lease=saga_lease.acting(scan),
+            timeout=115,
         )
     except client.KeeperError as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -2213,6 +2244,7 @@ async def _snapshot(server_id: str, attempt: str, record: dict, purpose: str) ->
             key_id=record["key_id"],
             request=wire,
             directory=record["directory"],
+            lease=saga_lease.acting(record),
             timeout=115,
         )
     except client.KeeperError as exc:
@@ -2241,6 +2273,7 @@ async def _salvage(server_id: str, attempt: str, record: dict, exception: dict) 
             key_id=record["key_id"],
             request=wire,
             directory=record["directory"],
+            lease=saga_lease.acting(record),
             timeout=115,
         )
     except client.KeeperError as exc:
@@ -2695,7 +2728,12 @@ async def _prepare_structure(
     try:
         try:
             reply = await client.call(
-                "saga_prepare_node", server=server_id, target=target, request=wire, timeout=115
+                "saga_prepare_node",
+                server=server_id,
+                target=target,
+                request=wire,
+                lease=saga_lease.acting(opened),  # D320c
+                timeout=115,
             )
         except client.KeeperError as exc:
             if continued is None or "(D271c)" not in str(exc):
@@ -2704,7 +2742,12 @@ async def _prepare_structure(
             request_id = wire["request"] = secrets.token_hex(16)
             continued = None
             reply = await client.call(
-                "saga_prepare_node", server=server_id, target=target, request=wire, timeout=115
+                "saga_prepare_node",
+                server=server_id,
+                target=target,
+                request=wire,
+                lease=saga_lease.acting(opened),  # D320c
+                timeout=115,
             )
     except client.KeeperError as exc:
         if "Unknown operation" in str(exc):
@@ -2840,7 +2883,12 @@ async def prepare_saga_scan_next(
         fields = fields | {"snapshot"}
     try:
         reply = await client.call(
-            "saga_prepare_node", server=server_id, target=scan["target"], request=wire, timeout=115
+            "saga_prepare_node",
+            server=server_id,
+            target=scan["target"],
+            request=wire,
+            lease=saga_lease.acting(scan),
+            timeout=115,
         )
     except client.KeeperError as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -2918,6 +2966,7 @@ async def _scan_output_digest(server_id: str, scan_attempt: str, scan: dict) -> 
         None,
         scan["key_id"],
         scan["directory"],
+        saga_lease.acting(scan),  # D320c
     )
     if status.get("state") != "submitted" or not status.get("job_id"):
         raise HTTPException(409, "Choose a submitted scan with a recorded Slurm receipt.")
@@ -3197,6 +3246,7 @@ async def _saga_finished_output(
         None,
         record["key_id"],
         record["directory"],
+        saga_lease.acting(record),  # D320c
     )
     job_id = status.get("job_id")
     if (
@@ -3580,6 +3630,7 @@ async def prepare_saga_node_sp(server_id: str, attempt: str, request: Request):
         None,
         source["key_id"],
         source["directory"],
+        saga_lease.acting(source),  # D320c
     )
     job_id = status.get("job_id")
     if status.get("state") != "submitted" or not job_id:
@@ -3625,6 +3676,7 @@ async def prepare_saga_node_sp(server_id: str, attempt: str, request: Request):
             server=server_id,
             target=source["target"],
             request=wire,
+            lease=saga_lease.acting(source),
             timeout=115,
         )
     except client.KeeperError as exc:
@@ -3717,6 +3769,7 @@ async def _node_failure(server_id: str, attempt: str, record: dict) -> dict:
             key_id=record["key_id"],
             request=request,
             directory=record["directory"],
+            lease=saga_lease.acting(record),
             timeout=115,
         )
     except client.KeeperError as exc:
@@ -3773,6 +3826,7 @@ async def node_progress(
             key_id=record["key_id"],
             request=wire,
             directory=record["directory"],
+            lease=saga_lease.acting(record),
             timeout=115,
         )
     except client.KeeperError as exc:
@@ -3933,6 +3987,7 @@ async def retry_saga_node_job(server_id: str, attempt: str, request: Request):
             server=server_id,
             target=source["target"],
             request=wire,
+            lease=saga_lease.acting(source),
             timeout=115,
         )
     except client.KeeperError as exc:
@@ -4272,6 +4327,7 @@ async def _cancel(server_id: str, attempt: str, record: dict) -> dict:
             key_id=record["key_id"],
             request=wire,
             directory=record["directory"],
+            lease=saga_lease.acting(record),
             timeout=115,
         )
     except client.KeeperError as exc:
@@ -4288,14 +4344,39 @@ async def _cancel(server_id: str, attempt: str, record: dict) -> dict:
 _PAUSE_REFUSAL = "Only the person pauses, resumes or stops Saga jobs, from the app's own page."
 
 
-def _unfinished(server_id: str) -> list[dict]:
+def _unfinished(server_id: str, leases: dict | None = None) -> list[dict]:
     """A226 (5): the node jobs of this server the watcher follows that are still submitted,
     queued or running, in any investigation this computer knows (D320a: read from each one's
-    folder), oldest first. The operator's test jobs (D266) are not followed, so never listed."""
-    return [job for job, _folder in _unfinished_in(server_id)]
+    folder) and acts on by its Saga lease (D320c, `_leased_here`), oldest first. The
+    operator's test jobs (D266) are not followed, so never listed."""
+    return [job for job, _folder in _unfinished_in(server_id, leases)]
 
 
-def _unfinished_in(server_id: str) -> list[tuple[dict, Path]]:
+async def _leases(server_id: str) -> dict | None:
+    """D320c: every lease on this Saga account by investigation ID; None when Saga cannot be
+    asked (then the helper still refuses another computer's jobs at the stop)."""
+    try:
+        found = await saga_lease.call(server_id, _target(server_id), {"operation": "lease_status"})
+    except HTTPException:
+        return None
+    return {lease["investigation"]: lease for lease in found["leases"]}
+
+
+def _leased_here(investigation_id: str | None, leases: dict | None) -> bool:
+    """D320c: whether this computer acts on an investigation's jobs: not after it handed them
+    over, and not while another computer holds the lease (lapsed or not; a free one is taken
+    by the first act)."""
+    if saga_lease.handed_over(investigation_id):
+        return False
+    lease = (leases or {}).get(investigation_id)
+    return (
+        lease is None
+        or lease["released"] is not None
+        or lease["computer"] == saga_lease.computer()["id"]
+    )
+
+
+def _unfinished_in(server_id: str, leases: dict | None = None) -> list[tuple[dict, Path]]:
     from chembook3d import saga_watch
 
     return [
@@ -4312,6 +4393,7 @@ def _unfinished_in(server_id: str) -> list[tuple[dict, Path]]:
             Path(e["folder"]),
         )
         for e in saga_watch.unfinished(server_id)
+        if _leased_here(e.get("investigation_id"), leases)
     ]
 
 
@@ -4338,8 +4420,8 @@ async def saga_pause_state(server_id: str, request: Request):
     """D312e: for the Saga section's band and Stop all's confirmation (NFR-UX-01). Answers
     `{"paused": bool | null, "error": str | null, "jobs": [job]}`: `paused` as the helper
     reports it now (null, with `error` saying why, when Saga cannot be asked, e.g. no login);
-    `jobs`, from the records of the investigations this computer knows, what Stop all would
-    stop, oldest first, each
+    `jobs`, from the records of the investigations this computer knows and acts on by their
+    Saga lease (D320c), what Stop all would stop, oldest first, each
     `{"attempt", "job_id", "name", "investigation", "state", "submitted", "stopped"}` (`name`
     such as "Saga TS child of node TS1", `investigation` its folder's name, `state` submitted,
     queued or running, `stopped` when the person stopped it before, or null). The person's
@@ -4347,16 +4429,17 @@ async def saga_pause_state(server_id: str, request: Request):
     page-only by Origin.)"""
     _persons_own(request, _PAUSE_REFUSAL, page_only=False)
     target = _target(server_id)
-    paused, error = None, None
+    paused, error, leases = None, None, None
     quiet = client.QUIET.set(True)  # D312d: a status read for the page is not use of the login
     try:
         await saga_budget(server_id, target)
         paused = _last_paused.get(server_id)
+        leases = await _leases(server_id)  # D320c: what Stop all stops goes by the lease
     except HTTPException as exc:
         error = str(exc.detail)
     finally:
         client.QUIET.reset(quiet)
-    jobs = await asyncio.to_thread(_unfinished, server_id)
+    jobs = await asyncio.to_thread(_unfinished, server_id, leases)
     return {"paused": paused, "error": error, "jobs": jobs}
 
 
@@ -4382,10 +4465,10 @@ async def resume_saga_jobs(server_id: str, request: Request):
 @router.post("/{server_id}/stop-all")
 async def stop_all_saga_jobs(server_id: str, request: Request):
     """D312e: the person's Stop all: Pause first, then the person's signed Stop of every job
-    `GET /pause` lists (A226 (5)), one after another. A failed Pause does not hold back the
-    stops. Answers `{"paused": bool, "pause_error": str | null, "jobs": [job]}`, each job as
-    `GET /pause` lists it plus `"outcome": "stopped" | "failed"` and `"detail"`: what scancel
-    said, or why it was not stopped. Page-only; not an MCP tool."""
+    `GET /pause` lists (A226 (5); by the lease, D320c), one after another. A failed Pause
+    does not hold back the stops. Answers `{"paused": bool, "pause_error": str | null,
+    "jobs": [job]}`, each job as `GET /pause` lists it plus `"outcome": "stopped" | "failed"`
+    and `"detail"`: what scancel said, or why it was not stopped. Page-only; not an MCP tool."""
     _persons_own(request, _PAUSE_REFUSAL)
     await _no_arguments(request, "Only the server ID is accepted.")
     target = _target(server_id)
@@ -4395,7 +4478,8 @@ async def stop_all_saga_jobs(server_id: str, request: Request):
     except HTTPException as exc:
         pause_error = str(exc.detail)
     jobs = []
-    for job, folder in await asyncio.to_thread(_unfinished_in, server_id):
+    leases = await _leases(server_id)  # D320c: the jobs this computer acts on by the lease
+    for job, folder in await asyncio.to_thread(_unfinished_in, server_id, leases):
         try:
             record = await asyncio.to_thread(
                 _stop_record, server_id, target, job["attempt"], folder

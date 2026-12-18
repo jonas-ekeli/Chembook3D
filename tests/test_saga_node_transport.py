@@ -21,6 +21,7 @@ POLICY = saga_access.NodePolicy(
     },
     b"k" * 32,
 )
+LEASE = {"computer": "c" * 32, "name": "PC-A", "investigation": "e" * 32, "node": "d" * 32}
 REQUEST = {
     "request": "3" * 32,
     "attempt": "4" * 32,
@@ -289,15 +290,21 @@ def _worker(tmp_path, monkeypatch, connection):
 
 def test_keeper_prepares_and_adds_only_the_key_digest(tmp_path, monkeypatch):
     worker = _worker(tmp_path, monkeypatch, responding(_preview()))
-    msg = {"op": "saga_prepare_node", "token": worker.token, "server": "saga", "target": TARGET}
+    msg = {"op": "saga_prepare_node", "token": worker.token, "server": "saga", "target": TARGET,
+           "lease": LEASE}  # fmt: skip
     reply = asyncio.run(worker.dispatch(msg["op"], {**msg, "request": REQUEST}))
     assert reply["ok"], reply
     assert reply["result"]["key_id"] == POLICY.key_id and reply["target"] == TARGET
     assert POLICY.key.hex() not in json.dumps(reply)
+    # D320c: the helper is told which computer acts on which investigation
+    sent = json.loads(worker.sessions["saga"].conn.run.await_args.kwargs["input"])
+    assert sent["by"] == LEASE and sent["operation"] == "prepare_node"
     for change in (
         {"target": [TARGET[0], 2222, TARGET[2]]},
         {"request": {**REQUEST, "operation": "submit_node"}},
         {"extra": True},
+        {"lease": {**LEASE, "computer": "PC-A"}},
+        {"lease": None},
     ):
         worker = _worker(tmp_path, monkeypatch, AsyncMock())
         reply = asyncio.run(worker.dispatch(msg["op"], {**msg, "request": REQUEST, **change}))
@@ -335,11 +342,16 @@ def test_keeper_signs_only_for_the_current_enrollment_and_destination(
         "key_id": change.get("key_id", POLICY.key_id),
         "directory": change.get("directory", _job_reply()["directory"]),
         "request": request,
+        "lease": LEASE,
     }
     reply = asyncio.run(worker.dispatch(msg["op"], msg))
     assert reply["ok"] is (not change), reply
     if change:
         connection.run.assert_not_awaited()
+    else:  # D320c: `by` goes beside the signed request, not inside the signature
+        sent = json.loads(connection.run.await_args.kwargs["input"])
+        assert sent.pop("by") == LEASE
+        assert sent.pop("signature") == job_pilot.signature(POLICY.key, request)
 
 
 CHILD_REQUEST = {
@@ -411,3 +423,62 @@ def test_child_preview_echoes_parent_mode_and_digests(change):
         "operation": "prepare_node_child",
         **CHILD_REQUEST,
     }
+
+
+def _lease(**changes):
+    lease = dict(investigation="e" * 32, computer="c" * 32, name="PC-A", playground=None,
+                 parent=None, taken=1, renewed=2, released=None, lapsed=False)  # fmt: skip
+    return {**lease, **changes}
+
+
+def test_keeper_signs_take_over_and_hand_over_and_checks_the_lease(tmp_path, monkeypatch):
+    """T-SSH-69, D320c: Take over and Hand over's release are signed, the renewal is not; the
+    helper's answer must be a lease of this computer and investigation; D320d: the attempt list
+    gets the enrollment's key digest for a rebuilt record."""
+    by = {k: v for k, v in LEASE.items() if k != "node"}
+    msg = {"op": "saga_node_lease", "token": "t", "server": "saga", "target": TARGET}
+    cases = [
+        ({"operation": "take_lease", "by": by, "force": True},
+         {"lease": _lease(), "previous": _lease(computer="b" * 32, name="PC-B", lapsed=True)}),
+        ({"operation": "release_lease", "by": by}, {"lease": _lease(released=3)}),
+        ({"operation": "renew_lease", "by": by}, {"lease": _lease()}),
+        ({"operation": "lease_status", "investigation": "e" * 32},
+         {"now": 5, "lapse": 7200, "leases": [_lease()]}),
+    ]  # fmt: skip
+    for request, result in cases:
+        connection = responding(result)
+        worker = _worker(tmp_path, monkeypatch, connection)
+        reply = asyncio.run(worker.dispatch(msg["op"], {**msg, "request": request}))
+        assert reply == {"ok": True, "result": result}, request
+        sent = json.loads(connection.run.await_args.kwargs["input"])
+        signed = request["operation"] in ("take_lease", "release_lease")
+        assert ("signature" in sent) is signed
+        if signed:
+            assert sent.pop("signature") == job_pilot.signature(POLICY.key, request)
+    bad = [
+        ({"operation": "renew_lease", "by": by}, {"lease": _lease(computer="b" * 32)}),
+        ({"operation": "release_lease", "by": by}, {"lease": _lease()}),  # not released
+        ({"operation": "renew_lease", "by": by}, {"lease": _lease(name="PC\n-A")}),
+        ({"operation": "take_lease", "by": by, "force": "yes"}, None),
+        ({"operation": "take_lease", "by": {**by, "investigation": "x"}, "force": False}, None),
+        ({"operation": "lease_status", "investigation": "e" * 32, "extra": 1}, None),
+        ({"operation": "steal_lease", "by": by}, None),
+    ]
+    for request, result in bad:
+        connection = responding(result)
+        worker = _worker(tmp_path, monkeypatch, connection)
+        reply = asyncio.run(worker.dispatch(msg["op"], {**msg, "request": request}))
+        assert not reply["ok"], request
+        if result is None:
+            connection.run.assert_not_awaited()
+    found = {"attempt": "4" * 32, "node": "d" * 32, "state": "submitted", "job_id": "72412",
+             "detail": None, "receipt": True, "record": {"attempt": "4" * 32}, "input": "kept",
+             "directory": ROOT + "/node-" + "4" * 32}  # fmt: skip
+    worker = _worker(tmp_path, monkeypatch, responding({"attempts": [found]}))
+    request = {"operation": "node_attempts", "investigation": "e" * 32}
+    reply = asyncio.run(worker.dispatch(msg["op"], {**msg, "request": request}))
+    assert reply["ok"] and reply["result"]["key_id"] == POLICY.key_id
+    worker = _worker(
+        tmp_path, monkeypatch, responding({"attempts": [{**found, "directory": "/elsewhere"}]})
+    )
+    assert not asyncio.run(worker.dispatch(msg["op"], {**msg, "request": request}))["ok"]

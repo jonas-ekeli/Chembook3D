@@ -50,6 +50,7 @@ from chembook3d.api.playgrounds import router as playground_router
 from chembook3d.api.proposals import router as proposals_router
 from chembook3d.api.remote import router as remote_router
 from chembook3d.api.routes import close_and_push, router
+from chembook3d.api.saga_lease import router as saga_lease_router
 from chembook3d.api.scan_editor import router as scan_editor_router
 from chembook3d.api.scan_editor import scan_editors
 from chembook3d.api.scan_paths import router as scan_path_router
@@ -241,6 +242,7 @@ def create_app(launched: bool = False, notices: list[str] | None = None) -> Fast
     app.include_router(builder_router)  # D139
     app.include_router(server_files_router)  # D124
     app.include_router(hpc_job_router)  # D266: loopback preparation/submission pilot
+    app.include_router(saga_lease_router)  # D320c: Take over and Hand over, the person's
     app.include_router(standing_rules_router)  # D306
     app.include_router(archive_router)  # D315
     app.include_router(archive_delete_router)  # D315d: saved on this computer only

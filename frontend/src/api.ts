@@ -2894,6 +2894,31 @@ export type SagaStopAll = {
   pause_error: string | null
   jobs: (SagaPauseJob & { outcome: 'stopped' | 'failed'; detail: string })[]
 }
+/** D320c: who acts on an investigation's Saga jobs (times in UTC, ISO 8601). */
+export type SagaLease = {
+  name: string
+  mine: boolean
+  playground: string | null
+  taken: string
+  renewed: string
+  released: string | null
+  lapsed: boolean
+}
+export type SagaLeaseState = {
+  computer: string
+  lease: SagaLease | null
+  handed_over: boolean
+  playgrounds: SagaLease[]
+  lapse_hours: number | null
+  error: string | null
+}
+export type SagaTakeOver = {
+  lease: SagaLease
+  previous: SagaLease | null
+  recovered: string[]
+  skipped: { attempt: string; reason: string }[]
+  error?: string
+}
 export type SagaRuleChoice = 'stop' | 'keep_running'
 
 /** D306f: one use of a standing rule. */
@@ -2944,6 +2969,8 @@ export type SagaWatch = {
   paused: string[]
   checked: string | null
   next_check: string | null
+  /** D320c: why this computer does not follow them (another holds the lease, or handed over). */
+  elsewhere?: string | null
   /** D272b: the jobs Claude submitted without the dialog, still followed, each with a Stop. */
   unattended?: SagaUnattended[]
   /** D272b: the standing budget as the app last read it from Saga. */
@@ -3357,6 +3384,18 @@ export const api = {
   /** D312e: Pause, then Stop of every unfinished job; one outcome per job. */
   stopAllSagaJobs: (serverId: string) =>
     request<SagaStopAll>('POST', `/hpc-jobs/${encodeURIComponent(serverId)}/stop-all`),
+  /** D320c: the Saga lease of the open investigation, read when the section shows. */
+  sagaLease: (serverId: string) => request<SagaLeaseState>('GET', `/hpc-jobs/${encodeURIComponent(serverId)}/lease`),
+  /** D320c-d: the person's Take over (`force` after the warning that the lease has not lapsed);
+   * the jobs Saga knows that the folder lacks are recovered, never submitted. */
+  takeSagaLease: (serverId: string, force: boolean) =>
+    request<SagaTakeOver>('POST', `/hpc-jobs/${encodeURIComponent(serverId)}/lease/take`, { force }),
+  /** D320c: the person's Hand over: stop following here, sync, release. */
+  handOverSagaLease: (serverId: string) =>
+    request<{ released: boolean; sync: string | null }>(
+      'POST',
+      `/hpc-jobs/${encodeURIComponent(serverId)}/lease/hand-over`,
+    ),
   /** D306: the open investigation's standing rules for Saga, newest first, and their limits. */
   sagaRules: () => request<{ rules: SagaRule[]; limits: SagaRuleLimits }>('GET', '/saga-rules'),
   /** D306: the person sets a rule (this page only; one active rule at a time). */

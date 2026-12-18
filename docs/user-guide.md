@@ -696,6 +696,26 @@ app asks, until you press **Resume**; jobs already queued or running go on. Whil
 jobs it would stop (name, investigation, state, Slurm job id) and asks you to confirm. It then pauses and stops
 each job, showing for each whether it was stopped or why not. Only you can do these, in the app; Claude cannot
 pause, resume or stop all. The state is read when the tab shows and after each action, not continuously.
+Stop all stops only the jobs of investigations this computer follows (see the next section).
+
+### Continuing Saga jobs on another computer
+
+The jobs of an investigation are followed by one computer at a time. The first computer that prepares,
+submits or looks at them on Saga follows them; Saga refuses the others. When you open the investigation on
+another computer, the Saga tab says "Saga jobs followed by PC-A, last look 10:42"; on the computer that
+follows them it says "This computer follows these Saga jobs". To move them:
+
+- **Hand over** on the first computer stops its watcher for this investigation, syncs it if it is linked to
+  GitHub, and lets the next computer that acts on the jobs follow them. If the sync does not finish, the jobs
+  stay where they are.
+- **Take over** on the second computer makes it follow them. It is offered at once when the first computer
+  has not looked for 2 hours (closed, asleep or logged out), and otherwise after a warning. Any job the first
+  computer submitted after its last sync is then recovered from what Saga keeps and marked "recovered from
+  Saga"; nothing is submitted again.
+
+Only you can take over or hand over, in the app; Claude cannot. Saga jobs in a playground stay on its
+computer: merge the playground or make it its own investigation first. This needs the helper installed
+again on Saga after the update that added it ([how](#install-or-update-the-saga-helper)).
 
 ### Job settings and budget for Claude's Saga jobs
 

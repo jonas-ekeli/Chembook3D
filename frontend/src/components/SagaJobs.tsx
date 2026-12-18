@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, type SagaPauseState, type SagaStopAll } from '../api'
+import { api, type SagaLeaseState, type SagaPauseState, type SagaStopAll, type SagaTakeOver } from '../api'
 import { errorText } from '../util'
 import { Modal } from './Modal'
 
@@ -58,6 +58,7 @@ export function SagaJobs({ serverId }: { serverId: string }) {
 
   return (
     <div className="saga-jobs" data-testid="saga-jobs">
+      <SagaLease serverId={serverId} />
       {paused && (
         <div className="notice warn" role="status">
           <strong>Saga jobs are paused</strong>
@@ -146,6 +147,136 @@ export function SagaJobs({ serverId }: { serverId: string }) {
               )}
             </>
           )}
+        </Modal>
+      )}
+    </div>
+  )
+}
+
+/** A last look in local time: the time today, else the date and time. */
+function lookText(iso: string): string {
+  const when = new Date(iso)
+  const time = when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  return when.toDateString() === new Date().toDateString() ? time : `${when.toLocaleDateString()} ${time}`
+}
+
+// D320c-d, D320f: which computer follows the open investigation's Saga jobs. Take over (with a
+// warning while the other computer's lease has not lapsed) and Hand over are the person's only;
+// read when the section shows and after each action.
+function SagaLease({ serverId }: { serverId: string }) {
+  const [state, setState] = useState<SagaLeaseState | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [warning, setWarning] = useState(false)
+  const [taken, setTaken] = useState<SagaTakeOver | null>(null)
+
+  const load = useCallback(async () => {
+    try {
+      setState(await api.sagaLease(serverId))
+    } catch {
+      setState(null) // no investigation open
+    }
+  }, [serverId])
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  async function run(action: () => Promise<unknown>) {
+    setBusy(true)
+    setError(null)
+    try {
+      await action()
+    } catch (err) {
+      setError(errorText(err))
+    }
+    setWarning(false)
+    await load()
+    setBusy(false)
+  }
+  const takeOver = (force: boolean) => run(async () => setTaken(await api.takeSagaLease(serverId, force)))
+
+  if (!state || (state.error && !error)) return null
+  const lease = state.lease
+  const other = lease && !lease.mine && !lease.released
+  const following = lease && lease.mine && !lease.released && !state.handed_over
+  const takeButton = (
+    <button
+      disabled={busy}
+      onClick={() => (other && !lease.lapsed ? setWarning(true) : void takeOver(false))}
+      title="Follow these Saga jobs on this computer; jobs Saga knows that this folder lacks are recovered"
+    >
+      Take over
+    </button>
+  )
+  return (
+    <div className="saga-lease" data-testid="saga-lease">
+      {following ? (
+        <div className="saga-jobs-row">
+          <span className="small">This computer follows these Saga jobs</span>
+          <button
+            disabled={busy}
+            title="Stop following them here, sync, and let another computer continue them"
+            onClick={() => void run(() => api.handOverSagaLease(serverId))}
+          >
+            Hand over
+          </button>
+        </div>
+      ) : other ? (
+        <div className="notice warn saga-jobs-row" role="status">
+          <span className="small">
+            Saga jobs followed by <strong>{lease.name}</strong>, last look {lookText(lease.renewed)}
+            {lease.lapsed && ' (lapsed)'}
+          </span>
+          {takeButton}
+        </div>
+      ) : state.handed_over || lease?.released ? (
+        <div className="saga-jobs-row">
+          <span className="muted small">
+            {state.handed_over
+              ? 'This computer handed these Saga jobs over.'
+              : `Handed over by ${lease?.name ?? 'another computer'}.`}
+          </span>
+          {takeButton}
+        </div>
+      ) : null}
+      {state.playgrounds.map((found) => (
+        <div key={`${found.playground}-${found.name}`} className="muted small">
+          Saga jobs of playground “{found.playground}” run on {found.mine ? 'this computer' : found.name}.
+        </div>
+      ))}
+      {taken && (
+        <div className="muted small" role="status">
+          Took over.{' '}
+          {taken.recovered.length
+            ? `Recovered ${taken.recovered.length} job${taken.recovered.length === 1 ? '' : 's'} from Saga.`
+            : 'Nothing to recover from Saga.'}
+          {taken.skipped.map((s) => ` ${s.attempt.slice(0, 8)}: ${s.reason}.`).join('')}
+          {taken.error && ` ${taken.error}`}
+        </div>
+      )}
+      {error && (
+        <div className="muted small" role="alert">
+          {error}
+        </div>
+      )}
+      {warning && lease && (
+        <Modal
+          title="Take over Saga jobs?"
+          onClose={() => setWarning(false)}
+          actions={
+            <>
+              <button onClick={() => setWarning(false)}>Cancel</button>
+              <button className="danger" disabled={busy} onClick={() => void takeOver(true)}>
+                {busy ? 'Taking over…' : 'Take over'}
+              </button>
+            </>
+          }
+        >
+          <p>
+            {lease.name} is still following these Saga jobs (last look {lookText(lease.renewed)}). After you take over,
+            it can no longer prepare, submit, stop or import them; jobs already queued or running go on.
+          </p>
+          <p className="muted">Hand over on {lease.name} is the safer way when you can reach it.</p>
         </Modal>
       )}
     </div>

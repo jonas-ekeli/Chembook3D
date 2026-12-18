@@ -665,8 +665,10 @@ def saved_outcome(receipt, claim):
         return uncertain if os.path.lexists(claim) else None
     except (OSError, ValueError):
         return uncertain
-    if not isinstance(stored, dict) or stored.keys() != {"state", "job_id", "detail"}:
+    # D320d: a node receipt also names its investigation and node; older receipts lack them
+    if not isinstance(stored, dict) or stored.keys() - RECEIPT_IDS != {"state", "job_id", "detail"}:
         return uncertain
+    stored = {k: stored[k] for k in ("state", "job_id", "detail")}
     if stored["detail"] is not None and not isinstance(stored["detail"], str):
         return uncertain
     if stored["state"] == "submitted":
@@ -710,21 +712,25 @@ def minimum_operation(request, policy):
 
 
 def claim_and_submit(
-    record, receipt, claim, folder, name, data, wrapper, checkpoint=None, resources=RESOURCES
-):
+    record, receipt, claim, folder, name, data, wrapper, checkpoint=None, resources=RESOURCES,
+    ids=None,
+):  # fmt: skip
+    """`ids` (D320d): a node job's investigation and node IDs, kept in its claim and receipt."""
     with open_directory(claim.parent, readable=True) as directory:
         try:
             fd = os.open(claim.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
         except FileExistsError:
             return {**record, **saved_outcome(receipt, claim)}
         try:
+            if ids:
+                os.write(fd, json.dumps(ids).encode())
             os.fsync(fd)
         finally:
             os.close(fd)
         os.fsync(directory)
         state, job_id, detail = stage_and_submit(folder, name, data, wrapper, checkpoint, resources)
         outcome = {"state": state, "job_id": job_id, "detail": detail}
-        atomic_write(receipt, json.dumps(outcome).encode())
+        atomic_write(receipt, json.dumps({**outcome, **(ids or {})}).encode())
         os.fsync(directory)
     return {**record, **outcome}
 
@@ -4115,6 +4121,216 @@ def set_pause(on, by="operator"):
         return os.path.lexists(path)
 
 
+# ---------- D320c-d: one computer at a time per investigation (the Saga lease) ----------
+# Each request that acts on an investigation's node jobs names the computer and the
+# investigation (`by`, from the keeper); inside .submit-node.lock the helper refuses it when
+# another computer holds an unlapsed lease, and asks for Take over when that lease lapsed. A
+# free lease (none, or released by Hand over) is taken by the first computer that acts; the
+# holder's own act renews it. It guards against mistakes between the person's computers, not
+# against programs on them. A damaged lease file reads as a lapsed lease of an unknown computer.
+
+LEASE_LAPSE = 2 * 3600  # seconds without a renewal after which a lease lapses (D320c, A234)
+LEASE_OPERATIONS = ("take_lease", "renew_lease", "release_lease", "lease_status", "node_attempts")
+LEASE_KEYS = ("investigation", "computer", "name", "playground", "parent", "taken", "renewed",
+              "released")  # fmt: skip
+RECEIPT_IDS = {"investigation", "node"}
+LISTED_ATTEMPTS = 500
+SHOWN_NAME = re.compile(r"[^\x00-\x1f\x7f]{1,80}")
+
+
+def lease_clock():
+    return int(time.time())
+
+
+def lease_by(by):
+    """The acting computer as the keeper names it: its ID and name, the investigation, and for
+    a playground (D320f) its name and the parent investigation; `node` where it is known."""
+    if (
+        not isinstance(by, dict)
+        or not {"computer", "name", "investigation"} <= set(by)
+        or not set(by) <= {"computer", "name", "investigation", "node", "playground", "parent"}
+        or ("playground" in by) != ("parent" in by)
+        or not all(isinstance(by[k], str) and HEX32.fullmatch(by[k])
+                   for k in ("computer", "investigation", "node", "parent") if k in by)
+        or not all(isinstance(by[k], str) and SHOWN_NAME.fullmatch(by[k])
+                   for k in ("name", "playground") if k in by)
+    ):  # fmt: skip
+        raise ValueError("This request does not name the computer and investigation (D320c).")
+    return by
+
+
+def valid_lease(lease):
+    return (
+        isinstance(lease, dict)
+        and set(lease) == set(LEASE_KEYS)
+        and all(isinstance(lease[k], str) and HEX32.fullmatch(lease[k])
+                for k in ("investigation", "computer"))
+        and isinstance(lease["name"], str) and SHOWN_NAME.fullmatch(lease["name"]) is not None
+        and (lease["playground"] is None) == (lease["parent"] is None)
+        and (lease["playground"] is None or (isinstance(lease["playground"], str)
+                                             and SHOWN_NAME.fullmatch(lease["playground"])))
+        and (lease["parent"] is None or HEX32.fullmatch(lease["parent"]) is not None)
+        and all(type(lease[k]) is int and lease[k] >= 0 for k in ("taken", "renewed"))
+        and (lease["released"] is None or type(lease["released"]) is int)
+    )  # fmt: skip
+
+
+def read_lease(control, investigation):
+    path = control / ("lease-" + investigation + ".json")
+    try:
+        lease = json.loads(private_read(path))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        lease = None
+    if not valid_lease(lease) or lease["investigation"] != investigation:
+        return {"investigation": investigation, "computer": "0" * 32,
+                "name": "an unknown computer", "playground": None, "parent": None,
+                "taken": 0, "renewed": 0, "released": None}  # fmt: skip
+    return lease
+
+
+def lease_lapsed(lease, now):
+    return now - lease["renewed"] >= LEASE_LAPSE
+
+
+def held_text(lease, now):
+    when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(lease["renewed"]))
+    if lease_lapsed(lease, now):
+        return ("The Saga jobs of this investigation were followed by " + lease["name"]
+                + " until " + when + "; that lease has lapsed. The person continues them here "
+                "with Take over in Chembook's Saga section (D320c).")  # fmt: skip
+    return ("The Saga jobs of this investigation are followed by " + lease["name"]
+            + " (last look " + when + "). Only that computer acts on them until it hands them "
+            "over, or the person presses Take over here (D320c).")  # fmt: skip
+
+
+def write_lease(control, by, now, taken):
+    lease = {"investigation": by["investigation"], "computer": by["computer"], "name": by["name"],
+             "playground": by.get("playground"), "parent": by.get("parent"), "taken": taken,
+             "renewed": now, "released": None}  # fmt: skip
+    atomic_write(control / ("lease-" + by["investigation"] + ".json"), json.dumps(lease).encode())
+    with open_directory(control, readable=True) as directory:
+        os.fsync(directory)
+    return lease
+
+
+def check_lease(control, by, now=None):
+    """Inside .submit-node.lock: refuse another computer's lease; take a free one (first use);
+    renew the acting computer's own, lapsed or not."""
+    now = lease_clock() if now is None else now
+    lease = read_lease(control, by["investigation"])
+    held = lease is not None and lease["released"] is None
+    if held and lease["computer"] != by["computer"]:
+        raise ValueError(held_text(lease, now))
+    return write_lease(control, by, now, lease["taken"] if held else now)
+
+
+def shown_lease(lease, now):
+    return None if lease is None else {**lease, "lapsed": lease_lapsed(lease, now)}
+
+
+def lease_operation(control, root, request, key):
+    """D320c: Take over (signed; `force` past an unlapsed lease, the person's confirmation),
+    the holder's renewal and Hand over's release (signed), the leases of an investigation and
+    its playgrounds, and (D320d) the attempts Saga knows of an investigation."""
+    operation = request["operation"]
+    now = lease_clock()
+    if operation in ("lease_status", "node_attempts"):
+        wanted = request.get("investigation")
+        if (
+            set(request) - {"investigation"} != {"operation"}
+            or (operation == "node_attempts" and "investigation" not in request)
+            or ("investigation" in request and not (isinstance(wanted, str)
+                                                    and HEX32.fullmatch(wanted)))
+        ):  # fmt: skip
+            raise ValueError("Unexpected fields for " + operation + ".")
+        if operation == "node_attempts":
+            check_root(root)
+            return {"attempts": node_attempts(control, root, wanted)}
+        with policy_lock(control, ".submit-node.lock"):
+            found = [read_lease(control, p.name[6:-5]) for p in control.glob("lease-*.json")
+                     if HEX32.fullmatch(p.name[6:-5])]  # fmt: skip
+        found = [shown_lease(lease, now) for lease in found if wanted is None
+                 or wanted in (lease["investigation"], lease["parent"])]  # fmt: skip
+        return {"now": now, "lapse": LEASE_LAPSE, "leases": found}
+    fields = {"operation", "by"}
+    if operation == "take_lease":
+        fields |= {"force", "signature"}
+    elif operation == "release_lease":
+        fields.add("signature")
+    if set(request) != fields or ("force" in request and type(request["force"]) is not bool):
+        raise ValueError("Unexpected fields for " + operation + ".")
+    if "signature" in request:  # the person's Take over and Hand over only
+        verify_signature(request, key)
+    by = lease_by(request["by"])
+    with policy_lock(control, ".submit-node.lock"):
+        lease = read_lease(control, by["investigation"])
+        free = lease is None or lease["released"] is not None
+        mine = not free and lease["computer"] == by["computer"]
+        if operation == "renew_lease":
+            return {"lease": shown_lease(check_lease(control, by, now), now)}
+        if operation == "release_lease":
+            if not mine:
+                raise ValueError(
+                    "This computer does not hold the Saga lease of this investigation."
+                )
+            lease["released"] = now
+            atomic_write(control / ("lease-" + by["investigation"] + ".json"),
+                         json.dumps(lease).encode())  # fmt: skip
+            return {"lease": shown_lease(lease, now)}
+        if not (free or mine or lease_lapsed(lease, now) or request["force"]):
+            raise ValueError(held_text(lease, now))
+        taken = write_lease(control, by, now, lease["taken"] if mine else now)
+        return {"lease": shown_lease(taken, now),
+                "previous": None if free or mine else shown_lease(lease, now)}  # fmt: skip
+
+
+def receipt_ids(paths):
+    """The investigation and node a node job's receipt (or, before it, its claim) names."""
+    for name in ("receipt", "submit_claim"):
+        try:
+            found = json.loads(private_read(paths[name]) or b"{}")
+        except (OSError, ValueError):
+            continue
+        if isinstance(found, dict) and isinstance(found.get("investigation"), str):
+            return found.get("investigation"), found.get("node")
+    return None, None
+
+
+def node_attempts(control, root, investigation):
+    """D320d: the claimed node jobs of one investigation, newest first: receipt, node, which
+    control files are there and whether the reviewed input is as reviewed. Read only."""
+    found = []
+    claims = [c for c in control.glob("node-*.submit.claim") if HEX32.fullmatch(c.name[5:-13])]
+    for claim in sorted(claims, key=lambda c: c.lstat().st_mtime, reverse=True):
+        attempt = claim.name[5:-13]
+        paths = node_paths(control, attempt)
+        owner, node = receipt_ids(paths)
+        if owner != investigation:
+            continue
+        outcome = saved_outcome(paths["receipt"], paths["submit_claim"])
+        try:
+            record = prepared_node(control, attempt)
+        except ValueError:
+            record = None
+        kept = "missing"
+        if record is not None:
+            try:
+                node_preview(root / ("node-" + attempt), record)
+                kept = "kept"
+            except OSError:
+                pass
+            except ValueError:
+                kept = "changed"
+        found.append({"attempt": attempt, "node": node, **outcome,
+                      "receipt": os.path.lexists(paths["receipt"]), "record": record,
+                      "input": kept, "directory": str(root / ("node-" + attempt))})  # fmt: skip
+        if len(found) >= LISTED_ATTEMPTS:
+            break
+    return found
+
+
 # ---------- D303c-d, A216: a running node job's output, read and snapshotted ----------
 # The operator enrolls the wrapper's scratch root once (enroll-scratch). The helper then finds
 # a running job's `.out` itself, from the attempt's own wrapper log, and reads it under that
@@ -4769,6 +4985,16 @@ def node_operation(request, policy):
         raise ValueError("The preparation enrollment changed.")
     enabled = node_policy(control, policy)
     operation = request.get("operation")
+    if operation in LEASE_OPERATIONS:  # D320c-d
+        return lease_operation(control, Path(policy["work_root"]), request, enabled["key"])
+    by = None
+    if operation in NODE_OPERATIONS - ACCOUNT_OPERATIONS:
+        # D320c: every act on an investigation's jobs names the computer and investigation;
+        # `by` is not signed and goes before the operation reads its own fields
+        request = dict(request)
+        by = lease_by(request.pop("by", None))
+        with policy_lock(control, ".submit-node.lock"):
+            check_lease(control, by)
     if operation == "prepare_node":
         return prepare_node(request, policy, enabled, control)
     if operation == "prepare_node_child":
@@ -4889,6 +5115,7 @@ def node_operation(request, policy):
         raise ValueError("The enrolled submission wrapper has changed.")
     with policy_lock(control, ".submit-node.lock"):
         refuse_paused(control)  # D312e: every node kind, retry, exception and unattended job
+        check_lease(control, by)  # D320c: again, in the lock the submission holds
         if submit_policy(control / NODE_MARKER) != enabled:
             raise ValueError("The operator changed the node enrollment. Check the attempt status.")
         state_path, state = node_request_state(control, record["request"])
@@ -4922,6 +5149,7 @@ def node_operation(request, policy):
             pin["wrapper"],
             checkpoint,
             values,
+            {"investigation": by["investigation"], "node": by.get("node")},  # D320d
         )
 
 
@@ -5203,8 +5431,12 @@ NODE_OPERATIONS = frozenset(
         "salvage_node",  # D303e
         "pause_node_jobs",  # D312e
         "resume_node_jobs",
+        *LEASE_OPERATIONS,  # D320c-d
     }
 )
+# Of the whole account, not of one investigation's jobs, so not under the lease (D320c)
+ACCOUNT_OPERATIONS = frozenset({"node_budget", "pause_node_jobs", "resume_node_jobs",
+                                *LEASE_OPERATIONS})  # fmt: skip
 
 
 def dispatch(request, policy):
