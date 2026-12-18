@@ -211,7 +211,10 @@ async def retired_ts_policy(sftp, attempt: str) -> RetiredTSPolicy | None:
         raise ValueError("Invalid retired Saga TS enrollment.") from None
 
 
-async def _request(connection, request: dict) -> dict:
+async def _request(connection, request: dict, by: dict | None = None) -> dict:
+    """`by` (D320c): the acting computer and investigation, added after any signature."""
+    if by is not None:
+        request = {**request, "by": by}
     try:
         reply = await connection.run(
             COMMAND,
@@ -1026,7 +1029,9 @@ def _snapshot_echo(base: dict) -> dict:
     return {"snapshot": taken["name"]} if isinstance(taken, dict) else {}
 
 
-async def prepare_node(connection, root: str, policy: NodePolicy, request: dict) -> dict:
+async def prepare_node(
+    connection, root: str, policy: NodePolicy, request: dict, by: dict | None = None
+) -> dict:
     child = "parent_attempt" in request
     sp = "source_attempt" in request
     retry = "retry_of" in request
@@ -1047,7 +1052,7 @@ async def prepare_node(connection, root: str, policy: NodePolicy, request: dict)
         (False, False, False, False, True, False): "prepare_node_scan_top",
         (False, False, False, False, False, True): "prepare_node_scan_next",
     }.get((retry, sp, child, scan, top, following), "prepare_node")
-    answer = await _request(connection, {"operation": operation, **request})
+    answer = await _request(connection, {"operation": operation, **request}, by)
     if not answer["ok"]:
         return answer
     try:
@@ -1163,7 +1168,7 @@ async def node_pause(connection, policy: NodePolicy, operation: str) -> dict:
     return answer
 
 
-async def node_progress(connection, request: dict) -> dict:
+async def node_progress(connection, request: dict, by: dict | None = None) -> dict:
     """D303c: a byte range, at most 1 MiB, of one of the agent's own running node jobs'
     output, which the helper finds under the enrolled scratch root. A read: nothing signed."""
     if (
@@ -1175,7 +1180,7 @@ async def node_progress(connection, request: dict) -> dict:
         or not 0 <= request["length"] <= saga_prepare.FILE_LIMIT
     ):
         return {"ok": False, "error": "The request does not match a node attempt's output."}
-    answer = await _request(connection, request)
+    answer = await _request(connection, request, by)
     if not answer["ok"]:
         return answer
     result = answer["result"]
@@ -1295,7 +1300,9 @@ def check_salvage(result, request: dict) -> None:
         raise ValueError("The second salvage snapshot is not of the grown output.")
 
 
-async def node_job(connection, root: str, policy: NodePolicy, request: dict) -> dict:
+async def node_job(
+    connection, root: str, policy: NodePolicy, request: dict, by: dict | None = None
+) -> dict:
     """Sign only a submission of a prepared node attempt with its fixed resources, the
     person's Stop of one (D272b), or the snapshot of its running output (D303d) or its stop to
     salvage (D303e) that the person approved; read its running output (D303c)."""
@@ -1310,7 +1317,7 @@ async def node_job(connection, root: str, policy: NodePolicy, request: dict) -> 
     ):
         return {"ok": False, "error": "Unknown Saga node job operation."}
     if request["operation"] == "node_progress":
-        return await node_progress(connection, request)
+        return await node_progress(connection, request, by)
     submitting = request["operation"] == "submit_node"
     failure = request["operation"] == "node_failure"
     cancel = request["operation"] == "cancel_node"
@@ -1336,7 +1343,7 @@ async def node_job(connection, root: str, policy: NodePolicy, request: dict) -> 
         return {"ok": False, "error": "The request does not match the prepared node attempt."}
     if submitting or cancel or snapshotting or salvaging:
         request = {**request, "signature": job_pilot.signature(policy.key, request)}
-    answer = await _request(connection, request)
+    answer = await _request(connection, request, by)
     if not answer["ok"]:
         return answer
     result = answer["result"]
@@ -1403,4 +1410,111 @@ async def node_job(connection, root: str, policy: NodePolicy, request: dict) -> 
             raise ValueError
     except (KeyError, TypeError, ValueError):
         return {"ok": False, "error": "The Saga helper returned an invalid submission result."}
+    return answer
+
+
+# ---------- D320c-d: the Saga lease of an investigation, and what Saga knows of its jobs ----------
+
+LEASE_OPERATIONS = saga_prepare.LEASE_OPERATIONS
+ATTEMPT_FIELDS = {"attempt", "node", "state", "job_id", "detail", "receipt", "record", "input",
+                  "directory"}  # fmt: skip
+
+
+def check_by(by) -> dict:
+    """The acting computer and investigation the app names for an act on its node jobs."""
+    return saga_prepare.lease_by(by)
+
+
+def _lease_ok(lease) -> bool:
+    return (
+        isinstance(lease, dict)
+        and type(lease.get("lapsed")) is bool
+        and bool(saga_prepare.valid_lease({k: v for k, v in lease.items() if k != "lapsed"}))
+    )
+
+
+def _attempt_ok(found, root: str) -> bool:
+    return (
+        isinstance(found, dict)
+        and found.keys() == ATTEMPT_FIELDS
+        and isinstance(found["attempt"], str)
+        and job_pilot.ATTEMPT.fullmatch(found["attempt"]) is not None
+        and (found["node"] is None or (isinstance(found["node"], str)
+                                       and saga_prepare.HEX32.fullmatch(found["node"])))
+        and found["state"] in ("submitted", "rejected", "uncertain")
+        and (found["job_id"] is None if found["state"] != "submitted"
+             else isinstance(found["job_id"], str)
+             and re.fullmatch(r"[1-9][0-9]{0,19}", found["job_id"]) is not None)
+        and (found["detail"] is None or isinstance(found["detail"], str))
+        and type(found["receipt"]) is bool
+        and (found["record"] is None or (isinstance(found["record"], dict)
+                                         and found["record"].get("attempt") == found["attempt"]))
+        and found["input"] in ("kept", "changed", "missing")
+        and found["directory"] == posixpath.join(root, "node-" + found["attempt"])
+    )  # fmt: skip
+
+
+async def node_lease(connection, root: str, policy: NodePolicy, request: dict) -> dict:
+    """D320c: Take over and Hand over's release, signed as the person's Stop is (the app sends
+    them from page-only routes); the holder's renewal; the leases of an investigation and its
+    playgrounds; and (D320d) the claimed node jobs Saga knows of an investigation."""
+    operation = request.get("operation") if isinstance(request, dict) else None
+    if operation not in LEASE_OPERATIONS:
+        return {"ok": False, "error": "Unknown Saga lease operation."}
+    fields = {"operation", "by"}
+    if operation == "take_lease":
+        fields.add("force")
+    try:
+        if operation in ("lease_status", "node_attempts"):
+            wanted = request.get("investigation")
+            if (
+                request.keys() - {"investigation"} != {"operation"}
+                or (operation == "node_attempts" and wanted is None)
+                or (
+                    wanted is not None
+                    and not (isinstance(wanted, str) and saga_prepare.HEX32.fullmatch(wanted))
+                )
+            ):
+                raise ValueError
+        elif request.keys() != fields or (
+            operation == "take_lease" and type(request["force"]) is not bool
+        ):
+            raise ValueError
+        else:
+            check_by(request["by"])
+    except ValueError:
+        return {"ok": False, "error": "Invalid fields for the Saga lease."}
+    if operation in ("take_lease", "release_lease"):
+        request = {**request, "signature": job_pilot.signature(policy.key, request)}
+    answer = await _request(connection, request)
+    if not answer["ok"]:
+        return answer
+    result = answer["result"]
+    if operation == "lease_status":
+        valid = (
+            result.keys() == {"now", "lapse", "leases"}
+            and all(type(result[k]) is int for k in ("now", "lapse"))
+            and isinstance(result["leases"], list)
+            and all(_lease_ok(lease) for lease in result["leases"])
+        )
+    elif operation == "node_attempts":
+        valid = (
+            result.keys() == {"attempts"}
+            and isinstance(result["attempts"], list)
+            and len(result["attempts"]) <= saga_prepare.LISTED_ATTEMPTS
+            and all(_attempt_ok(found, root) for found in result["attempts"])
+        )
+    else:
+        by = request["by"]
+        lease = result.get("lease")
+        valid = (
+            result.keys() == ({"lease", "previous"} if operation == "take_lease" else {"lease"})
+            and _lease_ok(lease)
+            and lease["investigation"] == by["investigation"]
+            and lease["computer"] == by["computer"]
+            and (lease["released"] is not None) == (operation == "release_lease")
+            and (result.get("previous") is None or _lease_ok(result["previous"]))
+        )
+    if not valid:
+        return {"ok": False, "error": "The Saga helper returned an invalid lease answer."}
     return answer

@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from chembook3d import saga_records
+from chembook3d import saga_lease, saga_records
 
 EVERY = 30 * 60.0  # seconds between looks at one followed job (D272g, Q115)
 TICK = 60.0  # seconds between the watcher's looks at whether a check is due
@@ -39,6 +39,8 @@ AGENT = "claude"
 
 _paused: dict[str, list[str]] = {}  # investigation folder: servers with no live login
 _checked: dict[str, str] = {}  # investigation folder: when the watcher last looked
+_elsewhere: dict[str, str] = {}  # investigation folder: why this computer does not follow it
+_refused: dict[tuple[str, str], float] = {}  # (folder, server): when the lease was refused
 
 
 def _now() -> datetime:
@@ -352,6 +354,8 @@ def summary(folder: Path | str) -> dict:
         "running": sum(1 for e in active if e["state"] == "running"),
         "paused": [_server_name(s) for s in _paused.get(str(folder), [])] if active else [],
         "checked": _checked.get(str(folder)),
+        # D320c: why this computer does not follow them (another holds the lease, or handed over)
+        "elsewhere": _elsewhere.get(str(folder)) if active else None,
         "login_needed": sorted(  # D320a: followed here by no server entry of this computer
             {saga_records.login_needed(e.get("saga")) for e in active if e["server_id"] is None}
         ),
@@ -500,6 +504,7 @@ async def check_one(investigation, entry: dict, now: datetime | None = None) -> 
             None,
             record["key_id"],
             record["directory"],
+            saga_lease.acting(record),  # D320c
         )
         if status.get("state") != "submitted" or status.get("job_id") != entry["job_id"]:
             return update(
@@ -586,6 +591,11 @@ async def check(app, now: datetime | None = None, force: bool = False) -> list[d
     source = history.SOURCE.set(AGENT)  # an import it makes is Claude's, as if Claude made it
     made = history.MADE.set(live.autonomy)
     try:
+        # D320c: only the holder of the investigation's Saga lease follows, imports and renews;
+        # each look renews it, once per server, before anything else
+        refused = await _renew(investigation, {e["server_id"] for e in due + again})
+        due = [e for e in due if e["server_id"] not in refused]
+        again = [e for e in again if e["server_id"] not in refused]
         for entry in due:
             current = getattr(app.state, "investigation", None)
             if current is not investigation or not live.autonomy.on_for(folder):
@@ -610,6 +620,41 @@ async def check(app, now: datetime | None = None, force: bool = False) -> list[d
     if due or again:
         _checked[folder] = _stamp(now)
     return looked
+
+
+async def _renew(investigation, server_ids: set[str]) -> set[str]:
+    """D320c: renew the investigation's lease on each server (or take it if free); the servers
+    where this computer may not act on it, with why kept for the panel (`summary`)."""
+    from fastapi import HTTPException
+
+    from chembook3d.api import hpc_jobs
+
+    folder = str(investigation.folder)
+    refused, why = set(), _elsewhere.get(folder)
+    for server_id in sorted(server_ids):
+        last = _refused.get((folder, server_id))
+        if last is not None and _now().timestamp() - last < EVERY:
+            refused.add(server_id)  # asked again at the next look, not every minute
+            continue
+        try:
+            await saga_lease.renew(server_id, hpc_jobs._target(server_id), investigation)
+            _refused.pop((folder, server_id), None)
+        except HTTPException as exc:
+            refused.add(server_id)
+            _refused[(folder, server_id)] = _now().timestamp()
+            why = str(exc.detail)
+    if not refused:
+        _elsewhere.pop(folder, None)
+    elif why:
+        _elsewhere[folder] = why
+    return refused
+
+
+def lease_changed(folder: Path | str) -> None:
+    """After the person's Take over or Hand over: the next look asks Saga again."""
+    _elsewhere.pop(str(folder), None)
+    for key in [k for k in _refused if k[0] == str(folder)]:
+        _refused.pop(key, None)
 
 
 async def run(app) -> None:

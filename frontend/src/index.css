@@ -5089,6 +5089,9 @@ table.scan-path-held input.drive-value {
 .saga-jobs .notice {
   margin-bottom: 0.25rem;
 }
+.saga-lease {
+  margin-bottom: 0.25rem;
+}
 .saga-rules {
   padding: 0.25rem 0.75rem;
   background: var(--panel);

@@ -125,6 +125,11 @@ test('sagaWatchText says how the app follows Claude’s Saga jobs (D272g)', () =
     sagaWatchText({ following: 1, running: 0, paused: ['Saga'], next_check: null }, clock),
     'Following 1 Saga job: paused until you log in to Saga again.',
   )
+  const elsewhere = 'The Saga jobs of this investigation are followed by PC-A (last look 10:42).'
+  assert.equal(
+    sagaWatchText({ following: 1, running: 0, paused: [], next_check: null, elsewhere }, clock),
+    `Not following 1 Saga job here: ${elsewhere}`,
+  )
 })
 
 test('sagaBudgetText says what is left of the standing Saga budget (D272b)', () => {

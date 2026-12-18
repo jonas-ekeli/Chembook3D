@@ -1,5 +1,6 @@
 """D271: the Saga helper prepares and submits parents for one node request (T-SSH-42)."""
 
+import ast
 import gzip
 import hmac
 import inspect
@@ -18,6 +19,7 @@ from tests import preopt_fixture
 from tests.hpc_pilot_runner import NODE_GENERATOR as GENERATOR
 from tests.hpc_pilot_runner import linked_minimum_input
 
+BY = {"computer": "c" * 32, "name": "PC-A", "investigation": "e" * 32}
 linux = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Saga runs Linux")
 XYZ = "3\nguess from the adjacent intermediates\nO 0 0 0\nH 0 0.757 0.587\nH 0 -0.757 0.587\n"
 ATOMS = [("O", [0.0, 0.0, 0.0]), ("H", [0.0, 0.757, 0.587]), ("H", [0.0, -0.757, 0.587])]
@@ -143,6 +145,16 @@ def pilot(tmp_path, monkeypatch):
     wrapper.write_bytes(WRAPPER)
     wrapper.chmod(0o700)
     (root / "geometries/guess.xyz").write_text(XYZ)
+    # D320c: these tests act as one computer on one investigation (the lease tests name theirs)
+    real = helper.dispatch
+
+    def acting(request, policy):
+        leased = helper.NODE_OPERATIONS - helper.ACCOUNT_OPERATIONS
+        if isinstance(request, dict) and request.get("operation") in leased:
+            request = {"by": BY, **request}
+        return real(request, policy)
+
+    monkeypatch.setattr(helper, "dispatch", acting)
     return type(
         "Pilot",
         (),
@@ -217,6 +229,8 @@ def test_every_node_operation_is_routed_to_node_operation():
         named |= set(re.findall(r'"(\w+)"', group))
     assert "prepare_node_ts_structure" in named
     assert named <= helper.NODE_OPERATIONS, named - helper.NODE_OPERATIONS
+    # Saga runs the helper with Python 3.8 (D320c added the lease without newer syntax)
+    ast.parse(Path(helper.__file__).read_text("utf-8"), feature_version=(3, 8))
 
 
 @linux
@@ -844,3 +858,131 @@ def test_a_parent_prepared_before_d302_reads_as_its_one_frozen_bond(pilot):
     assert helper.prepared_node(pilot.control, loose["attempt"])["freeze"] is None
     with pytest.raises(ValueError, match="constrained parent"):
         child(pilot, loose, output, checkpoint, attempt="9" * 32)
+
+
+# ---------- D320c-d: the Saga lease and the receipt's IDs (T-SSH-69, T-SSH-70) ----------
+
+PC_B = {"computer": "b" * 32, "name": "PC-B", "investigation": "e" * 32}
+
+
+def lease(pilot, operation, by=None, **fields):
+    request = {"operation": operation, **({"by": by} if by else {}), **fields}
+    if operation in ("take_lease", "release_lease"):  # the person's, signed by the keeper
+        enabled = json.loads((pilot.control / helper.NODE_MARKER).read_bytes())
+        payload = json.dumps(request, sort_keys=True, separators=(",", ":")).encode()
+        request["signature"] = hmac.digest(bytes.fromhex(enabled["key"]), payload, "sha256").hex()
+    return helper.dispatch(request, pilot.policy)
+
+
+@linux
+def test_one_computer_at_a_time_holds_an_investigations_lease(pilot, monkeypatch):
+    """T-SSH-69, D320c: the first act takes a free lease, the holder's acts renew it, another
+    computer is refused inside the submission lock until Take over (at once once lapsed, with
+    `force` before), and a released lease goes to the next computer that acts."""
+    clock = [1_000_000]
+    monkeypatch.setattr(helper, "lease_clock", lambda: clock[0])
+    helper.enroll_jobs("min-project.jd", "ts-project.jd")
+    first = prepare(pilot)  # PC-A's first act takes the free lease
+    [held] = lease(pilot, "lease_status", investigation="e" * 32)["leases"]
+    assert held["name"] == "PC-A" and held["taken"] == held["renewed"] == clock[0]
+    assert held["lapsed"] is False and held["released"] is None
+    clock[0] += 3600
+    assert status(pilot, first)["state"] == "prepared"  # renewed by the holder's own read
+    with pytest.raises(ValueError, match=r"followed by PC-A \(last look .*Take over here"):
+        helper.dispatch({**_status_request(first), "by": PC_B}, pilot.policy)
+    for operation in ("renew_lease", "release_lease"):
+        with pytest.raises(ValueError, match="followed by PC-A|does not hold"):
+            lease(pilot, operation, PC_B)
+    with pytest.raises(ValueError, match="followed by PC-A"):
+        lease(pilot, "take_lease", PC_B, force=False)  # not lapsed: the warning, then force
+    with pytest.raises(ValueError, match="does not name the computer"):
+        helper.dispatch({**_status_request(first), "by": {**PC_B, "computer": "B"}}, pilot.policy)
+    with pytest.raises(ValueError, match="Unexpected fields for take_lease"):
+        helper.dispatch({"operation": "take_lease", "by": PC_B, "force": True}, pilot.policy)
+
+    clock[0] += helper.LEASE_LAPSE  # PC-A sleeps: its lease lapses
+    with pytest.raises(ValueError, match="that lease has lapsed.*Take over"):
+        helper.dispatch({**_status_request(first), "by": PC_B}, pilot.policy)
+    taken = lease(pilot, "take_lease", PC_B, force=False)  # lapsed: offered at once
+    assert taken["lease"]["name"] == "PC-B" and taken["previous"]["name"] == "PC-A"
+    with pytest.raises(ValueError, match="followed by PC-B"):
+        submit(pilot, first)  # PC-A wakes up: refused before anything is staged
+    assert not _calls(pilot.home / "wrapper-calls")
+    assert lease(pilot, "renew_lease", PC_B)["lease"]["renewed"] == clock[0]
+
+    # Hand over on PC-B releases; PC-A acts again only after its Take over (recovery, D320d)
+    assert lease(pilot, "release_lease", PC_B)["lease"]["released"] == clock[0]
+    with pytest.raises(ValueError, match="handed over by PC-B.*Take over"):
+        submit(pilot, first)
+    assert not _calls(pilot.home / "wrapper-calls")
+    assert lease(pilot, "take_lease", BY, force=False)["previous"] is None
+    assert submit(pilot, first)["state"] == "submitted"
+    back = lease(pilot, "lease_status", investigation="e" * 32)["leases"][0]
+    assert back["name"] == "PC-A" and back["released"] is None
+    # forced past an unlapsed lease: the person's confirmed Take over
+    assert lease(pilot, "take_lease", PC_B, force=True)["previous"]["name"] == "PC-A"
+
+    # D320f: a playground's lease names it, and its parent's status shows where its jobs run
+    playground = {**BY, "investigation": "f" * 32, "playground": "Try B", "parent": "e" * 32}
+    lease(pilot, "renew_lease", playground)
+    found = lease(pilot, "lease_status", investigation="e" * 32)["leases"]
+    assert {(f["investigation"], f["playground"]) for f in found} == {
+        ("e" * 32, None), ("f" * 32, "Try B")
+    }  # fmt: skip
+    assert len(lease(pilot, "lease_status")["leases"]) == 2  # every lease, for Stop all
+    # a damaged lease is a lapsed one of an unknown computer: Take over, never through
+    (pilot.control / ("lease-" + "f" * 32 + ".json")).write_text("{")
+    with pytest.raises(ValueError, match="an unknown computer.*lapsed"):
+        lease(pilot, "renew_lease", playground)
+    assert lease(pilot, "take_lease", playground, force=False)["lease"]["name"] == "PC-A"
+
+
+def _status_request(prepared):
+    return {"operation": "node_status", "attempt": prepared["attempt"],
+            "revision": prepared["revision"]}  # fmt: skip
+
+
+@linux
+def test_receipts_name_the_investigation_and_node_and_are_listed(pilot):
+    """T-SSH-70, D320d: the claim and receipt keep two opaque IDs; an older receipt without
+    them still reads; node_attempts lists one investigation's claimed jobs, read only."""
+    helper.enroll_jobs("min-project.jd", "ts-project.jd")
+    node = "d" * 32
+    first = prepare(pilot)
+    second = prepare(pilot, attempt="4" * 32)
+    with pytest.raises(ValueError, match="does not name the computer"):
+        helper.node_operation(_status_request(first), pilot.policy)
+    submitted = helper.dispatch(
+        {**_signed_submit(pilot, first), "by": {**BY, "node": node}}, pilot.policy
+    )
+    assert submitted["state"] == "submitted" and "node" not in submitted
+    paths = helper.node_paths(pilot.control, first["attempt"])
+    stored = json.loads(paths["receipt"].read_bytes())
+    assert (stored["investigation"], stored["node"], stored["job_id"]) == ("e" * 32, node, "4321")
+    assert json.loads(paths["submit_claim"].read_bytes())["node"] == node
+    older = {k: stored[k] for k in ("state", "job_id", "detail")}
+    helper.atomic_write(paths["receipt"], json.dumps(older).encode())
+    assert helper.saved_outcome(paths["receipt"], paths["submit_claim"])["job_id"] == "4321"
+    assert status(pilot, first)["job_id"] == "4321"  # older receipts stay readable
+    helper.atomic_write(paths["receipt"], json.dumps(stored).encode())
+
+    [listed] = lease(pilot, "node_attempts", investigation="e" * 32)["attempts"]
+    assert listed["attempt"] == first["attempt"] and listed["node"] == node
+    assert (listed["state"], listed["job_id"], listed["receipt"]) == ("submitted", "4321", True)
+    assert listed["input"] == "kept" and listed["record"]["revision"] == first["revision"]
+    assert listed["directory"] == first["directory"]
+    assert second["attempt"] not in json.dumps(listed)  # prepared, never claimed: not listed
+    assert lease(pilot, "node_attempts", investigation="f" * 32)["attempts"] == []
+    (Path(first["directory"]) / "guess.inp").write_text("changed\n")
+    assert lease(pilot, "node_attempts", investigation="e" * 32)["attempts"][0]["input"] == (
+        "changed"
+    )
+
+
+def _signed_submit(pilot, prepared):
+    request = {"operation": "submit_node", "attempt": prepared["attempt"],
+               "revision": prepared["revision"], **helper.RESOURCES}  # fmt: skip
+    enabled = json.loads((pilot.control / helper.NODE_MARKER).read_bytes())
+    payload = json.dumps(request, sort_keys=True, separators=(",", ":")).encode()
+    request["signature"] = hmac.digest(bytes.fromhex(enabled["key"]), payload, "sha256").hex()
+    return request

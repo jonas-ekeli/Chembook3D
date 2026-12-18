@@ -1093,7 +1093,11 @@ def enable_saga_node(fake: FakeSaga, remote_root: str, monkeypatch, *, sp: bool 
 
     def operation(request):
         result = saga_prepare.dispatch(request, policy)
-        if "directory" not in result:  # a failure report (D272c)
+        if "attempts" in result:  # D320d: Saga's attempts of an investigation
+            for found in result["attempts"]:
+                found["directory"] = found["directory"].removeprefix(str(fake.root))
+            return result
+        if "directory" not in result:  # a failure report (D272c), a lease (D320c)
             return result
         return {**result, "directory": result["directory"].removeprefix(str(fake.root))}
 

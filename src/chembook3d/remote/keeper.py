@@ -78,8 +78,10 @@ def _download_destination(folder: Path, name: str) -> Path:
 # names the time-limit copy of a wall-time stop and a scan's top in it, and a scan top reads
 # that copy (A220); 20: the person's signed Pause and Resume of every Saga submission
 # (saga_node_pause, D312e); 21: the archive script's `ArchiveReport` report, `link` on listed
-# links, and `place`, a file from this computer created as a new file with new folders (D315)
-PROTOCOL = 21
+# links, and `place`, a file from this computer created as a new file with new folders (D315);
+# 22: node preparations and jobs name the acting computer and investigation (`lease`), and the
+# Saga lease's Take over, renewal, Hand over, status and attempt list (saga_node_lease, D320c-d)
+PROTOCOL = 22
 KEEPER_FILE = "keeper.json"
 KNOWN_HOSTS = "known_hosts"
 LOG_FILE = "keeper.log"
@@ -927,7 +929,13 @@ class Keeper:
             return reply
         if op in {"saga_prepare_minimum", "saga_prepare_ts", "saga_minimum_job", "saga_ts_job"}:
             return await self._saga_job(op, msg)
-        if op in {"saga_prepare_node", "saga_node_job", "saga_node_budget", "saga_node_pause"}:
+        if op in {
+            "saga_prepare_node",
+            "saga_node_job",
+            "saga_node_budget",
+            "saga_node_pause",
+            "saga_node_lease",
+        }:
             return await self._saga_node(op, msg)
         if op == "job_pilot":
             session = self.sessions.get(str(msg.get("server")))
@@ -1092,8 +1100,16 @@ class Keeper:
     async def _saga_node(self, op: str, msg: dict) -> dict:
         """D271: a parent the agent prepares for one node request, and its signed submission;
         D303c-e: a read of a running job's output, its signed snapshot and its stop to salvage;
-        D312e: the person's signed Pause and Resume of every submission."""
+        D312e: the person's signed Pause and Resume of every submission; D320c-d: each
+        preparation and job names the acting computer and investigation (`lease`), and the
+        lease's own operations."""
         fields = {"op", "token", "server", "target", "request"}
+        if op in {"saga_prepare_node", "saga_node_job"}:
+            fields.add("lease")
+            try:
+                saga_access.check_by(msg.get("lease"))
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
         if op == "saga_node_job":
             fields.update(("key_id", "directory"))
         elif op == "saga_node_budget":  # D272b: of the whole pilot, no attempt or directory
@@ -1130,10 +1146,16 @@ class Keeper:
                 reply = await saga_access.node_budget(session.conn)
             elif op == "saga_node_pause":
                 reply = await saga_access.node_pause(session.conn, policy, request["operation"])
+            elif op == "saga_node_lease":  # D320c-d
+                reply = await saga_access.node_lease(session.conn, root, policy, request)
+                if reply["ok"] and request.get("operation") == "node_attempts":
+                    reply["result"]["key_id"] = policy.key_id  # for a record rebuilt from it
             elif op == "saga_prepare_node":
                 if "operation" in request:
                     return {"ok": False, "error": "Invalid fields for the Saga node request."}
-                reply = await saga_access.prepare_node(session.conn, root, policy, request)
+                reply = await saga_access.prepare_node(
+                    session.conn, root, policy, request, msg["lease"]
+                )
                 if reply["ok"]:  # the result carries the job settings it was prepared with (D278)
                     reply["result"].update(submission_enabled=True, key_id=policy.key_id)
                     reply["target"] = target
@@ -1145,7 +1167,9 @@ class Keeper:
                     root, "node-" + attempt, "submission"
                 ):
                     return {"ok": False, "error": "The Saga node destination has changed."}
-                reply = await saga_access.node_job(session.conn, root, policy, request)
+                reply = await saga_access.node_job(
+                    session.conn, root, policy, request, msg["lease"]
+                )
         except (ValueError, OSError, asyncssh.Error) as exc:
             return {"ok": False, "error": _reason(exc)}
         if reply["ok"]:
