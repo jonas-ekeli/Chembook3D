@@ -433,8 +433,8 @@ def migrate(folder: Path, sessions) -> int:
     `investigation_id` its uuid) written into `<folder>/saga/`, then removed there. Filling
     only what the folder's file lacks, so a run cut short is finished by the next and never
     undoes a later change. An attempt whose folder is gone stays where it is. The import
-    marker gives the verification only; the other fields go as they are, without the local
-    `folder` and `server_id`. Returns the attempts moved."""
+    marker gives the verification and the calculations it made; the other fields go as they
+    are, without the local `folder` and `server_id`. Returns the attempts moved."""
     from chembook3d.remote import servers
 
     uuid = _uuid(sessions)
@@ -507,6 +507,8 @@ def _migrate_attempt(folder: Path, uuid: str, attempt: str, path: Path, record: 
             data["salvage"] = salvage
         if marker and marker.get("verification") and "verification" not in data:
             data["verification"] = marker["verification"]
+        if marker and marker.get("calculation_ids") and "imported_ids" not in data:
+            data["imported_ids"] = list(marker["calculation_ids"])  # hpc_jobs._imported
         return data
 
     saga_records.change(folder, attempt, edit)

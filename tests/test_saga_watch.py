@@ -493,8 +493,10 @@ def test_records_move_into_the_folder_at_the_first_open(tmp_path, monkeypatch):
             db.add(Calculation(node_id=node.id, notes="x. Retry (D272c) of attempt " + attempt))
             assert hpc_jobs._imported(db, attempt) == []  # a reference is not the import
             db.add(Calculation(node_id=node.id, notes=provenance))
+            db.add(Calculation(id="c1", node_id=node.id, notes="notes the person rewrote"))
             db.flush()
-            assert len(hpc_jobs._imported(db, attempt)) == 1
+            assert data["imported_ids"] == ["c1"]  # from the import marker
+            assert len(hpc_jobs._imported(db, attempt)) == 2  # the notes and the recorded ID
         assert saga_watch._to_import_again(opened, [entry]) == []
     finally:
         opened.close()

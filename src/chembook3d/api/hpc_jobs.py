@@ -2993,11 +2993,16 @@ def _verification(folder: Path | str, attempt: str) -> dict | None:
     return found if isinstance(found, dict) else None
 
 
-def _keep_verification(folder: Path | str, attempt: str, verdict: dict | None) -> None:
+def _keep_verification(
+    folder: Path | str, attempt: str, verdict: dict | None, imported: list[str] | None = None
+) -> None:
     def edit(data: dict | None) -> dict | None:
         if data is None:
             return None
-        return {**data, "verification": json.loads(json.dumps(verdict))}
+        kept = {**data, "verification": json.loads(json.dumps(verdict))}
+        if imported is not None:  # which calculations the import made (`_imported`)
+            kept["imported_ids"] = list(imported)
+        return kept
 
     saga_records.change(folder, attempt, edit)
 
@@ -3130,7 +3135,22 @@ def _imported(db, attempt: str) -> list[str]:
         .where(Calculation.notes.contains(attempt))
         .order_by(Calculation.created_at, Calculation.id)
     ).all()
-    return [row.id for row in rows if own.search(row.notes or "")]
+    found = [row.id for row in rows if own.search(row.notes or "")]
+    # The person may edit a calculation's notes: the IDs the attempt file recorded at import
+    # count too, when this database has them (a kept copy at a sync conflict may not).
+    try:
+        folder = Path(str(db.get_bind().url.database)).parent
+        data = saga_records.load(folder, attempt) or {}
+    except Exception:  # noqa: BLE001 - no folder (a bare test session): the notes decide
+        data = {}
+    recorded = [
+        *(data.get("imported_ids") or []),
+        *(((data.get("watch") or {}).get("imported") or {}).get("calculation_ids") or []),
+    ]
+    for calculation_id in recorded:
+        if calculation_id not in found and db.get(Calculation, calculation_id) is not None:
+            found.append(calculation_id)
+    return found
 
 
 async def _attempt_files(server_id: str, record: dict, folder: Path, suffixes) -> dict[str, Path]:
@@ -3455,7 +3475,9 @@ async def import_node_result(investigation, server_id: str, attempt: str, body: 
                             n for n in (calculation.notes, provenance, basis_note, checked) if n
                         )
                     db.flush()
-                    _keep_verification(record["folder"], attempt, verdict)
+                    _keep_verification(
+                        record["folder"], attempt, verdict, list(committed.calculation_ids)
+                    )
                 return {
                     "attempt": attempt,
                     "job_id": job_id,
