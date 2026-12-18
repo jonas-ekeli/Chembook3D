@@ -5092,6 +5092,21 @@ table.scan-path-held input.drive-value {
 .saga-lease {
   margin-bottom: 0.25rem;
 }
+.node-handover summary {
+  cursor: pointer;
+  color: var(--text);
+}
+.node-handover pre {
+  margin: 0.25rem 0 0;
+  padding: 0.5rem 0.75rem;
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .saga-rules {
   padding: 0.25rem 0.75rem;
   background: var(--panel);

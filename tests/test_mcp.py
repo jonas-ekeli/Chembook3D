@@ -206,6 +206,13 @@ def test_claude_is_told_what_this_computer_runs(tmp_path, monkeypatch):
         assert "CREST" in text and "create_cloud_job" in text
         assert "runs no calculation" not in text and "nothing runs on this computer" not in text
     claude_panel.NOTEBOOK_GUIDE.format(name="T")  # no stray braces
+    # D320b (T-SSH-71): the handover note is read and written by tools the guides name
+    assert BY_NAME["read_node_handover"].kind == "read" and "read_node_handover" in READ_ONLY_TOOLS
+    assert BY_NAME["write_node_handover"].kind == "write"
+    assert BY_NAME["write_node_handover"].path == "/api/nodes/{node_id}/handover"
+    assert "write_node_handover" in claude_panel.NOTEBOOK_GUIDE
+    assert "write_node_handover" in claude_panel.AUTONOMY_GUIDE
+    assert "read_node_handover" in claude_panel.AUTONOMY_GUIDE
 
     assert "get_local_tools" in READ_ONLY_TOOLS
     refine = input_schema(BY_NAME["start_local_refine"])["properties"]

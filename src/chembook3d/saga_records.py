@@ -143,6 +143,7 @@ def change(
         new["attempt"] = attempt
         new["updated"] = _stamp()
         _publish(file, new)
+        _notify(folder, attempt, new)
         return new
 
 
@@ -150,11 +151,22 @@ def put(folder: Path | str, attempt: str, data: dict) -> None:
     """Write an attempt file whole (a carry, a move, a union); `updated` is kept as it is."""
     with LOCK:
         _publish(path(folder, attempt), {**data, "attempt": attempt})
+        _notify(folder, attempt, data)
 
 
 def remove(folder: Path | str, attempt: str) -> None:
     with LOCK, contextlib.suppress(FileNotFoundError):
+        before = _read(path(folder, attempt))
         path(folder, attempt).unlink()
+        _notify(folder, attempt, before)
+
+
+def _notify(folder: Path | str, attempt: str, data: dict | None) -> None:
+    """D320b, D320e: the node's handover note gets its facts and a linked investigation its
+    push (`saga_handover.attempt_changed`; never raises)."""
+    from chembook3d import saga_handover
+
+    saga_handover.attempt_changed(folder, attempt, data)
 
 
 def attempts(folder: Path | str) -> list[tuple[str, dict]]:
@@ -353,6 +365,10 @@ def union(folder: Path | str, others: dict[str, bytes]) -> dict[str, int]:
             elif not request and further(mine, data):
                 _publish(file, data)
                 counts["replaced"] += 1
+            else:
+                continue
+            if not request:
+                _notify(folder, stem, data)
     return counts
 
 

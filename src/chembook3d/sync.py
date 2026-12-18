@@ -50,6 +50,7 @@ IGNORED = [
     "playgrounds/",  # D235: playgrounds stay on this computer
     "archive/",  # D315d, A231: delete scripts stay on this computer
     "saga/**/.saga-*.tmp",  # D320a: a Saga record half written (saga_records._publish)
+    "handover/.handover-*.tmp",  # D320b: a handover note half written (saga_handover._publish)
 ]
 ATTRIBUTES = ["* -text", f"{DB_NAME} binary"]
 

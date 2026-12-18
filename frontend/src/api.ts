@@ -2904,6 +2904,8 @@ export type SagaLease = {
   released: string | null
   lapsed: boolean
 }
+/** D320b: a node's handover note, markdown; null until an attempt or the agent wrote one. */
+export type NodeHandover = { node_id: string; note: string | null; agent_written: boolean }
 export type SagaLeaseState = {
   computer: string
   lease: SagaLease | null
@@ -3384,6 +3386,8 @@ export const api = {
   /** D312e: Pause, then Stop of every unfinished job; one outcome per job. */
   stopAllSagaJobs: (serverId: string) =>
     request<SagaStopAll>('POST', `/hpc-jobs/${encodeURIComponent(serverId)}/stop-all`),
+  /** D320b: the node's Saga handover note (read only here; the agent writes its part). */
+  nodeHandover: (nodeId: string) => request<NodeHandover>('GET', `/nodes/${encodeURIComponent(nodeId)}/handover`),
   /** D320c: the Saga lease of the open investigation, read when the section shows. */
   sagaLease: (serverId: string) => request<SagaLeaseState>('GET', `/hpc-jobs/${encodeURIComponent(serverId)}/lease`),
   /** D320c-d: the person's Take over (`force` after the warning that the lease has not lapsed);

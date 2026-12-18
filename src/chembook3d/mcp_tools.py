@@ -1122,6 +1122,34 @@ TOOLS: list[ToolSpec] = [
         help={"node_id": "Only this node's attempts; left out, every node's."},
     ),
     T(
+        "read_node_handover",
+        "read",
+        "GET",
+        "/api/nodes/{node_id}/handover",
+        "D320b: the node's handover note, in two parts: the app's facts (each Saga attempt with "
+        "its Slurm job, state, submission and look times and computer; the node's local jobs) and "
+        "the notes you or an agent on another computer wrote (goal, what was tried, what it "
+        "waits for, the next step). Read it for each node with open Saga work when you start and "
+        "when Work on its own is switched on. note is null when there is none.",
+    ),
+    T(
+        "write_node_handover",
+        "write",
+        "PUT",
+        "/api/nodes/{node_id}/handover",
+        "D320b: write your part of the node's handover note, for the next agent, possibly on "
+        "another computer. Before you wait for a Saga job or stop, say in a few lines what you "
+        "were asked (goal), what you tried, what you wait for (job IDs; what its end decides) "
+        "and what to do next. It replaces your earlier text; the app's facts stay. Each part is "
+        "at most 1500 characters; relative paths only, no local folder paths.",
+        help={
+            "goal": "What you were asked to do for this node.",
+            "tried": "What you tried and what came of it.",
+            "waiting_for": "What you wait for, e.g. the Slurm job IDs and what their end decides.",
+            "next_step": "What to do next, and under which condition.",
+        },
+    ),
+    T(
         "import_saga_node_result",
         "write",
         "POST",

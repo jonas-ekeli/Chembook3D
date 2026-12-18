@@ -10,7 +10,7 @@ import asyncio
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
-from chembook3d import saga_lease, saga_records, saga_watch, sync
+from chembook3d import saga_handover, saga_lease, saga_records, saga_watch, sync
 from chembook3d.api.hpc_jobs import _no_arguments, _persons_own, _target
 from chembook3d.api.routes import _investigation
 from chembook3d.remote import client
@@ -97,6 +97,7 @@ async def take_saga_lease(server_id: str, body: TakeIn, request: Request):
         found = await saga_lease.recover(server_id, target, investigation)
     except HTTPException as exc:
         found = {"recovered": [], "skipped": [], "error": str(exc.detail)}
+    await asyncio.to_thread(saga_handover.refresh, investigation.folder)  # D320b, D320e
     if found["recovered"]:
         request.app.state.live.changed("page")  # open tabs list the recovered jobs
     return {
@@ -129,6 +130,8 @@ async def hand_over_saga_lease(server_id: str, request: Request):
         )
     saga_records.mark(info.uuid, investigation.folder, "handed_over", True)  # the watcher stops
     saga_watch.lease_changed(investigation.folder)
+    # D320b: the notes say what this computer holds now, before the sync carries them
+    await asyncio.to_thread(saga_handover.refresh, investigation.folder, push=False)
     state = None
     if sync.is_linked(investigation.folder):
         try:
@@ -140,6 +143,7 @@ async def hand_over_saga_lease(server_id: str, request: Request):
         state = synced.state
         if state != "up_to_date":
             saga_records.mark(info.uuid, investigation.folder, "handed_over", None)
+            await asyncio.to_thread(saga_handover.refresh, investigation.folder)
             raise HTTPException(
                 409,
                 f"Sync did not finish ({synced.message}), so the Saga jobs stay with this "
