@@ -3177,7 +3177,7 @@ def _imported(db, attempt: str) -> list[str]:
         return []
     own = re.compile(
         r"Saga (?:node calculation \(D271\)|single point \(D272f\)|relaxed scan \(D277\))\. "
-        rf"(?:Parent attempt|TS child attempt|Attempt) {attempt} \(Slurm job"
+        rf"(?:Parent attempt|TS child attempt|Attempt) {re.escape(attempt)} \(Slurm job"
     )
     rows = db.execute(
         select(Calculation.id, Calculation.notes)
