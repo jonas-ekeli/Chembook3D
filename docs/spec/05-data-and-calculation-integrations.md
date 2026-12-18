@@ -664,9 +664,9 @@ What is left for the agent: Claude Code failing to apply its tool list and its d
 
 **Extra steps for the person.** None in normal use. After the build: one helper reinstall on Saga (Q150) and one new Saga login after the update. A run left to the agent for longer than the idle setting (1–72 h, default 24) since Jonas last acted ends its login; he raises the setting for such runs.
 
-### Continuing Saga work on another computer (Q169–Q174)
+### Continuing Saga work on another computer (D320)
 
-_Proposed 2026-12-18 after Jonas asked: "is there a shared log for the agents so that something I started on one machine can be continued with ease by an agent on another machine? For example, if I have instructions to complete a node using HPC cluster, and there are some running jobs there, will another agent be able to know what to check later on?" Checked against main at 8f96bc7. Nothing is built until he answers Q169–Q174._
+_Proposed 2026-12-18 after Jonas asked: "is there a shared log for the agents so that something I started on one machine can be continued with ease by an agent on another machine? For example, if I have instructions to complete a node using HPC cluster, and there are some running jobs there, will another agent be able to know what to check later on?" Checked against main at 8f96bc7. Jonas answered Q169–Q174 on 2026-12-18 with the recommended option (D320)._
 
 **What happens today.** Git sync (D71) carries the investigation folder: the database with its nodes, imported calculations, notes and history, and the copied output files. Everything about Saga node jobs stays in the app's config folder (`remote/`) on the computer that prepared them:
 
