@@ -206,6 +206,8 @@ class SagaWatchOut(BaseModel):
     # D272b: the jobs Claude submitted without the dialog, still followed; each has a Stop
     unattended: list[dict] = Field(default_factory=list)
     budget: dict | None = None  # the standing budget as the app last read it from Saga
+    # D320a: jobs followed in the folder that no server entry of this computer matches
+    login_needed: list[str] = Field(default_factory=list)
 
 
 class AutonomyOut(BaseModel):
@@ -363,7 +365,7 @@ async def stop_check(body: StopCheckIn, request: Request) -> StopCheckOut:
 
     # D272g: a Saga job that ended while no turn was ending is told at the next stop
     if told := await asyncio.to_thread(saga_watch.unreported, folder):
-        saga_watch.mark_reported([e["attempt"] for e in told])
+        saga_watch.mark_reported(folder, [e["attempt"] for e in told])
         done = [
             (
                 keep_going.Job("saga", e["attempt"], saga_watch.name(e), "ended"),
@@ -386,7 +388,7 @@ async def stop_check(body: StopCheckIn, request: Request) -> StopCheckOut:
     if not still_on():
         return stop
     if done:
-        saga_watch.mark_reported([job.id for job, _ in done if job.kind == "saga"])
+        saga_watch.mark_reported(folder, [job.id for job, _ in done if job.kind == "saga"])
         return StopCheckOut(decision="block", reason=keep_going.finished_reason(done, running))
     if running and all(job.kind == "saga" for job in running):
         # D272g: only Saga jobs are under way; the hook asks again without waking Claude
@@ -461,7 +463,7 @@ async def wait_for_jobs(request: Request, minutes: float = 30) -> dict:
         saga_jobs=saga,
     )
     if done:
-        saga_watch.mark_reported([job.id for job, _ in done if job.kind == "saga"])
+        saga_watch.mark_reported(folder, [job.id for job, _ in done if job.kind == "saga"])
     answer: dict = {
         "waited_minutes": round(waited / 60, 1),
         "ended": [

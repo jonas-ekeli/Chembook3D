@@ -10,14 +10,12 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from chembook3d import saga_carry
-from chembook3d.api import hpc_jobs
+from chembook3d import saga_carry, saga_records
 from chembook3d.app import create_app
 from chembook3d.investigation import BACKUP_DIR, DB_NAME, acquire_ownership
 from chembook3d.services.playground_merge import read_rows
 from tests.test_playground_merge import (
     APP,
-    OLD,
     ORIGIN,
     _changes,
     _node,
@@ -88,17 +86,17 @@ def test_undo_puts_the_original_back(page, tmp_path, monkeypatch):
     entry_id = merged["history_id"]
     # D311: a Saga job the merge could not move after its commit moves at the next open.
     attempt, request_id = ids["saga"]
-    prepared = json.loads(hpc_jobs._record_path(attempt).read_text("utf-8"))
+    prepared = saga_records.load(playground, attempt)
     play_uuid = prepared["investigation_id"]
     assert (
         "1 Saga job could not be moved yet; it is moved when the original is next opened."
         in merged["warnings"]
     )
-    assert _saga_at(attempt, request_id) == (play_uuid,) * 3
+    assert _saga_at(playground, attempt, request_id) == (play_uuid,) * 3
     _ok(page.post("/api/investigations/close"))
     _ok(page.post("/api/investigations/open", json={"folder": str(original)}))
     uuid = page.app.state.investigation.info().uuid
-    assert _saga_at(attempt, request_id) == (uuid,) * 3
+    assert _saga_at(original, attempt, request_id) == (uuid,) * 3
     source = _rows(
         original, "SELECT source_file_id FROM calculations WHERE node_id = ?", (ids["hcn_play"],)
     )[0]["source_file_id"]
@@ -121,7 +119,7 @@ def test_undo_puts_the_original_back(page, tmp_path, monkeypatch):
     assert put_back["Thermochemistry settings"] == ["qh_temperature", "geometry_tolerance"]  # D252
     assert put_back["Moved"] == ["position"]
     assert shown["kept"] == [] and shown["playground_back"] is True
-    assert shown["saga_back"] == 1 and _saga_at(attempt, request_id) == (uuid,) * 3
+    assert shown["saga_back"] == 1 and _saga_at(original, attempt, request_id) == (uuid,) * 3
     assert shown["backup"] is None and shown["history_id"] is None
     assert shown["counts"]["removed"] == len(shown["removed"])
     # The preview writes nothing.
@@ -136,9 +134,11 @@ def test_undo_puts_the_original_back(page, tmp_path, monkeypatch):
     assert result["blockers"] == [] and result["history_id"] and result["playground_back"]
     # D311: the Saga job is the playground's again, its record as it was, its time kept; a
     # second move back (as the next open does) moves none.
-    assert result["saga_back"] == 1 and _saga_at(attempt, request_id) == (play_uuid,) * 3
-    assert json.loads(hpc_jobs._record_path(attempt).read_text("utf-8")) == prepared
-    assert hpc_jobs._record_path(attempt).stat().st_mtime == OLD
+    assert (
+        result["saga_back"] == 1 and _saga_at(playground, attempt, request_id) == (play_uuid,) * 3
+    )
+    assert saga_records.load(playground, attempt) == prepared
+    assert saga_records.load(original, attempt) is None
     stored = json.loads(
         _rows(original, "SELECT old_value FROM history WHERE id = ?", (entry_id,))[0]["old_value"]
     )["saga_jobs"]

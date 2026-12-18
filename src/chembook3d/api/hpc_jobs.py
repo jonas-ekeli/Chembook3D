@@ -17,7 +17,9 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from sqlalchemy import select
 
+from chembook3d import saga_records
 from chembook3d.api import routes
 from chembook3d.api.remote import _check, _saved
 from chembook3d.api.routes import _investigation
@@ -208,21 +210,20 @@ class PrepareNodeIn(BaseModel):
         return freeze
 
 
-def _node_request_path(request_id: str) -> Path:
+def _check_request_id(request_id: str) -> None:
     if not re.fullmatch(_HEX32, request_id):
         raise HTTPException(422, "Invalid node request ID.")
-    # Build the filename from the 128-bit ID itself, as _record_path does.
-    return servers.folder() / "saga-node-requests" / f"{int(request_id, 16):032x}.json"
 
 
 def _open_node_request(body: PrepareNodeIn, opened: dict) -> str:
     """D271: one request per node and electronic state, the frame for the helper's limits."""
     if body.request_id is None:
         return secrets.token_hex(16)
-    try:
-        record = json.loads(_node_request_path(body.request_id).read_text("utf-8"))
-    except FileNotFoundError as exc:
-        raise HTTPException(404, "Unknown node request. Leave request_id out to open one.") from exc
+    _check_request_id(body.request_id)
+    found = saga_records.load_request(opened["folder"], body.request_id)
+    if found is None:
+        raise HTTPException(404, "Unknown node request. Leave request_id out to open one.")
+    record = saga_records.request_record(opened["folder"], found, opened["server_id"])
     if any(record.get(k) != opened[k] for k in ("server_id", "target", "investigation_id")):
         raise HTTPException(409, "Open the investigation and server of this node request.")
     if record["node_id"] != opened["node_id"]:
@@ -241,26 +242,20 @@ _REQUEST_STATE = ("server_id", "target", "investigation_id", "node_id", "charge"
 
 def _request_with_room(opened: dict, kind: str) -> str | None:
     """D289: the node's latest request for this electronic state that has started fewer than
-    the helper's limit of this kind of job (D271c), by this computer's records; None when
-    there is none. Each preparation counts as a start, as on Saga."""
-    folder = servers.folder()
+    the helper's limit of this kind of job (D271c), by the investigation's records (D320a: in
+    its folder, so every computer counts the same starts); None when there is none. Each
+    preparation counts as a start, as on Saga."""
+    folder = opened["folder"]
     requests = []
-    for path in (folder / "saga-node-requests").glob("*.json"):
-        try:
-            record = json.loads(path.read_text("utf-8"))
-            mtime = path.stat().st_mtime
-        except (OSError, ValueError):
-            continue
-        if isinstance(record, dict) and all(record.get(k) == opened.get(k) for k in _REQUEST_STATE):
-            requests.append((mtime, str(record.get("request_id"))))
+    for request_id, found in saga_records.requests(folder):
+        record = saga_records.request_record(folder, found, opened["server_id"])
+        if all(record.get(k) == opened.get(k) for k in _REQUEST_STATE):
+            requests.append((saga_records.request_time(folder, request_id, found), request_id))
     if not requests:
         return None
     started: dict[str, int] = {}
-    for path in (folder / "prepared-jobs").glob("*.json"):
-        try:
-            record = json.loads(path.read_text("utf-8"))
-        except (OSError, ValueError):
-            continue
+    for _attempt, data in saga_records.attempts(folder):
+        record = data.get("prepared")
         if (
             isinstance(record, dict)
             and record.get("pilot") == _SAGA_NODE
@@ -277,13 +272,11 @@ def _request_with_room(opened: dict, kind: str) -> str | None:
 
 
 def _store_node_request(request_id: str, opened: dict) -> None:
-    path = _node_request_path(request_id)
-    path.parent.mkdir(exist_ok=True, parents=True)
-    try:
-        with path.open("x", encoding="utf-8") as stream:
-            json.dump({"request_id": request_id, **opened}, stream)
-    except FileExistsError:
-        pass  # Opened by an earlier parent; _open_node_request checked it.
+    _check_request_id(request_id)
+    # An earlier parent opened it when there is a file already; _open_node_request checked it.
+    saga_records.store_request(
+        opened["folder"], request_id, saga_records.file_request(opened, request_id)
+    )
 
 
 def _seed(db, node: Node, seed: SeedIn) -> dict:
@@ -774,6 +767,8 @@ def _local_key(server_id: str, target: list) -> bytes:
 
 
 def _record_path(attempt: str) -> Path:
+    """The per-computer record of a job that is not a Saga node's (the operator's test jobs
+    and the local pilot's); a Saga node attempt's is in its investigation (D320a)."""
     if not job_pilot.ATTEMPT.fullmatch(attempt):
         raise HTTPException(422, "Invalid prepared attempt ID.")
     # Generate the filename from the 128-bit ID, preserving existing zero-padded names.
@@ -797,7 +792,12 @@ def _read_published(path: Path) -> dict:
 
 
 def _store_record(attempt: str, record: dict) -> None:
-    """Publish the entire preview once. A repeat cannot replace another investigation's claim."""
+    """Publish the entire preview once. A repeat cannot replace another investigation's claim.
+    A Saga node attempt goes into its investigation's `saga/` folder (D320a), as one file with
+    no local path or server entry; the other jobs stay in this computer's config folder."""
+    if record.get("pilot") == _SAGA_NODE:
+        _store_node_record(attempt, record)
+        return
     path = _record_path(attempt)
     path.parent.mkdir(exist_ok=True, parents=True)
     fd, name = tempfile.mkstemp(dir=path.parent)
@@ -821,6 +821,52 @@ def _store_record(attempt: str, record: dict) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _store_node_record(attempt: str, record: dict) -> None:
+    saga, kept = saga_records.file_record(record)
+    kept = json.loads(json.dumps(kept))
+    if not job_pilot.ATTEMPT.fullmatch(attempt):
+        raise HTTPException(422, "Invalid prepared attempt ID.")
+    clash = []
+
+    def edit(data: dict | None) -> dict | None:
+        if data is not None and data.get("prepared") is not None:
+            if (
+                data["prepared"] != kept
+                or data.get("saga") != saga
+                or data.get("investigation_id") != record.get("investigation_id")
+            ):
+                clash.append(True)
+            return None
+        return {
+            **(data or {}),
+            "saga": saga,
+            "investigation_id": record.get("investigation_id"),
+            "prepared_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "prepared": kept,
+        }
+
+    saga_records.change(record["folder"], attempt, edit)
+    if clash:
+        raise HTTPException(
+            409, "This attempt already belongs to another investigation or preparation."
+        )
+
+
+def _load_record(attempt: str, folder: Path) -> dict | None:
+    """The stored record of an attempt, with the local fields a Saga node's lacks in its file
+    (`saga_records.prepared`); None when there is none. `server_id` is None when no server
+    entry of this computer matches the file's Saga host and user."""
+    if not job_pilot.ATTEMPT.fullmatch(attempt):
+        raise HTTPException(422, "Invalid prepared attempt ID.")
+    data = saga_records.load(folder, attempt)
+    if data is not None and (record := saga_records.prepared(folder, data)) is not None:
+        return record
+    try:
+        return json.loads(_record_path(attempt).read_text("utf-8"))
+    except FileNotFoundError:
+        return None
+
+
 def _record(
     server_id: str,
     attempt: str,
@@ -829,10 +875,18 @@ def _record(
     *,
     require_identity: bool = False,
 ) -> tuple[dict, bytes | None]:
-    try:
-        record = json.loads(_record_path(attempt).read_text("utf-8"))
-    except FileNotFoundError as exc:
-        raise HTTPException(404, "Unknown prepared job.") from exc
+    record = None
+    data = saga_records.load(folder, attempt)
+    if data is not None and isinstance(data.get("prepared"), dict):
+        # D320a: matched to this computer's server entry by the Saga host and user
+        record = saga_records.prepared(folder, data, server_id)
+        if record is not None and record["server_id"] is None:
+            raise HTTPException(409, saga_records.login_needed(data.get("saga")))
+    if record is None:
+        try:
+            record = json.loads(_record_path(attempt).read_text("utf-8"))
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "Unknown prepared job.") from exc
     target = _target(server_id)
     if record["server_id"] != server_id or record["target"] != target:
         raise HTTPException(409, "The pilot configuration has changed since preparation.")
@@ -1662,14 +1716,14 @@ async def prepare_saga_scan_top(
         raise HTTPException(409, "Choose a relaxed scan of a Saga node request (D277).")
     if len({d.point for d in body.drops}) != len(body.drops):
         raise HTTPException(422, "Name each drop once.")
-    if body.snapshot is not None and salvage_record(scan_attempt) is None:
+    if body.snapshot is not None and salvage_record(investigation.folder, scan_attempt) is None:
         # A220: a scan stopped at its wall time, from the time-limit copy the helper took
         taken = await _time_limit_copy(server_id, scan_attempt, scan, body.snapshot)
         return await _prepare_top(
             server_id, scan_attempt, scan, body, taken["job_id"], taken["sha256"], taken
         )
     if body.snapshot is not None:  # D303e: a scan stopped to salvage, from its snapshot
-        salvaged, taken = _salvage_snapshot(scan_attempt, body.snapshot)
+        salvaged, taken = _salvage_snapshot(investigation.folder, scan_attempt, body.snapshot)
         return await _prepare_top(
             server_id, scan_attempt, scan, body, taken["job_id"], taken["sha256"], taken,
             salvaged=salvaged,
@@ -2102,32 +2156,34 @@ def salvage_text(salvaged: dict) -> str:
     )
 
 
-def _salvage_path(attempt: str) -> Path:
+def salvage_record(folder: Path | str, attempt: str) -> dict | None:
+    """D303e: the app's record of an attempt stopped to salvage, or None (the `salvage` part
+    of the attempt's file in the investigation folder, D320a)."""
     if not job_pilot.ATTEMPT.fullmatch(attempt):
         raise HTTPException(422, "Invalid prepared attempt ID.")
-    return servers.folder() / "saga-node-salvage" / f"{int(attempt, 16):032x}.json"
+    found = (saga_records.load(folder, attempt) or {}).get("salvage")
+    return found if isinstance(found, dict) else None
 
 
-def salvage_record(attempt: str) -> dict | None:
-    """D303e: the app's record of an attempt stopped to salvage, or None."""
-    try:
-        return json.loads(_salvage_path(attempt).read_text("utf-8"))
-    except FileNotFoundError:
-        return None
-
-
-def _store_salvage(attempt: str, salvaged: dict) -> None:
+def _store_salvage(folder: Path | str, attempt: str, salvaged: dict) -> None:
     """Written once: a job is stopped to salvage once."""
-    path = _salvage_path(attempt)
-    path.parent.mkdir(exist_ok=True, parents=True)
-    with open(path, "x", encoding="utf-8") as stream:
-        json.dump(salvaged, stream)
+    done = []
+
+    def edit(data: dict | None) -> dict | None:
+        if data is None or data.get("salvage") is not None:
+            done.append(data is not None)
+            return None
+        return {**data, "salvage": json.loads(json.dumps(salvaged))}
+
+    saga_records.change(folder, attempt, edit)
+    if done:
+        raise FileExistsError(attempt)
 
 
-def _salvage_snapshot(scan_attempt: str, wanted: str) -> tuple[dict, dict]:
+def _salvage_snapshot(folder: Path | str, scan_attempt: str, wanted: str) -> tuple[dict, dict]:
     """D303e: a salvage snapshot of a scan stopped to salvage, by name or the latest, read
     without a second approval: the helper reads a file it wrote itself (Q134 c)."""
-    salvaged = salvage_record(scan_attempt)
+    salvaged = salvage_record(folder, scan_attempt)
     if salvaged is None:
         raise HTTPException(
             409,
@@ -2206,10 +2262,10 @@ async def _salvage(server_id: str, attempt: str, record: dict, exception: dict) 
         "detail": result["detail"],
     }
     try:
-        _store_salvage(attempt, salvaged)
+        _store_salvage(record["folder"], attempt, salvaged)
     except FileExistsError:
         raise HTTPException(409, "This attempt was stopped to salvage already.") from None
-    saga_watch.mark_salvaged(attempt, result["job_id"], exception)
+    saga_watch.mark_salvaged(record["folder"], attempt, result["job_id"], exception)
     return salvaged
 
 
@@ -2762,7 +2818,7 @@ async def prepare_saga_scan_next(
         raise HTTPException(422, "Name each drop once.")
     salvaged = taken = None
     if body.snapshot is not None:  # D303e: a scan stopped to salvage, from its snapshot
-        salvaged, taken = _salvage_snapshot(scan_attempt, body.snapshot)
+        salvaged, taken = _salvage_snapshot(investigation.folder, scan_attempt, body.snapshot)
         job_id, output = taken["job_id"], taken["sha256"]
     else:
         job_id, output = await _scan_output_digest(server_id, scan_attempt, scan)
@@ -2931,23 +2987,24 @@ class SagaImportIn(BaseModel):
 _importing = threading.Lock()  # two calls for one attempt import it once
 
 
-def _import_marker(attempt: str) -> Path:
-    if not job_pilot.ATTEMPT.fullmatch(attempt):
-        raise HTTPException(422, "Invalid prepared attempt ID.")
-    return servers.folder() / "saga-node-imports" / f"{int(attempt, 16):032x}.json"
+def _verification(folder: Path | str, attempt: str) -> dict | None:
+    """The app's check of what an attempt imported (D272d-e), kept in the attempt's file."""
+    found = (saga_records.load(folder, attempt) or {}).get("verification")
+    return found if isinstance(found, dict) else None
 
 
-def _marker(attempt: str) -> dict | None:
-    try:
-        return json.loads(_import_marker(attempt).read_text("utf-8"))
-    except FileNotFoundError:
-        return None
+def _keep_verification(
+    folder: Path | str, attempt: str, verdict: dict | None, imported: list[str] | None = None
+) -> None:
+    def edit(data: dict | None) -> dict | None:
+        if data is None:
+            return None
+        kept = {**data, "verification": json.loads(json.dumps(verdict))}
+        if imported is not None:  # which calculations the import made (`_imported`)
+            kept["imported_ids"] = list(imported)
+        return kept
 
-
-def _write_marker(attempt: str, marker: dict) -> None:
-    path = _import_marker(attempt)
-    path.parent.mkdir(exist_ok=True, parents=True)
-    path.write_text(json.dumps(marker), encoding="utf-8")
+    saga_records.change(folder, attempt, edit)
 
 
 def _shown(verdict: dict | None) -> dict | None:
@@ -2983,15 +3040,11 @@ def _verdict_follow_up(attempt: str, record: dict, verdict: dict) -> str:
         return "Prepare its single point with prepare_saga_node_sp (D272f)."
     if verdict["kind"] == "minimum" and verdict.get("displaced_xyz"):
         # D272e: one more minimum, once; a second imaginary in the request is reported
-        for path in sorted(_import_marker(attempt).parent.glob("*.json")):
-            try:
-                other = json.loads(path.read_text("utf-8"))
-            except (OSError, ValueError):
-                continue
-            earlier = other.get("verification") or {}
+        for other_attempt, data in saga_records.attempts(record["folder"]):
+            earlier = data.get("verification") or {}
             if (
-                other.get("request_id") == record["request_id"]
-                and path.name != _import_marker(attempt).name
+                (data.get("prepared") or {}).get("request_id") == record["request_id"]
+                and other_attempt != attempt
                 and earlier.get("kind") == "minimum"
                 and earlier.get("displaced_xyz")
             ):
@@ -3013,8 +3066,7 @@ def _parent_basis(db, record: dict) -> str | None:
     import, as that level stands now."""
     if record.get("kind") != "child" or not record.get("parent_attempt"):
         return None
-    marker = _marker(record["parent_attempt"]) or {}
-    found = [db.get(Calculation, c) for c in marker.get("calculation_ids", [])]
+    found = [db.get(Calculation, c) for c in _imported(db, record["parent_attempt"])]
     # The parent's optimization first: the child continues its geometry and checkpoint
     found.sort(key=lambda c: c is None or c.type != CalculationType.OPTIMIZATION)
     for calculation in found:
@@ -3031,7 +3083,7 @@ def _scan_start_rows(db, folder: Path, record: dict) -> dict | None:
     imported."""
     if record.get("kind") != "child" or not record.get("scan_attempt"):
         return None
-    for calculation_id in (_marker(record["scan_attempt"]) or {}).get("calculation_ids", []):
+    for calculation_id in _imported(db, record["scan_attempt"]):
         calculation = db.get(Calculation, calculation_id)
         if calculation is None or not trajectory.is_held_scan(calculation):
             continue
@@ -3055,7 +3107,7 @@ def _parent_end_rows(db, record: dict) -> dict | None:
     was not imported."""
     if record.get("kind") != "child" or not record.get("parent_attempt"):
         return None
-    for calculation_id in (_marker(record["parent_attempt"]) or {}).get("calculation_ids", []):
+    for calculation_id in _imported(db, record["parent_attempt"]):
         calculation = db.get(Calculation, calculation_id)
         if (
             calculation is not None
@@ -3069,12 +3121,36 @@ def _parent_end_rows(db, record: dict) -> dict | None:
 
 
 def _imported(db, attempt: str) -> list[str]:
-    """The calculations an earlier import of this attempt made that are still there."""
-    try:
-        marker = json.loads(_import_marker(attempt).read_text("utf-8"))
-    except FileNotFoundError:
+    """D320a: the calculations an import of this attempt made that are still in the database,
+    read from the provenance every one of them carries in its notes (`_origin`: the attempt's
+    own line, never another attempt's reference to it), so it always matches the copy in use."""
+    if not job_pilot.ATTEMPT.fullmatch(attempt):
         return []
-    return [c for c in marker["calculation_ids"] if db.get(Calculation, c) is not None]
+    own = re.compile(
+        r"Saga (?:node calculation \(D271\)|single point \(D272f\)|relaxed scan \(D277\))\. "
+        rf"(?:Parent attempt|TS child attempt|Attempt) {attempt} \(Slurm job"
+    )
+    rows = db.execute(
+        select(Calculation.id, Calculation.notes)
+        .where(Calculation.notes.contains(attempt))
+        .order_by(Calculation.created_at, Calculation.id)
+    ).all()
+    found = [row.id for row in rows if own.search(row.notes or "")]
+    # The person may edit a calculation's notes: the IDs the attempt file recorded at import
+    # count too, when this database has them (a kept copy at a sync conflict may not).
+    try:
+        folder = Path(str(db.get_bind().url.database)).parent
+        data = saga_records.load(folder, attempt) or {}
+    except Exception:  # noqa: BLE001 - no folder (a bare test session): the notes decide
+        data = {}
+    recorded = [
+        *(data.get("imported_ids") or []),
+        *(((data.get("watch") or {}).get("imported") or {}).get("calculation_ids") or []),
+    ]
+    for calculation_id in recorded:
+        if calculation_id not in found and db.get(Calculation, calculation_id) is not None:
+            found.append(calculation_id)
+    return found
 
 
 async def _attempt_files(server_id: str, record: dict, folder: Path, suffixes) -> dict[str, Path]:
@@ -3399,14 +3475,8 @@ async def import_node_result(investigation, server_id: str, attempt: str, body: 
                             n for n in (calculation.notes, provenance, basis_note, checked) if n
                         )
                     db.flush()
-                    _write_marker(
-                        attempt,
-                        {
-                            "calculation_ids": list(committed.calculation_ids),
-                            "request_id": record["request_id"],
-                            "kind": record.get("kind", "parent"),
-                            "verification": verdict,
-                        },
+                    _keep_verification(
+                        record["folder"], attempt, verdict, list(committed.calculation_ids)
                     )
                 return {
                     "attempt": attempt,
@@ -3465,28 +3535,20 @@ async def verify_saga_node_result(
             "A constrained parent is a TS guess: it is not verified (D272d–e).",
         )
     verdict["follow_up"] = _verdict_follow_up(attempt, record, verdict)
-    marker = _marker(attempt)
-    if marker is not None:
-        line = saga_verify.note(verdict)
+    line = saga_verify.note(verdict)
 
-        def record_it():
-            with investigation.sessions.begin() as db:
-                for calculation_id in marker["calculation_ids"]:
-                    calculation = db.get(Calculation, calculation_id)
-                    if calculation is not None:
-                        calculation.notes = "\n\n".join(n for n in (calculation.notes, line) if n)
-            _write_marker(
-                attempt,
-                {
-                    **marker,
-                    "request_id": record["request_id"],
-                    "kind": record.get("kind", "parent"),
-                    "verification": verdict,
-                },
-            )
+    def record_it() -> bool:
+        with investigation.sessions.begin() as db:
+            ids = _imported(db, attempt)
+            for calculation_id in ids:
+                calculation = db.get(Calculation, calculation_id)
+                calculation.notes = "\n\n".join(n for n in (calculation.notes, line) if n)
+        if ids:
+            _keep_verification(record["folder"], attempt, verdict)
+        return bool(ids)
 
-        await asyncio.to_thread(record_it)
-    return {"attempt": attempt, "job_id": job_id, "recorded": marker is not None, **_shown(verdict)}
+    recorded = await asyncio.to_thread(record_it)
+    return {"attempt": attempt, "job_id": job_id, "recorded": recorded, **_shown(verdict)}
 
 
 @router.post("/{server_id}/attempts/{attempt}/prepare-sp")
@@ -3504,7 +3566,7 @@ async def prepare_saga_node_sp(server_id: str, attempt: str, request: Request):
     )
     if source.get("pilot") != _SAGA_NODE or source.get("kind", "parent") == "sp":
         raise HTTPException(409, "Choose a Saga node TS child or minimum (D272f).")
-    verdict = (_marker(attempt) or {}).get("verification")
+    verdict = _verification(source["folder"], attempt)
     if not verdict or not verdict.get("verified") or not verdict.get("frequency_geometry"):
         raise HTTPException(
             409,
@@ -4066,59 +4128,56 @@ _ATTEMPT_FIELDS = ("request_id", "source_attempt", "parent_attempt", "retry_of",
                    "job_file", "freeze")  # fmt: skip
 
 
-def _node_attempts(server_id: str, investigation_id: str | None, node_id: str | None) -> list[dict]:
-    """Every Saga node attempt this app prepared for the open investigation (or one of its
-    nodes), oldest first: prepared only (never submitted from here), submitted, ended or
-    imported, from the records, the watcher's entries and the import markers."""
-    from chembook3d import saga_watch
-
-    folder = servers.folder() / "prepared-jobs"
+def _node_attempts(investigation, server_id: str, node_id: str | None) -> list[dict]:
+    """Every Saga node attempt recorded for the open investigation (or one of its nodes) for
+    this server, oldest first: prepared only (never submitted), submitted, ended or imported,
+    from the files in its folder (D320a: the attempts of every computer that worked on it, the
+    Saga host and user matched to this computer's server entry), the watch parts and the
+    database, which says what is imported."""
+    info = investigation.info()
+    if info is None or not info.uuid:
+        return []
+    folder = investigation.folder
+    known = servers.load()
     found = []
-    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
-        try:
-            record = json.loads(path.read_text("utf-8"))
-            attempt = f"{int(path.stem, 16):032x}"
-        except (OSError, ValueError):
-            continue
-        if (
-            not isinstance(record, dict)
-            or record.get("pilot") != _SAGA_NODE
-            or record.get("server_id") != server_id
-            or investigation_id is None
-            or record.get("investigation_id") != investigation_id
-            or (node_id is not None and record.get("node_id") != node_id)
-        ):
-            continue
-        try:
-            watched = json.loads(saga_watch._path(attempt).read_text("utf-8"))
-        except (OSError, ValueError):
-            watched = None
-        marker = _marker(attempt)
-        # D302, A215: an attempt from before lists its one pair as `freeze`
-        listed = {**record, "freeze": saga_prepare.frozen_coordinates(record)}
-        row = {
-            "attempt": attempt,
-            "kind": record.get("kind", "parent"),
-            "node_id": record.get("node_id"),
-            "node_label": record.get("node_label"),
-            "prepared": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(path.stat().st_mtime)),
-            **{k: listed[k] for k in _ATTEMPT_FIELDS if listed.get(k) is not None},
-        }
-        if not isinstance(watched, dict):
-            row["state"] = "imported" if marker else "prepared"
-        else:
-            row["job_id"] = watched.get("job_id")
-            row["submitted"] = watched.get("submitted")
-            row["state"] = (
-                "imported"
-                if marker or watched.get("imported")
-                else watched.get("ending") or watched.get("state") or "submitted"
-            )
-        verification = (marker or {}).get("verification") or (watched or {}).get("verification")
-        if verification:
-            row["verified"] = bool(verification.get("verified"))
-            row["verdict"] = verification.get("reason")
-        found.append(row)
+    with investigation.sessions.begin() as db:
+        for attempt, data in saga_records.attempts(folder):
+            record = saga_records.prepared(folder, data, server_id, known)
+            if (
+                record is None
+                or record.get("pilot") != _SAGA_NODE
+                or record["server_id"] != server_id
+                or record.get("investigation_id") != info.uuid
+                or (node_id is not None and record.get("node_id") != node_id)
+            ):
+                continue
+            watched = data.get("watch") if isinstance(data.get("watch"), dict) else None
+            imported = bool(_imported(db, attempt))
+            # D302, A215: an attempt from before lists its one pair as `freeze`
+            listed = {**record, "freeze": saga_prepare.frozen_coordinates(record)}
+            row = {
+                "attempt": attempt,
+                "kind": record.get("kind", "parent"),
+                "node_id": record.get("node_id"),
+                "node_label": record.get("node_label"),
+                "prepared": saga_records.prepared_at(folder, attempt, data),
+                **{k: listed[k] for k in _ATTEMPT_FIELDS if listed.get(k) is not None},
+            }
+            if watched is None:
+                row["state"] = "imported" if imported else "prepared"
+            else:
+                row["job_id"] = watched.get("job_id")
+                row["submitted"] = watched.get("submitted")
+                row["state"] = (
+                    "imported"
+                    if imported
+                    else watched.get("ending") or watched.get("state") or "submitted"
+                )
+            verification = data.get("verification") or (watched or {}).get("verification")
+            if verification:
+                row["verified"] = bool(verification.get("verified"))
+                row["verdict"] = verification.get("reason")
+            found.append(row)
     return sorted(found, key=lambda r: r["prepared"])
 
 
@@ -4129,11 +4188,11 @@ async def list_saga_node_attempts(
     """D282: the Saga node attempts prepared for this investigation (or one node), with their
     state: `prepared` ones were never submitted from this app; submit one with
     submit_prepared_job instead of preparing it again, which would use one more of the node
-    request's starts. Read only, from this computer's records; get_prepared_job asks Saga."""
+    request's starts. Read only, from the records in the investigation's folder (D320a);
+    get_prepared_job asks Saga."""
     _check(request, page_only=False)
     _target(server_id)
-    info = _investigation(request).info()
-    rows = await asyncio.to_thread(_node_attempts, server_id, info.uuid if info else None, node_id)
+    rows = await asyncio.to_thread(_node_attempts, _investigation(request), server_id, node_id)
     prepared = [r["attempt"] for r in rows if r["state"] == "prepared"]
     left = 0
     if compact and node_id is None:  # A222: attempts already imported are not listed
@@ -4220,7 +4279,7 @@ async def _cancel(server_id: str, attempt: str, record: dict) -> dict:
     result = response.get("result")
     if not isinstance(result, dict) or result.get("attempt") != attempt:
         raise HTTPException(409, "The helper returned a different attempt.")
-    saga_watch.mark_stopped(attempt, result["job_id"])
+    saga_watch.mark_stopped(record["folder"], attempt, result["job_id"])
     return {"attempt": attempt, "job_id": result["job_id"], "detail": result["detail"]}
 
 
@@ -4231,20 +4290,27 @@ _PAUSE_REFUSAL = "Only the person pauses, resumes or stops Saga jobs, from the a
 
 def _unfinished(server_id: str) -> list[dict]:
     """A226 (5): the node jobs of this server the watcher follows that are still submitted,
-    queued or running, in any investigation on this computer, oldest first. The operator's test
-    jobs (D266) are not followed, so never listed."""
+    queued or running, in any investigation this computer knows (D320a: read from each one's
+    folder), oldest first. The operator's test jobs (D266) are not followed, so never listed."""
+    return [job for job, _folder in _unfinished_in(server_id)]
+
+
+def _unfinished_in(server_id: str) -> list[tuple[dict, Path]]:
     from chembook3d import saga_watch
 
     return [
-        {
-            "attempt": e["attempt"],
-            "job_id": e.get("job_id"),
-            "name": saga_watch.name(e),
-            "investigation": Path(str(e.get("folder") or "")).name,
-            "state": e["state"],
-            "submitted": e.get("submitted"),
-            "stopped": e.get("stopped"),
-        }
+        (
+            {
+                "attempt": e["attempt"],
+                "job_id": e.get("job_id"),
+                "name": saga_watch.name(e),
+                "investigation": Path(str(e.get("folder") or "")).name,
+                "state": e["state"],
+                "submitted": e.get("submitted"),
+                "stopped": e.get("stopped"),
+            },
+            Path(e["folder"]),
+        )
         for e in saga_watch.unfinished(server_id)
     ]
 
@@ -4272,7 +4338,8 @@ async def saga_pause_state(server_id: str, request: Request):
     """D312e: for the Saga section's band and Stop all's confirmation (NFR-UX-01). Answers
     `{"paused": bool | null, "error": str | null, "jobs": [job]}`: `paused` as the helper
     reports it now (null, with `error` saying why, when Saga cannot be asked, e.g. no login);
-    `jobs`, from this computer's records, what Stop all would stop, oldest first, each
+    `jobs`, from the records of the investigations this computer knows, what Stop all would
+    stop, oldest first, each
     `{"attempt", "job_id", "name", "investigation", "state", "submitted", "stopped"}` (`name`
     such as "Saga TS child of node TS1", `investigation` its folder's name, `state` submitted,
     queued or running, `stopped` when the person stopped it before, or null). The person's
@@ -4328,9 +4395,11 @@ async def stop_all_saga_jobs(server_id: str, request: Request):
     except HTTPException as exc:
         pause_error = str(exc.detail)
     jobs = []
-    for job in await asyncio.to_thread(_unfinished, server_id):
+    for job, folder in await asyncio.to_thread(_unfinished_in, server_id):
         try:
-            record = await asyncio.to_thread(_stop_record, server_id, target, job["attempt"])
+            record = await asyncio.to_thread(
+                _stop_record, server_id, target, job["attempt"], folder
+            )
             done = await _cancel(server_id, job["attempt"], record)
             jobs.append({**job, "outcome": "stopped", "detail": done["detail"]})
         except HTTPException as exc:
@@ -4338,13 +4407,15 @@ async def stop_all_saga_jobs(server_id: str, request: Request):
     return {"paused": paused, "pause_error": pause_error, "jobs": jobs}
 
 
-def _stop_record(server_id: str, target: list, attempt: str) -> dict:
-    """The prepared record of a followed attempt, in any investigation, checked as far as a
-    Stop needs: this server and target, a node job, its input unchanged."""
+def _stop_record(server_id: str, target: list, attempt: str, folder: Path) -> dict:
+    """The prepared record of a followed attempt in the folder of its investigation, checked
+    as far as a Stop needs: this server and target, a node job, its input unchanged."""
     try:
-        record = json.loads(_record_path(attempt).read_text("utf-8"))
+        record = _load_record(attempt, folder)
     except (OSError, ValueError) as exc:
         raise HTTPException(409, "This computer has no record of the attempt.") from exc
+    if record is None:
+        raise HTTPException(409, "This computer has no record of the attempt.")
     if (
         not isinstance(record, dict)
         or record.get("pilot") != _SAGA_NODE

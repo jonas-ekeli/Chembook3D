@@ -2,7 +2,6 @@
 playgrounds/ folder, with the same record ids, a frozen base and hard-linked files (T-OPS-08,
 T-OPS-09), discarded to the recycle bin (T-OPS-11), and Claude's part (T-OPS-12)."""
 
-import json
 import os
 import sqlite3
 import subprocess
@@ -12,9 +11,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from chembook3d import claude_panel, playgrounds, saga_watch, sync
+from chembook3d import claude_panel, playgrounds, saga_records, saga_watch, sync
 from chembook3d import settings as app_settings
-from chembook3d.api import hpc_jobs
 from chembook3d.api import playgrounds as playgrounds_api
 from chembook3d.app import create_app
 from chembook3d.investigation import BACKUP_DIR, DB_NAME, LOCK_NAME, acquire_ownership
@@ -341,7 +339,9 @@ def test_discard_refuses_anything_but_an_unopened_playground(page, tmp_path, tra
     # preview says so. Once each has been stopped or given up on, it goes on.
     running = _saga_job(folder, "n1", "INT1", "running")[0]
     queued = _saga_job(folder, "n2", None, "queued")[0]
-    os.utime(hpc_jobs._record_path(queued), (2e9, 2e9))  # prepared later: listed second
+    saga_records.change(  # prepared later: listed second
+        folder, queued, lambda data: {**data, "prepared_at": "2099-01-01T00:00:00Z"}
+    )
     preview = page.get("/api/playgrounds/discard-preview", params={"folder": str(folder)}).json()
     assert [j["attempt"] for j in preview["saga_running"]] == [running, queued]
     refused = (
@@ -356,7 +356,8 @@ def test_discard_refuses_anything_but_an_unopened_playground(page, tmp_path, tra
     # neither looked at nor stopped in a merged playground)
     stale = "2026-01-01T00:00:00+00:00"
     for attempt, change in ((running, {"stopped": "now"}), (queued, {"submitted": stale})):
-        saga_watch.update(json.loads(saga_watch._path(attempt).read_text("utf-8")), **change)
+        [entry] = [e for e in saga_watch.entries(folder) if e["attempt"] == attempt]
+        saga_watch.update(entry, **change)
     preview = page.get("/api/playgrounds/discard-preview", params={"folder": str(folder)}).json()
     assert preview["saga_running"] == [] and preview["refused"] is None
 

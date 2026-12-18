@@ -67,6 +67,7 @@ LEFT_OUT = {
     "exports",
     BACKUP_DIR,
     PLAYGROUNDS_DIR,
+    "saga",  # D320f: Saga work in a playground stays its own (records in `saga/`)
     BASE_DIR,
 }
 
@@ -593,13 +594,6 @@ def detach(folder: Path, target: Path, name: str) -> Detached:
         raise PlaygroundError(
             f"The investigation was made but could not be renamed ({exc}); it is in {work}"
         ) from exc
-    if saga_jobs:
-        # D311c: only now, so a record never names a folder that is not a whole investigation;
-        # what fails here, its next open moves (`saga_carry.finish`)
-        try:
-            saga_carry.carry_detached(saga_jobs, target)
-        except Exception:  # noqa: BLE001 - it is its own investigation already
-            log.exception("could not move the Saga jobs of %s to %s yet", folder, target)
     try:
         shutil.rmtree(target / BASE_DIR)
     except OSError as exc:  # a leftover file only: nothing reads it outside a playground

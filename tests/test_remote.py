@@ -20,7 +20,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from chembook3d import keep_going
+from chembook3d import keep_going, saga_records
 from chembook3d import settings as app_settings
 from chembook3d.app import create_app
 from chembook3d.mcp_server import Bridge
@@ -3155,13 +3155,15 @@ def test_saga_node_parent_prepared_before_d302_keeps_its_one_pair(at_work, saga,
                 seed={"source": "built with build_ts_guess", "reason": "no frame fits"},
             )
             attempt = parent["attempt"]
-            for path in (
-                servers.folder() / "prepared-jobs" / f"{attempt}.json",
-                saga.saga_control / f"node-{attempt}.done",
-            ):
-                record = json.loads(path.read_text("utf-8"))
-                record["freeze_distance"] = record.pop("freeze")[0]
-                path.write_text(json.dumps(record), "utf-8")
+            # D320a: the app's record is in the investigation's saga/ folder
+            folder = at_work.app.state.investigation.folder
+            kept = saga_records.load(folder, attempt)
+            kept["prepared"]["freeze_distance"] = kept["prepared"].pop("freeze")[0]
+            saga_records.put(folder, attempt, kept)
+            path = saga.saga_control / f"node-{attempt}.done"
+            record = json.loads(path.read_text("utf-8"))
+            record["freeze_distance"] = record.pop("freeze")[0]
+            path.write_text(json.dumps(record), "utf-8")
             expected = ["freeze B(1,2) at its starting value (D302)"]
             status, _ = await _review_saga_node(http, bridge, parent, True, expected)
             assert status == "done"
@@ -4258,9 +4260,8 @@ def test_saga_scan_is_reversed_and_its_stopped_reversal_retried(at_work, saga, m
             ]
             status, _ = await _review_saga_node(http, bridge, again, True, expected)
             assert status == "done"
-            from chembook3d.api import hpc_jobs
 
-            record = json.loads(hpc_jobs._record_path(again["attempt"]).read_text("utf-8"))
+            record = saga_records.load(folder, again["attempt"])["prepared"]
             assert record["scan"]["steps"] == 2 and record["coordinate"] == again["coordinate"]
 
             # The retry climbs to a top; it is kept on the node beside its geometry.
@@ -4901,7 +4902,11 @@ def test_saga_node_jobs_go_unattended_within_the_budget_and_the_person_stops_the
             assert calls.read_text() == "72412\n"
             # Stop all pauses, then stops every unfinished job this computer follows on the
             # server, in any investigation, and says how each went.
-            elsewhere = {"server_id": "saga", "folder": str(tmp_path / "other"), "node_id": "n",
+            # (D320a: another investigation this computer knows, its folder holding only a watch)
+            from chembook3d.api import hpc_jobs
+
+            elsewhere = {"target": hpc_jobs._target("saga"), "investigation_id": "other-id",
+                         "folder": str(tmp_path / "other"), "node_id": "n",
                          "input_name": "x.inp"}  # fmt: skip
             # Stop all goes oldest first; stamps have whole seconds, so a job followed in the
             # same second sorts by attempt. "f" * 32 sorts after every uuid4 hex, as it must.
@@ -4952,7 +4957,6 @@ def test_saga_node_import_never_writes_part_of_a_file(at_work, saga, monkeypatch
     """D304, T-SSH-58: steps 1-3 of the job match the node's seed geometry but its optimization
     and frequencies end elsewhere: the preview and the import are refused, and nothing, not
     even the marker, is written."""
-    from chembook3d.api import hpc_jobs
 
     async def exercise():
         async with httpx.AsyncClient(
@@ -5023,7 +5027,8 @@ def test_saga_node_import_never_writes_part_of_a_file(at_work, saga, monkeypatch
             assert "step 4 (ts_optimization)" in text and "step 5 (frequency)" in text, text
             assert "Nothing was written" in text
             assert len(await _calculations(http, ts1)) == before
-            assert hpc_jobs._marker(child["attempt"]) is None
+            folder = at_work.app.state.investigation.folder
+            assert "verification" not in saga_records.load(folder, child["attempt"])
 
     anyio.run(exercise)
 
