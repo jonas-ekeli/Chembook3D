@@ -26,7 +26,7 @@ from chembook3d.models import (
     TransitionSpecies,
 )
 from chembook3d.services import concentrations, history, sterics, transitions
-from chembook3d.services.records import finite
+from chembook3d.services.records import RecordError, finite
 
 EDITABLE_FIELDS = (
     "label",
@@ -50,7 +50,7 @@ MAX_MULTIPLICITY = 1000
 SAME_ATOM = 1e-5
 
 
-class NodeError(ValueError):
+class NodeError(RecordError):
     pass
 
 

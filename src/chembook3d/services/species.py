@@ -58,11 +58,6 @@ def is_species(node: Node | None) -> bool:
     return node is not None and node.kind == NodeKind.SPECIES
 
 
-def list_species(session: Session) -> list[Node]:
-    query = select(Node).where(Node.kind == NodeKind.SPECIES).order_by(Node.seq)
-    return list(session.scalars(query))
-
-
 def label(node: Node) -> str:
     return node.label or "Untitled species"
 
@@ -161,12 +156,6 @@ def set_kind(session: Session, node_id: str, kind: Any) -> Node:
     node.kind = kind
     session.flush()
     return node
-
-
-def refuse_on_canvas(node: Node) -> None:
-    """A species has no edges, group, step or branch (D69)."""
-    if is_species(node):
-        raise RecordError(f"“{label(node)}” is a free species; add it to a transition instead")
 
 
 # ---------- balance ----------

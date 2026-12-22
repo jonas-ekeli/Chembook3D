@@ -203,10 +203,7 @@ class DrawingOut(BaseModel):
 @router.post("/drawing", response_model=DrawingOut)
 def drawing(body: StructureIn):
     """The structure in 2D for the Ketcher drawer's Draw from this structure (D143)."""
-    try:
-        return DrawingOut(molfile=redraw.to_drawing(_structure(body)))
-    except builder.BuildError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    return DrawingOut(molfile=redraw.to_drawing(_structure(body)))
 
 
 @router.post("/describe", response_model=DescribeOut)
@@ -285,86 +282,81 @@ def edit(body: EditIn):
 
 def _apply(structure: builder.Structure, picks: list[int], body: EditIn) -> builder.Edited:
     """One tool of the window on the picked atoms (0-based)."""
-    try:
-        if body.tool == "distance":
-            done = builder.set_distance(structure, picks, _value(body), body.move)
-        elif body.tool == "angle":
-            done = builder.set_angle(structure, picks, _value(body), body.move)
-        elif body.tool == "dihedral":
-            done = builder.set_dihedral(structure, picks, _value(body), body.move)
-        elif body.tool == "rotate":
-            done = builder.rotate_about(structure, picks, _value(body), body.move)
-        elif body.tool == "bond":
-            done = builder.set_bond(structure, picks, body.present)
-        elif body.tool == "element":
-            done = builder.change_element(structure, picks, body.element or "")
-        elif body.tool == "delete":
-            done = builder.delete(structure, picks, body.with_hydrogens)
-        elif body.tool == "add_atom":
-            done = builder.add_atom(structure, picks, body.element or "H", _length(body))
-        elif body.tool in ("freeze", "unfreeze"):
-            done = builder.freeze(structure, picks, body.tool == "freeze")
-        elif body.tool == "hold":
-            value = body.value
-            if value is not None and not math.isfinite(value):
-                raise HTTPException(422, "Give a value")
-            done = builder.hold(structure, picks, value)
-        elif body.tool == "release":
-            done = builder.release(structure, -1 if body.index is None else body.index)
-        elif body.tool == "minimize":
-            done = minimize.run(structure, body.everything, body.metals == "relax")
-        elif body.tool == "fragment" and body.smiles is not None:
-            built = smiles.build(body.smiles, fragment=True)
-            fragment = smiles.as_fragment(built)
-            done = builder.replace_with_fragment(structure, picks, body.smiles.strip(), fragment)
-        elif body.tool == "fragment":
-            done = builder.replace_with_fragment(structure, picks, body.name or "")
-        elif body.tool == "smiles":
-            text = (body.smiles or "").strip()
-            built = smiles.build(text)
-            done = builder.add_molecule(
-                structure, picks, built.rows, f"“{text}”", _length(body), body.donors
-            )
-            _metal_note(done, built)
-        elif body.tool == "drawing":
-            built = smiles.from_molfile(body.molfile or "")
-            if built.attach is None:
-                done = builder.add_molecule(structure, picks, built.rows, "the drawing")
-            elif len(picks) != 1:
-                raise builder.BuildError(
-                    "The drawing has an attachment point: pick the atom it replaces (an H)"
-                )
-            else:
-                fragment = smiles.as_fragment(built)
-                done = builder.replace_with_fragment(
-                    structure, picks, "the drawn fragment", fragment
-                )
-            _metal_note(done, built)
-        elif body.tool == "redraw":
-            done = redraw.from_drawing(structure, body.molfile or "")
-        elif body.tool == "hydrogens":
-            done = builder.add_hydrogens(structure, picks, body.bonds, body.count)
-        elif body.tool == "rotate_fragment":
-            done = builder.rotate_fragment(structure, picks, _value(body), body.axis)
-        elif body.tool == "flip":
-            done = builder.flip(structure, picks, body.ignore or [])
-        elif body.tool == "mirror":
-            done = builder.mirror(structure)
-        elif body.tool == "align_vectors":
-            target = 0.0 if body.value is None else _value(body)
-            done = builder.align_vectors(
-                structure, picks, body.vector or [], body.reference or [], target, body.axis
+    if body.tool == "distance":
+        done = builder.set_distance(structure, picks, _value(body), body.move)
+    elif body.tool == "angle":
+        done = builder.set_angle(structure, picks, _value(body), body.move)
+    elif body.tool == "dihedral":
+        done = builder.set_dihedral(structure, picks, _value(body), body.move)
+    elif body.tool == "rotate":
+        done = builder.rotate_about(structure, picks, _value(body), body.move)
+    elif body.tool == "bond":
+        done = builder.set_bond(structure, picks, body.present)
+    elif body.tool == "element":
+        done = builder.change_element(structure, picks, body.element or "")
+    elif body.tool == "delete":
+        done = builder.delete(structure, picks, body.with_hydrogens)
+    elif body.tool == "add_atom":
+        done = builder.add_atom(structure, picks, body.element or "H", _length(body))
+    elif body.tool in ("freeze", "unfreeze"):
+        done = builder.freeze(structure, picks, body.tool == "freeze")
+    elif body.tool == "hold":
+        value = body.value
+        if value is not None and not math.isfinite(value):
+            raise HTTPException(422, "Give a value")
+        done = builder.hold(structure, picks, value)
+    elif body.tool == "release":
+        done = builder.release(structure, -1 if body.index is None else body.index)
+    elif body.tool == "minimize":
+        done = minimize.run(structure, body.everything, body.metals == "relax")
+    elif body.tool == "fragment" and body.smiles is not None:
+        built = smiles.build(body.smiles, fragment=True)
+        fragment = smiles.as_fragment(built)
+        done = builder.replace_with_fragment(structure, picks, body.smiles.strip(), fragment)
+    elif body.tool == "fragment":
+        done = builder.replace_with_fragment(structure, picks, body.name or "")
+    elif body.tool == "smiles":
+        text = (body.smiles or "").strip()
+        built = smiles.build(text)
+        done = builder.add_molecule(
+            structure, picks, built.rows, f"“{text}”", _length(body), body.donors
+        )
+        _metal_note(done, built)
+    elif body.tool == "drawing":
+        built = smiles.from_molfile(body.molfile or "")
+        if built.attach is None:
+            done = builder.add_molecule(structure, picks, built.rows, "the drawing")
+        elif len(picks) != 1:
+            raise builder.BuildError(
+                "The drawing has an attachment point: pick the atom it replaces (an H)"
             )
         else:
-            if body.atoms is not None:
-                what = body.what or "the structure"
-                atoms = _rows(body.atoms, what[:1].upper() + what[1:])
-            else:
-                what = body.name or ""
-                atoms = builder.molecule_rows(what)
-            done = builder.add_molecule(structure, picks, atoms, what, _length(body), body.donors)
-    except builder.BuildError as exc:
-        raise HTTPException(422, str(exc)) from exc
+            fragment = smiles.as_fragment(built)
+            done = builder.replace_with_fragment(structure, picks, "the drawn fragment", fragment)
+        _metal_note(done, built)
+    elif body.tool == "redraw":
+        done = redraw.from_drawing(structure, body.molfile or "")
+    elif body.tool == "hydrogens":
+        done = builder.add_hydrogens(structure, picks, body.bonds, body.count)
+    elif body.tool == "rotate_fragment":
+        done = builder.rotate_fragment(structure, picks, _value(body), body.axis)
+    elif body.tool == "flip":
+        done = builder.flip(structure, picks, body.ignore or [])
+    elif body.tool == "mirror":
+        done = builder.mirror(structure)
+    elif body.tool == "align_vectors":
+        target = 0.0 if body.value is None else _value(body)
+        done = builder.align_vectors(
+            structure, picks, body.vector or [], body.reference or [], target, body.axis
+        )
+    else:
+        if body.atoms is not None:
+            what = body.what or "the structure"
+            atoms = _rows(body.atoms, what[:1].upper() + what[1:])
+        else:
+            what = body.name or ""
+            atoms = builder.molecule_rows(what)
+        done = builder.add_molecule(structure, picks, atoms, what, _length(body), body.donors)
     return done
 
 
@@ -900,15 +892,12 @@ def picture(body: PictureIn, request: Request) -> dict:
     """D233: a SMILES, a build, a node's structure or XYZ text drawn in 2D as a PNG picture,
     with what RDKit made of it (formula, charge, each metal's bonded atoms), so Claude checks
     its reading of a paper's drawing by eye. Stores nothing."""
-    try:
-        if body.smiles is not None:
-            if any(v is not None for v in (body.build_id, body.node_id, body.xyz)):
-                raise HTTPException(422, "Give a SMILES or a structure, not both")
-            return pictures.from_smiles(body.smiles, body.numbers, body.legend)
-        structure, _charge, _multiplicity = _start(request, body)
-        return pictures.from_structure(structure, body.numbers, body.legend)
-    except builder.BuildError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    if body.smiles is not None:
+        if any(v is not None for v in (body.build_id, body.node_id, body.xyz)):
+            raise HTTPException(422, "Give a SMILES or a structure, not both")
+        return pictures.from_smiles(body.smiles, body.numbers, body.legend)
+    structure, _charge, _multiplicity = _start(request, body)
+    return pictures.from_structure(structure, body.numbers, body.legend)
 
 
 @router.post("/check", response_model=CheckOut)

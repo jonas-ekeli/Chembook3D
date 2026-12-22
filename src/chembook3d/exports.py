@@ -7,13 +7,14 @@ from __future__ import annotations
 from pathlib import Path
 
 from chembook3d.api import downloads
+from chembook3d.services.records import RecordError
 
 EXPORT_DIR = "exports"
 KINDS = (".png", ".svg", ".html")
 LARGEST = 64 * 1024 * 1024  # bytes; a canvas image at twice its size stays far below
 
 
-class ExportError(ValueError):
+class ExportError(RecordError):
     pass
 
 

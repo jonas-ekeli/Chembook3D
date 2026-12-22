@@ -33,6 +33,7 @@ from chembook3d.parsers.common import ParsedFile, ParsedStep
 from chembook3d.pathtools import METALS
 from chembook3d.services import atom_matching, geometry, imports, inspection, levels, trajectory
 from chembook3d.services.geometry import Rows
+from chembook3d.services.records import RecordError
 
 APART = 15.0  # Å: each further species of a sum sits this far beyond the ones before
 TS_REACH = 1.8  # × the covalent radii: pairs a TS's mode can make or break (D114's reach)
@@ -44,7 +45,7 @@ END_RMSD = 0.5  # A184: an end matches a structure within this atom-matched RMSD
 MAX_GROUP = 300  # structures grouped in one call
 
 
-class StructureError(ValueError):
+class StructureError(RecordError):
     """A reference that cannot be read, or a request that cannot be answered; says why."""
 
 

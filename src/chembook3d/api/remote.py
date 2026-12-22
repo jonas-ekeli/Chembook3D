@@ -459,8 +459,6 @@ async def import_file(server_id: str, body: RemoteImportIn, request: Request):
             options = imports.ImportOptions(target_node_id=body.node_id)
             with investigation.sessions.begin() as session:
                 return irc_ends.plan(session, investigation.folder, staged, options)  # D268
-        except imports.ImportFailed as exc:
-            raise HTTPException(422, str(exc)) from exc
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 
@@ -493,8 +491,6 @@ async def batch_files(server_id: str, body: RemoteImportIn, request: Request):
                 shown=servers.origin_path(server, remote_dir),
                 device=server.name,
             )
-        except batch_import.BatchFailed as exc:
-            raise HTTPException(422, str(exc)) from exc
         finally:
             shutil.rmtree(folder, ignore_errors=True)
         session = investigation.sessions()

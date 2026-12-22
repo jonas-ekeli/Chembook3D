@@ -336,7 +336,6 @@ export type Transition = {
 
 /** D264, A184: how sure Claude is of an edge it proposed. */
 export type Confidence = 'high' | 'medium' | 'low'
-export const CONFIDENCES: Confidence[] = ['high', 'medium', 'low']
 
 /** D121: a scan path shown on its edge. */
 export type PathOnEdge = {
@@ -2804,19 +2803,45 @@ export type FolderListing = {
 
 export type XyzLineError = { line: number; message: string }
 
+/** The first three problems of a refusal, and how many more there are. */
+function firstThree(problems: string[]): string {
+  const more = problems.length - 3
+  return problems.slice(0, 3).join('; ') + (more > 0 ? `; and ${more} more` : '')
+}
+
+function errorMessage(status: number, detail: unknown): string {
+  if (typeof detail === 'string') return detail
+  // FastAPI's validation errors: where each one is (`loc`) and what is wrong (`msg`).
+  if (Array.isArray(detail) && detail.length > 0) {
+    return firstThree(
+      (detail as { loc?: unknown[]; msg?: string }[]).map(({ loc, msg }) => {
+        const field = loc?.findLast((part) => typeof part === 'string' && !['body', 'query', 'path'].includes(part))
+        return field ? `${field}: ${msg}` : String(msg)
+      }),
+    )
+  }
+  const found = detail as { message?: unknown; xyz_errors?: XyzLineError[] } | null | undefined
+  if (typeof found?.message === 'string') return found.message
+  if (found?.xyz_errors?.length) {
+    return firstThree(found.xyz_errors.map(({ line, message }) => `line ${line}: ${message}`))
+  }
+  if (status >= 500) {
+    return (
+      `Something went wrong inside Chembook3D (HTTP ${status}). The details are in the terminal ` +
+      'it was started from, or in launcher.log if the launcher started it; reload the page to see ' +
+      'what was saved.'
+    )
+  }
+  return `Request failed (HTTP ${status})`
+}
+
 /** An error response from the backend, with its parsed `detail`. */
 export class ApiError extends Error {
   status: number
   detail: unknown
 
   constructor(status: number, detail: unknown) {
-    const message =
-      typeof detail === 'string'
-        ? detail
-        : detail && typeof (detail as { message?: unknown }).message === 'string'
-          ? (detail as { message: string }).message
-          : `Request failed (HTTP ${status})`
-    super(message)
+    super(errorMessage(status, detail))
     this.status = status
     this.detail = detail
   }
@@ -3469,8 +3494,6 @@ export const api = {
   /** D235h: open the playground's original and review what merging would bring. */
   startMerge: (folder: string, force = false, upgrade = false) =>
     request<Investigation & { review: MergeReview }>('POST', '/playgrounds/merge/start', { folder, force, upgrade }),
-  mergeReview: (folder: string) =>
-    request<MergeReview>('GET', `/playgrounds/merge/review?folder=${encodeURIComponent(folder)}`),
   /** The whole merge in a session that is rolled back: counts and blockers. */
   previewMerge: (folder: string, ticked: string[]) =>
     request<MergeResult>('POST', '/playgrounds/merge/preview', { folder, ticked }),
@@ -3486,7 +3509,6 @@ export const api = {
     request<Investigation & { notice: string | null }>('POST', '/playgrounds/detach', { folder, target, name }),
   /** Closing a linked investigation also pushes it; the answer is the sync state (D71). */
   closeInvestigation: () => request<SyncStatus | null>('POST', '/investigations/close'),
-  syncStatus: () => request<SyncStatus>('GET', '/sync'),
   syncNow: () => request<SyncStatus>('POST', '/sync'),
   linkRepository: (url: string) => request<SyncStatus>('POST', '/sync/link', { url }),
   resolveSync: (folder: string, keep: 'this' | 'github') =>
@@ -3499,7 +3521,6 @@ export const api = {
     return request<FolderListing>('GET', text ? `/folders?${text}` : '/folders')
   },
 
-  nodes: () => request<Node[]>('GET', '/nodes'),
   setNodeKind: (id: string, kind: NodeKind) => request<Node>('PUT', `/nodes/${id}/kind`, { kind }),
   /** D121: show a scan path node on an edge (null: on none); `on_edge_only` hides its box. */
   setPathEdge: (id: string, edge_id: string | null, on_edge_only?: boolean) =>

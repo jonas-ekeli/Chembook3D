@@ -120,10 +120,7 @@ def tools_status(
 def install_tools(request: Request) -> dict[str, Any]:
     """Install the tools, or update them to the package list of this version of the app."""
     _local_page_only(request)
-    try:
-        installer(request).start(busy=local_jobs.busy(_open_folder(request)))
-    except local_tools.ToolsError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    installer(request).start(busy=local_jobs.busy(_open_folder(request)))
     return _status(request)
 
 
@@ -133,10 +130,7 @@ def install_gxtb(request: Request) -> dict[str, Any]:
     _local_page_only(request)
     if not local_tools.status()["installed"]:
         raise HTTPException(422, "Install the local tools first")
-    try:
-        gxtb_installer(request).start(busy=local_jobs.busy(_open_folder(request)))
-    except local_tools.ToolsError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    gxtb_installer(request).start(busy=local_jobs.busy(_open_folder(request)))
     return _status(request)
 
 
@@ -151,12 +145,9 @@ def install_mace(body: MaceIn, request: Request) -> dict[str, Any]:
     """D237: install MACE-OMOL-0 (its environment and the model), optional; the user accepts
     the model's licence first."""
     _local_page_only(request)
-    try:
-        mace_installer(request).start(
-            busy=local_jobs.busy(_open_folder(request)), accept=body.accept_licence
-        )
-    except local_tools.ToolsError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    mace_installer(request).start(
+        busy=local_jobs.busy(_open_folder(request)), accept=body.accept_licence
+    )
     return _status(request)
 
 

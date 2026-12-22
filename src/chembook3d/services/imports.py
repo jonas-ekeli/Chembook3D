@@ -62,13 +62,13 @@ from chembook3d.services import (
 )
 from chembook3d.services import groups as group_service
 from chembook3d.services import nodes as node_service
-from chembook3d.services.records import finite
+from chembook3d.services.records import RecordError, finite
 from chembook3d.services.warnings import OPTIMIZATION_INCOMPLETE
 
 OPTIMIZATION_TYPES = levels.OPTIMIZATION_TYPES
 
 
-class ImportFailed(ValueError):
+class ImportFailed(RecordError):
     pass
 
 

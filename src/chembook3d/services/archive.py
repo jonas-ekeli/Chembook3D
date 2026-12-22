@@ -72,7 +72,7 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _GLOB = re.compile(r"[][*?]")
 
 
-class ArchiveError(ValueError):
+class ArchiveError(RecordError):
     """Something the person or the agent asked cannot be done; the message says why."""
 
 

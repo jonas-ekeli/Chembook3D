@@ -33,6 +33,7 @@ from chembook3d.parsers.common import Criterion, ParsedFile, ParsedStep
 from chembook3d.services import atom_maps, geometry, history, imports
 from chembook3d.services import files as file_service
 from chembook3d.services import nodes as node_service
+from chembook3d.services.records import RecordError
 
 # Two structures printed one after the other this close (Å, every coordinate) are the same
 # structure printed again: Gaussian repeats the final one after an optimization, ORCA
@@ -45,7 +46,7 @@ SHOWN_RMSD = 1e-3
 LARGE_JUMP = pathtools.GOOD_JUMP
 
 
-class StepsUnavailable(ValueError):
+class StepsUnavailable(RecordError):
     """The calculation's structures cannot be read; the message says why."""
 
 

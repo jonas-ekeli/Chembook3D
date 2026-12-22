@@ -924,8 +924,6 @@ def clone(body: CloneInvestigationIn, request: Request):
     switch = _begin_switch(request)
     try:
         sync.clone(body.url, folder)
-    except sync.SyncError as exc:
-        raise HTTPException(422, str(exc)) from exc
     except OSError as exc:
         raise _not_possible("created", folder, exc) from exc
     return _open_folder(request, folder, force=False, upgrade=False, switch=switch)
@@ -992,8 +990,6 @@ def sync_link(body: LinkIn, request: Request):
                 ownership=investigation.ownership,
             )
         )
-    except sync.SyncError as exc:
-        raise HTTPException(422, str(exc)) from exc
     except InvestigationError as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -1023,8 +1019,6 @@ def sync_resolve(body: ResolveIn, request: Request):
     except InvestigationLocked as exc:
         raise HTTPException(409, {"locked": exc.lock, "message": str(exc)}) from exc
     except InvestigationError as exc:
-        raise HTTPException(422, str(exc)) from exc
-    except sync.SyncError as exc:
         raise HTTPException(422, str(exc)) from exc
 
 
@@ -1159,8 +1153,6 @@ def create_node(body: NodeIn, session: ChangeSession, request: Request):
         node = node_service.create(session, fields, xyz_text=text)
     except xyz.XyzParseError as exc:
         raise _xyz_error(exc) from exc
-    except node_service.NodeError as exc:
-        raise HTTPException(422, str(exc)) from exc
     return _node_out(session, node)
 
 
@@ -1182,10 +1174,7 @@ def update_node(node_id: str, body: NodeIn, session: ChangeSession):
     changes = body.model_dump(exclude_unset=True)
     if "xyz" in changes or "build_id" in changes:
         raise HTTPException(422, "Use PUT /api/nodes/{id}/geometry to change coordinates")
-    try:
-        node = node_service.update(session, node_id, changes)
-    except node_service.NodeError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    node = node_service.update(session, node_id, changes)
     return _node_out(session, node)
 
 
@@ -1199,8 +1188,6 @@ def set_geometry(node_id: str, body: GeometryIn, session: ChangeSession, request
         result = node_service.set_geometry(session, node_id, text, new_node=body.new_node)
     except xyz.XyzParseError as exc:
         raise _xyz_error(exc) from exc
-    except node_service.NodeError as exc:
-        raise HTTPException(422, str(exc)) from exc
     return GeometryOut(node=_node_out(session, result.node), derived=result.derived)
 
 
@@ -1210,10 +1197,7 @@ def use_calculation_geometry(node_id: str, calculation_id: str, session: ChangeS
     automatic choice (D100, D246, D305) picked the wrong one. In the history; no derived node."""
     node = _get_node(session, node_id)
     calculation = _get_calculation(session, calculation_id)
-    try:
-        node_service.use_calculation_geometry(session, node, calculation)
-    except node_service.NodeError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    node_service.use_calculation_geometry(session, node, calculation)
     return _node_out(session, node)
 
 
@@ -1377,15 +1361,12 @@ def put_settings(body: SettingsIn, request: Request):
     thermo = {f: getattr(body, f) for f in thermo_settings.SAVED}
 
     def change_thermo(session: Session | None) -> None:
-        try:
-            if session is None:
-                for field, value in thermo.items():
-                    if value is not None:
-                        changes[field] = thermo_settings.check(field, value)
-                return
-            found = thermo_settings.update(session, thermo)
-        except thermo_settings.Invalid as exc:
-            raise HTTPException(422, str(exc)) from exc
+        if session is None:
+            for field, value in thermo.items():
+                if value is not None:
+                    changes[field] = thermo_settings.check(field, value)
+            return
+        found = thermo_settings.update(session, thermo)
         if body.thermo_as_default:
             changes.update(found)
 
@@ -1448,22 +1429,6 @@ def _options(body: ImportOptionsIn | None) -> imports.ImportOptions:
     return imports.ImportOptions(**body.model_dump()) if body else imports.ImportOptions()
 
 
-def _plan(
-    session: Session, staged: imports.StagedFile, options: imports.ImportOptions, folder: Path
-):
-    try:
-        return irc_ends.plan(session, folder, staged, options)  # D268
-    except imports.ImportFailed as exc:
-        raise HTTPException(422, str(exc)) from exc
-
-
-def _stage(request: Request, data: bytes, name: str, origin_path: str):
-    try:
-        return _staging(request).add(data, name, origin_path)
-    except imports.ImportFailed as exc:
-        raise HTTPException(422, str(exc)) from exc
-
-
 @router.post("/imports")
 async def upload_import(request: Request, filename: str, node_id: str | None = None):
     """Stage an uploaded file (the browser cannot tell where it came from, so the origin path
@@ -1472,10 +1437,10 @@ async def upload_import(request: Request, filename: str, node_id: str | None = N
     data = await request.body()
 
     def stage_and_plan():
-        staged = _stage(request, data, filename, "")
+        staged = _staging(request).add(data, filename, "")
         with investigation.sessions.begin() as session:
             options = imports.ImportOptions(target_node_id=node_id)
-            return _plan(session, staged, options, investigation.folder)
+            return irc_ends.plan(session, investigation.folder, staged, options)  # D268
 
     return await run_in_threadpool(stage_and_plan)
 
@@ -1490,10 +1455,10 @@ def import_from_path(body: ImportFromPathIn, request: Request, session: DbSessio
         data = path.read_bytes()
     except OSError as exc:
         raise HTTPException(422, f"Cannot read {path}") from exc
-    staged = _stage(request, data, path.name, str(path.resolve()))
+    staged = _staging(request).add(data, path.name, str(path.resolve()))
     app_settings.remember_import_folder(path.resolve().parent)  # D78
     options = imports.ImportOptions(target_node_id=body.node_id)
-    return _plan(session, staged, options, _investigation(request).folder)
+    return irc_ends.plan(session, _investigation(request).folder, staged, options)  # D268
 
 
 def _staged(request: Request, token: str) -> imports.StagedFile:
@@ -1507,7 +1472,9 @@ def _staged(request: Request, token: str) -> imports.StagedFile:
 
 @router.post("/imports/{token}/preview")
 def preview_import(token: str, body: ImportOptionsIn, request: Request, session: DbSession):
-    return _plan(session, _staged(request, token), _options(body), _investigation(request).folder)
+    staged = _staged(request, token)
+    folder = _investigation(request).folder
+    return irc_ends.plan(session, folder, staged, _options(body))  # D268
 
 
 @router.post("/imports/{token}/commit", response_model=ImportCommitOut)
@@ -1521,8 +1488,6 @@ def commit_import(token: str, body: ImportOptionsIn, request: Request, session: 
         result = imports.commit(session, folder, staged, options)
     except imports.ImportBlocked as exc:
         raise HTTPException(422, {"blockers": exc.blockers, "message": str(exc)}) from exc
-    except imports.ImportFailed as exc:
-        raise HTTPException(422, str(exc)) from exc
     session.flush()
     staging = _staging(request)
     after_commit(session, lambda: staging.discard(token))  # a failed commit can be tried again

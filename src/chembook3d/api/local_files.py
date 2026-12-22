@@ -36,10 +36,7 @@ def _read(path: str) -> tuple[Path, inspection.Inspection]:
     size = local.stat().st_size
     if size > inspection.MAX_SIZE:
         raise HTTPException(422, f"{local} is {_size(size)}, more than the Inspect window reads.")
-    try:
-        return local, inspection.read_path(local, local.name)
-    except inspection.InspectFailed as exc:
-        raise HTTPException(422, str(exc)) from exc
+    return local, inspection.read_path(local, local.name)
 
 
 class FileSummary(BaseModel):
@@ -99,7 +96,4 @@ async def read_pdf(
         local = Path(path).expanduser().resolve()
     except OSError as exc:
         raise HTTPException(422, f"Cannot read {path}") from exc
-    try:
-        return await asyncio.to_thread(pdfs.read, local, pages, find, images, region)
-    except pdfs.PdfFailed as exc:
-        raise HTTPException(422, str(exc)) from exc
+    return await asyncio.to_thread(pdfs.read, local, pages, find, images, region)

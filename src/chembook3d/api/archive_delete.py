@@ -49,11 +49,8 @@ def _made(request: Request, body: DeleteScriptIn) -> tuple[archive_delete.Listin
     """The listing, the script's base name (no `.sh`) and its text."""
     investigation = _investigation(request)
     with investigation.sessions() as session:
-        try:
-            archive.refuse_playground(session)
-            listing = archive_delete.collect(session, body.server_id, body.run_id)
-        except (archive.ArchiveError, archive_delete.DeleteError) as exc:
-            raise HTTPException(422, str(exc)) from exc
+        archive.refuse_playground(session)
+        listing = archive_delete.collect(session, body.server_id, body.run_id)
     server = downloads.file_name(listing.server_name, "server")
     server = re.sub(r"[^A-Za-z0-9._-]+", "-", server).strip("-.")[:40] or "server"
     run = f"-run{body.run_id}" if body.run_id is not None else ""

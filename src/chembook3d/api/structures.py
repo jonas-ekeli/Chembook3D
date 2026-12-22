@@ -20,7 +20,6 @@ from chembook3d.api.jobs import _local_page_only
 from chembook3d.api.routes import DbSession, _investigation
 from chembook3d.models import Node, Role
 from chembook3d.services import (
-    batch_import,
     folder_survey,
     irc_ends,
     node_merge,
@@ -102,10 +101,6 @@ def _side(session: Any, folder: Path, ref: Side, tolerance: float) -> compare.St
     return compare.side(session, folder, given, tolerance)
 
 
-def _refused(exc: Exception) -> HTTPException:
-    return HTTPException(422, str(exc))
-
-
 @router.get("/folder-survey")
 def survey_folder(
     request: Request, session: DbSession, path: str, recursive: bool = True
@@ -114,10 +109,7 @@ def survey_folder(
     files relate to each other and to the nodes. Nothing is imported or staged."""
     _local_page_only(request)
     investigation = _investigation(request)
-    try:
-        return folder_survey.survey(session, Path(path), recursive, investigation.folder)
-    except batch_import.BatchFailed as exc:
-        raise _refused(exc) from exc
+    return folder_survey.survey(session, Path(path), recursive, investigation.folder)
 
 
 @router.post("/structures/compare")
@@ -127,13 +119,10 @@ def compare_structures(body: CompareIn, request: Request, session: DbSession) ->
     _local_page_only(request)
     folder = _investigation(request).folder
     tolerance = thermo_settings.settings(session).duplicate_tolerance
-    try:
-        a = _side(session, folder, body.a, tolerance)
-        b = _side(session, folder, body.b, tolerance)
-        ts = _side(session, folder, body.ts, tolerance) if body.ts is not None else None
-        return compare.compare(a, b, ts, body.count_weak, tolerance)
-    except (compare.StructureError, RecordError) as exc:
-        raise _refused(exc) from exc
+    a = _side(session, folder, body.a, tolerance)
+    b = _side(session, folder, body.b, tolerance)
+    ts = _side(session, folder, body.ts, tolerance) if body.ts is not None else None
+    return compare.compare(a, b, ts, body.count_weak, tolerance)
 
 
 def _given(
@@ -216,10 +205,7 @@ def find_ts_partners(body: PartnersIn, request: Request, session: DbSession) -> 
         raise HTTPException(422, "Name the TS (ts), several (tss), or all_ts: all or unlinked")
     search = _Partners(session, folder, tolerance, body)
     if body.ts is not None:
-        try:
-            return search.find(body.ts)
-        except (compare.StructureError, RecordError) as exc:
-            raise _refused(exc) from exc
+        return search.find(body.ts)
     if body.tss is not None:
         refs = body.tss
     else:
@@ -231,7 +217,7 @@ def find_ts_partners(body: PartnersIn, request: Request, session: DbSession) -> 
     for ref in refs[body.offset :]:
         try:
             block = ts_partners.brief(search.find(ref))
-        except (compare.StructureError, RecordError) as exc:
+        except RecordError as exc:
             node = session.get(Node, ref.node_id) if ref.node_id else None
             label = ref.label or (node.label if node is not None else None) or "the TS"
             block = {"ts": label, "verdict": "error", "why": str(exc)}
@@ -267,11 +253,8 @@ def group_structures(body: GroupIn, request: Request, session: DbSession) -> dic
             f"{len(refs)} structures are more than the {compare.MAX_GROUP} grouped at once; "
             "group fewer",
         )
-    try:
-        structures = [compare.resolve(session, folder, ref, tolerance) for ref in refs]
-        found = compare.group(structures, tolerance, body.count_weak)
-    except (compare.StructureError, RecordError) as exc:
-        raise _refused(exc) from exc
+    structures = [compare.resolve(session, folder, ref, tolerance) for ref in refs]
+    found = compare.group(structures, tolerance, body.count_weak)
     _name_nodes(session, found, refs)
     return found
 

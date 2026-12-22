@@ -2178,11 +2178,6 @@ CONFORMER_SEARCH = conformer_search.KIND
 ENSEMBLE_FILE = "crest/crest_conformers.xyz"
 
 
-def conformer_search_status() -> dict[str, Any]:
-    """FR-LOC-26: whether CREST runs here (the tools' status's `crest`), per level."""
-    return local_tools.crest_status()
-
-
 def create_conformer_search(
     folder: Path,
     node: Node,

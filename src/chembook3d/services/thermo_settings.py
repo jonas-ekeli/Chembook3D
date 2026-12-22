@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from chembook3d import settings as app_settings
 from chembook3d.models import InvestigationInfo
 from chembook3d.services import history
-from chembook3d.services.records import finite
+from chembook3d.services.records import RecordError, finite
 
 RECORD_TYPE = "thermochemistry"
 RECORD_ID = "investigation"
@@ -37,7 +37,7 @@ MAX_QH_CUTOFF = 10_000  # cm⁻¹
 MAX_GEOMETRY_TOLERANCE = 10  # Å
 
 
-class Invalid(ValueError):
+class Invalid(RecordError):
     """A value the settings do not take; the message says why."""
 
 

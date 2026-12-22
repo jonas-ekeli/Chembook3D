@@ -19,6 +19,8 @@ from pathlib import Path
 import pypdfium2 as pdfium
 import pypdfium2.raw as pdfium_c
 
+from chembook3d.services.records import RecordError
+
 # A162: what one answer holds at most, so a 200-page SI cannot flood the conversation.
 MAX_TEXT_PAGES = 20
 MAX_CHARS = 100_000
@@ -34,7 +36,7 @@ MAX_SIZE = 200_000_000  # bytes, as the Inspect window
 _LOCK = threading.Lock()
 
 
-class PdfFailed(Exception):
+class PdfFailed(RecordError):
     """The file cannot be read as asked; the message says why, for the user and Claude."""
 
 

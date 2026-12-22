@@ -21,6 +21,7 @@ import numpy as np
 
 from chembook3d import xyz
 from chembook3d.services.atom_matching import DEFAULT_RADIUS, RADII, bonds
+from chembook3d.services.records import RecordError
 
 Rows = list[list[Any]]  # [[element, x, y, z], ...]
 Pair = tuple[int, int]
@@ -59,7 +60,7 @@ NON_METALS = {
 }  # fmt: skip
 
 
-class BuildError(ValueError):
+class BuildError(RecordError):
     """A tool that cannot be used on these atoms; the message says why, for the user."""
 
 

@@ -144,8 +144,6 @@ def make_end_point_node(node_id: str, direction: str, request: Request, session:
         made = irc.make_node(session, folder, _staging(request), node_id, direction)
     except imports.ImportBlocked as exc:
         raise HTTPException(409, {"blockers": exc.blockers, "message": str(exc)}) from exc
-    except imports.ImportFailed as exc:
-        raise HTTPException(422, str(exc)) from exc
     return MadeNodeOut(node_id=made)
 
 

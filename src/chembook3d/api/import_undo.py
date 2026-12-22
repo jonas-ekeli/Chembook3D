@@ -25,8 +25,6 @@ def preview_undo(entry_id: int, request: Request):
     try:
         result, _ = import_undo.undo_entry(session, entry_id, dry_run=True)
         return result.as_dict()
-    except import_undo.UndoNotPossible as exc:
-        raise HTTPException(422, str(exc)) from exc
     finally:
         session.rollback()
         session.close()
@@ -37,8 +35,6 @@ def undo(entry_id: int, request: Request, session: ChangeSession):
     """Undo the import; refused with the blockers when something depends on it."""
     try:
         result, stored = import_undo.undo_entry(session, entry_id)
-    except import_undo.UndoNotPossible as exc:
-        raise HTTPException(422, str(exc)) from exc
     except import_undo.UndoBlocked as exc:
         raise HTTPException(409, {"blockers": exc.blockers, "message": str(exc)}) from exc
     folder = _investigation(request).folder

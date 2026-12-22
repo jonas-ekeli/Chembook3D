@@ -53,6 +53,7 @@ from chembook3d.services import geometry, history, levels, node_merge_undo, ther
 from chembook3d.services import groups as group_service
 from chembook3d.services import nodes as node_service
 from chembook3d.services import transitions as transition_service
+from chembook3d.services.records import RecordError
 from chembook3d.services.repairs import SOURCE as REPAIR
 
 UNDO_ACTION = "undo_import"
@@ -74,7 +75,7 @@ FIELD_NAMES = {
 _WINDOW = 50
 
 
-class UndoNotPossible(ValueError):
+class UndoNotPossible(RecordError):
     """The entry is not an import that can still be undone; the message says why."""
 
 
