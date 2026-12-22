@@ -48,6 +48,7 @@ export function ClaudeRequestDialog({
 
   return (
     <Modal
+      above
       title={TITLES[request.action] ?? 'Claude asks to delete'}
       onClose={() => answer(false)}
       actions={

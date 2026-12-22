@@ -160,7 +160,7 @@ type SavedNote = { id: string; placement: string; offset_x: number; offset_y: nu
 
 test('a note floats apart from its card, joined by a line, and is resized', async ({ page }) => {
   // T-UI-09, FR-NOTE-06, D87
-  await openDemo(page)
+  const folder = await openDemo(page)
   const canvas = await (await page.request.get('/api/canvas')).json()
   const target = canvas.nodes.find((n: { label: string }) => n.label === 'T-S0')
   const created = await page.request.post(`/api/nodes/${target.id}/notes`, {
@@ -218,5 +218,31 @@ test('a note floats apart from its card, joined by a line, and is resized', asyn
   const history = page.getByLabel('Node inspector').getByRole('list', { name: 'History' })
   await expect(history).toContainText('Pinned a note “Apart”')
   await expect(history).not.toContainText('Placement')
+
+  // D323: a switch made elsewhere closes the open windows; the note's typed text is kept.
+  const elsewhere = async (name: string) =>
+    expect((await page.request.post('/api/playgrounds', { data: { folder, name } })).ok()).toBeTruthy()
+  const back = async () => {
+    expect((await page.request.post('/api/investigations/open', { data: { folder } })).ok()).toBeTruthy()
+    await expect(page.locator('header .investigation')).toHaveAttribute('title', folder)
+  }
+  await note.locator('.cnote-body').dblclick()
+  await edit.getByLabel('Title').fill('Typed, not saved')
+  await elsewhere('While writing')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await back()
+  await note.locator('.cnote-body').dblclick()
+  await expect(edit.getByRole('note')).toContainText('Your unsaved text from before is back')
+  await expect(edit.getByLabel('Title')).toHaveValue('Typed, not saved')
+  page.once('dialog', (confirm) => void confirm.accept())
+  await edit.getByRole('button', { name: 'Cancel' }).click()
+  await expect(edit).toHaveCount(0)
+
+  await canvasNode(page, 'A-S1').click()
+  await canvasNode(page, 'B-S1').click({ modifiers: ['Control'] })
+  await page.getByLabel('Selection inspector').getByRole('button', { name: 'Merge…' }).click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await elsewhere('While merging')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
   expect((await page.request.delete(`/api/notes/${id}`)).ok()).toBe(true)
 })

@@ -90,6 +90,13 @@ test('buried volume and steric maps from a saved profile', async ({ page }) => {
   await edit.getByRole('button', { name: 'Save' }).click()
   await expect(section.getByLabel('Out of date')).toContainText("the profile's settings changed")
   await section.getByRole('button', { name: 'Settings…' }).click()
+  // D323: Escape closes the confirmation only, not the window under it.
+  await edit.getByRole('button', { name: 'Delete profile…' }).click()
+  const sure = page.getByRole('dialog', { name: 'Delete steric profile?' })
+  await expect(sure).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(sure).toHaveCount(0)
+  await expect(edit).toBeVisible()
   await edit.getByLabel('Sphere radius').fill('3.5')
   await edit.getByRole('button', { name: 'Save' }).click()
   await expect(section.getByLabel('Out of date')).toHaveCount(0)

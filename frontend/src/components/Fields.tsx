@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import Markdown from 'react-markdown'
+import { useDraft, useField, type Saved } from '../drafts'
 
-/** A text input that saves on Enter or when it loses focus. */
+/** A text input that saves on Enter or when it loses focus. Its key is its record's id. */
 export function TextField({
   label,
   value,
@@ -9,19 +10,15 @@ export function TextField({
 }: {
   label: string
   value: string
-  onCommit: (value: string) => void
+  onCommit: (value: string) => Saved | void
 }) {
-  // Parents remount this field with key={value} when the stored value changes.
-  const [draft, setDraft] = useState(value)
-  const commit = () => {
-    if (draft !== value) onCommit(draft)
-  }
+  const { text, change, commit } = useField(value, onCommit)
   return (
     <label className="field">
       <span>{label}</span>
       <input
-        value={draft}
-        onChange={(event) => setDraft(event.target.value)}
+        value={text}
+        onChange={(event) => change(event.target.value)}
         onBlur={commit}
         onKeyDown={(event) => {
           if (event.key === 'Enter') commit()
@@ -31,9 +28,30 @@ export function TextField({
   )
 }
 
-export function Notes({ notes, onSave }: { notes: string; onSave: (notes: string) => void }) {
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState(notes)
+/** A record's notes. Text not saved yet is kept per record (D323a). Its key is the record's id. */
+export function Notes({
+  record,
+  notes,
+  onSave,
+}: {
+  /** The record's id, which its unsaved text is kept under. */
+  record: string
+  notes: string
+  onSave: (notes: string) => Saved
+}) {
+  const draft = useDraft(`${record}:notes`, notes)
+  const [editing, setEditing] = useState(draft.dirty)
+  const [saving, setSaving] = useState(false)
+  const save = async () => {
+    if (draft.dirty) {
+      setSaving(true)
+      const saved = await onSave(draft.text)
+      setSaving(false)
+      if (!saved) return
+      draft.saved(draft.text)
+    }
+    setEditing(false)
+  }
   return (
     <section aria-label="Notes">
       <div className="section-head">
@@ -45,33 +63,44 @@ export function Notes({ notes, onSave }: { notes: string; onSave: (notes: string
           <textarea
             aria-label="Notes text"
             rows={6}
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
+            value={draft.text}
+            readOnly={saving}
+            onChange={(event) => draft.change(event.target.value)}
             placeholder="Free text; Markdown is rendered"
           />
+          {draft.overtaken && (
+            <div role="note" className="small">
+              <p>
+                The saved notes changed after you started writing. Save notes replaces them with your text; Cancel keeps
+                them.
+              </p>
+              <details>
+                <summary>The saved notes now</summary>
+                <div className="markdown">
+                  {draft.current.trim() ? <Markdown>{draft.current}</Markdown> : <p className="muted">No notes.</p>}
+                </div>
+              </details>
+            </div>
+          )}
           <div className="buttons">
-            <button
-              className="primary"
-              onClick={() => {
-                if (draft !== notes) onSave(draft)
-                setEditing(false)
-              }}
-            >
+            <button className="primary" disabled={saving} onClick={() => void save()}>
               Save notes
             </button>
             <button
+              disabled={saving}
               onClick={() => {
-                setDraft(notes)
+                draft.discard()
                 setEditing(false)
               }}
             >
               Cancel
             </button>
+            {draft.dirty && <span className="muted small">Not saved yet</span>}
           </div>
         </>
-      ) : notes.trim() ? (
+      ) : draft.current.trim() ? (
         <div className="markdown">
-          <Markdown>{notes}</Markdown>
+          <Markdown>{draft.current}</Markdown>
         </div>
       ) : (
         <p className="muted">No notes.</p>

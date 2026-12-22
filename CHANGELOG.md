@@ -14,6 +14,14 @@ artifacts and publishes nothing.
   canvas, the overview and the energies load in about half the time on Python 3.11 and 3.12, and
   previewing a folder import is faster. Pull, rebuild and restart.
 
+- Text you type is no longer lost, and windows stay with their investigation (D323). Notes and xyz
+  text not saved yet are still there after you select another node, reload the page or Claude
+  opens a playground, and the editor says so when the saved text changed meanwhile. A Merge,
+  Archive or other window open when the investigation switches now closes; before, Merge could
+  merge the same nodes in the playground just opened. Renaming a node and clicking another one no
+  longer jumps back to the first, two tags added quickly are both kept, Claude's questions show
+  over any open window, and Escape closes only the top window. Pull, rebuild and restart.
+
 - Merging and undoing no longer lose records (D321). Merging a playground in which you had merged
   two nodes could drop the merged node's calculations, edges and notes when you ticked its
   removal; the removal now brings the changes that moved them, and a merge that would still lose

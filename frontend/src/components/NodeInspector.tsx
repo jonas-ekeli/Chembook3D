@@ -20,6 +20,7 @@ import {
 } from '../api'
 import { CalculationList } from './CalculationList'
 import { Notes, TextField } from './Fields'
+import { useField, useSent, type Saved } from '../drafts'
 import { PopOut, PopOutButton } from './PopOut'
 import { usePopOut } from '../popOut'
 import { HistoryList } from './HistoryList'
@@ -68,51 +69,60 @@ function IntField({
   label: string
   value: number | null
   min?: number
-  onCommit: (value: number | null) => void
+  onCommit: (value: number | null) => Saved
 }) {
-  const shown = value === null ? '' : String(value)
-  const [draft, setDraft] = useState(shown)
-  const valid = draft.trim() === '' || /^[-+]?\d+$/.test(draft.trim())
-  const commit = () => {
-    if (!valid || draft === shown) return
-    onCommit(draft.trim() === '' ? null : Number.parseInt(draft, 10))
+  const { text, change, commit } = useField(value === null ? '' : String(value), (draft) =>
+    onCommit(draft.trim() === '' ? null : Number.parseInt(draft, 10)),
+  )
+  const valid = text.trim() === '' || /^[-+]?\d+$/.test(text.trim())
+  // An invalid draft stays in the field, neither saved nor dropped.
+  const save = () => {
+    if (valid) commit()
   }
   return (
     <label className="field">
       <span>{label}</span>
       <input
         inputMode="numeric"
-        value={draft}
+        value={text}
         min={min}
         aria-invalid={!valid}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
+        onChange={(event) => change(event.target.value)}
+        onBlur={save}
         onKeyDown={(event) => {
-          if (event.key === 'Enter') commit()
+          if (event.key === 'Enter') save()
         }}
       />
     </label>
   )
 }
 
-function Tags({ tags, onChange }: { tags: string[]; onChange: (tags: string[]) => void }) {
+function Tags({ tags, onChange }: { tags: string[]; onChange: (tags: string[]) => Saved }) {
   const [draft, setDraft] = useState('')
+  // Each change builds on the last list sent, not on one loaded before it (D323d).
+  const { current, sent, refused } = useSent(tags)
+  const set = (next: string[]) => {
+    sent(next)
+    void onChange(next).then((ok) => {
+      if (!ok) refused()
+    })
+  }
   const add = () => {
     const tag = draft.trim()
-    if (tag && !tags.includes(tag)) onChange([...tags, tag])
+    if (tag && !current.includes(tag)) set([...current, tag])
     setDraft('')
   }
   return (
     <div className="field">
       <span>Tags</span>
       <div className="tags">
-        {tags.map((tag) => (
+        {current.map((tag) => (
           <span key={tag} className={`tag${SYSTEM_TAGS.has(tag) ? ' system' : ''}`}>
             {tag}
             <button
               className="tag-remove"
               aria-label={`Remove tag ${tag}`}
-              onClick={() => onChange(tags.filter((t) => t !== tag))}
+              onClick={() => set(current.filter((t) => t !== tag))}
             >
               ×
             </button>
@@ -284,15 +294,18 @@ export function NodeInspector({
     if (!isSpecies) api.ircSummary(node.id).then(setIrc, () => setIrc(null))
   }, [node.id, node.role, isSpecies, refreshKey])
 
-  const update = (fields: NodeFields) => {
+  const update = (fields: NodeFields): Saved =>
     api.updateNode(node.id, fields).then(
       (updated) => {
         setError(null)
         onChanged(updated)
+        return true
       },
-      (err: unknown) => setError(errorText(err)),
+      (err: unknown) => {
+        setError(errorText(err))
+        return false
+      },
     )
-  }
 
   const setKind = (kind: Node['kind']) =>
     api.setNodeKind(node.id, kind).then(
@@ -658,7 +671,7 @@ export function NodeInspector({
         {/* D179: two columns: Status|Role, Step|Branch, Charge|Multiplicity */}
         <section className="fields two-column" aria-label="Details">
           <div className="wide">
-            <TextField key={node.label} label="Label" value={node.label} onCommit={(label) => update({ label })} />
+            <TextField key={node.id} label="Label" value={node.label} onCommit={(label) => update({ label })} />
           </div>
           <label className={`field${isSpecies ? ' wide' : ''}`}>
             <span>Status</span>
@@ -719,9 +732,9 @@ export function NodeInspector({
               </span>
             </div>
           )}
-          <IntField key={`c${node.charge}`} label="Charge" value={node.charge} onCommit={(charge) => update({ charge })} />
+          <IntField key={`c-${node.id}`} label="Charge" value={node.charge} onCommit={(charge) => update({ charge })} />
           <IntField
-            key={`m${node.multiplicity}`}
+            key={`m-${node.id}`}
             label="Multiplicity"
             value={node.multiplicity}
             min={1}
@@ -765,7 +778,7 @@ export function NodeInspector({
         </PopOut>
         <Vibrations key={vibrationPicker} nodeId={node.id} refreshKey={refreshKey} onChange={setVibration} />
         <XyzEditor
-          key={node.xyz ?? ''}
+          key={node.id}
           node={node}
           servers={servers}
           onEdit={onEditStructure}
@@ -866,7 +879,7 @@ export function NodeInspector({
       </div>
 
       <div className="jump-target column" id="node-notes" ref={target('notes')} tabIndex={-1}>
-        <Notes key={node.notes} notes={node.notes} onSave={(notes) => update({ notes })} />
+        <Notes key={node.id} record={node.id} notes={node.notes} onSave={(notes) => update({ notes })} />
         {!isSpecies && (
           <PinnedNotesSection
             notes={canvas.notes.filter((n) => n.node_id === node.id)}
