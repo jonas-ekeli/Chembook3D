@@ -60,6 +60,7 @@ LARGE_FILE = 100 * 1024 * 1024  # GitHub refuses larger files (FR-SYNC-09)
 NEAR_LARGE = 80 * 1024 * 1024  # FR-SYNC-10: a synced file this big is reported (A179)
 SET_ASIDE = "set-aside"
 SAGA_DIR = "saga"  # D320a: the Saga records are synced, not ignored
+HANDOVER_DIR = "handover"  # D320b: and so are the nodes' handover notes
 
 NO_GIT = (
     "Git is not installed, or not on the PATH. Install Git (on Windows, Git for Windows) "
@@ -566,31 +567,35 @@ def clone(url: str, folder: Path) -> None:
     write_config_files(folder)  # a repository linked by hand may lack some entries
 
 
-def _saga_files(folder: Path, ref: str) -> dict[str, bytes]:
-    """D320a: the Saga records (`saga/<attempt>.json`, `saga/requests/<id>.json`) of the other
-    copy, named relative to `saga/`."""
+def _files_of(folder: Path, ref: str, directory: str, suffix: str) -> dict[str, bytes]:
+    """The files under `directory` ending in `suffix` of the other copy (`ref`), named relative
+    to `directory`."""
     listing = _run(
-        folder, ("ls-tree", "-r", "--name-only", ref, "--", SAGA_DIR), LOCAL_TIMEOUT, False
+        folder, ("ls-tree", "-r", "--name-only", ref, "--", directory), LOCAL_TIMEOUT, False
     )
     files = {}
     for name in listing.stdout.splitlines() if listing.returncode == 0 else []:
-        if not name.startswith(SAGA_DIR + "/") or not name.endswith(".json"):
+        if not name.startswith(directory + "/") or not name.endswith(suffix):
             continue
         shown = _run(folder, ("show", f"{ref}:{name}"), LOCAL_TIMEOUT, False, binary=True)
         if shown.returncode == 0:
-            files[name[len(SAGA_DIR) + 1 :]] = shown.stdout
+            files[name[len(directory) + 1 :]] = shown.stdout
     return files
 
 
 def _add_back_saga(folder: Path, ref: str) -> bool:
     """D320a (FR-SYNC-11): the kept copy gets back the other copy's Saga records it lacks, and
-    for an attempt in both the other's when it is further along (`saga_records.further`).
-    Committed as one change; the database is never merged."""
-    from chembook3d import saga_records
+    for an attempt in both the other's when it is further along (`saga_records.further`); then
+    the agent's notes of its handover notes (`saga_handover.merge_agent`). Committed as one
+    change; the database is never merged."""
+    from chembook3d import saga_handover, saga_records
 
-    counts = saga_records.union(folder, _saga_files(folder, ref))
-    return bool(counts["added"] or counts["replaced"]) and commit_all(
-        folder, "Added back the Saga records of the other copy"
+    counts = saga_records.union(folder, _files_of(folder, ref, SAGA_DIR, ".json"))
+    notes = saga_handover.merge_notes(folder, _files_of(folder, ref, HANDOVER_DIR, ".md"))
+    back = ["Saga records"] if counts["added"] or counts["replaced"] else []
+    back += ["agent's handover notes"] if notes else []
+    return bool(back) and commit_all(
+        folder, f"Added back the {' and '.join(back)} of the other copy"
     )
 
 

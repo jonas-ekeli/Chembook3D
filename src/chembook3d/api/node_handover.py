@@ -39,7 +39,7 @@ def read_node_handover(node_id: str, request: Request, session: DbSession):
     return {
         "node_id": node_id,
         "note": note,
-        "agent_written": bool(found and found[1] and found[1] != "Not written yet."),
+        "agent_written": bool(found and found[1] and found[1] != saga_handover.NOT_WRITTEN),
     }
 
 
