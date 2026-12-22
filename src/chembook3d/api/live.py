@@ -764,6 +764,8 @@ def _describe_undo(session: Session, params: dict[str, Any]) -> str:
     text = f"Undo the import of {summary['file']}: remove {_listing(parts)}"
     if summary["restored"]:
         text += " and put back what it changed on the node"
+    if summary["affected"]:
+        text += ". " + ". ".join(summary["affected"])
     return text
 
 

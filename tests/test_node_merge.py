@@ -1,6 +1,16 @@
-"""Merging two nodes (D262, FR-NODE-09, A181): T-ID-12 to T-ID-18."""
+"""Merging two nodes (D262, FR-NODE-09, A181): T-ID-12 to T-ID-18, T-ID-21, T-ID-22."""
 
-from chembook3d.models import Calculation
+import pytest
+from sqlalchemy import select
+
+from chembook3d.models import (
+    Branch,
+    Calculation,
+    GroupNode,
+    HistoryEntry,
+    Node,
+    SubInvestigation,
+)
 from tests import gaussian_text as g
 from tests.test_energies import level_key, view
 from tests.test_import import calculations, node, upload
@@ -268,6 +278,99 @@ def test_undo_merge_puts_everything_back(open_client):
     assert again.status_code >= 400
     undone = open_client.get("/api/history").json()[0]
     assert undone["action"] == "undo_merge_nodes" and undone["new_value"]["entry_id"] == entry["id"]
+
+
+def planned(client, label, **fields):
+    made = client.post("/api/nodes", json={"label": label, "xyz": xyz(WATER), **fields})
+    assert made.status_code in (200, 201), made.text
+    return made.json()["id"]
+
+
+def edge(client, source, target):
+    made = client.post("/api/transitions", json={"source_id": source, "target_id": target})
+    assert made.status_code in (200, 201), made.text
+    return made.json()["id"]
+
+
+@pytest.mark.parametrize("recorded_before", [False, True])
+def test_undo_merge_restores_links_to_the_merged_node(open_client, recorded_before):
+    """T-ID-21 (D321): a group's representative, a box's face, a split point and the scan paths
+    shown on a dropped edge come back; also for a merge recorded before D321, which noted a row
+    whose link it emptied as removed. All scan paths of a dropped edge go to the kept one."""
+
+    def ok(method, path, **body):
+        response = open_client.request(method, path, json=body)
+        assert response.status_code < 300, response.text
+        return response.json()
+
+    a, b, x, y, z = (planned(open_client, label) for label in "ABXYZ")
+    a2, kept, between = (edge(open_client, *ends) for ends in ((a, x), (b, x), (a, b)))
+    paths = []
+    for number, edge_id in enumerate((a2, a2, kept, between)):
+        path = planned(open_client, f"path {number}")
+        paths.append(path)
+        with open_client.app.state.investigation.sessions() as session:
+            session.get(Node, path).path_edge_id = edge_id
+            session.commit()
+    ok("POST", "/api/sub-investigations", label="Box", ids=[z], face_id=z)
+    group = ok("POST", "/api/groups/reconnect", member_ids=[y, planned(open_client, "Y2")])
+    branch = ok("POST", "/api/branches", name="Q")["id"]
+    with open_client.app.state.investigation.sessions() as session:
+        session.get(Branch, branch).split_node_id = a
+        session.scalars(select(GroupNode)).one().representative_id = a
+        session.scalars(select(SubInvestigation)).one().face_id = a
+        session.commit()
+    assert group
+    before = everything(open_client)
+    done = merge(open_client, a, b, anyway=True)
+    assert done.status_code == 200, done.text
+    assert [node(open_client, p)["path_edge_id"] for p in paths] == [kept, kept, kept, None]
+
+    entry = merge_entry(open_client, b)
+    if recorded_before:
+        with open_client.app.state.investigation.sessions() as session:
+            stored = session.get(HistoryEntry, entry["id"])
+            rows = [dict(r) for r in stored.old_value["rows"]]
+            emptied = [
+                r
+                for r in rows
+                if r["after"]
+                and (
+                    (r["table"] == "group_nodes" and r["after"]["representative_id"] is None)
+                    or r["key"] == [paths[3]]
+                )
+            ]
+            assert len(emptied) == 2
+            for r in emptied:
+                r["after"] = None
+            stored.old_value = {**stored.old_value, "rows": rows}
+            session.commit()
+    done = open_client.post(f"/api/node-merges/{entry['id']}/undo")
+    assert done.status_code == 200, done.text
+    after = everything(open_client)
+    for table in before:
+        assert after[table] == before[table], table
+
+
+def test_undo_merge_after_a_neighbour_was_deleted(open_client):
+    """T-ID-22 (D321): what was deleted since stays deleted: the merged node comes back off its
+    deleted branch and without its edge to the deleted node."""
+    a, b, x = (planned(open_client, label) for label in "ABX")
+    edge(open_client, a, x)
+    edge(open_client, b, x)
+    branches = [
+        open_client.post("/api/branches", json={"name": name}).json()["id"] for name in "PQ"
+    ]
+    for node_id, branch in zip((a, b), branches, strict=True):
+        open_client.patch(f"/api/nodes/{node_id}", json={"branch_id": branch})
+    assert merge(open_client, a, b, anyway=True, branch="keep").status_code == 200
+    assert open_client.delete(f"/api/nodes/{x}").status_code < 300
+    assert open_client.delete(f"/api/branches/{branches[0]}").status_code < 300
+    entry = merge_entry(open_client, b)
+    done = open_client.post(f"/api/node-merges/{entry['id']}/undo")
+    assert done.status_code == 200, done.text
+    assert node(open_client, a)["branch_id"] is None
+    assert open_client.get("/api/transitions").json() == []
 
 
 def test_undo_merge_is_refused_when_later_work_changed_what_it_wrote(open_client):

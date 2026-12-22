@@ -11,8 +11,9 @@ and after (`node_merge.apply`). The undo works from that list alone:
 It is refused, naming what, when something the merge wrote has changed since: a column it
 changed holds another value now, a row it added or changed is gone or was changed, or a later
 calculation was run at the geometry of one going back to A. Normal modes are reordered back
-through the inverse of the map the entry keeps. One transaction; one history entry
-"undo_merge_nodes" on B naming the merge's entry.
+through the inverse of the map the entry keeps. What was deleted since is treated as its deletion
+would have left the row (D321): a link to it is empty, an edge to it does not come back. One
+transaction; one history entry "undo_merge_nodes" on B naming the merge's entry.
 """
 
 import base64
@@ -227,6 +228,7 @@ class Plan:
     calculations: list[str] = field(default_factory=list)  # going back to A
     edges: int = 0  # edges going back to A or brought back
     records: int = 0  # other rows put back
+    coming: dict[str, set[Any]] = field(default_factory=dict)  # table -> ids brought back
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -260,6 +262,56 @@ def _name(session: Session, table: str, row: dict[str, Any]) -> str:
     return f"the {what} “{label}”" if label else f"the {what}"
 
 
+def _emptied(change: Change, from_id: str, dropped: set[Any]) -> dict[str, Any] | None:
+    """The row after the merge, for a merge recorded before D321: those merges noted a row whose
+    link to A or to a dropped edge was emptied as removed. None when the merge did remove it."""
+    if change.before is None or change.key == [from_id]:
+        return None
+    links = [
+        fk.parent.name
+        for fk in Base.metadata.tables[change.table].foreign_keys
+        if fk.ondelete == "SET NULL" and change.before.get(fk.parent.name) in {from_id, *dropped}
+    ]
+    return {**change.before, **dict.fromkeys(links)} if links else None
+
+
+def _gone(session: Session, found: Plan, table: Table, values: dict[str, Any]) -> dict[str, str]:
+    """The columns of `values` that name a record deleted since, with their foreign key's ON
+    DELETE rule."""
+    out = {}
+    for fk in table.foreign_keys:
+        target, value = fk.column.table, values.get(fk.parent.name)
+        if value is None or value in found.coming.get(target.name, set()):
+            continue
+        if session.scalar(select(fk.column).where(fk.column == value)) is None:
+            out[fk.parent.name] = fk.ondelete or ""
+    return out
+
+
+def _settle(session: Session, found: Plan) -> None:
+    """Leave out the removed rows that a deletion since would have taken along (an edge to a
+    node deleted after the merge), and what hangs on them."""
+    tables = Base.metadata.tables
+    left = [c for c in found.changes if c.after is None and c.before is not None]
+    while True:
+        found.coming = {}
+        for change in left:
+            if len(change.key) == 1:
+                found.coming.setdefault(change.table, set()).add(change.key[0])
+        kept = [
+            c
+            for c in left
+            if "CASCADE" not in _gone(session, found, tables[c.table], c.before or {}).values()
+        ]
+        if len(kept) == len(left):
+            break
+        left = kept
+    keep = {id(c) for c in left}
+    found.changes = [
+        c for c in found.changes if c.after is not None or c.before is None or id(c) in keep
+    ]
+
+
 def plan(session: Session, entry_id: int) -> Plan:
     """What undoing the merge would do and what blocks it. Changes nothing."""
     entry = _merge_entry(session, entry_id)
@@ -277,10 +329,15 @@ def plan(session: Session, entry_id: int) -> Plan:
         changes,
     )
     tables = Base.metadata.tables
+    found.changes = changes = [c for c in changes if c.table in tables]
+    dropped = {c.key[0] for c in changes if c.table == "transitions" and c.after is None}
+    for change in changes:
+        if change.after is None and _now(session, tables[change.table], change.key) is not None:
+            change.after = _emptied(change, found.from_id, dropped)
+    _settle(session, found)
+    changes = found.changes
     back: set[str] = set()  # calculations going back to A
     for change in changes:
-        if change.table not in tables:
-            continue
         table = tables[change.table]
         now = _now(session, table, change.key)
         shown = change.after or change.before or {}
@@ -333,31 +390,7 @@ def apply(session: Session, found: Plan) -> HistoryEntry:
         raise UndoMergeBlocked(found.blockers)
     tables = Base.metadata.tables
     order = {t.name: i for i, t in enumerate(Base.metadata.sorted_tables)}
-    changes = sorted((c for c in found.changes if c.table in tables), key=lambda c: order[c.table])
-    # Rows the merge added go first, children before parents; then, parents before children,
-    # the rows it removed come back and the rows it changed get their columns back.
-    for change in reversed(changes):
-        if change.before is None:
-            table = tables[change.table]
-            session.execute(delete(table).where(_where(table, change.key)))
-    for change in changes:
-        table = tables[change.table]
-        if change.before is not None and change.after is None:
-            session.execute(insert(table).values(_decoded(table, change.before)))
-        elif change.before is not None and change.after is not None:
-            now = _now(session, table, change.key) or {}
-            values = _decoded(table, _put_back(change.before, change.after, now))
-            if values:
-                session.execute(update(table).where(_where(table, change.key)).values(values))
-    for calculation_id, mapping in ((found.entry.old_value or {}).get("modes") or {}).items():
-        stored = session.get(NormalModes, calculation_id)
-        if stored is not None:
-            data = atom_maps.modes(unpack_modes(stored.data), atom_maps.inverse(mapping))
-            session.execute(
-                update(NormalModes)
-                .where(NormalModes.calculation_id == calculation_id)
-                .values(data=pack_modes(data))
-            )
+    changes = sorted(found.changes, key=lambda c: order[c.table])
     entry = history.record(
         session,
         "node",
@@ -371,6 +404,37 @@ def apply(session: Session, found: Plan) -> HistoryEntry:
             "calculations": len(found.calculations),
         },
     )
+    session.flush()  # the first write: SQLite's transaction starts here
+    # Nodes, edges, branches, groups and boxes point at each other, so no order of the writes
+    # satisfies every foreign key on the way: they are checked at the commit (D321).
+    session.connection().exec_driver_sql("PRAGMA defer_foreign_keys = ON")
+    # Rows the merge added go first, children before parents; then, parents before children,
+    # the rows it removed come back and the rows it changed get their columns back.
+    for change in reversed(changes):
+        if change.before is None:
+            table = tables[change.table]
+            session.execute(delete(table).where(_where(table, change.key)))
+    for change in changes:
+        table = tables[change.table]
+        if change.before is not None and change.after is None:
+            values = _decoded(table, change.before)
+            values |= dict.fromkeys(_gone(session, found, table, values))
+            session.execute(insert(table).values(values))
+        elif change.before is not None and change.after is not None:
+            now = _now(session, table, change.key) or {}
+            values = _decoded(table, _put_back(change.before, change.after, now))
+            values |= dict.fromkeys(_gone(session, found, table, values))
+            if values:
+                session.execute(update(table).where(_where(table, change.key)).values(values))
+    for calculation_id, mapping in ((found.entry.old_value or {}).get("modes") or {}).items():
+        stored = session.get(NormalModes, calculation_id)
+        if stored is not None:
+            data = atom_maps.modes(unpack_modes(stored.data), atom_maps.inverse(mapping))
+            session.execute(
+                update(NormalModes)
+                .where(NormalModes.calculation_id == calculation_id)
+                .values(data=pack_modes(data))
+            )
     session.flush()
     session.expire_all()
     return entry

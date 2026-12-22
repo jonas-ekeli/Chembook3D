@@ -6,6 +6,15 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Merging and undoing no longer lose records (D321). Merging a playground in which you had merged
+  two nodes could drop the merged node's calculations, edges and notes when you ticked its
+  removal; the removal now brings the changes that moved them, and a merge that would still lose
+  a record is refused, naming it. Undo merge of two nodes works again when the merged node was a
+  group's representative, a box's face, a branch's split point or had a scan path on its edge,
+  also for merges you made earlier, and the merge now keeps every scan path of a dropped edge.
+  Undo import lists the energy profiles, equilibria, boxes and branches that name a node it
+  deletes. Pull, rebuild and restart.
+
 - Merging a playground now carries its Saga jobs over to the original (D311, your ask): every
   job of a node that is in the original after the merge moves there with its records, running
   or ended, so the original's watcher follows it and Claude can make the TS child, single point
