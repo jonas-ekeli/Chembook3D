@@ -667,6 +667,8 @@ def test_a_nodes_handover_note_has_the_apps_facts_and_the_agents_part(
     computer, next look) without touching the agent's part; write_node_handover writes the
     agent's part without touching the facts, caps it and refuses the local folder path; the
     note is read by node; an unknown node is 404."""
+    # one lock: an attempt write takes the note's, a note reads the attempts, from two threads
+    assert saga_handover.LOCK is saga_records.LOCK
     _computer(monkeypatch, tmp_path, "a")
     monkeypatch.setattr("chembook3d.sync.host", lambda: "PC-A")
     investigation = local.app.state.investigation

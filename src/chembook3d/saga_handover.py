@@ -11,10 +11,11 @@ The note has two parts with a marker line each, so each side rewrites only its o
 - `## Agent's notes`: Claude's, from the MCP tool `write_node_handover` (`write_agent`): the
   goal, what it tried, what it waits for and the next step.
 
-One lock covers both; a file is replaced whole (`saga_records._replace`), so a reader sees the
-old or the new note. The names are DB node IDs (32 hex characters) and the paths relative: the
-note holds no local path and nothing the investigation does not already hold. A change also asks
-`saga_push` for the push of a linked investigation (D320e).
+One lock covers both (the attempt files' own, `saga_records.LOCK`); a file is replaced whole
+(`saga_records._replace`), so a reader sees the old or the new note. The names are DB node IDs
+(32 hex characters) and the paths relative: the note holds no local path and nothing the
+investigation does not already hold. A change also asks `saga_push` for the push of a linked
+investigation (D320e).
 """
 
 from __future__ import annotations
@@ -25,7 +26,6 @@ import os
 import re
 import sys
 import tempfile
-import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -43,7 +43,11 @@ SECTIONS = (
 )
 LOCAL_JOBS_SHOWN = 10
 HEX32 = re.compile(r"[a-f0-9]{32}")
-LOCK = threading.RLock()
+# The very lock of `saga_records`, not one of its own: an attempt write holds that lock and then
+# writes the note (`attempt_changed`), while a note reads the attempt files (`facts_text`); two
+# locks would be taken in both orders and freeze the app. Nothing done under it takes another
+# lock but the short, innermost ones of `saga_lease` and `saga_push`.
+LOCK = saga_records.LOCK
 
 
 class NoteError(ValueError):
