@@ -277,6 +277,14 @@ def test_no_qh_without_real_frequencies():
     assert error.message == "the frequency calculation has no real frequencies"
 
 
+@pytest.mark.parametrize("cutoff", [0.0, 100.0])
+def test_no_qh_with_a_frequency_of_zero(cutoff):
+    # D325: a printed 0.00 cm⁻¹ was a division by zero; it is neither dropped nor raised.
+    step = variant_step(MINIMUM)
+    error = not_computable(step, frequencies=[0.0, *step.frequencies[1:]], cutoff=cutoff)
+    assert error.code == "W-QH" and "lists 1 frequency of 0 cm⁻¹" in error.message
+
+
 def test_no_qh_for_a_single_atom():
     # A single atom has no vibrations; Gaussian prints zero rotational temperatures for it.
     # The script stops with "No frequencies found"; the app gives W-NOFREQ.

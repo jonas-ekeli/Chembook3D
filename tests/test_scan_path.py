@@ -4,6 +4,7 @@ cloud brief and the cloud send ended with D318c."""
 
 import json
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -85,6 +86,19 @@ def test_a_ts_end_is_held_along_its_imaginary_mode(open_client):
     assert held[0]["start_value"] == pytest.approx(
         np.linalg.norm(np.array(start_rows[i - 1][1:]) - np.array(start_rows[j - 1][1:])), abs=1e-6
     )
+
+
+def test_the_imaginary_mode_is_turned_onto_the_nodes_coordinates():
+    # D325: a job is matched to its node in any orientation (ID-7), here x, y, z → y, z, x.
+    own = [["O", 0.0, 0.0, 0.1], ["H", 0.0, 0.8, -0.5], ["H", 0.0, -0.7, -0.4]]
+    mode = [[0.1, 0.0, 0.3], [0.0, 0.2, -0.4], [-0.2, 0.0, 0.5]]
+    result = SimpleNamespace(frequencies=[-425.0], normal_modes=[mode])
+    calculation = SimpleNamespace(created_at=1, geometry=own, result=result)
+    turned = [[e, y, z, x] for e, x, y, z in own]
+    held = SimpleNamespace(calculations=[calculation], geometry=turned)
+    assert scan_path.imaginary_mode(held) == (-425.0, [[y, z, x] for x, y, z in mode])
+    held.geometry = own
+    assert scan_path.imaginary_mode(held) == (-425.0, mode)
 
 
 def water_pair(client, **end_fields):

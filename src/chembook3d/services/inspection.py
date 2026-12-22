@@ -203,9 +203,10 @@ def parse_text(
     warnings: list[str] = []
     try:
         parsed = _parse(text, name, folder)
-    except imports.ImportFailed:
-        raise
-    except Exception:  # a cut the parser did not expect: read less of it
+    except Exception as exc:  # a cut the parser did not expect: read less of it
+        unreadable = isinstance(exc, imports.UnreadableNumber)
+        if isinstance(exc, imports.ImportFailed) and not unreadable:
+            raise
         for cut in CUT_BACK:
             try:
                 parsed = _parse(_lines_kept(text, cut), name, folder)
@@ -217,7 +218,8 @@ def parse_text(
             )
             break
         else:
-            raise InspectFailed(f"{name or 'The file'} could not be read.") from None
+            message = str(exc) if unreadable else f"{name or 'The file'} could not be read."
+            raise InspectFailed(message) from None
     return parsed, warnings
 
 

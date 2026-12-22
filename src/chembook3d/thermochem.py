@@ -175,6 +175,16 @@ def quasi_harmonic(
         raise NotComputable(
             "W-PARSE", f"G_qh needs values not read from the file: {', '.join(missing)}"
         )
+    zeros = real.count(0.0)
+    if zeros:
+        # D325: the formulas divide by zero for such a mode. It is never dropped: the file does
+        # not say whether it is a translation or rotation left in, a frozen atom or a real mode.
+        raise NotComputable(
+            "W-QH",
+            f"the file lists {zeros} {'frequency' if zeros == 1 else 'frequencies'} of 0 cm⁻¹, "
+            "which the harmonic-oscillator formulas cannot treat as a vibration (often a "
+            "translation, a rotation or a frozen atom that the program listed as one)",
+        )
     assert scf_energy is not None and molecular_mass is not None
     assert multiplicity is not None and rotational_temperatures is not None
     assert symmetry_number is not None

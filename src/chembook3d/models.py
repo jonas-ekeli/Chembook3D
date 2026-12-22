@@ -406,8 +406,9 @@ class CalculationResult(Base):
 
 
 class NormalModes(Base):
-    """D247: a frequency job's normal modes, [mode][atom][xyz] as the file prints them, kept
-    as zlib-compressed JSON. They are three quarters of a database stored as plain JSON on
+    """D247: a frequency job's normal modes, [mode][atom][xyz] in the numbering and the frame
+    of the calculation's geometry (D325: Gaussian may print them in another), kept as
+    zlib-compressed JSON. They are three quarters of a database stored as plain JSON on
     the results row (0.3 to 0.5 MB for a 90-atom job), about eight times smaller this way,
     and read only when a mode is shown or a TS's imaginary mode is followed."""
 

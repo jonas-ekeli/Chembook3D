@@ -26,7 +26,7 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 - One-off repairs of records an earlier version got wrong: `services/repairs.py`, run once per investigation when it is opened and remembered in `InvestigationInfo.repairs`. Before they run, `investigation._run_repairs` backs the database up (`_back_up_for_repairs`, one `repair-<set>` copy per set of pending repairs, D248) unless the migration just did.
 - `investigation.py` refuses a database from a newer app (`InvestigationTooNew`) and, on request, asks before upgrading (`NeedsUpgrade`).
 - Records in `models.py`, Alembic revisions in `migrations/`, rules in `services/`.
-- Normal modes (D247): `models.NormalModes`, one row per frequency job, zlib-compressed JSON (`pack_modes`, `unpack_modes`); `CalculationResult.normal_modes` reads and writes it. `_migrate` ends with `_give_back_space` (VACUUM when a quarter of the file is free).
+- Normal modes (D247): `models.NormalModes`, one row per frequency job, zlib-compressed JSON (`pack_modes`, `unpack_modes`); `CalculationResult.normal_modes` reads and writes it, in the frame of the calculation's geometry (D325; the repair `mode_frames` turned those stored before). `_migrate` ends with `_give_back_space` (VACUUM when a quarter of the file is free).
 - Who owns the open folder (lock, `_OwnedSession`): see "Notebook identity and ownership".
 - A new, empty database gets its schema from the models in one commit and is stamped at the latest revision (`_create_schema`); only an existing one runs the migrations (`_migrate`, after its backup). `tests/test_migrations.py` checks that both give the same schema, so a migration that adds a column with a server default needs the same `server_default` on the model.
 - `_migrate` runs every pending revision and the foreign key check in one transaction (an explicit `BEGIN`, since Python's sqlite3 module would commit each DDL statement on its own), so a failed upgrade leaves the database exactly as its backup. `tests/test_migrations.py` seeds a row in every table at every revision and upgrades it, checks that a failed upgrade changes no byte, and walks every `downgrade()` back to the base and up again. A downgrade drops a foreign key by name only when the model names it too (a database created from the models has the others unnamed); dropping the column drops its key.
@@ -90,6 +90,7 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 
 - `src/chembook3d/parsers/`: output parsers, one `ParsedStep` per job step (`common.py`), all our own code, not cclib.
   - `gaussian.py`, `orca.py`, `xtb.py`; `crest.py` reads a conformer ensemble.
+  - `ParsedStep.normal_modes` are in the frame of `final_geometry`: `gaussian._turn_modes` turns Gaussian's from the standard orientation onto it with `services/geometry.py` `turned` (D325), and `printed_modes` keeps them as printed, for `remote/saga_verify.py`, whose structure is the standard orientation too. A mode set beside another structure of the same atoms (a node's coordinates, `scan_path.imaginary_mode`) goes through `turned`.
   - `cml.py` reads ioChem-BD's CML of a Gaussian output as `gaussian.py` reads the log (D186): one step per `cc:job`, route through `gaussian.parse_route`, basis via `gaussian._element_basis`; only the first and final structures, no correlated totals. Fixtures in `tests/fixtures/iochem/`, CC BY 4.0.
 - `services/imports.py` detects which one a file is, stages it, plans which steps attach to which node (preview) and commits. A CREST ensemble imports as a group (`_plan_ensemble`, `_commit_ensemble`).
 - Copies of imported files go to `files/<source-file-id>/<name>`; the stored path uses `/`.
@@ -97,7 +98,7 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 - Steps that only prepare a later optimization of the file (SCF guess, single point, stability check, frequency job at its start geometry) stay in the preview: `imports.setup_steps`, `StepPlan.prepares`, warning `SETUP` (D307); a Saga node import lists them in `steps_left_out` (`hpc_jobs._whole_file`). Repair `setup_steps` removes those an older version attached and, for a Saga parent cut short before D305, imports its left-out constrained optimization and frequency job beside the node (`repairs._finish_saga_parent`).
 - `services/levels.py`: levels of theory and the named custom basis sets and dispersions.
 - `services/basis_sets.py` reads a saved basis set back into shells and ECP terms and writes it as a Gaussian `.gbs` file (D94; routes `/api/custom-bases`, dialog `components/BasisSets.tsx`).
-- `services/warnings.py` computes W-* warnings; `units.py` holds the energy conversion factors.
+- `services/warnings.py` computes W-* warnings; `units.py` holds the energy conversion factors and physical constants (R in hartree/K, k/h).
 
 ### Geometry levels (D100, D204, D253, D255)
 
@@ -551,7 +552,7 @@ Routes for all of these are in `api/pathway.py`.
 
 ### Reading it back
 
-- `services/irc.py` reads the parts back from the copies (`read`: runs per direction, continuation and replacement, the mass-weighted distance after `geometry.place` onto the TS, end-point energies relative to the TS node; `summary`; `remove` is `import_undo` of the file).
+- `services/irc.py` reads the parts back from the copies (`read`: runs per direction, continuation and replacement, the mass-weighted distance after `geometry.place` onto the TS, end-point energies relative to the TS node, H/G/G_qh corrections read by `energies.correction_of` as for a node; `summary`; `remove` is `import_undo` of the file).
 - Routes `/api/nodes/{id}/irc`, `/irc/summary` and `DELETE /irc/files/{source_file_id}` in `api/irc.py`. `get_irc` is the MCP read tool (`structures=true` adds each point's coordinates).
 - Connection check (D132, A77): `irc.read` judges each end (its optimization, else the last point) against `_neighbours` (nodes on edges touching the TS or its group) by the bonds among `pathtools.active_atoms`, and sets `Side.connection` and `Side.same_as` (`imports._duplicates`). `_left_side` puts the end reaching an incoming edge's node on the left (points reversed and negated).
 - `irc.make_node` (POST `/irc/{direction}/node`) re-imports the end point's files as a new node.

@@ -98,6 +98,7 @@ def mapped_step(step: ParsedStep, mapping: list[int] | None) -> ParsedStep:
             for atoms in step.geometries
         ],
         normal_modes=modes(step.normal_modes, mapping),
+        printed_modes=modes(step.printed_modes, mapping),
         mode_check=mode_check(step.mode_check, mapping),
         scan_coordinates=[
             [back[a - 1] + 1 if 1 <= a <= len(back) else a for a in atoms]

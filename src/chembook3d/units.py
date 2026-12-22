@@ -24,3 +24,6 @@ AMU_KG = 1.6605390666050e-27
 ATM_PA = 101325.0
 # J/mol per hartree, as the script defines it (4.184 J/cal × kcal/mol per hartree × 1000).
 J_PER_MOL_HARTREE = 4.184 * HARTREE_IN["kcal/mol"] * 1000.0
+R_HARTREE = GAS_CONSTANT / J_PER_MOL_HARTREE  # hartree/K, as the reference script's R
+K_OVER_H = BOLTZMANN / PLANCK  # 1/(K s), the Eyring prefactor per kelvin
+HARTREE_PER_KCAL = 1 / HARTREE_IN["kcal/mol"]  # hartree per kcal/mol

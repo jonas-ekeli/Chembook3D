@@ -3,10 +3,12 @@ Expected values were read by hand from the files (sources in tests/fixtures/READ
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from chembook3d.parsers import gaussian
 from tests import gaussian_text as g
+from tests import preopt_fixture
 
 FIXTURES = Path(__file__).parent / "fixtures" / "gaussian"
 MINIMUM = "aziridinium-phos-full-c1.log"  # opt(tight) freq, SMD(THF), G16 C.01
@@ -274,3 +276,45 @@ def test_an_scf_convergence_failure_is_flagged():
     )
     assert gaussian.parse(g.output(failed)).steps[0].scf_failed
     assert not gaussian.parse(g.single_point(water)).steps[0].scf_failed
+
+
+def test_normal_modes_are_in_the_frame_of_the_stored_geometry():
+    # D325: a real HCN job prints its modes in the standard orientation (the molecule along z)
+    # and its geometry, the input orientation, lies along x.
+    text = read("HCN_singlet.out")
+    freq = gaussian.parse(text).steps[1]
+    c, n, h = (np.array([a.x, a.y, a.z]) for a in freq.final_geometry)
+    axis = (h - c) / np.linalg.norm(h - c)
+    assert abs(axis[0]) == pytest.approx(1)
+    modes, printed = np.array(freq.normal_modes), np.array(freq.printed_modes)
+    # The bends move across the axis, the stretches along it, by what the file prints along z.
+    along, across = modes @ axis, modes - (modes @ axis)[..., None] * axis
+    assert along == pytest.approx(-printed[..., 2], abs=1e-3)
+    assert abs(along[:2]).max() < 1e-3 and abs(across[2:]).max() < 1e-3
+    assert abs(along[3][2] - along[3][0]) == pytest.approx(1.11, abs=0.01)  # the C-H stretch
+    assert (modes**2).sum(axis=(1, 2)) == pytest.approx((printed**2).sum(axis=(1, 2)), abs=1e-3)
+    # A standard orientation of another structure turns nothing: no modes, and W-PARSE says so.
+    start = text.rindex("Standard orientation:")
+    for z in ("-1.482739", "NaN"):
+        cut = gaussian.parse(text[:start] + text[start:].replace("-1.582739", z, 1)).steps[1]
+        assert cut.normal_modes == [] and cut.frequencies == freq.frequencies
+        assert cut.printed_modes == freq.printed_modes
+        assert "normal modes (printed for another" in " ".join(cut.missing)
+
+
+def test_modes_of_a_planar_molecule_are_turned_and_never_mirrored():
+    # D325: x, y, z → y, z, x for every mode, the motion out of the plane with its sign.
+    rows = [(0.1, 0.0, 0.3), (0.0, 0.2, -0.4), (-0.2, 0.0, 0.5)]
+    text = preopt_fixture.ts_child_text([1, 2], rows=rows)
+    plain, both = (gaussian.parse(t).steps[1] for t in (text, g.with_standard(text)))
+    assert plain.normal_modes[0] == [list(r) for r in rows]
+    assert both.normal_modes[0] == [[y, z, x] for x, y, z in rows]
+    assert both.printed_modes == plain.normal_modes and both.missing == plain.missing
+    # Geom=Check: a frequency step that prints no table takes the geometry and frame before it.
+    optimization, frequency = g.with_standard(text).split(" Entering Link 1 = ")[1:]
+    lines = frequency.splitlines(keepends=True)
+    tables = [k for k, line in enumerate(lines) if "orientation:" in line]
+    bare = "".join(lines[: tables[0]] + lines[tables[1] + 9 :])
+    text = g.output(*(" Entering Link 1 = " + part for part in (optimization, bare)))
+    assert "orientation:" not in bare
+    assert gaussian.parse(text).steps[1].normal_modes == both.normal_modes

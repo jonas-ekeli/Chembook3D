@@ -228,7 +228,7 @@ class Value:
     details: dict[str, Any] = field(default_factory=dict)
     # D154: what the frequency job at the geometry level says against the node's role (a
     # transition state without exactly one imaginary frequency, or without a frequency job; a
-    # minimum with one); D158: also that job not at a stationary point, the optimization at
+    # minimum with any); D158: also that job not at a stationary point, the optimization at
     # the geometry level unfinished, a calculation ended abnormally. As {"code", "message",
     # "issues"}; None when nothing.
     check: dict[str, Any] | None = None
@@ -367,7 +367,7 @@ def frequency_issues(role: str, frequency: Calculation, where: str) -> list[dict
     issues = []
     count = frequency.result.imaginary_count if frequency.result is not None else None
     if count is not None and role in (Role.TRANSITION_STATE, Role.MINIMUM):
-        if (count == 1) != (role == Role.TRANSITION_STATE):
+        if count != (1 if role == Role.TRANSITION_STATE else 0):  # D154: a minimum has none
             imaginary = [f for f in frequency.result.frequencies if f < 0]
             shown = ", ".join(f"{f:.1f}" for f in imaginary)
             plural = "frequency" if count == 1 else "frequencies"
@@ -415,6 +415,46 @@ def printed_g_pressure_issue(pressure: float | None) -> dict[str, str] | None:
         "conversion is not supported. G_qh is unaffected, as it is recomputed independently "
         "at 1 atm",
     }
+
+
+@dataclass(frozen=True)
+class Correction:
+    """What a frequency job adds to E for H, G or G_qh, before any standard state, or the
+    reason there is none (`code`, `message`)."""
+
+    value: float | None
+    temperature: float | None = None  # what the value is at, for its standard state (D160)
+    code: str | None = None
+    message: str | None = None
+    qh: thermochem.QuasiHarmonic | None = None  # G_qh's terms
+    # D57: the printed G correction not used, being at another pressure than 1 atm.
+    refused: float | None = None
+
+
+def correction_of(
+    frequency: Calculation,
+    energy_type: str,
+    qh: Callable[[Calculation], thermochem.QuasiHarmonic],
+    temperature: float,
+) -> Correction:
+    """The one reading of a frequency job's H, G or G_qh correction, for a node's values and an
+    IRC end point's (D325). `temperature` stands in where the job printed none."""
+    if energy_type == "G_qh":
+        try:
+            found = qh(frequency)
+        except thermochem.NotComputable as exc:
+            return Correction(None, code=exc.code, message=exc.message)
+        return Correction(found.g_corr, found.temperature, qh=found)
+    result = frequency.result
+    printed = result.h_corr if energy_type == "H" else result.g_corr
+    if printed is None:
+        message = f"the frequency calculation has no printed {energy_type} correction"
+        return Correction(None, code="W-PARSE", message=message)
+    if energy_type == "G":
+        issue = printed_g_pressure_issue(result.pressure)
+        if issue is not None:
+            return Correction(None, code=issue["code"], message=issue["message"], refused=printed)
+    return Correction(printed, result.temperature or temperature)
 
 
 # D245: frequency programs whose thermal corrections are approximate, with what was measured.
@@ -831,32 +871,20 @@ class NodeEnergies:
         if model is not None:
             # D163: the printed G's model and the frequency scale factor behind the value.
             details["thermo"] = model.as_dict()
-        if energy_type in ("H", "G"):
-            correction = result.h_corr if energy_type == "H" else result.g_corr
-            if correction is None:
-                return Value(
-                    None,
-                    "W-PARSE",
-                    f"the frequency calculation has no printed {energy_type} correction",
-                    source.id,
-                    thermo.id,
-                )
+        found = correction_of(thermo, energy_type, self.qh, self.temperature)
+        if found.value is None:
+            if found.refused is not None:
+                # Keep the source correction and pressure accessible, but never label or
+                # shift this value as though it were the 1 atm input D57/D95 require.
+                details["printed_correction"] = found.refused
+            return Value(None, found.code, found.message, source.id, thermo.id, details)
+        if found.qh is None:
+            correction = found.value
             if energy_type == "G":
-                issue = printed_g_pressure_issue(result.pressure)
-                if issue is not None:
-                    # Keep the source correction and pressure accessible, but never label or
-                    # shift this value as though it were the 1 atm input D57/D95 require.
-                    details["printed_correction"] = correction
-                    return Value(
-                        None, issue["code"], issue["message"], source.id, thermo.id, details
-                    )
                 # D160: the file's G is at its job temperature, and so is its 1 M shift.
-                correction += self._standard_state(details, result.temperature or self.temperature)
+                correction += self._standard_state(details, found.temperature)
             return Value(energy + correction, None, None, source.id, thermo.id, details)
-        try:
-            qh = self.qh(thermo)
-        except thermochem.NotComputable as exc:
-            return Value(None, exc.code, exc.message, source.id, thermo.id, details)
+        qh = found.qh
         details.update(
             temperature=qh.temperature,
             cutoff=qh.cutoff,

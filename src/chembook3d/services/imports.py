@@ -71,6 +71,10 @@ class ImportFailed(ValueError):
     pass
 
 
+class UnreadableNumber(ImportFailed):
+    """D325: the file ends inside a number, or holds one the program could not print."""
+
+
 class ImportNotFound(LookupError):
     pass
 
@@ -87,6 +91,20 @@ class ImportBlocked(ValueError):
 def read_file(text: str, name: str = "", folder: Path | None = None) -> ParsedFile | crest.Ensemble:
     """Recognise the program from the content, not the file name. `folder` is where the file
     was chosen, for an xTB scan's output beside it (D112)."""
+    try:
+        return _read_file(text, name, folder)
+    except ImportFailed:
+        raise
+    except ValueError as exc:
+        if type(exc) is not ValueError:  # a parser's own, which says what is wrong
+            raise ImportFailed(f"{name or 'The file'} cannot be read: {exc}") from exc
+        raise UnreadableNumber(
+            f"{name or 'The file'} cannot be read: it seems to be cut off, or holds a number "
+            "that is not readable (such as ****, printed when a value does not fit its column)."
+        ) from exc
+
+
+def _read_file(text: str, name: str, folder: Path | None) -> ParsedFile | crest.Ensemble:
     parsed: ParsedFile | crest.Ensemble
     if local_result.looks_like_local_result(text):
         try:

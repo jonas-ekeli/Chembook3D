@@ -56,6 +56,13 @@ def test_the_value_carries_the_check_at_its_geometry_level(open_client):
     }
     # The value itself is unchanged (D19).
     assert values[flat]["value"] is not None and values[bent]["value"] is not None
+    # D325: a minimum with several is warned about as one with one is.
+    patch(open_client, f"/nodes/{two}", {"role": "minimum"})
+    values = view(open_client, level_key(open_client, LEVEL), "G")["values"]
+    message = "2 imaginary frequencies at the geometry level (-500.0, -120.5 cm⁻¹)"
+    assert shown(values[two]["check"]) == {"code": "W-IMAG-MIN", "message": message}
+    (warning,) = node(open_client, two)["warnings"]
+    assert warning["message"].startswith("minimum with 2 imaginary frequencies at ")
 
 
 def test_a_transition_state_without_a_frequency_job(open_client):

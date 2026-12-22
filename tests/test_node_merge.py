@@ -8,9 +8,11 @@ from chembook3d.models import (
     Calculation,
     GroupNode,
     HistoryEntry,
+    InvestigationInfo,
     Node,
     SubInvestigation,
 )
+from chembook3d.services import repairs
 from tests import gaussian_text as g
 from tests.test_energies import level_key, view
 from tests.test_import import calculations, node, upload
@@ -31,12 +33,15 @@ SP_LEVEL = "Gaussian B3LYP/DEF2TZVP // Gaussian B3LYP/6-31G(D)"
 OPT_LEVEL = "Gaussian B3LYP/6-31G(D)"
 
 
-def water(client, label, end=WATER, energy=-76.4089, sp_energy=-76.45, kind="node", **fields):
+def water(
+    client, label, end=WATER, energy=-76.4089, sp_energy=-76.45, kind="node", text=str, **fields
+):
     start = g.moved(end, 0.05)
     made = client.post(
         "/api/nodes", json={"label": label, "xyz": xyz(start), "kind": kind, **fields}
     ).json()
-    onto(client, upload(client, f"{label}.log", g.opt_freq(start, end, energy=energy), made["id"]))
+    log = text(g.opt_freq(start, end, energy=energy))
+    onto(client, upload(client, f"{label}.log", log, made["id"]))
     onto(
         client,
         upload(client, f"{label}_sp.log", g.single_point(end, SP_ROUTE, sp_energy), made["id"]),
@@ -100,6 +105,59 @@ def test_merge_moves_calculations_renumbered_and_keeps_the_lower_energy(open_cli
     assert abs(at_sp["value"] - -76.45) < 1e-9
     entries = open_client.get(f"/api/history?record_id={b}").json()
     assert any(e["action"] == "merge_nodes" for e in entries)
+
+
+def test_modes_stored_in_the_standard_orientation_are_turned_once(open_client):
+    """D325: the repair turns the modes of older imports onto their calculation's geometry, a
+    merged calculation's in its node's numbering."""
+
+    def both(text):  # both orientations printed, and each atom moves by its own amount
+        for n in (1, 2, 3):
+            row, moves = f"{n:6d}   8", "   0.00   0.00   0.10  "
+            text = text.replace(row + 3 * moves, row + 3 * f"   0.{n}0  -0.{n}5   0.10  ")
+        return g.with_standard(text)
+
+    b = water(open_client, "B", text=both)
+    a = water(open_client, "A", SWAPPED, energy=-76.4000, sp_energy=-76.40, text=both)
+    assert merge(open_client, a, b).status_code == 200
+    ids = {
+        bool(c["merged_from"]): c["id"]
+        for c in calculations(open_client, b)
+        if c["type"] == "frequency"
+    }
+    investigation = open_client.app.state.investigation
+    # x, y, z → y, z, x, as the geometry is turned; the merged one's atoms in the node's order
+    moves = {n: (n / 10, -float(f"0.{n}5"), 0.1) for n in (1, 2, 3)}
+    printed = {k: [moves[n] for n in order] for k, order in ((False, (1, 2, 3)), (True, (2, 1, 3)))}
+    right = {k: [[y, z, x] for x, y, z in rows] for k, rows in printed.items()}
+    with investigation.sessions() as session:
+        own, merged = (session.get(Calculation, ids[k]) for k in (False, True))
+        for k, calc in ((False, own), (True, merged)):
+            assert calc.result.normal_modes == [right[k]] * 3
+            calc.result.normal_modes = [printed[k]] * 3  # as they were kept before
+        kept = (merged.geometry, merged.result.energy, merged.result.frequencies)
+        info = session.get(InvestigationInfo, 1)
+        info.repairs = [r for r in info.repairs if r != "mode_frames"]
+        session.flush()
+        session.expire_all()
+        done = repairs.run(session, investigation.folder)
+        assert done == {"mode_frames": {"turned": 2, "left": 0, "unread": 0}}
+        session.expire_all()
+        for k, calc in ((False, own), (True, merged)):
+            assert calc.result.normal_modes == [right[k]] * 3
+        assert kept == (merged.geometry, merged.result.energy, merged.result.frequencies)
+        # Coordinates kept in a third frame: the modes follow them. Other frequencies than the
+        # file's, or no file: left as they are, and counted.
+        own.geometry = [[e, y, z, x] for e, x, y, z in own.geometry]
+        session.flush()
+        assert repairs.mode_frames(session, investigation.folder)["turned"] == 2
+        session.expire_all()
+        assert own.result.normal_modes[0][0] == [0.1, 0.1, -0.15]
+        own.result.frequencies = [1.0, 2.0, 3.0]
+        (investigation.folder / merged.source_file.stored_path).unlink()
+        session.flush()
+        counts = repairs.mode_frames(session, investigation.folder)
+        assert counts == {"turned": 0, "left": 1, "unread": 1}
 
 
 def test_frames_from_a_merged_file_come_in_the_new_numbering(open_client):
