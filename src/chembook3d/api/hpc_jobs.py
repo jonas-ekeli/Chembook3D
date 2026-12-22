@@ -300,7 +300,13 @@ def _seed(db, node: Node, seed: SeedIn) -> dict:
     }
 
 
-def _seed_text(seed: dict, lead: str = "Seed") -> str:
+# D320d: said of what a record rebuilt from Saga's receipt cannot know (`saga_records.unknowns`)
+UNKNOWN = "not known (recovered from Saga)"
+
+
+def _seed_text(seed: dict | None, lead: str = "Seed") -> str:
+    if seed is None:
+        return f"{lead} {UNKNOWN}"
     text = f"{lead}: {seed['source']}. Why: {seed['reason']}"
     if seed["calculation_id"]:
         text += f". Seed calculation {seed['calculation_id']}"
@@ -937,8 +943,8 @@ def _node_summary(record: dict) -> str:
             f"coordinates read from the scan's output by the helper. {_curve_text(record)} "
             f"Scan output SHA-256 {record['output_sha256']}. Job description "
             f"{record['job_file']} SHA-256 {record['job_sha256']}, all its steps (D277b). Node "
-            f"request {record['request_id']}: at most {record['limits']['child']} TS children "
-            f"are started. {_seed_text(record['seed'], 'Scan seed')}. {_bonds_text(record)}"
+            f"request {record['request_id']}: {_limits_text(record, 'child')}. "
+            f"{_seed_text(record['seed'], 'Scan seed')}. {_bonds_text(record)}"
             f"Directory {record['directory']}. Prepared input SHA-256 {record['revision']}"
         )
     if record.get("kind") == "child" and record.get("structure"):  # D303b
@@ -956,8 +962,8 @@ def _node_summary(record: dict) -> str:
             f"bonds, checked on the imaginary mode as frozen bonds (D302d), with nothing "
             f"constrained in the input: {_named_text(named)}. Job description "
             f"{record['job_file']} SHA-256 {record['job_sha256']}, all its steps (D303b). Node "
-            f"request {record['request_id']}: at most {record['limits']['child']} TS children "
-            f"are started. {_seed_text(record['seed'])}. {_bonds_text(record)}"
+            f"request {record['request_id']}: {_limits_text(record, 'child')}. "
+            f"{_seed_text(record['seed'])}. {_bonds_text(record)}"
             f"Directory {record['directory']}. Prepared input SHA-256 {record['revision']}"
         )
     if record.get("kind") == "child":
@@ -969,7 +975,8 @@ def _node_summary(record: dict) -> str:
             f"({username}@{host}, port {port}), {_nodes(record)}, {record['cores']} "
             f"cores, {record['hours']} h. Parent attempt {record['parent_attempt']} (Slurm job "
             f"{record['parent_job_id']}). Mode {record['mode_index']} "
-            f"({mode['frequency_cm1']:g} cm⁻¹), {_mode_text(mode)}. Parent output SHA-256 "
+            f"{_frequency_text(mode)}{', ' + _mode_text(mode) if mode else ''}. Parent output "
+            "SHA-256 "
             f"{record['output_sha256']}. "
             + (
                 f"Checkpoint {record['checkpoint_name']} SHA-256 {record['checkpoint_sha256']}. "
@@ -980,8 +987,8 @@ def _node_summary(record: dict) -> str:
                 f"input starts from its geometry, nothing staged (D279d). Job description "
                 f"{record['job_file']} SHA-256 {record['job_sha256']}, all its steps. "
             )
-            + f"Node request {record['request_id']}: at most {record['limits']['child']} TS "
-            f"children are started. {_seed_text(record['seed'], 'Parent seed')}. "
+            + f"Node request {record['request_id']}: {_limits_text(record, 'child')}. "
+            f"{_seed_text(record['seed'], 'Parent seed')}. "
             f"{_bonds_text(record)}Directory "
             f"{record['directory']}. Prepared input SHA-256 {record['revision']}"
         )
@@ -991,9 +998,8 @@ def _node_summary(record: dict) -> str:
             f"{record['node_label'] or record['node_id']} (charge {record['charge']}, "
             f"multiplicity {record['multiplicity']}) on {record['server_id']} "
             f"({username}@{host}, port {port}), {_nodes(record)}, {record['cores']} "
-            f"cores, {record['hours']} h. On the verified {record['source_kind']} of attempt "
-            f"{record['source_attempt']} (Slurm job {record['source_job_id']}): "
-            f"{record['verdict']}. "
+            f"cores, {record['hours']} h. On the verified {_source_text(record)}: "
+            f"{'its verdict ' + UNKNOWN if record['verdict'] is None else record['verdict']}. "
             f"Its output SHA-256 {record['output_sha256']}; geometry from its checkpoint SHA-256 "
             f"{record['checkpoint_sha256']}"
             + (
@@ -1027,17 +1033,31 @@ def _node_summary(record: dict) -> str:
         )
     else:
         what = f"Unconstrained project minimum from {record['geometry']}"
-    limits = record["limits"]
     return (
         f"Submit {record['input_name']} for node {record['node_label'] or record['node_id']} "
         f"(charge {record['charge']}, multiplicity {record['multiplicity']}) on "
         f"{record['server_id']} ({username}@{host}, port {port}), {_nodes(record)}, "
         f"{record['cores']} cores, {record['hours']} h. {what}. Job description "
         f"{record['job_file']} SHA-256 {record['job_sha256']}. Node request "
-        f"{record['request_id']}: at most {limits['parent']} parents and {limits['child']} TS "
-        f"children are started. {_seed_text(record['seed'])}. Directory {record['directory']}. "
+        f"{record['request_id']}: {_limits_text(record, 'parent', 'child')}. "
+        f"{_seed_text(record['seed'])}. Directory {record['directory']}. "
         f"Prepared input SHA-256 {record['revision']}"
     )
+
+
+def _limits_text(record: dict, *kinds: str) -> str:
+    """D271c: how many jobs of these kinds the node request starts."""
+    limits = record["limits"]
+    if limits is None:
+        return f"its start limits {UNKNOWN}"
+    names = {"parent": "parents", "child": "TS children"}
+    return "at most " + " and ".join(f"{limits[k]} {names[k]}" for k in kinds) + " are started"
+
+
+def _source_text(record: dict) -> str:
+    """D272f: what a single point runs on."""
+    kind = record["source_kind"] or f"TS or minimum, which of them {UNKNOWN}, that is the output"
+    return f"{kind} of attempt {record['source_attempt']} (Slurm job {record['source_job_id']})"
 
 
 def _atoms_text(atoms: list[int]) -> str:
@@ -1048,6 +1068,14 @@ def _freeze_text(freeze: list[list[int]]) -> str:
     """D302: frozen coordinates as their ModRedundant lines name them, `B(3,7), D(1,2,3,4)`."""
     return ", ".join(
         f"{saga_prepare.SCAN_LETTERS[len(atoms)]}({','.join(map(str, atoms))})" for atoms in freeze
+    )
+
+
+def _frequency_text(mode: dict | None) -> str:
+    return (
+        f"(its frequency and evidence {UNKNOWN})"
+        if mode is None
+        else f"({mode['frequency_cm1']:g} cm⁻¹)"
     )
 
 
@@ -1117,6 +1145,8 @@ def _scan_text(record: dict) -> str:
 
 def _bonds_text(record: dict) -> str:
     """D272d: the further bonds the TS child's mode is checked on, for its review."""
+    if "bonds" in record and record["bonds"] is None:
+        return f"Whether further bonds were named to check on the imaginary mode is {UNKNOWN}. "
     if not record.get("bonds"):
         return ""
     named = "; ".join(
@@ -2124,7 +2154,11 @@ def _exception_text(record: dict) -> str:
             )
         else:
             after = (  # D306: on a standing rule the scan is stopped after the top is prepared
-                "the scan was then stopped to salvage" if salvaged else "the scan kept running"
+                "the scan was then stopped to salvage"
+                if salvaged
+                else f"whether the scan was then stopped to salvage is {UNKNOWN}"
+                if "salvaged" in record
+                else "the scan kept running"
             )
             text += (
                 f"Read from snapshot {taken['name']} of the running scan (Slurm job "
@@ -2184,6 +2218,7 @@ def salvage_text(salvaged: dict) -> str:
         f"Attempt {salvaged['attempt']} (Slurm job {salvaged['job_id']}) was stopped to "
         f"salvage {how}: {rule}. Claude's reason: {exception['reason']}. "
         f"Salvage snapshots: {names}."
+        + (" Slurm had not confirmed that stop." if salvaged.get("stop_unconfirmed") else "")
     )
 
 
@@ -2257,10 +2292,40 @@ async def _snapshot(server_id: str, attempt: str, record: dict, purpose: str) ->
     return result
 
 
+# What the helper's scancel says when Slurm took the stop, or when the job is over already: Slurm
+# has forgotten an "invalid" job ID, since the ID comes from the job's receipt.
+_SCANCEL_DONE = "scancel exited with 0"
+_JOB_OVER = re.compile(
+    r"(scancel: )?(error: )?(Kill job error on job id \d+: )?"
+    r"(Job/step already completing or completed|Invalid job id specified)\.?",
+    re.IGNORECASE,
+)
+
+
+def _stop_confirmed(detail) -> bool:
+    """D272b: whether the helper's `detail` says that Slurm accepted the stop, or that the job
+    is over already. Any other text (Slurm not reached, "scancel did not run") is no stop."""
+    if not isinstance(detail, str):
+        return False
+    lines = [line.strip() for line in detail.splitlines() if line.strip()]
+    return lines == [_SCANCEL_DONE] or (
+        bool(lines) and all(_JOB_OVER.fullmatch(line) for line in lines)
+    )
+
+
+def _not_stopped(job_id: str, detail) -> str:
+    """What the person and Claude are told when a stop was not confirmed."""
+    return (
+        f"The stop of Slurm job {job_id} was not confirmed ({str(detail).strip()[:500]}): the "
+        "job may still be running."
+    )
+
+
 async def _salvage(server_id: str, attempt: str, record: dict, exception: dict) -> dict:
     """D303e: the helper's signed stop to salvage: snapshot, stop marker, scancel, and a
     second snapshot when the output grew. Recorded in the app once, and followed by the
-    watcher as stopped to salvage."""
+    watcher as stopped to salvage. The snapshots are kept when Slurm did not confirm the stop
+    (the helper salvages a job once); `stop_unconfirmed` then says so, for the person's Stop."""
     from chembook3d import saga_watch
 
     wire = {"operation": "salvage_node", "attempt": attempt, "revision": record["revision"],
@@ -2294,16 +2359,26 @@ async def _salvage(server_id: str, attempt: str, record: dict, exception: dict) 
         "again": result["again"],
         "detail": result["detail"],
     }
+    if not _stop_confirmed(result["detail"]):
+        salvaged["stop_unconfirmed"] = (
+            _not_stopped(result["job_id"], result["detail"])
+            + " The person should press Stop for it in the Claude panel, or Stop all in the Saga "
+            "section."
+        )
     try:
         _store_salvage(record["folder"], attempt, salvaged)
     except FileExistsError:
         raise HTTPException(409, "This attempt was stopped to salvage already.") from None
-    saga_watch.mark_salvaged(record["folder"], attempt, result["job_id"], exception)
+    saga_watch.mark_salvaged(
+        record["folder"], attempt, result["job_id"], exception, salvaged.get("stop_unconfirmed")
+    )
     return salvaged
 
 
 def salvage_follow_up(salvaged: dict | None, kind: str | None) -> str:
     """D303e: what may follow a job stopped to salvage."""
+    if unconfirmed := (salvaged or {}).get("stop_unconfirmed"):
+        return f"{unconfirmed} Tell the person. " + salvage_follow_up(None, kind)
     if kind == "scan":
         return (
             "It was stopped to salvage at the person's approval: it is not retried, but the "
@@ -2377,17 +2452,19 @@ async def saga_exception(server_id: str, attempt: str, body: ExceptionIn, reques
         "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     entry: dict = {**exception, "attempt": attempt, "choice": approved.choice}
+    salvaged = None
     try:
         if approved.exception == "stop_salvage":
             salvaged = await _salvage(server_id, attempt, record, exception)
             entry["salvaged"] = salvaged
-            return {
+            out = {
                 "attempt": attempt,
                 "exception": exception,
                 "salvaged": salvaged,
                 "follow_up": salvage_follow_up(salvaged, record.get("kind")),
             }
-        salvaged = None
+            _say_unconfirmed(out, salvaged)
+            return out
         if approved.choice == "stop":  # D303d-e: stopped to salvage, the top from its snapshot
             salvaged = await _salvage(server_id, attempt, record, exception)
             entry["salvaged"] = salvaged
@@ -2402,13 +2479,23 @@ async def saga_exception(server_id: str, attempt: str, body: ExceptionIn, reques
         entry["prepared"] = result["attempt"]
     except HTTPException as exc:
         entry["error"] = str(exc.detail)
+        if unconfirmed := (salvaged or {}).get("stop_unconfirmed"):  # the job may go on
+            raise HTTPException(exc.status_code, f"{exc.detail} {unconfirmed}") from exc
         raise
     finally:
         _exception_history(investigation, record["node_id"], entry)
     out = {**result, "exception": exception, "snapshot": taken}
     if salvaged is not None:
         out["salvaged"] = salvaged
+        _say_unconfirmed(out, salvaged)
     return out
+
+
+def _say_unconfirmed(out: dict, salvaged: dict) -> None:
+    """An approved exception's answer says at its top that the stop was not confirmed: Claude
+    reads it there, and the page shows it to the person who confirmed."""
+    if unconfirmed := salvaged.get("stop_unconfirmed"):
+        out["stop_unconfirmed"] = unconfirmed
 
 
 NOT_CLEAR = (
@@ -2517,7 +2604,9 @@ async def _top_on_rule(
         raise
     finally:
         if result is not None or stopped:
-            if stopped:
+            if stopped and stopped["salvaged"].get("stop_unconfirmed"):
+                done = "the scan's stop to salvage was not confirmed, so it may still be running"
+            elif stopped:
                 done = "the scan was stopped to salvage"
             elif standing["choice"] == "stop":
                 done = "the scan could not be stopped and keeps running"
@@ -2536,6 +2625,7 @@ async def _top_on_rule(
     out = {**result, "exception": exception, "snapshot": entry["snapshot"]}
     if stopped:
         out["salvaged"] = stopped["salvaged"]
+        _say_unconfirmed(out, stopped["salvaged"])
     elif "stop_error" in entry:
         out["stop_error"] = entry["stop_error"]
     return out
@@ -3087,6 +3177,11 @@ def _verdict_follow_up(attempt: str, record: dict, verdict: dict) -> str:
         )
     if verdict["verified"]:
         return "Prepare its single point with prepare_saga_node_sp (D272f)."
+    if verdict.get("bonds_unknown"):  # D320d: only what was named for it is missing
+        return (
+            "Check it again with verify_saga_node_result, naming in `bonds` the further bonds "
+            "the step forms or breaks ([] when there are none)."
+        )
     if verdict["kind"] == "minimum" and verdict.get("displaced_xyz"):
         # D272e: one more minimum, once; a second imaginary in the request is reported
         for other_attempt, data in saga_records.attempts(record["folder"]):
@@ -3302,8 +3397,7 @@ def _origin(attempt: str, job_id: str, record: dict) -> str:
         )
         return (
             f"Saga single point (D272f). Attempt {attempt} (Slurm job {job_id}) on the verified "
-            f"{record['source_kind']} of attempt {record['source_attempt']} (Slurm job "
-            f"{record['source_job_id']}), geometry from its checkpoint. Node request "
+            f"{_source_text(record)}, geometry from its checkpoint. Node request "
             f"{record['request_id']}. Job description {record['job_file']} SHA-256 "
             f"{record['job_sha256']}. {scf}"
         )
@@ -3336,7 +3430,8 @@ def _origin(attempt: str, job_id: str, record: dict) -> str:
         what = (
             f"TS child attempt {attempt} (Slurm job {job_id}) of parent attempt "
             f"{record['parent_attempt']} (Slurm job {record['parent_job_id']}), mode "
-            f"{record['mode_index']} ({mode['frequency_cm1']:g} cm⁻¹) {_mode_brief(mode)}"
+            f"{record['mode_index']} {_frequency_text(mode)}"
+            + (f" {_mode_brief(mode)}" if mode else "")
         )
         seed = _seed_text(record["seed"], "Parent seed")
     else:
@@ -3374,9 +3469,15 @@ async def import_saga_node_result(
     """D271e: import a finished Saga node parent or TS child into the request's node as an
     ordinary calculation, with its provenance in the calculations' notes. `preview` answers
     with the ordinary import plan and writes nothing."""
+    from chembook3d.api.live import AGENT, CLIENT_HEADER
+
     _check(request, page_only=False)
     return await import_node_result(
-        _investigation(request), server_id, attempt, body or SagaImportIn()
+        _investigation(request),
+        server_id,
+        attempt,
+        body or SagaImportIn(),
+        told=request.headers.get(CLIENT_HEADER) == AGENT,
     )
 
 
@@ -3432,9 +3533,14 @@ def _refusal(refused: list[str], found: dict) -> dict:
     return {"blockers": [message], "message": message}
 
 
-async def import_node_result(investigation, server_id: str, attempt: str, body: SagaImportIn):
+async def import_node_result(
+    investigation, server_id: str, attempt: str, body: SagaImportIn, *, told: bool = False
+):
     """The import of `import_saga_node_result`, also made by the app's Saga watcher (D272g)
-    when it sees an attempt completed."""
+    when it sees an attempt completed. Either way the followed job is then ended and imported
+    (`saga_watch.mark_imported`); `told`: Claude asked for it, so this answer is its report."""
+    from chembook3d import saga_watch
+
     info = investigation.info()
     record, _ = _record(
         server_id,
@@ -3509,36 +3615,40 @@ async def import_node_result(investigation, server_id: str, attempt: str, body: 
                             _refusal(refused, found)["message"],
                         ]
                     return found
-                with _importing, investigation.sessions.begin() as db:
-                    if _imported(db, attempt):
-                        raise HTTPException(409, "This attempt's output is imported already.")
-                    routed, _ = irc_ends.routed(db, investigation.folder, staged, used)
-                    found = imports.plan(db, staged, routed).as_dict()
-                    refused, left_out = _whole_file(found)
-                    if refused:  # D304
-                        raise HTTPException(422, _refusal(refused, found))
-                    committed = imports.commit(db, investigation.folder, staged, routed)
-                    checked = saga_verify.note(verdict) if verdict else ""
-                    for calculation_id in committed.calculation_ids:
-                        calculation = db.get(Calculation, calculation_id)
-                        calculation.notes = "\n\n".join(
-                            n for n in (calculation.notes, provenance, basis_note, checked) if n
+                with _importing:
+                    with investigation.sessions.begin() as db:
+                        if _imported(db, attempt):
+                            raise HTTPException(409, "This attempt's output is imported already.")
+                        routed, _ = irc_ends.routed(db, investigation.folder, staged, used)
+                        found = imports.plan(db, staged, routed).as_dict()
+                        refused, left_out = _whole_file(found)
+                        if refused:  # D304
+                            raise HTTPException(422, _refusal(refused, found))
+                        committed = imports.commit(db, investigation.folder, staged, routed)
+                        checked = saga_verify.note(verdict) if verdict else ""
+                        for calculation_id in committed.calculation_ids:
+                            calculation = db.get(Calculation, calculation_id)
+                            calculation.notes = "\n\n".join(
+                                n for n in (calculation.notes, provenance, basis_note, checked) if n
+                            )
+                        db.flush()
+                        _keep_verification(
+                            record["folder"], attempt, verdict, list(committed.calculation_ids)
                         )
-                    db.flush()
-                    _keep_verification(
-                        record["folder"], attempt, verdict, list(committed.calculation_ids)
-                    )
-                return {
-                    "attempt": attempt,
-                    "job_id": job_id,
-                    "node_id": committed.node_id,
-                    "derived_node_id": committed.derived_node_id,
-                    "calculation_ids": list(committed.calculation_ids),
-                    "provenance": provenance,
-                    "verification": _shown(verdict),
-                    "steps_left_out": left_out,
-                    "warnings": found["warnings"],
-                }
+                    result = {
+                        "attempt": attempt,
+                        "job_id": job_id,
+                        "node_id": committed.node_id,
+                        "derived_node_id": committed.derived_node_id,
+                        "calculation_ids": list(committed.calculation_ids),
+                        "provenance": provenance,
+                        "verification": _shown(verdict),
+                        "steps_left_out": left_out,
+                        "warnings": found["warnings"],
+                    }
+                    # once the import is committed, before another call may find it made
+                    saga_watch.mark_imported(record["folder"], attempt, result, told=told)
+                return result
             except imports.ImportBlocked as exc:
                 raise HTTPException(422, {"blockers": exc.blockers, "message": str(exc)}) from exc
             except imports.ImportFailed as exc:
@@ -3577,7 +3687,9 @@ async def verify_saga_node_result(
     with tempfile.TemporaryDirectory(prefix="chembook3d-saga-node-") as folder:
         job_id, output = await _saga_finished_output(server_id, attempt, record, Path(folder))
         data = output.read_bytes()
-    bonds = [*record.get("bonds", []), *(b.model_dump() for b in body.bonds)]
+    bonds = [*(record.get("bonds") or []), *(b.model_dump() for b in body.bonds)]
+    if "bonds" in body.model_fields_set:  # D320d: named here, an empty list too, so known now
+        record = {**record, "bonds": bonds}
     verdict = saga_verify.verify(record, data, bonds, **_node_basis(investigation, record))
     if verdict is None:
         raise HTTPException(
@@ -4315,7 +4427,8 @@ def _persons_own(request: Request, refusal: str, page_only: bool = True) -> None
 
 
 async def _cancel(server_id: str, attempt: str, record: dict) -> dict:
-    """The person's signed Stop of one node attempt: scancel on its receipt's job ID."""
+    """The person's signed Stop of one node attempt: scancel on its receipt's job ID. Refused
+    (409) when Slurm did not confirm it; pressing Stop again asks Slurm again."""
     from chembook3d import saga_watch
 
     wire = {"operation": "cancel_node", "attempt": attempt, "revision": record["revision"]}
@@ -4335,6 +4448,10 @@ async def _cancel(server_id: str, attempt: str, record: dict) -> dict:
     result = response.get("result")
     if not isinstance(result, dict) or result.get("attempt") != attempt:
         raise HTTPException(409, "The helper returned a different attempt.")
+    if not _stop_confirmed(result.get("detail")):  # not marked stopped, so Stop stays offered
+        raise HTTPException(
+            409, _not_stopped(result["job_id"], result.get("detail")) + " Press Stop again."
+        )
     saga_watch.mark_stopped(record["folder"], attempt, result["job_id"])
     return {"attempt": attempt, "job_id": result["job_id"], "detail": result["detail"]}
 

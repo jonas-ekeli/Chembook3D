@@ -35,7 +35,6 @@ import logging
 import os
 import re
 import threading
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -319,45 +318,49 @@ def everything(folder: Path | str, uuid: str) -> dict:
     }
 
 
-def _still_going(folder: Path | str, attempt: str, now: datetime) -> bool:
-    """Not stopped by the person (Stop has run scancel; only the watcher's next look records
-    the end) and submitted less than `saga_watch.STALE` ago: the watcher gives a job up after
-    that, and a merged playground's job left behind is never looked at, nor can it be stopped
-    there (read-only), so this bounds how long it keeps Discard refused."""
-    entry = (saga_records.load(folder, attempt) or {}).get("watch") or {}
-    if entry.get("stopped"):
-        return False
-    submitted = saga_watch._when(entry.get("submitted"))
-    return submitted is None or (now - submitted).total_seconds() <= saga_watch.STALE
-
-
 def unfinished(folder: Path | str, uuid: str) -> list[dict]:
     """Q146: the investigation's Saga jobs still submitted, queued or running, as `attempts`
-    lists them, but for one the person stopped or the watcher would have given up on."""
+    lists them, each with `gives_up`, when the watcher gives it up (`saga_watch.gives_up`; None
+    when not known). Not one the person stopped (Stop has run scancel; only the watcher's next
+    look records the end), nor one past that time: a merged playground's job left behind is never
+    looked at, nor can it be stopped there (read-only), so it bounds how long Discard is
+    refused."""
     now = saga_watch._now()
-    return [
-        job
-        for job in attempts(folder, uuid)
-        if job["unfinished"] and _still_going(folder, job["attempt"], now)
-    ]
+    found = []
+    for job in attempts(folder, uuid):
+        data = saga_records.load(folder, job["attempt"]) or {}
+        watch = data.get("watch") or {}
+        if not job["unfinished"] or watch.get("stopped"):
+            continue
+        limit = saga_watch.gives_up(watch, data.get("prepared"))
+        if limit is None or now <= limit:
+            found.append({**job, "gives_up": limit})
+    return found
 
 
 def unfinished_text(name: str, jobs: list[dict], merged: bool = False) -> str | None:
     """Q146: why Discard is refused, naming each job; None when nothing runs. A merged
-    playground is read-only, so its jobs can be neither followed nor stopped there."""
+    playground is read-only, so its jobs can be neither followed nor stopped there; Discard is
+    possible again once the last of them would have been given up."""
     if not jobs:
         return None
     listed = ", ".join(
         f"{job['name']} of {job['node_label'] or job['node_id']} ({job['state']})" for job in jobs
     )
     jobs_are, them = ("A Saga job is", "it") if len(jobs) == 1 else ("Saga jobs are", "them")
-    days = f"{saga_watch.STALE / 86400:g}"
     if merged:
         how = (
             f"The merge left {them} here, where {them} can no longer be followed or stopped: "
-            f"undo the merge to follow or Stop {them}, or Discard once {them} "
-            f"{'is' if len(jobs) == 1 else 'are'} {days} days old."
+            f"undo the merge to follow or Stop {them}"
         )
+        limits = [job["gives_up"] for job in jobs]
+        if None not in limits:
+            days = f"{saga_watch.STALE / 86400:g}"
+            how += (
+                f", or Discard after {max(limits):%Y-%m-%d %H:%M} UTC, {days} days after "
+                f"{'its' if len(jobs) == 1 else 'their'} wall time could have passed"
+            )
+        how += "."
     else:
         how = f"Wait for {them} to end, or Stop {them} first."
     return f"{jobs_are} still running in {name}: {listed}. {how}"

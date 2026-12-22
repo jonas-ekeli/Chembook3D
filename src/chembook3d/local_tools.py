@@ -50,9 +50,14 @@ MICROMAMBA_URL = (
     "https://github.com/mamba-org/micromamba-releases/releases/download/"
     f"{MICROMAMBA_VERSION}/micromamba-{{platform}}"
 )
+# The binaries are conda-forge's micromamba 2.10.0 build 0. For Linux, upstream replaced the file of
+# this release on 2026-12-18: the same binary with the build machine's path in it, where OpenSSL
+# looks for its configuration, changed to /opt/micromamba-unrelocated-prefix, which only root can
+# create (micromamba-releases commit 46a25b9). Doing that replacement on the conda-forge package's
+# binary (SHA-256 701f39c0..., pinned here before) gives exactly the hash below.
 MICROMAMBA_SHA256 = {
     "win-64": "f8b4284bd4eb1134122eaf93b3ea6c7be567e596de5829e1a6f478e34e41974a",
-    "linux-64": "701f39c06f8e6a670a0e186c8479b9e5c0502a2f0cda6cef65d83bdd2875e8bd",
+    "linux-64": "443d1d661dae658b6759b11202ab3f914678e4a0fff571d27c0d574182d1b520",
 }
 LOCKS = Path(__file__).parent / "assets" / "local-tools"
 

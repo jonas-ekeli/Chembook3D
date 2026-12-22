@@ -13,6 +13,7 @@ import secrets
 import sys
 import threading
 import time
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,8 +34,9 @@ from chembook3d import (
 )
 from chembook3d.api import hpc_jobs
 from chembook3d.models import Calculation, Node
-from chembook3d.remote import client, keeper, servers
+from chembook3d.remote import client, keeper, saga_access, saga_verify, servers
 from chembook3d.sync import SyncStatus
+from tests import preopt_fixture
 from tests.test_claude_panel import ORIGIN, local  # noqa: F401 - the fixture
 
 HOOK = {"X-Chembook-Client": "claude-stop"}
@@ -181,7 +183,150 @@ def test_the_hook_asks_again_while_the_app_says_wait(monkeypatch, capsys):
     keep_going.hook_main(["--url", "http://127.0.0.1:8765"])
     assert len(asked) == 3
     assert json.loads(capsys.readouterr().out) == {"decision": "block", "reason": "r"}
-    assert keep_going.HOOK_TIMEOUT > saga_watch.STALE  # the hook outlasts a followed job
+    # the hook outlasts a followed job: queued to the last, then running for its wall time
+    assert keep_going.HOOK_TIMEOUT > saga_watch.STALE + 2 * saga_watch.MAX_HOURS * 3600
+    assert keep_going.HOOK_TIMEOUT * 1000 < 2**31  # past it Claude Code may end the hook at once
+
+
+def _look(monkeypatch, record: dict, log):
+    """`check_one` without a server: the attempt's record, its receipt and its wrapper log, which
+    `log` gives (None while queued) after whatever happens while the look runs."""
+
+    async def receipt(*_args):
+        return {"state": "submitted", "job_id": "72412"}
+
+    async def read(*_args):
+        text = log()
+        return None if text is None else (text, "/x/guess.log")
+
+    async def nothing(*_args):
+        return None
+
+    record = {"revision": "r", "target": [], "key_id": "k", "directory": "/x",
+              "input_name": "guess.inp", **record}  # fmt: skip
+    monkeypatch.setattr(hpc_jobs, "_record", lambda *a, **k: (record, None))
+    monkeypatch.setattr(hpc_jobs, "_call", receipt)
+    monkeypatch.setattr(hpc_jobs, "_node_failure", nothing)
+    monkeypatch.setattr(saga_lease, "acting", lambda _record: {})
+    monkeypatch.setattr(saga_watch, "_wrapper_log", read)
+    monkeypatch.setattr(saga_watch, "_progress", nothing)
+
+    def look(entry: dict, now=None) -> dict:
+        return asyncio.run(saga_watch.check_one(None_investigation, entry, now))
+
+    None_investigation = SimpleNamespace(info=lambda: None, folder=Path())
+    return look
+
+
+def _log_text(start: str, *lines: str) -> str:
+    return "\n".join([f"Starting job 72412 on c1-1 on Saga at {start}", *lines, ""])
+
+
+def test_a_look_keeps_what_was_written_while_it_ran(local, monkeypatch):  # noqa: F811
+    """A look writes only what it found: the person's Stop pressed meanwhile stays, and so does
+    a result Claude imported meanwhile, which is not told to Claude again."""
+    entry = _follow(local)
+    folder = entry["folder"]
+    look = _look(monkeypatch, {}, lambda: saga_watch.mark_stopped(folder, ATTEMPT, "72412"))
+    after = look(entry)
+    assert after["state"] == "queued" and after["stopped"]
+    assert saga_watch.entries(folder)[0]["stopped"] == after["stopped"]
+
+    result = {"calculation_ids": ["c1"], "node_id": "n1", "verification": None}
+
+    def imported_before(log):
+        saga_watch.mark_imported(folder, ATTEMPT, result, told=True)
+        return log
+
+    async def too_late(*_args):
+        return {"import_error": "This attempt's output is imported already."}
+
+    monkeypatch.setattr(saga_watch, "_import", too_late)
+    start = "Tue Nov 24 09:00:00 CET 2026"
+    completed = _log_text(
+        start, "JobName: guess", "Checking normal termination:", "-> guess.out",
+        "normally terminated", "Copying './guess.out' to submission folder...",
+        "Job exited normally.",
+    )  # fmt: skip
+    for log in (None, _log_text(start), completed):  # still queued, running, or ended
+        look = _look(monkeypatch, {}, lambda log=log: imported_before(log))
+        after = look(entry)
+        assert (after["state"], after["ending"]) == ("ended", "completed")
+        assert after["imported"]["calculation_ids"] == ["c1"] and not after["import_error"]
+        assert after["error"] is None and after["reported"]
+    assert saga_watch.unreported(folder) == []
+    saga_watch.mark_imported(folder, "cd" * 16, result)  # not followed: nothing to write
+
+
+def test_a_job_is_given_up_after_its_wall_time_from_its_start(local, monkeypatch):  # noqa: F811
+    """A job may wait in the queue and then run for days: it is given up STALE after its wall
+    time could have passed since it was first seen running, else since its submission."""
+    entry = _follow(local)
+    submitted = saga_watch._when(entry["submitted"])
+    log = None
+    look = _look(monkeypatch, {"hours": 100}, lambda: log)
+    assert look(entry, submitted + timedelta(days=11))["state"] == "queued"
+    seen = submitted + timedelta(days=11, hours=1)
+    log = _log_text("Tue Nov 24 09:00:00 CET 2020")  # before its submission: not its start
+    after = look(entry, seen)
+    assert after["state"] == "running" and after["started"] == saga_watch._stamp(seen)
+    limit = saga_watch.gives_up(after, {"hours": 100})
+    assert limit == seen + timedelta(hours=100, days=7)
+    assert look(after, limit)["started"] == after["started"]
+    ended = look(after, limit + timedelta(seconds=1))
+    assert (ended["state"], ended["ending"]) == ("ended", "unknown")
+    assert f"started {after['started']}, and its 100 h wall time and 7 days" in ended["evidence"]
+
+    assert saga_watch.gives_up(entry, {}) == submitted + timedelta(hours=168, days=7)  # A205
+    assert saga_watch.gives_up({"submitted": None}, {"hours": 1}) is None
+    report = SimpleNamespace(start_timestamp=lambda: 1606204800.0)
+    began = saga_watch._started({"submitted": "2020-11-24T07:00:00+00:00"}, report, seen)
+    assert began == "2020-11-24T08:00:00+00:00"  # the wrapper log's own time when it fits
+    jobs = [{"name": "parent", "node_label": "TS1", "state": "running", "gives_up": limit}]
+    told = saga_carry.unfinished_text("P", jobs, merged=True)
+    assert f"or Discard after {limit:%Y-%m-%d %H:%M} UTC, 7 days after its wall time" in told
+    jobs.append({**jobs[0], "gives_up": None})
+    assert "Discard" not in saga_carry.unfinished_text("P", jobs, merged=True)
+
+
+def test_one_bad_entry_does_not_stop_the_others(local, monkeypatch, capsys):  # noqa: F811
+    """An unexpected error at one job, followed or to be imported again, is that job's `error`;
+    the jobs after it are still looked at."""
+    folder = local.app.state.investigation.folder
+    local.put("/api/claude/autonomy", json=ON, headers=ORIGIN)
+    for n in "1234":
+        _follow(local, n * 32)
+    made = {"calculation_ids": ["gone"], "node_id": "n1", "verification": None}
+    for n in "34":  # imported, but the database kept at a conflict lacks the calculations
+        saga_watch.mark_imported(folder, n * 32, made, told=True)
+
+    async def one(_investigation, entry, now):
+        if entry["attempt"][0] == "1":
+            raise KeyError("seed")
+        return saga_watch.update(entry, state="running")
+
+    async def again(_investigation, entry):
+        if entry["attempt"][0] == "3":
+            raise KeyError("seed")
+        return saga_watch._imported_changes(["new"], "n1", None)
+
+    async def logged_in():
+        return {"saga"}
+
+    async def renewed(*_args):
+        return set()
+
+    for part, stub in (("check_one", one), ("_import", again), ("_logged_in", logged_in),
+                       ("_renew", renewed)):  # fmt: skip
+        monkeypatch.setattr(saga_watch, part, stub)
+    looked = asyncio.run(saga_watch.check(local.app, force=True))
+    assert [e["error"] for e in looked] == ["KeyError: 'seed'", None, "KeyError: 'seed'", None]
+    kept = {e["attempt"][0]: e for e in saga_watch.entries(folder)}
+    assert kept["1"]["error"] and kept["1"]["state"] == "submitted" and kept["1"]["checked"]
+    assert kept["2"]["state"] == "running"
+    assert kept["3"]["error"] and kept["3"]["imported"]["calculation_ids"] == ["gone"]
+    assert kept["4"]["imported"]["calculation_ids"] == ["new"] and not kept["4"]["reported"]
+    assert capsys.readouterr().err.count("KeyError('seed')") == 2
 
 
 def test_a_watch_request_is_not_use_of_the_login(tmp_path):
@@ -354,6 +499,9 @@ def test_a_salvaged_job_is_told_apart_from_the_persons_stop():
     assert "Node goes on" in parent and "ts_from_structure" in parent
     stopped = saga_watch.ended_text({**base, "stopped": "2026-12-04T10:00:00Z"})
     assert "stopped by the person" in stopped and "Stop this node" in stopped
+    # Stop pressed after a salvage (Slurm had not confirmed its stop) replaces the helper's marker
+    both = saga_watch.ended_text({**base, "salvaged": salvaged, "stopped": "2026-12-04T11:00:00Z"})
+    assert "stopped by the person" in both and "Node goes on" not in both
 
 
 # ---------- D320a: the records are in the investigation folder ----------
@@ -610,7 +758,8 @@ def test_one_computer_follows_and_the_other_takes_over_and_recovers(
     saga.calls.clear()
     assert asyncio.run(saga_watch.check(local.app, force=True)) == []
     assert [c[1]["request"]["operation"] for c in saga.calls if c[0] != "status"] == [
-        "renew_lease"
+        "renew_lease",
+        "lease_status",  # whose it is, from the lease itself
     ]  # refused: no look, no import
     assert "followed by PC-A" in saga_watch.summary(folder)["elsewhere"]
     state = local.get("/api/hpc-jobs/saga/lease", headers=ORIGIN).json()
@@ -630,10 +779,33 @@ def test_one_computer_follows_and_the_other_takes_over_and_recovers(
     assert rebuilt["recovered"] == "Saga" and rebuilt["investigation_id"] == uuid
     assert rebuilt["prepared"]["input"] == text and rebuilt["prepared"]["node_label"] == "TS1"
     assert rebuilt["watch"]["job_id"] == "72413" and rebuilt["watch"]["submitted"] is None
-    assert "seed" not in rebuilt["prepared"]  # unknown stays unknown
+    assert rebuilt["prepared"]["seed"] is None  # unknown stays unknown, and says so
     found, _ = hpc_jobs._record("saga", later, folder, uuid, require_identity=True)
     assert found["revision"] == hashlib.sha256(text.encode()).hexdigest()
     assert all(op in ("status", "saga_node_lease", "read") for op, _ in saga.calls)
+
+    looked = []
+
+    async def one(_investigation, entry, now):
+        looked.append(entry["attempt"])
+        return entry
+
+    failing = ["renew_lease"]
+
+    async def lost(op, **kw):  # the connection drops
+        if op != "status" and kw["request"]["operation"] in failing:
+            raise client.KeeperError("The server did not answer in time.")
+        return await saga.call(op, **kw)
+
+    with monkeypatch.context() as patched:  # nothing said another computer holds the lease
+        patched.setattr(saga_watch, "check_one", one)
+        patched.setattr(client, "call", lost)
+        for _ in range(2):  # for the renewal alone, then for the question whose the lease is too
+            assert asyncio.run(saga_watch.check(local.app, force=True)) == [] and looked == []
+            assert saga_watch.summary(folder)["elsewhere"] is None
+            failing.append("lease_status")
+        patched.setattr(client, "call", saga.call)  # back: looked at in the very next pass
+        assert len(asyncio.run(saga_watch.check(local.app, force=True))) == 2 == len(looked)
 
     computer("a")  # A wakes up: refused, and Stop all leaves B's jobs
     assert asyncio.run(saga_watch.check(local.app, force=True)) == []
@@ -657,6 +829,78 @@ def test_one_computer_follows_and_the_other_takes_over_and_recovers(
         asyncio.run(saga_lease.renew("saga", target, investigation))
 
 
+# What Saga's preparation receipt holds, by kind: the helper's preview without what it adds to it
+_ADDED = {"state", "directory", "input", "limits"}
+_POINT = {"point": 1, "energy": -76.4}
+_RECEIPT = {
+    "request": "5" * 32, "attempt": "6" * 32, "geometry": "guess.xyz", "charge": 0,
+    "multiplicity": 1, "freeze": [[1, 2]], "job_file": "job.txt", "job_sha256": "a" * 64,
+    "generator_sha256": "b" * 64, "builder": "build.sh", "input_name": "guess.inp",
+    "xyz_sha256": "d" * 64, "nodes": 1, "cores": 40, "hours": 24,
+    "parent_attempt": "7" * 32, "parent_job_id": "70", "mode_index": 1,
+    "output_sha256": "e" * 64, "checkpoint_name": None, "checkpoint_sha256": "f" * 64,
+    "source_attempt": "7" * 32, "source_job_id": "70",
+    "scan": {"atoms": [1, 2], "steps": 5, "step": 0.1}, "hold": [],
+    "coordinate": {"type": "bond", "start": 1.0, "end": 1.5}, "constraints": ["B 1 2 S 5 0.1"],
+    "scan_attempt": "7" * 32, "scan_job_id": "70", "coordinate_atoms": [1, 2], "drops": [],
+    "top": _POINT, "from_point": _POINT, "direction": "continue",
+    "shape": {"points": [_POINT], "steps": []},
+    "structure": {"xyz": "ts.xyz", "sha256": "d" * 64, "source": "a scan"},
+    "exception": {"rule": "ts_from_structure", "reason": "r", "confirmation": "c", "at": "t"},
+    "snapshot": {"name": "s-1.out", "job_id": "70", "slurm_state": "RUNNING", "at": "t",
+                 "size": 1, "sha256": "e" * 64, "purpose": "scan_top"},
+    "retry_of": "8" * 32, "retry_class": "wall_time", "retry_evidence": "e",
+    "retry_job_id": "71", "retry_from": "its start",
+}  # fmt: skip
+
+
+def test_a_recovered_job_of_any_kind_is_described_and_never_verified_on_a_guess(
+    tmp_path, monkeypatch
+):
+    """D320d: whatever the kind, a record rebuilt from Saga's receipt (also one written before the
+    unknowns were stored) gives the notes, the review and the verdict its import needs; they say
+    what is not known, and a TS whose named bonds are not known is not verified."""
+    _computer(monkeypatch, tmp_path, "a")
+    text = "%chk=a\n# Opt\n\nt\n\n0 1\n\n--Link1--\n%chk=a\n# Freq\n\nt\n\n0 1\n\n"
+    output = preopt_fixture.ts_child_text([1, 2]).encode("ascii")
+    retry, unknown = saga_access.RETRY_FIELDS, "not known (recovered from Saga)"
+    kinds = {
+        "parent": ("parent", saga_access.NODE_PREVIEW_FIELDS),
+        "child": ("child", saga_access.NODE_CHILD_FIELDS),
+        "child retry": ("child", saga_access.NODE_CHILD_FIELDS | retry),
+        "top": ("child", saga_access.NODE_TOP_FIELDS | {"snapshot"}),
+        "structure": ("child", saga_access.NODE_STRUCTURE_FIELDS),
+        "scan": ("scan", saga_access.NODE_SCAN_FIELDS),
+        "next": ("scan", saga_access.NODE_NEXT_FIELDS),
+        "sp": ("sp", saga_access.NODE_SP_FIELDS),
+    }
+    for case, (kind, fields) in kinds.items():
+        receipt = {k: _RECEIPT[k] for k in (fields - _ADDED - {"kind", "revision"})}
+        receipt.update({k: _RECEIPT[k] for k in saga_access.RESOURCES}, kind=kind, revision="r")
+        found = {"node": "9" * 32, "directory": "/x/node-6", "state": "submitted", "job_id": "72"}
+        data = saga_lease._rebuilt(found, receipt, text, "1" * 64, "TS1")
+        data.update(saga={"host": HOST, "user": USER}, investigation_id="i")
+        named = saga_records.unknowns(receipt)
+        assert named and all(data["prepared"][k] is None for k in named), case
+        old = {**data, "prepared": {k: v for k, v in data["prepared"].items() if k not in named}}
+        records = [saga_records.prepared(tmp_path, d) for d in (data, old)]
+        assert records[0] == records[1], case
+        notes = hpc_jobs._provenance("6" * 32, "72", records[0])
+        assert unknown in notes and unknown in hpc_jobs._summary(records[0]), case
+        if case == "top":
+            assert f"stopped to salvage is {unknown}" in notes
+        if kind != "child":
+            continue
+        verdict = saga_verify.verify(records[0], output, records[0]["bonds"])
+        assert not verdict["verified"] and verdict["bonds_unknown"], case
+        assert [b["atoms"] for b in verdict["bonds"]] == [[1, 2]]  # what is known was checked
+        assert "naming in `bonds`" in hpc_jobs._verdict_follow_up("6" * 32, records[0], verdict)
+        assert saga_verify.verify({**records[0], "bonds": []}, output, [])["verified"], case
+        bare = {k: v for k, v in records[0].items() if k != "freeze"} | {"bonds": []}
+        if case == "child":  # nor on nothing: what its parent froze is not known either
+            assert not saga_verify.verify(bare, output, [])["verified"]
+
+
 def test_a_nodes_handover_note_has_the_apps_facts_and_the_agents_part(
     local,  # noqa: F811
     tmp_path,
@@ -667,6 +911,8 @@ def test_a_nodes_handover_note_has_the_apps_facts_and_the_agents_part(
     computer, next look) without touching the agent's part; write_node_handover writes the
     agent's part without touching the facts, caps it and refuses the local folder path; the
     note is read by node; an unknown node is 404."""
+    # one lock: an attempt write takes the note's, a note reads the attempts, from two threads
+    assert saga_handover.LOCK is saga_records.LOCK
     _computer(monkeypatch, tmp_path, "a")
     monkeypatch.setattr("chembook3d.sync.host", lambda: "PC-A")
     investigation = local.app.state.investigation
@@ -718,11 +964,12 @@ def test_a_nodes_handover_note_has_the_apps_facts_and_the_agents_part(
     assert list((folder / "handover").glob(".handover-*")) == []  # atomic: no temporary left
 
 
-def test_a_push_follows_saga_changes_once_a_minute(local, tmp_path, monkeypatch):  # noqa: F811
+def test_a_push_follows_saga_changes_once_a_minute(local, tmp_path, monkeypatch, capsys):  # noqa: F811
     """T-SYNC-10, FR-SYNC-12, D320e, A234: several Saga changes (an attempt, a note) share one
     push, due DELAY after the first and not before; nothing is due again until a later change,
     and never within GAP of the last push; an investigation that is not linked, or not open,
-    is never pushed."""
+    is never pushed. A push that failed is tried again, later and later, and a repeated error
+    is printed once."""
     _computer(monkeypatch, tmp_path, "a")
     investigation = local.app.state.investigation
     folder, uuid = investigation.folder, investigation.info().uuid
@@ -773,5 +1020,29 @@ def test_a_push_follows_saga_changes_once_a_minute(local, tmp_path, monkeypatch)
         raise saga_push.sync.SyncError("no network")
 
     monkeypatch.setattr(saga_push.sync, "push", failing)  # logged, never raised
+    key = saga_push._key(folder)
     saga_push.schedule(folder, now=0)
-    assert tick(1e9) is None
+    capsys.readouterr()
+    at, waits = saga_push._due[key], []
+    for _ in range(7):
+        assert tick(at) is None
+        waits.append(round(saga_push._due[key] - at, -1))
+        at = saga_push._due[key]
+    assert waits == [60, 120, 240, 480, 960, 1800, 1800]
+    assert capsys.readouterr().err.count("no network") == 1
+    saga_push.schedule(folder, now=at - 1000)  # a new change does not wait for the retry
+    assert saga_push._due[key] == at - 1000 + saga_push.DELAY
+
+    def answers(state, message=""):
+        monkeypatch.setattr(saga_push.sync, "push", lambda *a, **k: SyncStatus(state, message))
+        tick(saga_push._due[key])
+        return saga_push.pending(folder)
+
+    assert not answers("up_to_date")  # it went through: the next failure starts over
+    saga_push.schedule(folder, now=at)
+    assert answers("unreachable", "offline")  # what sync.push answers without a network
+    assert saga_push._due[key] - saga_push._last[key] == pytest.approx(60, abs=5)
+    for state, message in (("diverged", ""), ("behind", ""), ("error", saga_push.sync.SIGN_IN),
+                           ("error", "git push failed: ! [remote rejected] main")):  # fmt: skip
+        saga_push.schedule(folder, now=saga_push._last[key])
+        assert not answers(state, message), message  # the person's to clear

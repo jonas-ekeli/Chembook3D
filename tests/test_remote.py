@@ -3110,8 +3110,23 @@ def test_saga_node_parent_freezes_several_coordinates(at_work, saga, monkeypatch
             staged = saga.root / receipt["follow_up"]["path"].lstrip("/")
             text = preopt_fixture.ts_child_text([1, 3], rows=preopt_fixture.along([1, 3]))
             preopt_fixture.write_finished(staged, "guess-ts", "72413", text)
+            # D320d: the folder lost the child's file; Take over rebuilds it from Saga's receipt,
+            # which does not say whether further bonds were named, so its import is no verified
+            # TS until they are
+            folder = at_work.app.state.investigation.folder
+            saga_records.path(folder, child["attempt"]).unlink()
+            taken = await http.post(
+                "/api/hpc-jobs/saga/lease/take", json={"force": True}, headers=ORIGIN
+            )
+            assert taken.json()["recovered"] == [child["attempt"]], taken.text
             imported = await result("import_saga_node_result", attempt=child["attempt"])
-            verdict = imported["verification"]
+            assert not imported["verification"]["verified"]
+            assert "its frequency and evidence not known (recovered" in imported["provenance"]
+            assert "Parent seed not known (recovered from Saga)" in imported["provenance"]
+            verify = "verify_saga_node_result"
+            verdict = await result(verify, attempt=child["attempt"])
+            assert not verdict["verified"] and verdict["bonds_unknown"]
+            verdict = await result(verify, attempt=child["attempt"], bonds=[])
             assert verdict["verified"], verdict["reason"]
             assert [b["atoms"] for b in verdict["bonds"]] == [[1, 2], [1, 3]]
             assert verdict["met_by"] == [[1, 3]] and "frozen, below it" in verdict["reason"]
@@ -3252,7 +3267,7 @@ def test_saga_watcher_follows_the_agents_node_jobs(at_work, saga, monkeypatch, t
                 encoding="ascii",
             )
             [looked] = await saga_watch.check(app, force=True)
-            assert looked["state"] == "running"
+            assert looked["state"] == "running" and looked["started"]
             assert saga_watch.jobs(folder)[0]["status"] == "running"
 
             write_completed_preopt(stage, "guess", "72412", [1, 2])
@@ -3696,14 +3711,23 @@ def test_saga_scan_top_from_a_running_scan_needs_the_persons_approval(
     anyio.run(exercise)
 
 
+NO_SLURM = "scancel: error: Unable to contact slurm controller (connect failure)"
+
+
+def _scancel_error(tmp_path) -> str:
+    error = tmp_path / "scancel-error"
+    return f"if [ -f {error} ]; then cat {error} >&2; exit 1; fi\n"
+
+
 def _salvage_scancel(tmp_path, monkeypatch, output: Path) -> Path:
     """A scancel on PATH that records its call and makes the output grow, as a stopped job
-    flushes it (D303e)."""
+    flushes it (D303e). While `scancel-error` exists it only says that text and fails."""
     calls = tmp_path / "scancel-calls"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "scancel").write_text(
-        f'#!/bin/sh\necho "$*" >> {calls}\nprintf " Flushed after the stop.\\n" >> {output}\n'
+        f"#!/bin/sh\n{_scancel_error(tmp_path)}"
+        f'echo "$*" >> {calls}\nprintf " Flushed after the stop.\\n" >> {output}\n'
     )
     (bin_dir / "scancel").chmod(0o700)
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
@@ -3895,8 +3919,10 @@ def test_saga_parent_stopped_to_salvage_only_with_the_persons_approval(
 ):
     """D303e: Claude asks to stop one of its running node jobs (here a parent) to salvage it;
     neither a direct call nor "Work on its own" does it, the dialog offers no choice, and on
-    the person's Confirm the job is salvaged: never retried, but the node goes on."""
+    the person's Confirm the job is salvaged: never retried, but the node goes on. When Slurm
+    does not confirm the stop, that is said and the person can still stop the job."""
     from chembook3d import saga_watch
+    from chembook3d.api import hpc_jobs
     from chembook3d.api.live import AGENT, CLIENT_HEADER
 
     monkeypatch.setattr(saga_prepare, "slurm", lambda command: "RUNNING\n")
@@ -3980,19 +4006,27 @@ def test_saga_parent_stopped_to_salvage_only_with_the_persons_approval(
                     answer_url, json={"confirm": True, "choice": "stop"}, headers=ORIGIN
                 )
                 assert response.status_code == 422  # no choice is offered
+                (tmp_path / "scancel-error").write_text(NO_SLURM)
                 response = await http.post(answer_url, json={"confirm": True}, headers=ORIGIN)
                 assert response.json()["status"] == "done", response.text
+                assert NO_SLURM in response.json()["result"]["stop_unconfirmed"]  # to the person
                 answer = await task
             finally:
                 task.cancel()
             assert not answer.is_error, answer.content
             done = json.loads(answer.content[0].text.split("\n", 1)[1])
             assert done["salvaged"]["exception"]["reason"] == reason
-            assert len(done["salvaged"]["snapshots"]) == 2 and calls.read_text() == "72412\n"
+            # Slurm did not take the stop: the snapshot is kept, and Claude is told
+            assert len(done["salvaged"]["snapshots"]) == 1 and not calls.exists()
+            assert "may still be running" in done["stop_unconfirmed"]
+            assert "The person should press Stop" in done["follow_up"]
             assert "node goes on" in done["follow_up"]
             folder = str(at_work.app.state.investigation.folder)
             [entry] = [e for e in saga_watch.entries(folder) if e["attempt"] == parent["attempt"]]
             assert entry["salvaged"]["reason"] == reason and entry["stopped"] is None
+            assert NO_SLURM in entry["salvaged"]["stop_unconfirmed"]
+            note = (await http.get(f"/api/nodes/{ts1}/handover")).json()["note"]
+            assert "its stop was not confirmed" in note
             text = saga_watch.ended_text({**entry, "state": "ended", "ending": "cancelled"})
             assert "stopped to salvage" in text
             assert "ts_from_structure" in text
@@ -4019,6 +4053,18 @@ def test_saga_parent_stopped_to_salvage_only_with_the_persons_approval(
                 assert "stopped already" in response.json()["error"]
             finally:
                 task.cancel()
+            # the job is still followed, and the person's Stop and Stop all reach it
+            [looked] = await saga_watch.check(at_work.app, force=True)
+            assert looked["state"] == "running" and looked["salvaged"]["stop_unconfirmed"]
+            stop = f"/api/hpc-jobs/saga/attempts/{parent['attempt']}/stop"
+            assert (await http.post(stop, headers=ORIGIN)).status_code == 409
+            (tmp_path / "scancel-error").unlink()
+            assert (await http.post(stop, headers=ORIGIN)).is_success
+            response = await http.post("/api/hpc-jobs/saga/stop-all", headers=ORIGIN)
+            assert [j["outcome"] for j in response.json()["jobs"]] == ["stopped"]
+            assert calls.read_text() == "72412\n72412\n"
+            kept = hpc_jobs.salvage_record(folder, parent["attempt"])
+            assert kept["snapshots"] == done["salvaged"]["snapshots"]
 
     anyio.run(exercise)
 
@@ -4352,6 +4398,12 @@ def test_saga_node_ts_is_verified_then_its_single_point_prepared(at_work, saga, 
 
             parent_import = await result("import_saga_node_result", attempt=parent["attempt"])
             assert parent_import["verification"] is None  # a TS guess gets no verdict
+            # imported by Claude, with the watcher off: not under way, and not told again
+            folder = at_work.app.state.investigation.folder
+            [entry] = [e for e in saga_watch.entries(folder) if e["attempt"] == parent["attempt"]]
+            assert (entry["state"], entry["ending"]) == ("ended", "completed")
+            assert entry["imported"]["calculation_ids"] == parent_import["calculation_ids"]
+            assert entry["reported"]
             # The parent's level names a basis set (here set as the person would override it;
             # in the project's own inputs the first step names it).
             with at_work.app.state.investigation.sessions.begin() as db:
@@ -4802,7 +4854,7 @@ def test_saga_node_jobs_go_unattended_within_the_budget_and_the_person_stops_the
     calls = tmp_path / "scancel-calls"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "scancel").write_text(f'#!/bin/sh\necho "$*" >> {calls}\n')
+    (bin_dir / "scancel").write_text(f'#!/bin/sh\n{_scancel_error(tmp_path)}echo "$*" >> {calls}\n')
     (bin_dir / "scancel").chmod(0o700)
     monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
     monkeypatch.setattr(saga_prepare, "slurm", lambda command: None)  # Slurm cannot tell
@@ -4896,6 +4948,19 @@ def test_saga_node_jobs_go_unattended_within_the_budget_and_the_person_stops_the
             assert (await http.post(stop)).status_code == 403
             assert (await http.post(stop, headers=agent)).status_code == 403
             assert not calls.exists()
+            # Slurm did not take the stop: said, and the job is not marked stopped, so the
+            # panel's Stop stays enabled and pressing it again works.
+            (tmp_path / "scancel-error").write_text(NO_SLURM)
+            response = await http.post(stop, headers=ORIGIN)
+            assert response.status_code == 409, response.text
+            assert NO_SLURM in response.json()["detail"]
+            assert "may still be running. Press Stop again" in response.json()["detail"]
+            [job] = (await http.post(brakes + "stop-all", headers=ORIGIN)).json()["jobs"]
+            assert job["outcome"] == "failed" and NO_SLURM in job["detail"]
+            [listed] = (await http.get("/api/claude/autonomy")).json()["saga"]["unattended"]
+            assert listed["stopped"] is None and not calls.exists()
+            assert (await http.post(brakes + "resume", headers=ORIGIN)).is_success
+            (tmp_path / "scancel-error").unlink()
             response = await http.post(stop, headers=ORIGIN)
             assert response.is_success, response.text
             assert response.json()["job_id"] == "72412"

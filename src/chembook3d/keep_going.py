@@ -10,8 +10,8 @@ hook (`claude_panel.prepare`). Each time Claude is about to end its turn, the ho
 - D272g: while only Saga jobs of Claude's are followed (`saga_watch`), the app does not wake
   Claude to say they still run, which would cost the person's plan usage every `WAIT`: the
   check answers "wait", and the hook asks again, until a Saga job ends (or the switch goes off,
-  or the app is gone). A Saga job can wait in the queue for days and then run for 24 hours, so
-  the hook may run for up to `HOOK_TIMEOUT`.
+  or the app is gone). A Saga job can wait in the queue for days and then run for up to a week,
+  so the hook may run for up to `HOOK_TIMEOUT`.
 - With nothing running, it asks Claude once to check whether part of the request is still open,
   and again only after Claude did more work in the notebook (so it never loops).
 - With the switch off, another investigation open, or the app gone, the turn ends as usual.
@@ -37,8 +37,12 @@ import anyio.to_thread
 
 WAIT = 45 * 60.0  # seconds one stop check may wait for a job
 # Seconds Claude Code lets the hook run: above WAIT, and above the longest a followed Saga job
-# is waited for (saga_watch.STALE, D272g), since the hook asks again while only those run.
-HOOK_TIMEOUT = int(8 * 24 * 3600)
+# takes to end (saga_watch.gives_up, D272g), since the hook asks again while only those run: at
+# most its wall time (7 days, A205) and saga_watch.STALE in the queue, then its wall time, 21
+# days. It cannot be much longer: Claude Code hands it to a JavaScript timer, and one past 2**31
+# ms (24.8 days) ends the hook at once in some versions. Only a job whose end is never seen may
+# be followed longer (28 days at most); Claude is then told at the end of its next turn.
+HOOK_TIMEOUT = int(24 * 24 * 3600)
 AGAIN_AFTER = 60.0  # seconds the hook waits before asking again after a quick "wait"
 LOCAL_EVERY = 2.0  # seconds between looks at the local jobs
 CLOUD_EVERY = 60.0  # seconds between looks at cloud jobs (each one fetches from GitHub)
@@ -85,7 +89,7 @@ def claude_jobs(
     saga: list[dict[str, Any]] | None = None,
 ) -> dict[tuple[str, str], Job]:
     """The jobs Claude started that are still under way, by (kind, id). A Saga job is followed
-    by the app until it ends or is given up on (`saga_watch.STALE`), so no age applies."""
+    by the app until it ends or is given up on (`saga_watch.gives_up`), so no age applies."""
     out: dict[tuple[str, str], Job] = {}
     for kind, jobs, active in (
         ("local", local, LOCAL_ACTIVE),

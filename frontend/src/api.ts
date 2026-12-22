@@ -3122,6 +3122,8 @@ export type ClaudeRequest = {
   reason: string
   status: 'pending' | 'running' | 'done' | 'refused' | 'expired' | 'failed'
   seconds_left: number
+  /** The confirmed action's own answer; only what the dialog reads is typed. */
+  result?: { stop_unconfirmed?: string } | null
   error: string | null
   /** D303d (Q133 c): named ways the user picks one of in the dialog; Claude may suggest one. */
   choices?: ClaudeRequestChoice[] | null

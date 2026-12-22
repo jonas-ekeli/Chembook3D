@@ -37,6 +37,10 @@ checked again rather than trusted.
   must change that coordinate by more than the printed rounding of its displacements could;
   named bonds are checked as above, and with none only that rule applies. A scan itself is a
   TS guess: no verdict.
+- D320d: a TS child rebuilt from Saga's receipt does not say which further bonds were named for
+  it (`bonds` None), so passing every other check does not verify it: the verdict says so
+  (`bonds_unknown`) until they are named at a later check, an empty list too. Nor is one
+  verified whose frozen coordinates are not known.
 """
 
 from __future__ import annotations
@@ -181,6 +185,10 @@ def verify(
     else:
         return None
     checked = _bonds(record, bonds) if what == "TS" else []
+    held_unknown = what == "TS" and (  # D320d: a receipt from before D302 names none
+        not {"freeze", "freeze_distance"} & record.keys()
+        and record.get("mode_evidence", {}) is None
+    )
     verdict: dict[str, Any] = {
         "kind": what,
         "verified": False,
@@ -248,6 +256,8 @@ def verify(
         return fail(f"{len(imaginary)} imaginary frequencies ({listed})")
     if len(imaginary) != 1:
         return fail(f"{len(imaginary)} imaginary frequencies ({listed or 'none'}); a TS has one")
+    if held_unknown:
+        return fail("which coordinates its parent froze is not known (recovered from Saga)")
     held = [atoms for atoms in frozen(record) if len(atoms) > 2]
     if held:  # D302d: every frozen angle and dihedral, reported
         positions = evidence[0]["frequency_geometry"]
@@ -357,6 +367,12 @@ def verify(
                 if b["change"] in CHANGES
             )
             + " (or all the other way round)"
+        )
+    if record.get("bonds", []) is None:  # D320d: unknown is never read as "none named"
+        verdict["bonds_unknown"] = True
+        return fail(
+            f"one imaginary frequency ({listed}) and every known check passed, but whether "
+            "further bonds were named to check is not known (recovered from Saga)"
         )
     verdict["verified"] = True
     parts = []

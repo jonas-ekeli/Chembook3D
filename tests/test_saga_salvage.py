@@ -479,3 +479,22 @@ def test_the_answers_say_what_came_back_and_what_follows(monkeypatch):
     with pytest.raises(HTTPException) as refused:
         asyncio.run(hpc_jobs._time_limit_copy("s", "7" * 32, {}, "latest"))
     assert "time-limit copy" in refused.value.detail
+
+
+def test_only_slurms_word_makes_a_stop_a_stop():
+    """D272b: scancel's exit 0, or Slurm saying the job is over already; nothing else."""
+    from chembook3d.api.hpc_jobs import _stop_confirmed
+
+    kill = "scancel: error: Kill job error on job id 72412: "
+    over = [kill + "Job/step already completing or completed", kill + "Invalid job id specified"]
+    for detail in ["scancel exited with 0", *over]:
+        assert _stop_confirmed(detail), detail
+    for detail in [
+        "scancel exited with 1",
+        "scancel did not run: Command '['scancel', '72412']' timed out after 60 seconds",
+        kill + "Access/permission denied",
+        over[1] + "\nscancel: error: Unable to contact slurm controller (connect failure)",
+        "",
+        None,
+    ]:
+        assert not _stop_confirmed(detail), detail
