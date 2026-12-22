@@ -14,6 +14,7 @@ import {
 } from '../api'
 import { Modal } from './Modal'
 import { cleanNoteHtml } from '../notes'
+import { draftKey, dropDraft, keepDraft, readDraft } from '../drafts'
 import { errorText } from '../util'
 
 const WIDTHS: { value: number; label: string }[] = [
@@ -57,8 +58,33 @@ const TOOLS: Tool[] = [
   { label: 'Clear', title: 'Clear formatting', command: 'removeFormat' },
 ]
 
+/** What the editor saves of a note, as it is stored. */
+const fieldsOf = (note: Note | null) => ({
+  title: note?.title ?? '',
+  corner: note?.corner ?? ('top-right' as NoteCorner),
+  placement: note?.placement ?? ('corner' as NotePlacement),
+  colour: note?.colour ?? ('yellow' as NoteColour),
+  width: note?.width ?? 260,
+  height: note?.height ?? null,
+  body: note?.body ?? '',
+})
+
+/** A kept draft read back (D323a), or null when there is none or it cannot be read. */
+function keptNote(key: string) {
+  const draft = readDraft(key)
+  if (!draft) return null
+  try {
+    const fields = JSON.parse(draft.text) as ReturnType<typeof fieldsOf>
+    if (typeof fields?.title !== 'string' || typeof fields.body !== 'string') return null
+    return { fields, base: draft.base }
+  } catch {
+    return null
+  }
+}
+
 /** Write a note pinned to a node's card (D85): formatted text, and pictures pasted, dropped or
- * chosen. Pictures are stored as soon as they arrive; the text when the note is saved. */
+ * chosen. Pictures are stored as soon as they arrive; the text when the note is saved. Text
+ * left unsaved when the editor is closed from outside is kept (D323a). */
 export function NoteEditor({
   note,
   nodeId,
@@ -74,21 +100,27 @@ export function NoteEditor({
   onSaved: () => void
 }) {
   const editor = useRef<HTMLDivElement>(null)
-  const [title, setTitle] = useState(note?.title ?? '')
-  const [corner, setCorner] = useState<NoteCorner>(note?.corner ?? 'top-right')
-  const [colour, setColour] = useState<NoteColour>(note?.colour ?? 'yellow')
-  const [width, setWidth] = useState(note?.width ?? 260)
-  const [placement, setPlacement] = useState<NotePlacement>(note?.placement ?? 'corner')
-  const [height, setHeight] = useState<number | null>(note?.height ?? null)
+  // Taken at mount: when it closes on a switch, the folder is already another one.
+  const [key] = useState(() => draftKey(note ? `pinned:${note.id}` : `pinned-new:${nodeId}`))
+  const [kept] = useState(() => keptNote(key))
+  const [start] = useState(() => kept?.fields ?? fieldsOf(note))
+  const [base] = useState(() => kept?.base ?? (note ? JSON.stringify(fieldsOf(note)) : ''))
+  const [title, setTitle] = useState(start.title)
+  const [corner, setCorner] = useState<NoteCorner>(start.corner)
+  const [colour, setColour] = useState<NoteColour>(start.colour)
+  const [width, setWidth] = useState(start.width)
+  const [placement, setPlacement] = useState<NotePlacement>(start.placement)
+  const [height, setHeight] = useState<number | null>(start.height)
   const [hint, setHint] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [uploading, setUploading] = useState(0)
   const [saving, setSaving] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
-  const [dirty, setDirty] = useState(false)
+  const [dirty, setDirty] = useState(kept !== null)
+  const overtaken = kept !== null && note !== null && base !== JSON.stringify(fieldsOf(note))
 
   // Filled once: a canvas refresh while the dialog is open must not undo what was typed.
-  const initial = useRef(note?.body ?? '')
+  const initial = useRef(start.body)
   useEffect(() => {
     const element = editor.current
     if (!element) return
@@ -99,6 +131,28 @@ export function NoteEditor({
     }
     element.focus()
   }, [])
+
+  const latest = useRef({ title, corner, placement, colour, width, height, dirty })
+  useEffect(() => {
+    latest.current = { title, corner, placement, colour, width, height, dirty }
+  })
+  /** Saved, deleted or discarded: nothing to keep when it closes. */
+  const done = useRef(false)
+  const finish = () => {
+    done.current = true
+    dropDraft(key)
+  }
+  useEffect(() => {
+    const element = editor.current
+    done.current = false
+    return () => {
+      const { dirty, ...fields } = latest.current
+      if (!element || !dirty || done.current) return
+      const text = JSON.stringify({ ...fields, body: cleanNoteHtml(element.innerHTML) })
+      if (text === base) dropDraft(key)
+      else keepDraft(key, { text, base })
+    }
+  }, [key, base])
 
   const markDirty = () => setDirty(true)
 
@@ -225,6 +279,7 @@ export function NoteEditor({
 
   const close = () => {
     if (dirty && !window.confirm('Discard the changes to this note?')) return
+    finish()
     onClose()
   }
 
@@ -236,6 +291,7 @@ export function NoteEditor({
     try {
       if (note) await api.updateNote(note.id, fields)
       else await api.createNote(nodeId, fields)
+      finish()
       onSaved()
     } catch (err) {
       setError(errorText(err))
@@ -247,6 +303,7 @@ export function NoteEditor({
     if (!note) return
     try {
       await api.deleteNote(note.id)
+      finish()
       onSaved()
     } catch (err) {
       setError(errorText(err))
@@ -276,6 +333,12 @@ export function NoteEditor({
         </>
       }
     >
+      {kept && (
+        <p role="note" className="small">
+          Your unsaved text from before is back. Cancel discards it.
+          {overtaken && ' The saved note has changed since; saving replaces it.'}
+        </p>
+      )}
       <div className="note-settings">
         <label className="field">
           <span>Title</span>

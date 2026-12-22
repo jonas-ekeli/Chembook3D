@@ -18,6 +18,7 @@ import {
 import { errorText, scientific } from '../util'
 import { NumberInput } from './AnalysisParts'
 import { Notes, TextField } from './Fields'
+import { useSent } from '../drafts'
 import { Modal } from './Modal'
 import { nodeName } from '../names'
 
@@ -547,10 +548,21 @@ export function EquilibriumEditor({
       (saved) => {
         setError(null)
         onSaved(saved)
+        return true
       },
-      (err: unknown) => setError(errorText(err)),
+      (err: unknown) => {
+        setError(errorText(err))
+        return false
+      },
     )
-  const setMembers = (members: EquilibriumMember[]) => save({ members })
+  // Each change builds on the last list sent, not on one loaded before it (D323d).
+  const { current: members, sent, refused } = useSent(equilibrium.members)
+  const setMembers = (next: EquilibriumMember[]) => {
+    sent(next)
+    void save({ members: next }).then((ok) => {
+      if (!ok) refused()
+    })
+  }
 
   const nodes = new Map(canvas.nodes.map((n) => [n.id, n]))
   const groups = new Map(canvas.groups.map((g) => [g.id, g]))
@@ -561,7 +573,7 @@ export function EquilibriumEditor({
     if (group) return [group.label || 'Group', 'group']
     return ['a deleted node', '']
   }
-  const conformerIds = equilibrium.members
+  const conformerIds = members
     .flatMap((m) => (groups.has(m.id) ? canvas.nodes.filter((n) => n.group_id === m.id).map((n) => n.id) : [m.id]))
     .filter((id) => nodes.get(id) && nodes.get(id)?.role !== 'transition_state')
   const level = energyOptions?.levels.find((l) => l.key === equilibrium.level)
@@ -579,7 +591,7 @@ export function EquilibriumEditor({
       </div>
       <section aria-label="Members">
         <h3>Conformers and TSs</h3>
-        {equilibrium.members.length ? (
+        {members.length ? (
           <table className="energy-table" aria-label="Members">
             <thead>
               <tr>
@@ -592,7 +604,7 @@ export function EquilibriumEditor({
               </tr>
             </thead>
             <tbody>
-              {equilibrium.members.map((m, i) => {
+              {members.map((m, i) => {
                 const [label, kind] = describe(m.id)
                 return (
                   <tr key={m.id}>
@@ -614,7 +626,7 @@ export function EquilibriumEditor({
                         onBlur={(event) => {
                           const count = Number(event.target.value)
                           if (Number.isInteger(count) && count >= 1 && count !== m.count)
-                            setMembers(equilibrium.members.map((o, j) => (j === i ? { ...o, count } : o)))
+                            setMembers(members.map((o, j) => (j === i ? { ...o, count } : o)))
                         }}
                       />
                     </td>
@@ -622,7 +634,7 @@ export function EquilibriumEditor({
                       <button
                         className="small"
                         aria-label={`Remove ${label}`}
-                        onClick={() => setMembers(equilibrium.members.filter((_, j) => j !== i))}
+                        onClick={() => setMembers(members.filter((_, j) => j !== i))}
                       >
                         Remove
                       </button>
@@ -637,8 +649,8 @@ export function EquilibriumEditor({
         )}
         <AddMembers
           canvas={canvas}
-          members={equilibrium.members}
-          onAdd={(ids) => ids.length && setMembers([...equilibrium.members, ...ids.map((id) => ({ id, count: 1 }))])}
+          members={members}
+          onAdd={(ids) => ids.length && setMembers([...members, ...ids.map((id) => ({ id, count: 1 }))])}
         />
         <p className="muted small">
           A TS node joins the two conformers it has edges to; a direct edge between two conformers (no TS) joins
@@ -680,7 +692,7 @@ export function EquilibriumEditor({
         </p>
       </section>
       <section className="fields" aria-label="Conformer equilibrium settings">
-        <TextField key={equilibrium.name} label="Name" value={equilibrium.name} onCommit={(name) => save({ name })} />
+        <TextField key={equilibrium.id} label="Name" value={equilibrium.name} onCommit={(name) => save({ name })} />
         <div className="field-pair">
           <label className="field">
             <span>Level of theory</span>
@@ -743,7 +755,7 @@ export function EquilibriumEditor({
       </section>
       {error && <p role="alert">{error}</p>}
       {result && <EquilibriumResultView result={result} settings={settings} onSelectNode={onSelectNode} />}
-      <Notes key={equilibrium.notes} notes={equilibrium.notes} onSave={(notes) => save({ notes })} />
+      <Notes key={equilibrium.id} record={equilibrium.id} notes={equilibrium.notes} onSave={(notes) => save({ notes })} />
       {deleting && (
         <Modal
           title="Delete conformer equilibrium"
