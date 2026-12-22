@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from sqlalchemy import event
 from sqlalchemy.orm import Session
 
-from chembook3d.api.routes import DbSession, _investigation
+from chembook3d.api.routes import ChangeSession, _investigation
 from chembook3d.services import import_undo
 
 router = APIRouter(prefix="/api")
@@ -33,7 +33,7 @@ def preview_undo(entry_id: int, request: Request):
 
 
 @router.post("/history/{entry_id}/undo")
-def undo(entry_id: int, request: Request, session: DbSession):
+def undo(entry_id: int, request: Request, session: ChangeSession):
     """Undo the import; refused with the blockers when something depends on it."""
     try:
         result, stored = import_undo.undo_entry(session, entry_id)

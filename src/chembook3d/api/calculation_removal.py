@@ -7,7 +7,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Body, Request
 from pydantic import BaseModel, ConfigDict
 
-from chembook3d.api.routes import DbSession, _investigation, remove_after_commit
+from chembook3d.api.routes import ChangeSession, DbSession, _investigation, remove_after_commit
 from chembook3d.services import calculation_removal
 
 router = APIRouter(prefix="/api")
@@ -31,7 +31,7 @@ class RemovalIn(BaseModel):
 def remove_calculation(
     calculation_id: str,
     request: Request,
-    session: DbSession,
+    session: ChangeSession,
     body: Annotated[RemovalIn | None, Body()] = None,
 ) -> dict[str, Any]:
     """Remove the calculation with those sitting on it. The node keeps its coordinates, unless

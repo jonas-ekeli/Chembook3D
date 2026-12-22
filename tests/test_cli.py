@@ -28,7 +28,10 @@ def test_ctrl_c_stops_without_a_traceback(monkeypatch, capsys):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(uvicorn.Server, "run", interrupted)
+    thresholds = []  # not set for real: it would stay for the rest of the test run
+    monkeypatch.setattr(cli.gc, "set_threshold", lambda *t: thresholds.append(t))
     cli.main(["--no-browser"])  # returns, so the exit status is 0
+    assert thresholds == [cli.GC_THRESHOLD]
     line = shutdown_sync_line("RuCAAC", SyncStatus("diverged", MESSAGES["diverged"]))
     assert line == (
         "Chembook3D sync of RuCAAC: This computer and GitHub both have changes (not pushed; "

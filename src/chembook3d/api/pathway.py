@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from chembook3d import xyz
 from chembook3d.api.notes import NoteOut, note_out
 from chembook3d.api.routes import (
+    ChangeSession,
     DbSession,
     GeometryOut,
     HistoryOut,
@@ -558,7 +559,7 @@ def overview(session: DbSession, since: date | None = None):
 
 
 @router.put("/positions", status_code=204)
-def set_positions(body: PositionsIn, session: DbSession):
+def set_positions(body: PositionsIn, session: ChangeSession):
     layout.set_positions(session, body.positions)
 
 
@@ -572,25 +573,25 @@ def list_steps(session: DbSession):
 
 
 @router.post("/steps", response_model=StepOut, status_code=201)
-def create_step(body: StepIn, session: DbSession):
+def create_step(body: StepIn, session: ChangeSession):
     step = step_service.create(session, body.name or "", body.notes or "")
     return _step_out(session, step, {})
 
 
 @router.patch("/steps/{step_id}", response_model=StepOut)
-def update_step(step_id: str, body: StepIn, session: DbSession):
+def update_step(step_id: str, body: StepIn, session: ChangeSession):
     step = step_service.update(session, step_id, body.model_dump(exclude_unset=True))
     return _step_out(session, step, _step_counts(node_service.list_nodes(session)))
 
 
 @router.put("/steps/order", response_model=list[StepOut])
-def reorder_steps(body: StepOrderIn, session: DbSession):
+def reorder_steps(body: StepOrderIn, session: ChangeSession):
     counts = _step_counts(node_service.list_nodes(session))
     return [_step_out(session, s, counts) for s in step_service.reorder(session, body.ids)]
 
 
 @router.delete("/steps/{step_id}")
-def delete_step(step_id: str, session: DbSession) -> dict[str, int]:
+def delete_step(step_id: str, session: ChangeSession) -> dict[str, int]:
     return step_service.delete(session, step_id)
 
 
@@ -604,7 +605,7 @@ def list_branches(session: DbSession):
 
 
 @router.post("/branches", response_model=BranchOut, status_code=201)
-def create_branch(body: BranchIn, session: DbSession):
+def create_branch(body: BranchIn, session: ChangeSession):
     branch = branch_service.create(session, body.model_dump(exclude_none=True))
     return _branch_out(session, branch)
 
@@ -615,24 +616,24 @@ def get_branch(branch_id: str, session: DbSession):
 
 
 @router.patch("/branches/{branch_id}", response_model=BranchOut)
-def update_branch(branch_id: str, body: BranchIn, session: DbSession):
+def update_branch(branch_id: str, body: BranchIn, session: ChangeSession):
     branch = branch_service.update(session, branch_id, body.model_dump(exclude_unset=True))
     return _branch_out(session, branch)
 
 
 @router.delete("/branches/{branch_id}")
-def delete_branch(branch_id: str, session: DbSession) -> dict[str, int]:
+def delete_branch(branch_id: str, session: ChangeSession) -> dict[str, int]:
     return branch_service.delete(session, branch_id)
 
 
 @router.post("/branches/{branch_id}/arrange")
-def arrange_branch(branch_id: str, session: DbSession) -> dict[str, int]:
+def arrange_branch(branch_id: str, session: ChangeSession) -> dict[str, int]:
     """FR-CAN-06: only this branch's nodes (and a group that starts it) move."""
     return {"moved": len(layout.arrange_branch(session, branch_id))}
 
 
 @router.post("/nodes/{node_id}/split", response_model=list[BranchOut], status_code=201)
-def split_node(node_id: str, body: SplitIn, session: DbSession):
+def split_node(node_id: str, body: SplitIn, session: ChangeSession):
     _get_node(session, node_id)
     created = branch_service.split(
         session, node_id, [b.model_dump(exclude_none=True) for b in body.branches]
@@ -652,20 +653,20 @@ def list_transitions(request: Request, session: DbSession):
 
 
 @router.post("/transitions", response_model=TransitionOut, status_code=201)
-def create_transition(body: TransitionIn, session: DbSession):
+def create_transition(body: TransitionIn, session: ChangeSession):
     transition = transition_service.create(session, body.model_dump(exclude_none=True))
     return _transition_out(session, transition)
 
 
 @router.patch("/transitions/{transition_id}", response_model=TransitionOut)
-def update_transition(transition_id: str, body: TransitionIn, session: DbSession):
+def update_transition(transition_id: str, body: TransitionIn, session: ChangeSession):
     changes = body.model_dump(exclude_unset=True, exclude={"source_id", "target_id"})
     transition = transition_service.update(session, transition_id, changes)
     return _transition_out(session, transition)
 
 
 @router.put("/transitions/{transition_id}/species", response_model=TransitionOut)
-def attach_species(transition_id: str, body: TransitionSpeciesIn, session: DbSession):
+def attach_species(transition_id: str, body: TransitionSpeciesIn, session: ChangeSession):
     """D69: a free species joins or leaves on this transition (or changes direction or count)."""
     transition = species_service.attach(
         session, transition_id, body.species_id, body.direction, body.count
@@ -674,12 +675,12 @@ def attach_species(transition_id: str, body: TransitionSpeciesIn, session: DbSes
 
 
 @router.delete("/transitions/{transition_id}/species/{species_id}", response_model=TransitionOut)
-def detach_species(transition_id: str, species_id: str, session: DbSession):
+def detach_species(transition_id: str, species_id: str, session: ChangeSession):
     return _transition_out(session, species_service.detach(session, transition_id, species_id))
 
 
 @router.delete("/transitions/{transition_id}", status_code=204)
-def delete_transition(transition_id: str, session: DbSession):
+def delete_transition(transition_id: str, session: ChangeSession):
     transition_service.delete(session, transition_id)
 
 
@@ -692,7 +693,7 @@ def list_groups(session: DbSession):
 
 
 @router.post("/groups/reconnect", response_model=GroupOut, status_code=201)
-def reconnect(body: ReconnectIn, session: DbSession):
+def reconnect(body: ReconnectIn, session: ChangeSession):
     fields: dict[str, Any] = {"member_ids": body.member_ids, "label": body.label}
     if body.outgoing is not None:
         fields["outgoing"] = body.outgoing.model_dump(exclude_none=True)
@@ -700,24 +701,24 @@ def reconnect(body: ReconnectIn, session: DbSession):
 
 
 @router.post("/groups/{group_id}/members", response_model=GroupOut)
-def add_group_members(group_id: str, body: AddMembersIn, session: DbSession):
+def add_group_members(group_id: str, body: AddMembersIn, session: ChangeSession):
     return _group_out(session, group_service.add_members(session, group_id, body.node_ids))
 
 
 @router.delete("/groups/{group_id}/members/{node_id}", response_model=GroupOut)
-def remove_group_member(group_id: str, node_id: str, session: DbSession):
+def remove_group_member(group_id: str, node_id: str, session: ChangeSession):
     """D88: the node leaves the group and stays, with its calculations and edges."""
     return _group_out(session, group_service.remove_member(session, group_id, node_id))
 
 
 @router.put("/groups/{group_id}/order", response_model=GroupOut)
-def reorder_group_members(group_id: str, body: StepOrderIn, session: DbSession):
+def reorder_group_members(group_id: str, body: StepOrderIn, session: ChangeSession):
     """D89: the members' order, which every member layout follows."""
     return _group_out(session, group_service.reorder_members(session, group_id, body.ids))
 
 
 @router.patch("/groups/{group_id}", response_model=GroupOut)
-def update_group(group_id: str, body: GroupIn, session: DbSession):
+def update_group(group_id: str, body: GroupIn, session: ChangeSession):
     group = group_service.update(session, group_id, body.model_dump(exclude_unset=True))
     return _group_out(session, group)
 
@@ -741,12 +742,12 @@ def group_delete_preview(group_id: str, session: DbSession):
 
 
 @router.post("/groups/{group_id}/dissolve", status_code=204)
-def dissolve_group(group_id: str, body: DissolveIn, session: DbSession):
+def dissolve_group(group_id: str, body: DissolveIn, session: ChangeSession):
     group_service.dissolve(session, group_id, body.restore_branches)
 
 
 @router.delete("/groups/{group_id}")
-def delete_group(group_id: str, session: DbSession) -> dict[str, int]:
+def delete_group(group_id: str, session: ChangeSession) -> dict[str, int]:
     return group_service.delete_with_contents(session, group_id)
 
 
@@ -883,7 +884,7 @@ def trim_steps(
     calculation_id: str,
     body: TrimIn,
     request: Request,
-    session: DbSession,
+    session: ChangeSession,
     geometry: bool = True,
 ):
     """D117: takes points out of a scan path or puts them back; the node follows the top
@@ -918,7 +919,7 @@ def preview_trim_steps(calculation_id: str, body: TrimIn, request: Request, sess
 
 
 @router.post("/calculations/{calculation_id}/steps/{frame}/use", response_model=GeometryOut)
-def use_step(calculation_id: str, frame: int, request: Request, session: DbSession):
+def use_step(calculation_id: str, frame: int, request: Request, session: ChangeSession):
     """D112: the structure `frame` (0-based, as listed by the steps) as the node's geometry:
     in place on a scan path node, else on a new derived node (ID-4, ID-5)."""
     calculation = session.get(Calculation, calculation_id)
@@ -952,7 +953,7 @@ def atom_match(body: AtomMatchIn, session: DbSession):
 
 
 @router.post("/atom-match/save", response_model=GeometryOut)
-def save_atom_match(body: AtomMatchIn, session: DbSession):
+def save_atom_match(body: AtomMatchIn, session: ChangeSession):
     """D243: the end saved in the start's numbering, in place or as a new derived node."""
     node, derived = atom_matching.save_renumbered(session, body.start_id, body.end_id, body.pairs)
     return GeometryOut(node=_node_out(session, node), derived=derived)
@@ -1014,17 +1015,17 @@ def list_alignment_sets(session: DbSession):
 
 
 @router.post("/alignment-sets", response_model=AlignmentSetOut, status_code=201)
-def create_alignment_set(body: AlignmentSetIn, session: DbSession):
+def create_alignment_set(body: AlignmentSetIn, session: ChangeSession):
     created = alignment_service.create_set(session, body.name or "", body.atoms or {})
     return _alignment_set_out(created)
 
 
 @router.patch("/alignment-sets/{set_id}", response_model=AlignmentSetOut)
-def update_alignment_set(set_id: str, body: AlignmentSetIn, session: DbSession):
+def update_alignment_set(set_id: str, body: AlignmentSetIn, session: ChangeSession):
     changes = body.model_dump(exclude_unset=True)
     return _alignment_set_out(alignment_service.update_set(session, set_id, changes))
 
 
 @router.delete("/alignment-sets/{set_id}", status_code=204)
-def delete_alignment_set(set_id: str, session: DbSession):
+def delete_alignment_set(set_id: str, session: ChangeSession):
     alignment_service.delete_set(session, set_id)

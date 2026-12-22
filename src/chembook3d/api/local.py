@@ -21,7 +21,7 @@ from chembook3d.api.inspect import job_inspection
 from chembook3d.api.jobs import _local_page_only
 from chembook3d.api.live import AGENT, CLIENT_HEADER
 from chembook3d.api.pathway import StepStructureOut, step_structure
-from chembook3d.api.routes import DbSession, _investigation
+from chembook3d.api.routes import ChangeSession, DbSession, _investigation
 from chembook3d.models import Node
 from chembook3d.services import builder, thermo_settings
 from chembook3d.services import follow_mode as follow_service
@@ -734,7 +734,7 @@ class ImportJobIn(BaseModel):
 
 @router.post("/jobs/{job_id}/import")
 def import_result(
-    job_id: str, request: Request, session: DbSession, body: ImportJobIn | None = None
+    job_id: str, request: Request, session: ChangeSession, body: ImportJobIn | None = None
 ) -> dict[str, Any]:
     """Import a finished job's result onto its node (the open app does this by itself)."""
     _local_page_only(request)
@@ -750,7 +750,7 @@ def import_result(
 
 
 @router.post("/jobs/{job_id}/replace")
-def replace_with_result(job_id: str, request: Request, session: DbSession) -> dict[str, Any]:
+def replace_with_result(job_id: str, request: Request, session: ChangeSession) -> dict[str, Any]:
     """D260: import the result replacing the node's geometry at the job's level, after the
     user's confirm (the page's dialog, or Claude's confirm tool)."""
     _local_page_only(request)
@@ -783,7 +783,7 @@ def make_node_from_end(
     job_id: str,
     end: str,
     request: Request,
-    session: DbSession,
+    session: ChangeSession,
     body: EndNodeIn | None = None,
 ) -> dict[str, Any]:
     """D263c: a new node from an end of a mode-follow that matches nothing: a planned minimum

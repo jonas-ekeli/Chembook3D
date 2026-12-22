@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from chembook3d.api.routes import DbSession
+from chembook3d.api.routes import ChangeSession, DbSession
 from chembook3d.models import Selectivity
 from chembook3d.services import selectivity as selectivity_service
 from chembook3d.services.records import get
@@ -77,17 +77,17 @@ def list_selectivities(session: DbSession):
 
 
 @router.post("/selectivities", response_model=SelectivityOut, status_code=201)
-def create_selectivity(body: SelectivityIn, session: DbSession):
+def create_selectivity(body: SelectivityIn, session: ChangeSession):
     return _out(selectivity_service.create(session, _changes(body)))
 
 
 @router.patch("/selectivities/{selectivity_id}", response_model=SelectivityOut)
-def update_selectivity(selectivity_id: str, body: SelectivityIn, session: DbSession):
+def update_selectivity(selectivity_id: str, body: SelectivityIn, session: ChangeSession):
     return _out(selectivity_service.update(session, selectivity_id, _changes(body)))
 
 
 @router.delete("/selectivities/{selectivity_id}", status_code=204)
-def delete_selectivity(selectivity_id: str, session: DbSession):
+def delete_selectivity(selectivity_id: str, session: ChangeSession):
     selectivity_service.delete(session, selectivity_id)
 
 

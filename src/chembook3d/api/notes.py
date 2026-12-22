@@ -7,7 +7,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from chembook3d.api.routes import DbSession, UtcDatetime, _investigation
+from chembook3d.api.routes import ChangeSession, DbSession, UtcDatetime, _investigation
 from chembook3d.models import NodeNote, NoteImage
 from chembook3d.services import notes as note_service
 from chembook3d.services.records import get
@@ -84,17 +84,17 @@ def list_notes(session: DbSession):
 
 
 @router.post("/nodes/{node_id}/notes", response_model=NoteOut, status_code=201)
-def create_note(node_id: str, body: NoteIn, session: DbSession):
+def create_note(node_id: str, body: NoteIn, session: ChangeSession):
     return note_out(note_service.create(session, node_id, _changes(body)))
 
 
 @router.patch("/notes/{note_id}", response_model=NoteOut)
-def update_note(note_id: str, body: NoteIn, session: DbSession):
+def update_note(note_id: str, body: NoteIn, session: ChangeSession):
     return note_out(note_service.update(session, note_id, _changes(body)))
 
 
 @router.delete("/notes/{note_id}", status_code=204)
-def delete_note(note_id: str, session: DbSession):
+def delete_note(note_id: str, session: ChangeSession):
     note_service.delete_note(session, note_id)
 
 

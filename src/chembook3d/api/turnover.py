@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Response
 from pydantic import BaseModel
 
-from chembook3d.api.routes import DbSession
+from chembook3d.api.routes import ChangeSession, DbSession
 from chembook3d.models import Turnover
 from chembook3d.services import turnover as turnover_service
 from chembook3d.services.records import RecordError, get
@@ -51,17 +51,17 @@ def list_turnovers(session: DbSession):
 
 
 @router.post("/turnovers", response_model=TurnoverOut, status_code=201)
-def create_turnover(body: TurnoverIn, session: DbSession):
+def create_turnover(body: TurnoverIn, session: ChangeSession):
     return _out(turnover_service.create(session, _changes(body)))
 
 
 @router.patch("/turnovers/{turnover_id}", response_model=TurnoverOut)
-def update_turnover(turnover_id: str, body: TurnoverIn, session: DbSession):
+def update_turnover(turnover_id: str, body: TurnoverIn, session: ChangeSession):
     return _out(turnover_service.update(session, turnover_id, _changes(body)))
 
 
 @router.delete("/turnovers/{turnover_id}", status_code=204)
-def delete_turnover(turnover_id: str, session: DbSession):
+def delete_turnover(turnover_id: str, session: ChangeSession):
     turnover_service.delete(session, turnover_id)
 
 

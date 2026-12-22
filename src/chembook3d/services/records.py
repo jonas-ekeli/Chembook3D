@@ -3,6 +3,7 @@
 import re
 from typing import Any, TypeVar
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from chembook3d.models import Status
@@ -33,6 +34,24 @@ def text_value(field: str, value: Any) -> str:
     if not isinstance(value, str):
         raise RecordError(f"{field} must be text")
     return value
+
+
+def unique_name(
+    session: Session,
+    model: type[Any],
+    value: Any,
+    article_and_noun: str,
+    own_id: str | None = None,
+) -> str:
+    """The name for a `model` record ("a turnover"), stripped: it must not be empty, nor the
+    name of another such record (`own_id` is the record being renamed)."""
+    name = text_value("name", value).strip()
+    if not name:
+        raise RecordError(f"{article_and_noun} needs a name")
+    clash = session.scalar(select(model).where(model.name == name))
+    if clash is not None and clash.id != own_id:
+        raise RecordError(f"there is already {article_and_noun} called “{name}”")
+    return name
 
 
 def status_value(value: Any) -> str:

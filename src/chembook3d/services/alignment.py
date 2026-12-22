@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from chembook3d.models import AlignmentSet, AlignmentSetAtoms, Node
 from chembook3d.services import geometry
-from chembook3d.services.records import RecordError, get, text_value
+from chembook3d.services.records import RecordError, get, unique_name
 
 MAX_STRUCTURES = 12  # A31: more is hard to read
 MIN_ATOMS = 3  # fewer atoms do not fix a rotation
@@ -115,16 +115,6 @@ def atoms_of(alignment_set: AlignmentSet) -> dict[str, list[int]]:
     return {entry.node_id: list(entry.atoms) for entry in alignment_set.entries}
 
 
-def _name(session: Session, value: Any, own_id: str | None = None) -> str:
-    name = text_value("name", value).strip()
-    if not name:
-        raise RecordError("an alignment set needs a name")
-    clash = session.scalar(select(AlignmentSet).where(AlignmentSet.name == name))
-    if clash is not None and clash.id != own_id:
-        raise RecordError(f"there is already an alignment set called “{name}”")
-    return name
-
-
 def _set_atoms(session: Session, alignment_set: AlignmentSet, atoms: dict[str, Any]) -> None:
     """A list sets a node's atoms; None takes the node out of the set."""
     entries = {entry.node_id: entry for entry in alignment_set.entries}
@@ -144,7 +134,7 @@ def _set_atoms(session: Session, alignment_set: AlignmentSet, atoms: dict[str, A
 
 
 def create_set(session: Session, name: Any, atoms: dict[str, Any]) -> AlignmentSet:
-    alignment_set = AlignmentSet(name=_name(session, name))
+    alignment_set = AlignmentSet(name=unique_name(session, AlignmentSet, name, "an alignment set"))
     session.add(alignment_set)
     _set_atoms(session, alignment_set, atoms)
     session.flush()
@@ -157,7 +147,9 @@ def update_set(session: Session, set_id: str, changes: dict[str, Any]) -> Alignm
         if field not in ("name", "atoms"):
             raise RecordError(f"'{field}' cannot be edited")
     if "name" in changes:
-        alignment_set.name = _name(session, changes["name"], alignment_set.id)
+        alignment_set.name = unique_name(
+            session, AlignmentSet, changes["name"], "an alignment set", alignment_set.id
+        )
     if "atoms" in changes:
         _set_atoms(session, alignment_set, changes["atoms"] or {})
     session.flush()

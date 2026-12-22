@@ -54,7 +54,7 @@ from chembook3d.services.energies import (
     same_temperature,
     temperatures_text,
 )
-from chembook3d.services.records import RecordError, get, number_value, text_value
+from chembook3d.services.records import RecordError, get, number_value, text_value, unique_name
 from chembook3d.services.selectivity import LEFT_OUT, SAME_ENERGY
 from chembook3d.units import BOLTZMANN, GAS_CONSTANT, J_PER_MOL_HARTREE, PLANCK
 
@@ -83,16 +83,6 @@ def list_all(session: Session) -> list[ConformerEquilibrium]:
 
 def _snapshot(equilibrium: ConformerEquilibrium) -> dict[str, Any]:
     return {field: getattr(equilibrium, field) for field in FIELDS}
-
-
-def _name(session: Session, value: Any, own_id: str | None = None) -> str:
-    name = text_value("name", value).strip()
-    if not name:
-        raise RecordError("a conformer equilibrium needs a name")
-    clash = session.scalar(select(ConformerEquilibrium).where(ConformerEquilibrium.name == name))
-    if clash is not None and clash.id != own_id:
-        raise RecordError(f"there is already a conformer equilibrium called “{name}”")
-    return name
 
 
 def _count(value: Any) -> int:
@@ -129,7 +119,9 @@ def _members(session: Session, value: Any) -> list[dict[str, Any]]:
 
 def _field(session: Session, equilibrium: ConformerEquilibrium, field: str, value: Any) -> Any:
     if field == "name":
-        return _name(session, value, equilibrium.id)
+        return unique_name(
+            session, ConformerEquilibrium, value, "a conformer equilibrium", equilibrium.id
+        )
     if field == "members":
         return _members(session, value)
     if field == "level":
@@ -176,7 +168,11 @@ def _next_ids(session: Session, value: Any) -> list[str]:
 
 
 def create(session: Session, fields: dict[str, Any]) -> ConformerEquilibrium:
-    equilibrium = ConformerEquilibrium(name=_name(session, fields.get("name", "")))
+    equilibrium = ConformerEquilibrium(
+        name=unique_name(
+            session, ConformerEquilibrium, fields.get("name", ""), "a conformer equilibrium"
+        )
+    )
     session.add(equilibrium)
     session.flush()
     for field, value in fields.items():

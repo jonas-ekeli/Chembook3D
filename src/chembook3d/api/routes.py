@@ -1,10 +1,12 @@
 """HTTP API used by the web interface. One investigation is open at a time (single user, D42)."""
 
+import asyncio
 import os
 import string
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import nullcontext
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from threading import RLock
 from typing import Annotated, Any
@@ -17,6 +19,7 @@ from sqlalchemy import event, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, object_session
 
+from chembook3d import investigation as investigation_module
 from chembook3d import playgrounds, sync, thermochem, units, xyz
 from chembook3d import settings as app_settings
 from chembook3d.api import builds, downloads
@@ -589,6 +592,34 @@ def session_dep(request: Request) -> Iterator[Session]:
 DbSession = Annotated[Session, Depends(session_dep, scope="function")]
 
 
+async def change_turn(request: Request) -> AsyncIterator[None]:
+    """D324: requests that check the records and then change them take turns, each until its
+    transaction has committed, so the same import, undo, merge or name sent twice at once does
+    not succeed twice. Waiting for the turn holds no worker thread."""
+    changing = _investigation(request).changing
+    try:
+        async with asyncio.timeout(investigation_module.BUSY_TIMEOUT):
+            await changing.acquire()
+    except TimeoutError as exc:
+        raise HTTPException(503, investigation_module.BUSY) from exc
+    try:
+        yield
+    finally:
+        changing.release()
+
+
+ChangeTurn = Annotated[None, Depends(change_turn, scope="function")]
+
+
+def change_dep(_turn: ChangeTurn, session: DbSession) -> Session:
+    return session  # `_turn` comes first, so it ends last, after the commit
+
+
+# The session of a route that changes records: nodes, edges, analyses, imports, undo, merges.
+# Not for one that only computes, or that waits for a server or a program: it holds up the rest.
+ChangeSession = Annotated[Session, Depends(change_dep, scope="function")]
+
+
 def _node_out(
     session: Session,
     node: Node,
@@ -1071,7 +1102,7 @@ def _built_xyz(request: Request, xyz_text: str | None, build_id: str | None) -> 
 
 
 @router.post("/nodes", response_model=NodeOut, status_code=201)
-def create_node(body: NodeIn, session: DbSession, request: Request):
+def create_node(body: NodeIn, session: ChangeSession, request: Request):
     fields = body.model_dump(exclude_unset=True, exclude={"xyz", "build_id"})
     text = _built_xyz(request, body.xyz, body.build_id)
     if body.build_id is not None:
@@ -1101,7 +1132,7 @@ def get_node(node_id: str, session: DbSession):
 
 
 @router.patch("/nodes/{node_id}", response_model=NodeOut)
-def update_node(node_id: str, body: NodeIn, session: DbSession):
+def update_node(node_id: str, body: NodeIn, session: ChangeSession):
     _get_node(session, node_id)
     changes = body.model_dump(exclude_unset=True)
     if "xyz" in changes or "build_id" in changes:
@@ -1114,7 +1145,7 @@ def update_node(node_id: str, body: NodeIn, session: DbSession):
 
 
 @router.put("/nodes/{node_id}/geometry", response_model=GeometryOut)
-def set_geometry(node_id: str, body: GeometryIn, session: DbSession, request: Request):
+def set_geometry(node_id: str, body: GeometryIn, session: ChangeSession, request: Request):
     _get_node(session, node_id)
     text = _built_xyz(request, body.xyz, body.build_id)
     if text is None:
@@ -1129,7 +1160,7 @@ def set_geometry(node_id: str, body: GeometryIn, session: DbSession, request: Re
 
 
 @router.post("/nodes/{node_id}/geometry-from/{calculation_id}", response_model=NodeOut)
-def use_calculation_geometry(node_id: str, calculation_id: str, session: DbSession):
+def use_calculation_geometry(node_id: str, calculation_id: str, session: ChangeSession):
     """D308: the calculation's final structure becomes the node's geometry, for when the
     automatic choice (D100, D246, D305) picked the wrong one. In the history; no derived node."""
     node = _get_node(session, node_id)
@@ -1178,7 +1209,7 @@ class KindIn(BaseModel):
 
 
 @router.put("/nodes/{node_id}/kind", response_model=NodeOut)
-def set_kind(node_id: str, body: KindIn, session: DbSession):
+def set_kind(node_id: str, body: KindIn, session: ChangeSession):
     """D69: turn a node into a free species, or back."""
     _get_node(session, node_id)
     return _node_out(session, species_service.set_kind(session, node_id, body.kind))
@@ -1190,14 +1221,14 @@ class PathEdgeIn(BaseModel):
 
 
 @router.put("/nodes/{node_id}/path-edge", response_model=NodeOut)
-def set_path_edge(node_id: str, body: PathEdgeIn, session: DbSession):
+def set_path_edge(node_id: str, body: PathEdgeIn, session: ChangeSession):
     """D121: show a scan path node on an edge (or on none, unlinking it); `on_edge_only` takes
     its box off the canvas so the edge's chip stands for it, or puts it back."""
     return _node_out(session, scan_edges.link(session, node_id, body.edge_id, body.on_edge_only))
 
 
 @router.delete("/nodes/{node_id}", response_model=DeletePreview)
-def delete_node(node_id: str, session: DbSession):
+def delete_node(node_id: str, session: ChangeSession):
     preview = delete_preview(node_id, session)
     node_service.delete(session, node_id)
     return preview
@@ -1280,20 +1311,22 @@ def forget_recent(folder: str, request: Request):
 
 @router.put("/settings", response_model=SettingsOut)
 def put_settings(body: SettingsIn, request: Request):
-    s = app_settings.load()
+    # Checked first and saved at the end in one update, which holds the settings lock: the
+    # investigation's session below must not be waited for while holding it.
+    changes: dict[str, Any] = {}
     if body.energy_unit is not None:
         if body.energy_unit not in app_settings.ENERGY_UNITS:
             raise HTTPException(422, f"Unknown energy unit '{body.energy_unit}'")
-        s.energy_unit = body.energy_unit
+        changes["energy_unit"] = body.energy_unit
     if body.last_device is not None:
-        s.last_device = body.last_device.strip()
+        changes["last_device"] = body.last_device.strip()
     for key in ("geometry_tolerance", "duplicate_tolerance"):
         value = getattr(body, key)
         if value is not None:
             if value <= 0:
                 raise HTTPException(422, f"{key.replace('_', ' ')} must be above zero")
             if key == "duplicate_tolerance":
-                setattr(s, key, value)
+                changes[key] = value
     # D159, D252: the thermochemistry and the geometry tolerance are the open investigation's,
     # else the app's default for new ones
     thermo = {f: getattr(body, f) for f in thermo_settings.SAVED}
@@ -1303,65 +1336,67 @@ def put_settings(body: SettingsIn, request: Request):
             if session is None:
                 for field, value in thermo.items():
                     if value is not None:
-                        setattr(s, field, thermo_settings.check(field, value))
+                        changes[field] = thermo_settings.check(field, value)
                 return
             found = thermo_settings.update(session, thermo)
         except thermo_settings.Invalid as exc:
             raise HTTPException(422, str(exc)) from exc
         if body.thermo_as_default:
-            for field, value in found.items():
-                setattr(s, field, value)
+            changes.update(found)
 
     if body.thermo_as_default or any(v is not None for v in thermo.values()):
         _with_investigation(request, change_thermo)
     if body.crest_count is not None:
         if body.crest_count < 1:
             raise HTTPException(422, "The number of CREST conformers must be at least 1")
-        s.crest_count = body.crest_count
+        changes["crest_count"] = body.crest_count
     if body.hydrogens is not None:
         if body.hydrogens not in app_settings.HYDROGEN_MODES:
             raise HTTPException(422, f"Unknown hydrogen display '{body.hydrogens}'")
-        s.hydrogens = body.hydrogens
+        changes["hydrogens"] = body.hydrogens
     if body.steric_colours is not None:
         if body.steric_colours not in app_settings.STERIC_COLOURS:
             raise HTTPException(422, f"Unknown steric map colours '{body.steric_colours}'")
-        s.steric_colours = body.steric_colours
+        changes["steric_colours"] = body.steric_colours
     if body.tidy_arrow_room is not None:
         low, high = app_settings.TIDY_ARROW_ROOM_RANGE
         if not low <= body.tidy_arrow_room <= high:
             raise HTTPException(422, f"The arrow room must be from {low} to {high} px")
-        s.tidy_arrow_room = body.tidy_arrow_room
+        changes["tidy_arrow_room"] = body.tidy_arrow_room
     if body.idle_hours is not None:
         low, high = app_settings.IDLE_HOURS_RANGE
         if not low <= body.idle_hours <= high:
             raise HTTPException(422, f"The login time must be from {low} to {high} hours")
-        s.idle_hours = body.idle_hours
+        changes["idle_hours"] = body.idle_hours
     if body.theme is not None:
         if body.theme not in app_settings.THEMES:
             raise HTTPException(422, f"Unknown theme '{body.theme}'")
-        s.theme = body.theme
-    if body.profile_style is not None:
-        s.profile_style = app_settings.clean_profile_style(
-            {**s.profile_style, **body.profile_style}
-        )
-    app_settings.save(s)
+        changes["theme"] = body.theme
+
+    def apply(s: app_settings.Settings) -> None:
+        for field, value in changes.items():
+            setattr(s, field, value)
+        if body.profile_style is not None:
+            s.profile_style = app_settings.clean_profile_style(
+                {**s.profile_style, **body.profile_style}
+            )
+
+    app_settings.update(apply)
     return get_settings(request)
 
 
 # ---------- import (FR-IMP, FR-FILE) ----------
 
 
+def after_commit(session: Session, action: Callable[[], object]) -> None:
+    event.listen(session, "after_commit", lambda _session: action(), once=True)
+
+
 def remove_after_commit(session: Session, folder: Path, stored: list[str]) -> None:
     """D102, D259: remove stored copies once the transaction that removed their records has
     committed."""
-    if not stored:
-        return
-
-    def remove(_session: Session) -> None:
-        for path in stored:
-            import_undo.remove_copy(folder, path)
-
-    event.listen(session, "after_commit", remove, once=True)
+    for path in stored:
+        after_commit(session, partial(import_undo.remove_copy, folder, path))
 
 
 def _options(body: ImportOptionsIn | None) -> imports.ImportOptions:
@@ -1420,7 +1455,9 @@ def _staged(request: Request, token: str) -> imports.StagedFile:
     try:
         return _staging(request).get(token)
     except imports.ImportNotFound as exc:
-        raise HTTPException(404, "This import preview has expired; choose the file again") from exc
+        raise HTTPException(
+            404, "This file was already imported or its preview has expired; choose it again"
+        ) from exc
 
 
 @router.post("/imports/{token}/preview")
@@ -1429,7 +1466,7 @@ def preview_import(token: str, body: ImportOptionsIn, request: Request, session:
 
 
 @router.post("/imports/{token}/commit", response_model=ImportCommitOut)
-def commit_import(token: str, body: ImportOptionsIn, request: Request, session: DbSession):
+def commit_import(token: str, body: ImportOptionsIn, request: Request, session: ChangeSession):
     staged = _staged(request, token)
     if body.path_edge_id is not None and session.get(Transition, body.path_edge_id) is None:
         raise HTTPException(422, "The edge to show this path on no longer exists")
@@ -1442,7 +1479,8 @@ def commit_import(token: str, body: ImportOptionsIn, request: Request, session: 
     except imports.ImportFailed as exc:
         raise HTTPException(422, str(exc)) from exc
     session.flush()
-    _staging(request).discard(token)
+    staging = _staging(request)
+    after_commit(session, lambda: staging.discard(token))  # a failed commit can be tried again
     remove_after_commit(session, _investigation(request).folder, result.removed_copies)
     return ImportCommitOut(
         node_id=result.node_id,
@@ -1620,7 +1658,7 @@ def get_calculation(calculation_id: str, request: Request, session: DbSession):
 
 @router.patch("/calculations/{calculation_id}", response_model=CalculationOut)
 def update_calculation(
-    calculation_id: str, body: CalculationIn, request: Request, session: DbSession
+    calculation_id: str, body: CalculationIn, request: Request, session: ChangeSession
 ):
     """FR-CALC-05: level fields and the geometry level can be edited; the parsed values stay
     in parsed_level and every change is in the history (P13)."""
@@ -1751,7 +1789,9 @@ def _get_source(session: Session, source_id: str) -> SourceFile:
 
 
 @router.patch("/source-files/{source_id}", response_model=SourceFileOut)
-def update_source_file(source_id: str, body: SourceFileIn, request: Request, session: DbSession):
+def update_source_file(
+    source_id: str, body: SourceFileIn, request: Request, session: ChangeSession
+):
     """FR-FILE-02: the origin name and path are user-editable. The copy itself never changes."""
     source = _get_source(session, source_id)
     for field, value in body.model_dump(exclude_unset=True).items():

@@ -5,6 +5,7 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 ## Packages and shared helpers
 
 - Layout of `src/chembook3d/` and `frontend/`: CLAUDE.md; processes and the import pipeline: `docs/architecture.md`.
+- `services/records.py` `unique_name`: the name check of selectivities, turnovers, equilibria, alignment sets and steric profiles. Energy profiles have their own rule (D190).
 - `api/` holds the HTTP routes, one module per feature (about 30). `api/routes.py` holds investigations, imports, nodes, settings, custom bases and sync.
 - Frontend helpers, used instead of local copies:
   - `src/util.ts` `errorText`: a caught error as shown text; `{ blockers: true }` shows an ApiError's `blockers` instead. `download` (a URL) and `downloadBlob` (a Blob).
@@ -31,6 +32,8 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 - `_migrate` runs every pending revision and the foreign key check in one transaction (an explicit `BEGIN`, since Python's sqlite3 module would commit each DDL statement on its own), so a failed upgrade leaves the database exactly as its backup. `tests/test_migrations.py` seeds a row in every table at every revision and upgrades it, checks that a failed upgrade changes no byte, and walks every `downgrade()` back to the base and up again. A downgrade drops a foreign key by name only when the model names it too (a database created from the models has the others unnamed); dropping the column drops its key.
 - In `api/routes.py`, create, open, clone and close each take a number when they start (`_begin_switch`). One that finishes after a later one started was overtaken: it closes its own investigation again and answers 409 `superseded` (`_set_open`, `tests/test_overtaken_switch.py`).
 - `CHEMBOOK3D_SLOW_REQUESTS` (seconds; CI sets 2) makes `app.SlowRequests` print every request that took longer, long polls left out.
+- Changes at the same time (D324): a route that checks records and then changes them takes `api/routes.py` `ChangeSession` (or `ChangeTurn` when it opens its own session) instead of `DbSession`: one at a time, on `Investigation.changing`, until the commit. Not for routes that only compute, or that wait for a server or program. `investigation._make_engine` sets how long a connection waits for a writer (`BUSY_TIMEOUT`, short on the event loop); `app.py` answers 503 `BUSY` after that. `after_commit` runs an action once a request's transaction has committed.
+- `settings.py` `update(change)` is the only way to change the app's settings: load, change and save under one lock (D324d).
 
 ## Playgrounds (D235, A165–A170, D236, A171)
 
@@ -126,7 +129,7 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 ## Batch import of a folder (D97, A44)
 
 - `services/batch_import.py` scans a folder (`scan`, staged in `Staging.batches`).
-- `run` matches each output: final geometry, a planned node's guess by the first geometry, file name against labels with suffixes taken off and a one-for-one `_` fallback, else a new node in a grid right of the canvas. It imports the files in order through `imports.plan`/`imports.commit`, matching each against the state the files before it left.
+- `run` matches each output: final geometry, a planned node's guess by the first geometry, file name against labels with suffixes taken off and a one-for-one `_` fallback, else a new node in a grid right of the canvas. It imports the files in order through `imports.plan`/`imports.commit`, matching each against the state the files before it left. `imports.continuation_candidates` picks in one query the nodes a pre-optimization could continue, before `imports.continues` loads their calculations.
 - The preview is the same run with `dry_run=True` (no copies, no settings) in a session that is always rolled back. Import runs it in the request's transaction with one `batch_import` history entry.
 - Routes `/api/batch-imports` in `api/batch_imports.py`, also Claude's `import_folder`, `preview_folder_import`, `commit_folder_import` and `cancel_folder_import` (D225). `components/BatchImportDialog.tsx`, opened from the import dialog's file browser ("Import this folder…").
 - A file that names no basis set (ChkBasis from another job's checkpoint, `imports.basis_not_named`) takes the batch's `missing_basis` or its row's `basis` (D104, `ImportOptions.missing_basis`). The calculation's `parsed_level` keeps the empty basis plus `basis_given`.
