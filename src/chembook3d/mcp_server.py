@@ -489,8 +489,8 @@ class Bridge:
             found = response.json()
         summary = asked["summary"]
         standing = found.get("standing_rule")
-        if standing and found["status"] == "failed":  # D306: no dialog, and nothing done
-            return _text(found["error"], True)
+        if standing and found["status"] == "failed" and not found.get("crashed"):
+            return _text(found["error"], True)  # D306: no dialog, and nothing done
         if found["status"] == "done":
             result = found.get("result")
             text = f"The user confirmed; done: {summary}."
@@ -514,10 +514,21 @@ class Bridge:
             return _text(text)
         if found["status"] == "refused":
             return _text(f"The user refused, so nothing was changed: {summary}.")
-        if found["status"] == "failed" and found.get("unasked"):
-            return _text(f"Not asked, and the app refused: {found['error']}", True)
+        how = "The user confirmed"
+        if found.get("unasked"):
+            how = "Not asked"
+        elif standing:
+            how = f"Approved on the person's standing rule {standing['id']}, without the dialog"
         if found["status"] == "failed":
-            return _text(f"The user confirmed, but the app refused: {found['error']}", True)
+            but = "and" if found.get("unasked") else "but"
+            what = "it did not finish" if found.get("crashed") else "the app refused"
+            return _text(f"{how}, {but} {what}: {found['error']}", True)
+        if found["status"] == "running":
+            return _text(
+                f"{how}, and it is still being done: {summary}. It may still succeed; check "
+                "before asking again.",
+                error=True,
+            )
         return _text(
             f"No answer in the app, so nothing was changed: {summary}. The request is shown in "
             "the Chembook3D tab; ask the user whether it is open.",
