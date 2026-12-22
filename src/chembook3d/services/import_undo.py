@@ -21,6 +21,7 @@ A batch import (D97) is undone file by file, in reverse order, all or nothing.
 """
 
 import shutil
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import Any
@@ -31,9 +32,11 @@ from sqlalchemy.orm import Session, object_session
 from chembook3d.investigation import FILES_DIR
 from chembook3d.models import (
     AlignmentSetAtoms,
+    Branch,
     Calculation,
     CalculationType,
     ConformerEquilibrium,
+    EnergyProfile,
     GroupNode,
     HistoryEntry,
     Node,
@@ -42,6 +45,7 @@ from chembook3d.models import (
     SelectivityMember,
     SourceFile,
     StericProfileAtoms,
+    SubInvestigation,
     TransitionSpecies,
     Turnover,
 )
@@ -105,6 +109,7 @@ class UndoPlan:
     restored: list[tuple[Node, str]]  # fields going back to their value before the import
     kept: list[tuple[Node, str]]  # fields changed again after the import, which stay
     tags: list[tuple[Node, set[str], set[str]]]  # tags taken off again, tags put back
+    affected: list[str]  # what else names a node it deletes, said and not refused (D321)
 
     def as_dict(self) -> dict[str, Any]:
         records = self.records
@@ -134,6 +139,7 @@ class UndoPlan:
                 {"node_id": n.id, "label": n.label, "removed": sorted(a), "added": sorted(r)}
                 for n, a, r in self.tags
             ],
+            "affected": self.affected,
         }
 
 
@@ -424,6 +430,35 @@ def _depends_on_created(
     return blockers
 
 
+def _names_created(session: Session, nodes: list[Node], group: GroupNode | None) -> list[str]:
+    """D321: the records elsewhere that name what the undo deletes without building on it: the
+    dialog lists them, and the undo goes through (A49)."""
+    ends: dict[str, Node | GroupNode] = {n.id: n for n in nodes}
+    if group is not None:
+        ends[group.id] = group
+
+    def those(ids: Iterable[Any]) -> str:
+        return ", ".join(_label(ends[i]) for i in dict.fromkeys(ids) if i in ends)
+
+    found = []
+    for profile in session.scalars(select(EnergyProfile).order_by(EnergyProfile.name)):
+        on_paths = [i for p in profile.paths or [] if isinstance(p, dict) for i in p.get("ids", [])]
+        if names := those([*on_paths, profile.reference_id]):
+            found.append(f"The energy profile “{profile.name}” loses {names}")
+    for item in session.scalars(select(ConformerEquilibrium).order_by(ConformerEquilibrium.name)):
+        if names := those([item.start_id, *(item.next_ids or [])]):
+            found.append(
+                f"The conformer equilibrium “{item.name}” loses {names} as its start or next step"
+            )
+    for box in session.scalars(select(SubInvestigation).where(SubInvestigation.face_id.in_(ends))):
+        found.append(f"The sub-investigation “{box.label}” no longer shows {those([box.face_id])}")
+    for branch in session.scalars(select(Branch).where(Branch.split_node_id.in_(ends))):
+        found.append(
+            f"The branch “{branch.name}” is no longer split at {those([branch.split_node_id])}"
+        )
+    return found
+
+
 def _single_points_on(session: Session, records: ImportRecords, node: Node) -> list[str]:
     """D100, D253: a single point or frequency job imported later whose geometry level is one
     of this import's calculations (an optimization, or on a node without one its frequency job,
@@ -527,7 +562,8 @@ def plan(session: Session, records: ImportRecords) -> UndoPlan:
         if node is not None:
             blockers.extend(_single_points_on(session, records, node))
     blockers = list(dict.fromkeys(blockers))
-    return UndoPlan(records, blockers, deleted, group, restored, kept, tags)
+    affected = _names_created(session, deleted, group) if deleted else []
+    return UndoPlan(records, blockers, deleted, group, restored, kept, tags, affected)
 
 
 def _on_its_coordinates(records: ImportRecords, node: Node) -> list[str]:

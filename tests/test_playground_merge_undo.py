@@ -13,7 +13,6 @@ from fastapi.testclient import TestClient
 from chembook3d import saga_carry, saga_records
 from chembook3d.app import create_app
 from chembook3d.investigation import BACKUP_DIR, DB_NAME, acquire_ownership
-from chembook3d.services.playground_merge import read_rows
 from tests.test_playground_merge import (
     APP,
     ORIGIN,
@@ -24,6 +23,7 @@ from tests.test_playground_merge import (
     _saga_at,
     _saga_job,
     _set_up,
+    _state,
 )
 
 
@@ -32,12 +32,6 @@ def page():
     """A client that reaches the app as its own page in the browser on this computer does."""
     with TestClient(create_app(), base_url=APP, client=("127.0.0.1", 50000)) as test_client:
         yield test_client
-
-
-def _state(client) -> dict:
-    """Every row of the open investigation but the history."""
-    with client.app.state.investigation.sessions() as session:
-        return read_rows(session.connection())
 
 
 def _merge(page, tmp_path, *removals: str, saga: bool = False):

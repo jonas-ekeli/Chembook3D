@@ -65,6 +65,9 @@ function FileChanges({ file }: { file: UndoFile }) {
           Keeps the {FIELD_NAMES[k.field] ?? k.field} of {quoted(k.label)} as it is: it was changed after the import
         </li>
       ))}
+      {file.affected.map((text) => (
+        <li key={text}>{text}</li>
+      ))}
     </ul>
   )
 }

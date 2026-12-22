@@ -1,7 +1,7 @@
 """Merging a playground into its original (D235h, FR-INV-06): the review of what the playground
 added, changed and removed against its base and the original as it is, the preview in a
 rolled-back session, the merge itself with its backup and history, and the merged playground
-opening read-only (Q64): T-OPS-13 to T-OPS-15."""
+opening read-only (Q64): T-OPS-13 to T-OPS-15, T-OPS-21."""
 
 import hashlib
 import json
@@ -21,6 +21,7 @@ from chembook3d.api import hpc_jobs
 from chembook3d.app import create_app
 from chembook3d.investigation import BACKUP_DIR, DB_NAME, acquire_ownership
 from chembook3d.remote import servers
+from chembook3d.services.playground_merge import read_rows
 from tests.conftest import WATER
 
 APP = "http://127.0.0.1:8765"
@@ -477,6 +478,75 @@ def test_preview_changes_nothing_and_merge_applies_only_the_ticked(page, tmp_pat
     with pytest.raises(Exception, match="readonly|read-only|query_only|attempt to write"):
         with investigation.sessions.begin() as session:
             session.connection().exec_driver_sql("UPDATE nodes SET label = 'x'")
+
+
+def test_two_nodes_merged_in_a_playground_keep_their_records(page, tmp_path):
+    """T-OPS-21 (D321): the merged node's removal brings the changes that moved its calculation,
+    edge, note and free species to the kept node, so none goes with it; the node merge's entry
+    comes along, and can be undone in the original."""
+    folder = tmp_path / "Original"
+    _ok(page.post("/api/investigations", json={"folder": str(folder), "name": "Original"}))
+    a = _import(page, HCN)
+    [row] = _state(page)["nodes"].values()
+    like = {k: row[k] for k in ("charge", "multiplicity")}
+    like["xyz"] = "\n".join(" ".join(map(str, atom)) for atom in row["geometry"])
+    b = _ok(page.post("/api/nodes", json={"label": "B", **like}))["id"]
+    x, y = _node(page, "X"), _node(page, "Y")
+    ethene = _ok(page.post("/api/nodes", json={"label": "ethene", "kind": "species"}))["id"]
+    edges = [
+        _ok(page.post("/api/transitions", json={"source_id": s, "target_id": t}))["id"]
+        for s, t in ((a, x), (b, x), (a, y))
+    ]
+    species = {"species_id": ethene, "direction": "leaves", "count": 1}
+    _ok(page.put(f"/api/transitions/{edges[0]}/species", json=species))
+    _ok(page.post(f"/api/nodes/{a}/notes", json={"title": "Rotamer"}))
+    before = _state(page)
+    playground = Path(
+        _ok(page.post("/api/playgrounds", json={"folder": str(folder), "name": "Try"}))["folder"]
+    )
+    _ok(page.post(f"/api/nodes/{a}/merge/{b}", json={"anyway": True}))
+    wanted = _state(page)
+    _ok(page.post("/api/investigations/close"))
+    body = {"folder": str(playground)}
+    review = _ok(page.post("/api/playgrounds/merge/start", json=body, headers=ORIGIN))["review"]
+    # entries of the original since, so the copied ones cannot keep their ids
+    _ok(page.patch(f"/api/nodes/{x}", json={"label": "X2"}))
+    needs = {f"transition:{edges[0]}", f"transition:{edges[2]}"}
+    needs |= {f"calculation:{key[0]}" for key in before["calculations"]}
+    needs |= {f"note:{key[0]}" for key in before["node_notes"]}
+    assert set(_changes(review)[f"node:{a}"]["requires"]) == needs
+    assert f"transition:{edges[1]}" in _changes(review)[f"transition:{edges[0]}"]["requires"]
+
+    body["ticked"] = [f"node:{a}"]
+    done = _ok(page.post("/api/playgrounds/merge", json=body, headers=ORIGIN))
+    assert done["counts"]["removed"] == 2  # the node and its edge parallel to the kept one
+    after = _state(page)
+    kept = ("calculations", "transitions", "transition_species", "node_notes")
+    for table in kept:
+        assert set(after[table]) == set(wanted[table]), table
+    history = page.get("/api/history").json()
+    entry = next(e for e in history if e["action"] == "merge_nodes")
+    for calculation in after["calculations"].values():
+        assert calculation["node_id"] == b
+        assert calculation["merged_from"]["entry_id"] == entry["id"]
+    imported = next(e for e in history if e["undo"] == "import")
+    blocked = _ok(page.get(f"/api/history/{imported['id']}/undo"))["blockers"]
+    assert any("undo that merge first" in text for text in blocked), blocked
+
+    _ok(page.post(f"/api/node-merges/{entry['id']}/undo"))
+    back = _state(page)
+    for table in kept:
+        assert _without_times(back[table]) == _without_times(before[table]), table
+
+
+def _state(client) -> dict:
+    """Every row of the open investigation but the history."""
+    with client.app.state.investigation.sessions() as session:
+        return read_rows(session.connection())
+
+
+def _without_times(rows: dict) -> dict:
+    return {key: {k: v for k, v in row.items() if k != "updated_at"} for key, row in rows.items()}
 
 
 def test_merge_is_refused_while_another_app_has_the_playground_open(page, tmp_path):

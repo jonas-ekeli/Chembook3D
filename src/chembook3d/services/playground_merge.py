@@ -60,8 +60,8 @@ from chembook3d.investigation import (
     _migrate,
     acquire_ownership,
 )
-from chembook3d.models import Base, HistoryEntry, utcnow
-from chembook3d.services import energies, history, levels, proposals
+from chembook3d.models import Base, HistoryEntry, Node, new_id, utcnow
+from chembook3d.services import energies, history, levels, node_merge, node_merge_undo, proposals
 from chembook3d.services.notes import images_in
 
 log = logging.getLogger(__name__)
@@ -488,6 +488,11 @@ def _foreign_keys(table: str) -> list[tuple[str, str, str | None]]:
     ]
 
 
+def _cascades(table: str) -> list[str]:
+    """The columns whose record takes a row of the table along when it is deleted."""
+    return [column for column, _target, ondelete in _foreign_keys(table) if ondelete == "CASCADE"]
+
+
 def _json_refs(table: str, row: dict[str, Any]) -> dict[str, list[str]]:
     """Ids of nodes, groups and branches a record names inside its JSON, by field."""
     found: dict[str, list[str]] = {}
@@ -763,6 +768,7 @@ def plan(base: Rows, play: Rows, orig: Rows, entries: list[dict[str, Any]]) -> P
     changes.extend(_positions(base_ix, play_ix, orig_ix, labels))
     by_id = {c.id: c for c in changes}
     _requirements(changes, base_ix, play_ix, orig_ix, labels)
+    _moves(changes, play_ix, orig_ix)
     _blocked_names(changes, play_ix, orig_ix)
     sections = _sections(changes, base_ix, play_ix, orig_ix, labels)
     ordered = {cid: by_id[cid] for _k, _t, ids in sections for cid in ids}
@@ -821,6 +827,59 @@ def _requirements(
             change.blocked = (
                 "The original has added " + ", ".join(sorted(set(added))) + " to it since"
             )
+
+
+def _moves(changes: list[Change], play_ix: _Index, orig_ix: _Index) -> None:
+    """D321: a removal needs the changes that moved rows off the record in the playground (a
+    node merged into another, D262: its calculations, edges and notes now name the kept node).
+    Without them its deletion would take those rows, still on it in the original, along."""
+    by_id = {c.id: c for c in changes}
+    removing = {c.key[0]: c for c in changes if c.op == "delete" and c.unit and not c.unit.by_name}
+
+    def needs(kind: Kind, key: Key, name: str, was: dict, now: dict, columns: list[str]) -> None:
+        """`now` is `was` in the playground, written by the change of record `key`."""
+        change = by_id.get(f"{kind.record_type}:{_record_id(kind, key)}")
+        if change is None or change.op not in ("insert", "update"):
+            return
+        if change.op == "update" and name not in change.written:
+            return
+        for column in columns:
+            if was[column] != now.get(column) and was[column] in removing:
+                removing[was[column]].requires.add(change.id)
+
+    for kind in KINDS:
+        if kind.by_name or kind.record_type == "thermochemistry":
+            continue
+        for key, o_row in orig_ix.records(kind).items():
+            p_row = play_ix.records(kind).get(key)
+            if p_row is not None:
+                for column in _cascades(kind.table):
+                    needs(kind, key, column, o_row, p_row, [column])
+        for top in kind.children:
+            for child in (top, top.nested):
+                if child is None:
+                    continue
+                for key, o_row in orig_ix.rows[child.table].items():
+                    columns = _cascades(child.table)
+                    p_row = play_ix.rows[child.table].get(key)
+                    owner = (p_row or o_row)[child.parent]
+                    if p_row is None:
+                        # Keyed by what it points to (a set's atoms by node): moved when its
+                        # owner has a row in the playground that the original lacks.
+                        if "id" in o_row or not any(
+                            tuple(row[c] for c in _primary(Base.metadata.tables[child.table]))
+                            not in orig_ix.rows[child.table]
+                            for row in play_ix.children(child, owner)
+                        ):
+                            continue
+                        p_row = {}
+                        columns.remove(child.parent)
+                    if child is top.nested:
+                        outcome = play_ix.rows[top.table].get((owner,))
+                        if outcome is None:
+                            continue
+                        owner = outcome[top.parent]
+                    needs(kind, (owner,), top.field, o_row, p_row, columns)
 
 
 def _blocked_names(changes: list[Change], play_ix: _Index, orig_ix: _Index) -> None:
@@ -1082,9 +1141,10 @@ def _counts(chosen: list[Change]) -> dict[str, int]:
 class _Writer:
     """Writes the chosen changes into the original, in its open transaction."""
 
-    def __init__(self, session: Session, merged: Plan):
+    def __init__(self, session: Session, merged: Plan, chosen: list[Change]):
         self.session = session
         self.merged = merged
+        self.chosen = {c.id: c for c in chosen}
         self.play_ix = _Index(merged.play)
         self.orig_ix = merged.orig
         self.levels: dict[str, str] = {}
@@ -1162,6 +1222,8 @@ class _Writer:
                     values[column] = self.level(values[column])
             if "source_file_id" in values:
                 self.source(values["source_file_id"])
+            if values.get("set_aside"):  # composite level keys (D262d)
+                values["set_aside"] = [self.composite(key) for key in values["set_aside"]]
         if table in energies.LEVEL_KEY_TABLES and "level" in values:  # D251
             values["level"] = self.composite(values["level"])
         if table == "node_notes" and "body" in values:
@@ -1186,11 +1248,43 @@ class _Writer:
             table = self.table(child.table)
             self.execute(delete(table).where(table.c[child.parent] == owner))
             for row in self.play_ix.children(child, owner):
+                row = self.moved(kind, child, row)
                 self.execute(insert(table).values(**row))
                 if child.nested is not None:
                     nested = self.table(child.nested.table)
                     for item in self.play_ix.children(child.nested, row["id"]):
                         self.execute(insert(nested).values(**item))
+
+    def moved(self, kind: Kind, child: Child, row: dict[str, Any]) -> dict[str, Any]:
+        """An owned row to insert. One the playground moved here from another record (a free
+        species from a dropped edge to the kept one, D262e) is taken off that record when this
+        merge writes or removes it, and otherwise stays there and gets an id of its own here."""
+        table = self.table(child.table)
+        if "id" not in table.c or child.nested is not None:
+            return row
+        held = self.session.scalar(select(table.c[child.parent]).where(table.c.id == row["id"]))
+        if held is None:
+            return row
+        change = self.chosen.get(f"{kind.record_type}:{held}")
+        if change is None or not (change.op == "delete" or child.field in change.written):
+            return {**row, "id": new_id()}
+        self.execute(delete(table).where(table.c.id == row["id"]))
+        return row
+
+    def move(self, change: Change) -> None:
+        """D321: before anything is deleted, a changed record is pointed at its new owner, so
+        that the deletion of its old one no longer takes it along."""
+        kind = change.unit
+        if change.op != "update" or kind is None:
+            return
+        columns = [c for c in _cascades(kind.table) if c in change.written]
+        if columns:
+            row = self.play_ix.records(kind)[change.key]
+            self.execute(
+                update(self.table(kind.table))
+                .where(self.where(kind, change.key))
+                .values(**{c: row[c] for c in columns})
+            )
 
     def apply(self, change: Change) -> None:
         kind = change.unit
@@ -1268,19 +1362,82 @@ def _copied(entry: dict[str, Any], change: Change) -> bool:
     return name in change.written
 
 
-def _copy_history(session: Session, merged: Plan, chosen: list[Change], merge_id: int) -> int:
-    by_id = {c.id: c for c in chosen}
+def _merge_of(session: Session, entry: dict[str, Any], gone: set[str]) -> bool:
+    """D321: whether the entry is the merge of a node into another (or its undo, D262h) that
+    comes with the node's removal; it is on the kept node, which may have no other change."""
+    value = entry["new_value"]
+    return (
+        entry["record_type"] == "node"
+        and entry["action"] in (node_merge.ACTION, node_merge_undo.UNDO_ACTION)
+        and isinstance(value, dict)
+        and value.get("from_id") in gone
+        and session.scalar(select(Node.id).where(Node.id == entry["record_id"])) is not None
+    )
+
+
+def _copy_history(writer: _Writer, merge_id: int) -> None:
+    """Copy the playground's entries of the chosen changes. They get ids of their own here, so
+    what names an entry of the playground (an undo the entry it undid, a calculation the merge
+    that moved it) is renumbered, or names none when that entry was not copied (D321)."""
+    session, merged = writer.session, writer.merged
+    gone = {c.key[0] for c in writer.chosen.values() if c.op == "delete" and c.unit}
     table = HistoryEntry.__table__
-    copied = 0
+    numbers: dict[int, int | None] = {entry["id"]: None for entry in merged.entries}
+    copied = []
     for entry in merged.entries:
-        change = by_id.get(_entry_change(entry, merged) or "")
-        if change is None or not _copied(entry, change):
+        change = writer.chosen.get(_entry_change(entry, merged) or "")
+        if not (change is not None and _copied(entry, change)) and not _merge_of(
+            session, entry, gone
+        ):
             continue
         values = {k: v for k, v in entry.items() if k != "id"}
         values["merge_entry_id"] = merge_id
-        session.execute(insert(table).values(**values))
-        copied += 1
-    return copied
+        done = session.execute(insert(table).values(**values))
+        numbers[entry["id"]] = done.inserted_primary_key[0]
+        copied.append(entry)
+
+    def renumbered(value: Any) -> Any:
+        """An object naming an entry in `entry_id`, naming the copy."""
+        if isinstance(value, dict) and value.get("entry_id") in numbers:
+            return {**value, "entry_id": numbers[value["entry_id"]]}
+        return value
+
+    def calculation(row: dict[str, Any] | None) -> dict[str, Any] | None:
+        """A calculation as a node merge's entry keeps it, as this merge wrote it here."""
+        if row is None:
+            return None
+        aside = [
+            "~".join(writer.levels.get(part, part) for part in key.split("~"))
+            for key in row.get("set_aside") or []
+        ]
+        return {**row, "merged_from": renumbered(row.get("merged_from")), "set_aside": aside}
+
+    for entry in copied:
+        values = {"new_value": renumbered(entry["new_value"])}
+        old = entry["old_value"]
+        if entry["action"] == node_merge.ACTION and isinstance(old, dict):
+            rows = [
+                {**r, "before": calculation(r["before"]), "after": calculation(r["after"])}
+                if r["table"] == "calculations"
+                else r
+                for r in old.get("rows", [])
+            ]
+            values["old_value"] = {**old, "rows": rows}
+        if any(entry[column] != value for column, value in values.items()):
+            session.execute(update(table).where(table.c.id == numbers[entry["id"]]).values(values))
+    calculations = writer.table("calculations")
+    for change in writer.chosen.values():
+        if change.record_type != "calculation" or change.op == "delete":
+            continue
+        if change.op == "update" and "merged_from" not in change.written:
+            continue
+        origin = merged.play["calculations"][change.key]["merged_from"]
+        if renumbered(origin) != origin:
+            session.execute(
+                update(calculations)
+                .where(calculations.c.id == change.key[0])
+                .values(merged_from=renumbered(origin))
+            )
 
 
 def _undo_data(before: Rows, after: Rows) -> dict[str, Any]:
@@ -1347,6 +1504,21 @@ def _broken(session: Session, labels: _Labels, already: set[tuple]) -> list[str]
     return sorted(set(found))
 
 
+def _lost(merged: Plan, chosen: list[Change], after: Rows, labels: _Labels) -> list[str]:
+    """D321: the records of the original, and those the merge writes, that are gone after it
+    though no chosen change removes them, as blockers."""
+    found = []
+    for kind in KINDS:
+        if kind.by_name or kind.record_type == "thermochemistry":
+            continue
+        mine = [c for c in chosen if c.unit is kind]
+        expected = {*merged.orig[kind.table], *(c.key for c in mine if c.op != "delete")}
+        expected -= {c.key for c in mine if c.op == "delete"}
+        for key in expected - set(after[kind.table]):
+            found.append(f"{labels.any(key[0])} would be lost with what the merge removes")
+    return sorted(found)
+
+
 def _relative(found: Playground) -> str:
     return Path(os.path.relpath(found.folder, found.original)).as_posix()
 
@@ -1372,17 +1544,18 @@ def _apply(
     # Foreign keys are checked at the commit from here on, so the order of the writes does not
     # matter in the cycles of nodes, branches, groups, sub-investigations and edges (D235h).
     session.connection().exec_driver_sql("PRAGMA defer_foreign_keys = ON")
-    writer = _Writer(session, merged)
+    writer = _Writer(session, merged, chosen)
     labels = _Labels(merged.play, merged.orig, merged.base)
     already = _violations(session)  # broken before the merge: not the merge's to answer for
-    for change in sorted(chosen, key=_order):
+    ordered = sorted(chosen, key=_order)
+    for write, change in [(w, c) for w in (writer.move, writer.apply) for c in ordered]:
         try:
-            writer.apply(change)
+            write(change)
         except IntegrityError as exc:  # a unique name or a CHECK; the caller rolls back
             return [f"{change.label} could not be written: {exc.orig}"], [], entry.id, None
-    _copy_history(session, merged, chosen, entry.id)
-    blockers = _broken(session, labels, already)
+    _copy_history(writer, entry.id)
     after = read_rows(session.connection())
+    blockers = _broken(session, labels, already) + _lost(merged, chosen, after, labels)
     entry.new_value = {
         "name": found.name,
         "folder": _relative(found),

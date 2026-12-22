@@ -1533,6 +1533,8 @@ export type UndoFile = {
   restored: { node_id: string; label: string; field: string }[]
   kept: { node_id: string; label: string; field: string; value: unknown }[]
   tags: { node_id: string; label: string; removed: string[]; added: string[] }[]
+  /** D321: what else names a node the undo deletes, a sentence each; it does not block the undo. */
+  affected: string[]
 }
 
 export type UndoPreview = {
