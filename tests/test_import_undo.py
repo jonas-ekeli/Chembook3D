@@ -1,11 +1,14 @@
 """Undo an import from the history (D102, A49): T-IMP-18, T-IMP-19."""
 
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 from sqlalchemy import text
 
+from chembook3d import investigation as inv
 from chembook3d.models import HistoryEntry, Node, SourceFile
 from chembook3d.services import history
 from tests import gaussian_text as g
@@ -68,6 +71,57 @@ def undo(client, entry: dict, status: int = 200) -> dict:
 def sources(client) -> int:
     with client.app.state.investigation.sessions() as session:
         return session.query(SourceFile).count()
+
+
+# ---------- T-OPS-22: requests at the same time (D324) ----------
+
+
+def test_the_same_request_sent_twice_at_once_acts_once(open_client):
+    def at_once(method: str, path: str, **sent) -> list[int]:
+        together = Barrier(3)
+
+        def send(_n: int) -> int:
+            together.wait()
+            return open_client.request(method, path, **sent).status_code
+
+        with ThreadPoolExecutor(3) as pool:
+            return sorted(pool.map(send, range(3)))
+
+    token = upload(open_client, "HCN_singlet.out", fixture("HCN_singlet.out"))["token"]
+    options = {"label": "HCN"}
+    assert at_once("POST", f"/api/imports/{token}/commit", json=options) == [200, 404, 404]
+    assert len(nodes(open_client)) == 1 and sources(open_client) == 1
+    entry = import_entry(open_client, "HCN_singlet.out")
+    assert at_once("POST", f"/api/history/{entry['id']}/undo") == [200, 422, 422]
+    assert at_once("POST", "/api/selectivities", json={"name": "same"}) == [201, 422, 422]
+    a, b = (
+        open_client.post("/api/nodes", json={"label": label, "xyz": xyz(GUESS)}).json()["id"]
+        for label in "ab"
+    )
+    merges = at_once("POST", f"/api/nodes/{a}/merge/{b}", json={"anyway": True})
+    assert merges == [200, 404, 404]
+    assert at_once("DELETE", f"/api/nodes/{b}") == [200, 404, 404]
+
+
+def test_a_change_waits_for_the_one_being_written(open_client, monkeypatch):
+    made = open_client.post("/api/nodes", json={"label": "a"}).json()["id"]
+
+    def rename(label: str):
+        return open_client.patch(f"/api/nodes/{made}", json={"label": label})
+
+    sessions = open_client.app.state.investigation.sessions
+    with ThreadPoolExecutor(1) as pool:
+        with sessions.begin() as writing:
+            writing.execute(text("UPDATE nodes SET notes = 'imported'"))
+            with monkeypatch.context() as patched:
+                patched.setattr(inv, "BUSY_TIMEOUT", 0.05)
+                refused = rename("b")
+            assert refused.status_code == 503 and refused.json()["detail"] == inv.BUSY
+            waiting = pool.submit(rename, "b")
+            # reading goes on, however much the writer has changed (cache_spill)
+            assert open_client.get("/api/canvas").status_code == 200
+        assert waiting.result().status_code == 200
+    assert node(open_client, made)["label"] == "b" and node(open_client, made)["notes"]
 
 
 # ---------- T-IMP-18: one file ----------

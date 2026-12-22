@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from chembook3d.api.routes import DbSession, _investigation
+from chembook3d.api.routes import ChangeSession, DbSession, _investigation
 from chembook3d.services import node_merge, node_merge_undo
 
 router = APIRouter(prefix="/api")
@@ -48,7 +48,7 @@ def preview_merge(
 
 @router.post("/nodes/{node_id}/merge/{into_id}")
 def merge(
-    node_id: str, into_id: str, body: MergeOptionsIn, request: Request, session: DbSession
+    node_id: str, into_id: str, body: MergeOptionsIn, request: Request, session: ChangeSession
 ) -> dict[str, Any]:
     """Merge this node into `into_id`: it dissolves, its calculations, edges and records move
     onto the other (D262). 409 with the reasons when refused, or warned without `anyway`."""
@@ -71,7 +71,7 @@ def preview_merge_undo(entry_id: int, session: DbSession) -> dict[str, Any]:
 
 
 @router.post("/node-merges/{entry_id}/undo")
-def undo_merge(entry_id: int, session: DbSession) -> dict[str, Any]:
+def undo_merge(entry_id: int, session: ChangeSession) -> dict[str, Any]:
     """Undo a merge (D262h): the merged node comes back with its id and every row the merge
     changed is put back. 409 with the blockers when something it wrote has changed since."""
     found = node_merge_undo.plan(session, entry_id)

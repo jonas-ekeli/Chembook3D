@@ -5,7 +5,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from chembook3d.api.routes import DbSession
+from chembook3d.api.routes import ChangeSession, DbSession
 from chembook3d.models import Role, SubInvestigation
 from chembook3d.services import sub_investigations as sub_service
 
@@ -103,27 +103,27 @@ def list_sub_investigations(session: DbSession):
 
 
 @router.post("/sub-investigations", response_model=SubInvestigationOut, status_code=201)
-def create_sub_investigation(body: NewSubInvestigationIn, session: DbSession):
+def create_sub_investigation(body: NewSubInvestigationIn, session: ChangeSession):
     """ "Move into new sub-investigation…" (D193): the box goes where the selection was."""
     return sub_out(session, sub_service.create(session, body.model_dump()))
 
 
 @router.post("/sub-investigations/move", response_model=MovedOut)
-def move_to_canvas(body: MoveIn, session: DbSession):
+def move_to_canvas(body: MoveIn, session: ChangeSession):
     """ "Move to…": onto a sub-investigation's canvas or the main one."""
     return MovedOut(moved=sub_service.move(session, body.ids, body.target_id, body.with_groups))
 
 
 @router.patch("/sub-investigations/{sub_investigation_id}", response_model=SubInvestigationOut)
 def update_sub_investigation(
-    sub_investigation_id: str, body: SubInvestigationIn, session: DbSession
+    sub_investigation_id: str, body: SubInvestigationIn, session: ChangeSession
 ):
     sub = sub_service.update(session, sub_investigation_id, body.model_dump(exclude_unset=True))
     return sub_out(session, sub)
 
 
 @router.post("/sub-investigations/{sub_investigation_id}/dissolve", response_model=MovedOut)
-def dissolve_sub_investigation(sub_investigation_id: str, session: DbSession):
+def dissolve_sub_investigation(sub_investigation_id: str, session: ChangeSession):
     """Everything inside goes back onto the box's canvas, centred where the box was."""
     return MovedOut(moved=sub_service.dissolve(session, sub_investigation_id))
 
@@ -144,6 +144,6 @@ def sub_delete_preview(sub_investigation_id: str, session: DbSession):
 
 
 @router.delete("/sub-investigations/{sub_investigation_id}")
-def delete_sub_investigation(sub_investigation_id: str, session: DbSession) -> dict[str, int]:
+def delete_sub_investigation(sub_investigation_id: str, session: ChangeSession) -> dict[str, int]:
     """The box with everything inside it (the app asks first when it is not empty)."""
     return sub_service.delete(session, sub_investigation_id)

@@ -16,6 +16,7 @@ from chembook3d import settings as app_settings
 from chembook3d.api.claude import _panel, _refusal
 from chembook3d.api.routes import (
     _SWITCHING,
+    ChangeTurn,
     InvestigationOut,
     UtcDatetime,
     _begin_switch,
@@ -483,7 +484,7 @@ def merge_preview(body: MergeIn, request: Request):
 
 
 @router.post("/playgrounds/merge", response_model=MergeResultOut)
-def merge_playground(body: MergeIn, request: Request):
+def merge_playground(body: MergeIn, request: Request, _turn: ChangeTurn):
     """Merge the ticked changes into the open original: backed up first, one transaction, every
     merged change in its history; the playground is read-only afterwards (D235h, Q64). Refused
     with the blockers, changing nothing, when anything blocks it."""
@@ -552,7 +553,7 @@ def preview_merge_undo(entry_id: int, request: Request):
 
 
 @router.post("/playgrounds/merge/{entry_id}/undo", response_model=MergeUndoOut)
-def undo_merge(entry_id: int, request: Request):
+def undo_merge(entry_id: int, request: Request, _turn: ChangeTurn):
     """Undo a merge as one new change (D235j): the original is backed up first; refused with the
     blockers, changing nothing, while later work builds on what the merge wrote. The playground
     is writable again and can be merged again."""

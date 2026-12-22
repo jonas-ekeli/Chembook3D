@@ -9,7 +9,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from chembook3d.api.routes import DbSession
+from chembook3d.api.routes import ChangeSession, DbSession
 from chembook3d.models import Node, StericProfile
 from chembook3d.services import sterics as steric_service
 
@@ -120,19 +120,19 @@ def list_steric_profiles(session: DbSession):
 
 
 @router.post("/steric-profiles", response_model=StericProfileOut, status_code=201)
-def create_steric_profile(body: StericProfileIn, session: DbSession):
+def create_steric_profile(body: StericProfileIn, session: ChangeSession):
     created = steric_service.create_profile(session, body.model_dump(exclude_unset=True))
     return _profile_out(session, created)
 
 
 @router.patch("/steric-profiles/{profile_id}", response_model=StericProfileOut)
-def update_steric_profile(profile_id: str, body: StericProfileIn, session: DbSession):
+def update_steric_profile(profile_id: str, body: StericProfileIn, session: ChangeSession):
     changes = body.model_dump(exclude_unset=True)
     return _profile_out(session, steric_service.update_profile(session, profile_id, changes))
 
 
 @router.delete("/steric-profiles/{profile_id}", status_code=204)
-def delete_steric_profile(profile_id: str, session: DbSession):
+def delete_steric_profile(profile_id: str, session: ChangeSession):
     steric_service.delete_profile(session, profile_id)
 
 

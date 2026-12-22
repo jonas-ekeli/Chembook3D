@@ -8,6 +8,7 @@ Nothing inside refers to the folder's absolute location, so it can be zipped, mo
 synced between Windows and Linux (FR-INV-03, NFR-PORT-01).
 """
 
+import asyncio
 import errno
 import hashlib
 import json
@@ -16,6 +17,7 @@ import os
 import re
 import shutil
 import socket
+import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -33,6 +35,7 @@ from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import Connection, Engine, create_engine, event, func, select
 from sqlalchemy.engine import URL
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from chembook3d.models import Base, Branch, InvestigationInfo, Node, NodeKind, utcnow
@@ -96,8 +99,35 @@ def _alembic_config(connection) -> Config:
     return config
 
 
+# How long a request waits for another one's changes to be written, such as those of a large
+# import (D324), before it is refused with BUSY. A connection used on the server's event loop
+# waits only shortly: the request it waits for may need the loop to finish.
+BUSY_TIMEOUT = 60.0  # seconds
+LOOP_BUSY_TIMEOUT = 5.0
+BUSY = (
+    "Chembook3D is still saving another change, such as a large import, so this one was not "
+    "saved. Try again when that has finished."
+)
+
+
+def is_busy(exc: OperationalError) -> bool:
+    """Whether the database refused a statement only because another connection was writing."""
+    code = getattr(exc.orig, "sqlite_errorcode", None)
+    return code is not None and code & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+def _busy_timeout() -> float:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return BUSY_TIMEOUT
+    return min(LOOP_BUSY_TIMEOUT, BUSY_TIMEOUT)
+
+
 def _make_engine(db_path: Path) -> Engine:
-    engine = create_engine(URL.create("sqlite", database=str(db_path)))
+    # No limit on connections (the server's worker threads are one): requests waiting for a long
+    # import each hold one, and the next would otherwise fail for want of a connection.
+    engine = create_engine(URL.create("sqlite", database=str(db_path)), max_overflow=-1)
 
     @event.listens_for(engine, "connect")
     def _sqlite_pragmas(dbapi_connection, _record):
@@ -105,7 +135,14 @@ def _make_engine(db_path: Path) -> Engine:
         cursor.execute("PRAGMA foreign_keys=ON")
         # P20: rollback journal instead of WAL, so the folder is one consistent unit.
         cursor.execute("PRAGMA journal_mode=DELETE")
+        # A transaction larger than the page cache would otherwise write to the file before it
+        # commits, and nothing could be read until it did (D324).
+        cursor.execute("PRAGMA cache_spill=OFF")
         cursor.close()
+
+    @event.listens_for(engine, "checkout")
+    def _wait_for_writers(dbapi_connection, _record, _proxy):
+        dbapi_connection.execute(f"PRAGMA busy_timeout={round(_busy_timeout() * 1000)}").close()
 
     return engine
 
@@ -326,6 +363,9 @@ class Investigation:
     # D235h: a playground that was merged into its original opens read-only (Q64): the app
     # refuses changes (api/live.py) and the database connections are query-only.
     read_only: bool = False
+    # D324: held by one request at a time that checks the records and then changes them
+    # (api/routes.py `change_turn`), so two never both act on what they saw.
+    changing: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
     def __post_init__(self) -> None:
         # An investigation dropped without close() still closes its pooled SQLite

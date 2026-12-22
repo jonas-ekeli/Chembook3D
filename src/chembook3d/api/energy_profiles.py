@@ -9,7 +9,7 @@ from typing import Any
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from chembook3d.api.routes import DbSession
+from chembook3d.api.routes import ChangeSession, DbSession
 from chembook3d.autonomy import AGENT
 from chembook3d.models import Branch, EnergyProfile
 from chembook3d.services import energy_profiles as profile_service
@@ -88,13 +88,13 @@ def list_energy_profiles(session: DbSession):
 
 
 @router.post("/energy-profiles", response_model=EnergyProfileOut, status_code=201)
-def create_energy_profile(body: EnergyProfileIn, session: DbSession):
+def create_energy_profile(body: EnergyProfileIn, session: ChangeSession):
     paths = _checked(session, body.paths)
     return _out(session, profile_service.create(session, body.name, paths, body.reference_id))
 
 
 @router.patch("/energy-profiles/{energy_profile_id}", response_model=EnergyProfileOut)
-def update_energy_profile(energy_profile_id: str, body: EnergyProfileIn, session: DbSession):
+def update_energy_profile(energy_profile_id: str, body: EnergyProfileIn, session: ChangeSession):
     changes = body.model_dump(exclude_unset=True)
     if "paths" in changes:
         profile = get(session, EnergyProfile, energy_profile_id, "Energy profile")
@@ -104,10 +104,10 @@ def update_energy_profile(energy_profile_id: str, body: EnergyProfileIn, session
 
 
 @router.post("/energy-profiles/{energy_profile_id}/duplicate", response_model=EnergyProfileOut)
-def duplicate_energy_profile(energy_profile_id: str, session: DbSession):
+def duplicate_energy_profile(energy_profile_id: str, session: ChangeSession):
     return _out(session, profile_service.duplicate(session, energy_profile_id))
 
 
 @router.delete("/energy-profiles/{energy_profile_id}", status_code=204)
-def delete_energy_profile(energy_profile_id: str, session: DbSession):
+def delete_energy_profile(energy_profile_id: str, session: ChangeSession):
     profile_service.delete(session, energy_profile_id)

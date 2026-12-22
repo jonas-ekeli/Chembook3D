@@ -719,13 +719,17 @@ def run(
                             dispersion_names=dispersion_names,
                             missing_basis=basis_for(item),
                         )
+                        possible = [
+                            n
+                            for n in nodes
+                            if n.id in calculated
+                            and _compatible(n, final.charge, final.multiplicity)
+                        ]
                         target = next(
                             (
                                 n
-                                for n in nodes
-                                if n.id in calculated
-                                and _compatible(n, final.charge, final.multiplicity)
-                                and imports.continues(session, staged, n, names_so_far, tolerance)
+                                for n in imports.continuation_candidates(session, staged, possible)
+                                if imports.continues(session, staged, n, names_so_far, tolerance)
                             ),
                             None,
                         )

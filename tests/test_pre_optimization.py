@@ -114,6 +114,23 @@ def test_batch_import_continues_the_pre_optimization(open_client, tmp_path):
     assert labels(open_client, node_id)[-1] == ("single_point", f"{SP} // {DFT}")
 
 
+def test_batch_continues_from_a_calculation_of_other_elements(open_client, tmp_path):
+    # A Replace (D260) can leave a node with a calculation of another molecule than its own
+    # coordinates; batch matching still looks at that geometry, not only at the node's.
+    node_id = pre_optimized_node(open_client)
+    plan = upload(open_client, "opt.log", g.opt_freq(PRE_END, DFT_END), node_id)
+    commit(open_client, plan, target_node_id=node_id)
+    sulfide = [("S", 16, *g.WATER[0][2:]), *g.WATER[1:]]
+    other = pre_optimization(g.moved(sulfide, 0.2), sulfide)
+    plan = upload(open_client, "other.log", other, node_id)
+    commit(open_client, plan, target_node_id=node_id, replace=True)
+    folder = tmp_path / "results"
+    folder.mkdir()
+    (folder / "run7_opt.log").write_text(g.opt_freq(sulfide, g.moved(sulfide, 0.4)), "utf-8")
+    found = row(scan(open_client, folder), "run7_opt.log")
+    assert found["match"] == "first_geometry" and found["target"]["node_id"] == node_id
+
+
 # ---------- T-IMP-54: a free optimization continues a constrained pre-optimization ----------
 
 
