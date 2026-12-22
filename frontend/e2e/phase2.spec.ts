@@ -261,8 +261,12 @@ test('an import is undone from the node history', async ({ page }) => {
   await expect(calculations.getByRole('listitem')).toHaveCount(2)
   await expect(history).toContainText('Undid the import of aminationTS-full-unfrz-c1_sp_tzpop.log')
 
-  // Undoing the import that made the node deletes it.
+  // Undoing the import that made the node deletes it, naming the saved profile it is on (D321).
+  const [made] = (await (await page.request.get('/api/nodes')).json()) as { id: string }[]
+  const paths = [{ ids: [made.id], branch_id: null, shown: true }]
+  expect((await page.request.post('/api/energy-profiles', { data: { name: 'Cycle', paths } })).ok()).toBe(true)
   await history.getByRole('button', { name: 'Undo import' }).first().click()
+  await expect(undo).toContainText('The energy profile “Cycle” loses “aminationTS-full-unfrz-c1”')
   await expect(undo).toContainText('Deletes the node it made: “aminationTS-full-unfrz-c1”')
   await undo.getByRole('button', { name: 'Undo import' }).click()
   await expect(page.getByText('No nodes yet.')).toBeVisible()

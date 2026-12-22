@@ -215,9 +215,19 @@ def test_later_work_on_a_node_the_import_made_blocks_the_undo(open_client):
     assert refused["detail"]["blockers"] == blockers
     assert len(nodes(open_client)) == 2 and len(copied_files(open_client)) == 2
 
-    # Undoing the later import and deleting the edge clears the way.
+    # Undoing the later import and deleting the edge clears the way. A record elsewhere that
+    # only names the node is listed and blocks nothing (D321).
     undo(open_client, import_entry(open_client, "sp.out"))
     open_client.delete(f"/api/transitions/{edge['id']}")
+    paths = [{"ids": [made, other["id"]], "branch_id": None, "shown": True}]
+    profile = {"name": "Cycle", "paths": paths, "reference_id": made}
+    assert open_client.post("/api/energy-profiles", json=profile).status_code < 300
+    box = {"label": "Box", "ids": [other["id"]], "face_id": other["id"]}
+    assert open_client.post("/api/sub-investigations", json=box).status_code < 300
+    label = node(open_client, made)["label"]
+    found = preview(open_client, entry)
+    assert found["blockers"] == []
+    assert found["files"][0]["affected"] == [f"The energy profile “Cycle” loses “{label}”"]
     undo(open_client, entry)
     assert [n["label"] for n in nodes(open_client)] == ["other"]
 

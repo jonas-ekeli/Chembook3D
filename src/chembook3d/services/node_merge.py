@@ -638,8 +638,8 @@ def _edge_label(session: Session, edge: Transition) -> str:
 
 def _plan_edges(session: Session, merge: Merge) -> None:
     """D262e: A's edges move to B; an A–B edge is dropped; one parallel to B's edge (same
-    neighbour, same direction) is dropped, its free species and scan path chip going to B's
-    edge where it has none. As a free species, A's places on transitions become B's."""
+    neighbour, same direction) is dropped, its scan paths going to B's edge (D321) and its free
+    species where B's edge has none. As a free species, A's places on transitions become B's."""
     a, b = merge.source.id, merge.into.id
     touching = list(
         session.scalars(
@@ -652,12 +652,11 @@ def _plan_edges(session: Session, merge: Merge) -> None:
         )
     )
     others = {_ends(e): e for e in touching if a not in (e.source_node_id, e.target_node_id)}
-    chips = {
-        n.path_edge_id: n.id
-        for n in session.scalars(
-            select(Node).where(Node.path_edge_id.in_([e.id for e in touching]))
-        )
-    }
+    chips: dict[str, list[Node]] = {}
+    for node in session.scalars(
+        select(Node).where(Node.path_edge_id.in_([e.id for e in touching])).order_by(Node.seq)
+    ):
+        chips.setdefault(node.path_edge_id, []).append(node)
     moves: list[tuple[str, str]] = []  # (edge id, "source"/"target")
     drops: list[str] = []
     species_moves: list[tuple[str, str]] = []  # (row id, onto edge id)
@@ -671,6 +670,8 @@ def _plan_edges(session: Session, merge: Merge) -> None:
         if source_end == target_end:
             drops.append(edge.id)
             merge.edges_dropped.append(f"{label} (between the two)")
+            for node in chips.get(edge.id, []):
+                merge.changes.append(f"Scan path {_quoted(node)} is no longer shown on an edge")
             continue
         twin = others.get((source_end, target_end))
         if twin is not None:
@@ -680,8 +681,7 @@ def _plan_edges(session: Session, merge: Merge) -> None:
             for item in edge.species:
                 if item.species_id not in have:
                     species_moves.append((item.id, twin.id))
-            if edge.id in chips and twin.id not in chips:
-                chip_moves.append((chips[edge.id], twin.id))
+            chip_moves += [(node.id, twin.id) for node in chips.get(edge.id, [])]
             continue
         if edge.source_node_id == a:
             moves.append((edge.id, "source"))
@@ -1000,13 +1000,25 @@ def _key(table: Table, row: dict[str, Any]) -> tuple:
     return tuple(row[c.name] for c in table.primary_key.columns)
 
 
-def _read(session: Session, watched: dict[str, Any]) -> dict[str, dict[tuple, dict[str, Any]]]:
-    found: dict[str, dict[tuple, dict[str, Any]]] = {}
+Watched = dict[str, dict[tuple, dict[str, Any]]]  # table -> primary key -> row
+
+
+def _read(session: Session, watched: dict[str, Any], seen: Watched | None = None) -> Watched:
+    """The watched rows as they are now, with those `seen` before the merge that no longer name
+    either node: a link the merge emptied (a group's representative) is a change of its row,
+    not the row's removal (D321)."""
+    found: Watched = {}
     for name, where in watched.items():
         table = Base.metadata.tables[name]
         query = select(table) if where is None else select(table).where(where)
         rows = [_row(table, r) for r in session.execute(query)]
         found[name] = {_key(table, r): r for r in rows}
+        for key in (seen or {}).get(name, {}):
+            if key not in found[name]:
+                same = [c == v for c, v in zip(table.primary_key.columns, key, strict=True)]
+                row = session.execute(select(table).where(*same)).first()
+                if row is not None:
+                    found[name][key] = _row(table, row)
     return found
 
 
@@ -1112,7 +1124,7 @@ def apply(session: Session, merge: Merge) -> HistoryEntry:
     session.flush()
     session.expire_all()
 
-    after = _read(session, watched)
+    after = _read(session, watched, before)
     rows = []
     for name in watched:
         for key in dict.fromkeys([*before[name], *after[name]]):
