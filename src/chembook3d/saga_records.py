@@ -278,16 +278,38 @@ def target_for(saga: dict, server) -> list:
     return [saga["host"], server.port if server is not None else 22, saga["user"]]
 
 
+def unknowns(record: dict) -> dict:
+    """D320d: what the app knew when it prepared an attempt and Saga's receipt does not hold,
+    each as an explicit None for a record rebuilt from that receipt. An absent key means "none"
+    in an ordinary record (no further bonds, no salvage stop); None means "not known", which the
+    review, the notes and the verdict say (`api/hpc_jobs`, `saga_verify`)."""
+    kind = record.get("kind", "parent")
+    fields = ["seed", "limits"]
+    if kind == "child":
+        fields.append("bonds")
+        if record.get("structure"):
+            fields.append("named_bonds")
+        elif not record.get("scan_attempt"):
+            fields.append("mode_evidence")
+    elif kind == "sp":
+        fields += ["source_kind", "verdict"]
+    if record.get("snapshot"):
+        fields.append("salvaged")
+    return {k: None for k in fields if k not in record}
+
+
 def prepared(folder: Path | str, data: dict, prefer: str | None = None, known=None) -> dict | None:
     """The prepared record of an attempt file as the app reads it: with the `folder` it was
     read from, its `investigation_id`, and this computer's `server_id` and `target` (None
-    `server_id` when no server entry matches). None when the file has no prepared record."""
+    `server_id` when no server entry matches). None when the file has no prepared record. A
+    recovered one names what is not known (`unknowns`), also when its file was written without."""
     record = data.get("prepared")
     if not isinstance(record, dict) or not isinstance(data.get("saga"), dict):
         return None
     server = server_for(data["saga"], prefer, known)
     return {
         **record,
+        **(unknowns(record) if data.get("recovered") else {}),
         "folder": str(folder),
         "investigation_id": data.get("investigation_id"),
         "server_id": server.id if server is not None else None,

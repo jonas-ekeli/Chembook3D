@@ -1140,7 +1140,8 @@ TOOLS: list[ToolSpec] = [
         "D320b: write your part of the node's handover note, for the next agent, possibly on "
         "another computer. Before you wait for a Saga job or stop, say in a few lines what you "
         "were asked (goal), what you tried, what you wait for (job IDs; what its end decides) "
-        "and what to do next. It replaces your earlier text; the app's facts stay. Each part is "
+        "and what to do next. It replaces your earlier text, and any part from the other copy at a "
+        "sync conflict: keep what still matters. The app's facts stay. Each part is "
         "at most 1500 characters; relative paths only, no local folder paths.",
         help={
             "goal": "What you were asked to do for this node.",

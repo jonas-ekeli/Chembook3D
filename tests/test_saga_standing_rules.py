@@ -347,6 +347,17 @@ def test_a_rule_takes_a_clear_top_without_the_dialog(at_work, saga, monkeypatch,
             )
             assert (await http.get("/api/live")).json()["confirmations"] == []
             assert not salvage.exists() and _uses(at_work)["uses"] == []
+            # an unexpected error gives the use back too, and is not told as a refusal
+
+            async def lost(*_args, **_kwargs):
+                raise OSError("the disk is gone")
+
+            with monkeypatch.context() as broken:
+                broken.setattr(hpc_jobs, "_read_running", lost)
+                answer = await _ask_top(bridge, scan)
+            assert answer.is_error and "the disk is gone" in answer.content[0].text
+            assert "it did not finish" in answer.content[0].text
+            assert _uses(at_work)["uses"] == []
 
             running = gaussian_text.relaxed_scan(
                 [1, 2], 0.05, ENERGIES, converged=5, terminate=False

@@ -1,5 +1,6 @@
 """Git sync of investigations (D71, T-SYNC-*). A local bare repository stands in for GitHub."""
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -7,7 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from chembook3d import investigation as inv
-from chembook3d import saga_records, sync
+from chembook3d import saga_handover, saga_records, sync
 from chembook3d.models import Node
 
 
@@ -355,7 +356,8 @@ def test_a_synced_file_near_githubs_limit_is_reported(tmp_path, remote, monkeypa
 def test_a_conflict_gives_the_kept_copy_the_other_copys_saga_records(tmp_path, remote, keep):
     """T-SYNC-09, FR-SYNC-11, D320a: `saga/` is synced (not ignored); the kept copy gets back
     the other copy's attempt and request files it lacks, and for an attempt in both the one
-    further along (a later watch state, then a later update)."""
+    further along (a later watch state, then a later update). The agent's notes come back too:
+    into a note without any, else after the kept ones under a dated heading, once."""
     assert "saga/" not in sync.IGNORED
     x, y, z, request = "1" * 32, "2" * 32, "3" * 32, "4" * 32
     saga = {"host": "saga.sigma2.no", "user": "me"}
@@ -371,10 +373,43 @@ def test_a_conflict_gives_the_kept_copy_the_other_copys_saga_records(tmp_path, r
     attempt(b, y, "submitted")  # only there
     attempt(b, z, "ended", {"calculation_ids": ["c"]})
     saga_records.store_request(b, request, {"saga": saga, "node_id": "n"})
+    # each copy's agent wrote a note of its own node and of a node they share
+    shared, unnoted = "c" * 32, "d" * 32
+    nodes = {a: "a" * 32, b: "b" * 32}
+    for folder, own in nodes.items():
+        for node_id in (own, shared):
+            saga_handover.write_agent(folder, node_id, f"goal of {folder.name}", "", "", "")
+    saga_handover.write_facts(a, unnoted)  # only the app's facts here, the agent's part there
+    saga_handover.write_agent(b, unnoted, "goal of b", "", "", "")
+    (b / "handover" / "notes.md").write_text("## Agent's notes\n\nnot a node's", "utf-8")
+    old = (b if keep == "this" else a) / "handover" / f"{shared}.md"
+    old.write_text(re.sub("Updated .*", "Updated 2026-12-01T10:00:00+00:00.", old.read_text()))
     sync.commit_all(b, "records")
     assert sync.push(b, open_db=False).state == "up_to_date"
 
     assert sync.resolve(a, keep).state == "up_to_date"
+    here, there = ("a", "b") if keep == "this" else ("b", "a")
+    for node_id, goal in ((nodes[a], "a"), (nodes[b], "b"), (unnoted, "b")):
+        _, agent = saga_handover.read(a, node_id)
+        assert f"goal of {goal}" in agent and saga_handover.OTHER_COPY not in agent
+    facts, agent = saga_handover.read(a, shared)
+    assert "No Saga attempts" in facts and saga_handover.AGENT not in agent
+    dated = f"{saga_handover.OTHER_COPY} (written 2026-12-01T10:00:00+00:00)"
+    first, second = agent.split(dated)
+    assert f"goal of {here}" in first and f"goal of {there}" in second
+    assert (a / "handover" / "notes.md").exists() is (keep == "github")
+    assert "agent's handover notes of the other copy" in git(a, "log", "-1", "--format=%s")
+    # nothing is appended twice, from either side of the resolved conflict
+    whole = saga_handover.text(a, shared)
+    assert not saga_handover.merge_agent(a, shared, whole)
+    alone = saga_handover._compose(shared, "their facts", second)
+    assert not saga_handover.merge_agent(a, shared, alone)
+    saga_handover._publish(saga_handover.path(b, shared), alone)
+    assert saga_handover.merge_agent(b, shared, whole)
+    assert not saga_handover.merge_agent(b, shared, whole)
+    merged = saga_handover.text(b, shared)
+    assert merged.count("goal of a") == merged.count("goal of b") == 1
+    assert "their facts" not in merged
     assert labels(a) == (["from a"] if keep == "this" else ["from b"])
     kept = {name: saga_records.load(a, name) for name in (x, y, z)}
     assert all(kept.values()), kept

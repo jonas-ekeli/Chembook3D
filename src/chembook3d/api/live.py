@@ -11,8 +11,10 @@
 
 import asyncio
 import re
+import sys
 import threading
 import time
+import traceback
 import uuid
 from collections import deque
 from collections.abc import Callable
@@ -137,6 +139,7 @@ class Confirmation:
     preview: str | None = None
     result: Any = None
     error: str | None = None
+    crashed: bool = False  # failed on an unexpected error, not on the app's refusal
     finished: float | None = None
     unasked: bool = False  # D223: Claude's own record, deleted without asking while it works alone
     # D303d (Q133 c): named ways the person picks one of in the dialog; Claude may suggest one,
@@ -399,6 +402,7 @@ class ConfirmationOut(BaseModel):
     seconds_left: float
     result: Any = None
     error: str | None = None
+    crashed: bool = False  # an unexpected error, so part of it may have been done
     unasked: bool = False
     choices: list[ChoiceOut] | None = None  # the person picks one in the dialog
     suggested: str | None = None  # Claude's suggestion among them, if any
@@ -433,6 +437,7 @@ def _confirmation_out(c: Confirmation) -> ConfirmationOut:
         seconds_left=max(0.0, round(c.expires - time.monotonic(), 1)),
         result=c.result,
         error=c.error,
+        crashed=c.crashed,
         unasked=c.unasked,
         choices=[ChoiceOut(**x) for x in c.choices] if c.choices else None,
         suggested=c.suggested,
@@ -1184,13 +1189,15 @@ def ask(body: ConfirmationIn, request: Request, session: DbSession):
             state.confirm_version += 1
     if unasked or ruled:
         session.close()  # the delete below is a request of its own; hold no read open over it
-        anyio.from_thread.run(_run, request.app, state, confirmation)
-    if ruled and confirmation.status != "done":  # D306: what did nothing counts no use
-        from chembook3d import standing_rules
+        try:
+            anyio.from_thread.run(_run, request.app, state, confirmation)
+        finally:
+            if ruled and confirmation.status != "done":  # D306: what did nothing counts no use
+                from chembook3d import standing_rules
 
-        standing_rules.release(
-            ruled, _folder(request) or "", confirmation.standing_rule["id"], confirmation.id
-        )
+                standing_rules.release(
+                    ruled, confirmation.folder, confirmation.standing_rule["id"], confirmation.id
+                )
     return _confirmation_out(confirmation)
 
 
@@ -1229,8 +1236,39 @@ def _standing_rule(request: Request, session: Session, confirmation: Confirmatio
     return info.uuid
 
 
+PART_DONE = "Part of it may have been done, so check before asking again."
+
+
 async def _run(app: ASGIApp, state: LiveState, found: Confirmation) -> None:
-    """Make the app's own request for a confirmed (or, D223, unasked) change, as Claude."""
+    """Do a confirmed (or, D223, unasked) change and finish its request, whatever happens: an
+    unexpected error or a cancellation ends it as failed, never left running."""
+    try:
+        response = await _request(app, found)
+        done = response.is_success
+        if done:
+            found.result = response.json() if response.content else None
+        else:
+            try:
+                found.error = str(response.json().get("detail"))
+            except ValueError:
+                found.error = response.text or f"HTTP {response.status_code}"
+    except Exception as exc:  # noqa: BLE001 - whatever it is, the request must end
+        print(f"Chembook3D request '{found.action}' from Claude:", file=sys.stderr)
+        traceback.print_exception(exc, file=sys.stderr)
+        done, found.crashed = False, True
+        found.error = f"Something went wrong in the app ({type(exc).__name__}: {exc}). {PART_DONE}"
+    except BaseException:
+        found.crashed = True
+        found.error = f"The app stopped while it was doing this. {PART_DONE}"
+        with state.lock:
+            state._finish(found, "failed")
+        raise
+    with state.lock:
+        state._finish(found, "done" if done else "failed")
+
+
+async def _request(app: ASGIApp, found: Confirmation) -> httpx.Response:
+    """The app's own request for the change, as Claude."""
     action = ACTIONS[found.action]
     path = action.path_for(found.params).format(
         **{k: quote(found.params[k], safe="") for k in action.params_for(found.params)}
@@ -1239,21 +1277,11 @@ async def _run(app: ASGIApp, state: LiveState, found: Confirmation) -> None:
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
         token = confirmed_action.set(found)
         try:
-            response = await client.request(
+            return await client.request(
                 action.method, path, json=action.body(found.params), headers={CLIENT_HEADER: AGENT}
             )
         finally:
             confirmed_action.reset(token)
-    with state.lock:
-        if response.is_success:
-            found.result = response.json() if response.content else None
-            state._finish(found, "done")
-        else:
-            try:
-                found.error = str(response.json().get("detail"))
-            except ValueError:
-                found.error = response.text or f"HTTP {response.status_code}"
-            state._finish(found, "failed")
 
 
 def _confirmation(request: Request, confirmation_id: str) -> Confirmation:
