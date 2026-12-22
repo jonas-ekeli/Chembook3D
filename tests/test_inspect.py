@@ -133,6 +133,11 @@ def test_a_cut_the_parser_trips_over_is_read_without_its_last_lines(monkeypatch)
     found = inspection.read(text, "aziridinium-phos-full-c1.log")
     assert any("the last 1 lines are left out" in w for w in found.warnings)
     assert len(found.steps) == 2
+    # D325: also where the import refuses the file, for a number it ends inside.
+    monkeypatch.undo()
+    text = read("orca", "water_hf_solvent_cpcm.log")
+    cut = text[: text.index("0.476637   -") + len("0.476637   -")]
+    assert any("the last 1 lines are left out" in w for w in inspection.read(cut, "w").warnings)
 
 
 def test_xyz_files_open_too(tmp_path):

@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session, selectinload
 
 from chembook3d.models import (
@@ -25,6 +25,8 @@ from chembook3d.models import (
     InvestigationInfo,
     LevelOfTheory,
     Node,
+    NormalModes,
+    pack_modes,
 )
 from chembook3d.parsers.common import (
     BSSE,
@@ -35,6 +37,7 @@ from chembook3d.parsers.common import (
 )
 from chembook3d.services import (
     archive,
+    atom_maps,
     calculation_removal,
     energies,
     energy_profiles,
@@ -237,32 +240,43 @@ def scan_path_edges(session: Session, folder: Path) -> dict[str, int]:
 
 
 def _steps_again(
-    session: Session, folder: Path, query, needle: bytes | None = None
+    session: Session,
+    folder: Path,
+    query,
+    needle: bytes | None = None,
+    unread: list[Calculation] | None = None,
 ) -> Iterator[tuple[Calculation, Any]]:
     """Each calculation the query finds with the step it came from, read again from its copied
     file (each file read once, and only when it holds `needle`); calculations whose file or
-    step is gone are left out."""
+    step is gone are left out, and added to `unread` when it is given."""
     parsed: dict[str, Any] = {}
+    without = set()  # the files that do not hold `needle`
     for calculation in session.scalars(
         query.options(selectinload(Calculation.result), selectinload(Calculation.source_file))
     ):
         source, result = calculation.source_file, calculation.result
         if source is None or result is None or calculation.step_index is None:
+            if unread is not None:
+                unread.append(calculation)
             continue
         if source.id not in parsed:
+            parsed[source.id] = None
             try:
                 data = (folder / source.stored_path).read_bytes()
-                parsed[source.id] = None
-                if needle is None or needle in data:
+                if needle is not None and needle not in data:
+                    without.add(source.id)
+                else:
                     parsed[source.id] = imports.read_file(
                         data.decode("utf-8", errors="replace"), source.original_name
                     )
             except (OSError, imports.ImportFailed):
-                parsed[source.id] = None
+                pass
         steps = getattr(parsed[source.id], "steps", None) or []
         step = next((s for s in steps if s.index == calculation.step_index), None)
         if step is not None:
             yield calculation, step
+        elif unread is not None and source.id not in without:
+            unread.append(calculation)
 
 
 def frequency_stationary(session: Session, folder: Path) -> dict[str, int]:
@@ -443,6 +457,43 @@ def dispersion_without_model(session: Session, folder: Path) -> dict[str, int]:
     return counts
 
 
+def mode_frames(session: Session, folder: Path) -> dict[str, int]:
+    """D325: Gaussian prints normal modes in the standard orientation, and the app kept them
+    beside the input orientation's geometry, so the arrows and every check of a mode against
+    the geometry used directions of another frame. The modes of such a calculation are read
+    again from its copied file, turned as an import now turns them, and set in the numbering
+    and the frame of the calculation's geometry; nothing else changes. One whose file no
+    longer gives its frequencies or its structure is left as it is, and so is one whose file
+    is gone; both are counted. The stored modes are never read."""
+    tolerance = thermo_settings.tolerance(session)
+    query = select(Calculation).where(
+        Calculation.program == "Gaussian",
+        Calculation.id.in_(select(NormalModes.calculation_id)),
+    )
+    counts = {"turned": 0, "left": 0, "unread": 0}
+    unread: list[Calculation] = []
+    for calculation, step in _steps_again(session, folder, query, b"Standard orientation:", unread):
+        if step.printed_modes is step.normal_modes:
+            continue  # printed in the geometry's own frame (NoSymm)
+        rows, modes = calculation.geometry, None
+        if rows and step.frequencies == calculation.result.frequencies:
+            mapped = atom_maps.mapped_step(step, calculation.atom_map)
+            modes = geometry.turned(
+                mapped.normal_modes, imports._rows(mapped.final_geometry), rows, tolerance
+            )
+        if not modes or any(len(mode) != len(rows) for mode in modes):
+            counts["left"] += 1
+            continue
+        session.execute(
+            update(NormalModes)
+            .where(NormalModes.calculation_id == calculation.id)
+            .values(data=pack_modes(modes))
+        )
+        counts["turned"] += 1
+    counts["unread"] = len(unread)
+    return counts
+
+
 def geometry_links(session: Session, folder: Path) -> dict[str, int]:
     """D255: every single point and frequency job stores the calculation it is at, chosen by
     the rule it was read with until now (D253), so no value moves: a single point with a
@@ -589,6 +640,7 @@ REPAIRS: dict[str, Callable[[Session, Path], Any]] = {
     "energy_profiles": drawer_profiles,
     "dispersion_without_model": dispersion_without_model,
     "setup_steps": setup_steps,  # D307
+    "mode_frames": mode_frames,  # D325
     "geometry_links": geometry_links,  # D255: last, on the levels the repairs above leave
 }
 

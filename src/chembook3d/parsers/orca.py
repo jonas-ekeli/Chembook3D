@@ -397,6 +397,16 @@ def _thermo_model(step: ParsedStep, echoed: list[str]) -> None:
     set_thermo_model(step, model, scale)
 
 
+def _drop_starting_hessian(step: ParsedStep, raw: dict) -> None:
+    """D325: frequencies inside an optimization are a Hessian computed on the way (Calc_Hess,
+    Recalc_Hess), not the final structure's, so the step keeps none, nor their thermochemistry.
+    `! Opt Freq`'s own are on its frequency step."""
+    if raw["frequencies"]:
+        raw["frequencies"] = []
+        step.thermo = {}
+        step.printed = {k: v for k, v in step.printed.items() if k in SPIN_KEYS}
+
+
 def _finish_frequencies(step: ParsedStep, raw: dict) -> None:
     frequencies = raw["frequencies"]
     if not frequencies:
@@ -629,6 +639,8 @@ def parse(text: str, companion: Companion | None = None) -> ParsedFile:
             step_route = Route(**{**route.__dict__, "job_type": job_type, "compound_freq": False})
         step = ParsedStep(index=n, route=step_route)
         raw = _parse_block(chunk, step)
+        if job_type in ("optimization", "ts_optimization"):
+            _drop_starting_hessian(step, raw)
         _finish_frequencies(step, raw)
         _finish_thermo(step)
         # A step followed by another one finished; the last one ends with the file.

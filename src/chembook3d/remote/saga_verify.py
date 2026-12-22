@@ -425,21 +425,24 @@ ROUNDING = preopt_modes.ROUNDING  # half the last printed place of a displacemen
 def _coordinate_change(step, frame: list[list], atoms: list[int]) -> dict | None:
     """A202: how much an angle or dihedral changes along the imaginary mode, per unit of the
     printed displacements, and how much the printed rounding could account for (each
-    component's rounding through the coordinate's gradient)."""
+    component's rounding through the coordinate's gradient). `frame` is the orientation the
+    modes are printed in (`preopt_modes._frequency_frame`), so the modes are the printed ones,
+    never those turned onto the step's geometry (D325)."""
     index = next(n for n, f in enumerate(step.frequencies) if f < 0)
-    if index >= len(step.normal_modes) or len(step.normal_modes[index]) != len(frame):
+    if index >= len(step.printed_modes) or len(step.printed_modes[index]) != len(frame):
         return None
     positions = [list(row[1:]) for row in frame]
-    return preopt_modes.coordinate_change(positions, step.normal_modes[index], atoms, ROUNDING)
+    return preopt_modes.coordinate_change(positions, step.printed_modes[index], atoms, ROUNDING)
 
 
 def _displaced(step, frame: list[list]) -> str | None:
     """The frequency geometry moved along the imaginary mode, DISPLACEMENT for the atom moving
-    most, as XYZ text; None when the modes are missing."""
+    most, as XYZ text; None when the modes are missing. The modes as printed, for `frame` is
+    the orientation they are printed in (D325)."""
     index = next(n for n, f in enumerate(step.frequencies) if f < 0)
-    if index >= len(step.normal_modes) or len(step.normal_modes[index]) != len(frame):
+    if index >= len(step.printed_modes) or len(step.printed_modes[index]) != len(frame):
         return None
-    mode = step.normal_modes[index]
+    mode = step.printed_modes[index]
     largest = max(math.hypot(*v) for v in mode)
     if not largest:
         return None

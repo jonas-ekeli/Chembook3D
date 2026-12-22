@@ -2,10 +2,29 @@ import { expect, test } from '@playwright/test'
 import { openDemo, pageSettled } from './helpers.ts'
 
 // After a change, the app fetches the energy view once (it was fetched twice, the first answer
-// dropped), and the investigation's history only while History is shown.
+// dropped), and the investigation's history only while History is shown. The closed energy
+// drawer asks for no numbers and no ways on.
 
 test('a change fetches the energy view once, and the history only when shown', async ({ page }) => {
   await openDemo(page)
+  // A saved profile with a pathway, for the drawer to have something to ask about.
+  const demo = await (await page.request.get('/api/canvas')).json()
+  const ids = ['T-S0', 'A-S1'].map((label) => demo.nodes.find((n: { label: string }) => n.label === label).id)
+  const profile = await page.request.post('/api/energy-profiles', {
+    data: { name: 'One', paths: [{ ids, branch_id: null }] },
+  })
+  expect(profile.ok()).toBe(true)
+  const drawerAsked: string[] = []
+  const drawerPaths = ['/api/energies/profile', '/api/energies/table', '/api/pathways/extend']
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    if (drawerPaths.includes(path)) drawerAsked.push(path)
+  })
+  const read = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/energy-profiles')
+  await page.reload()
+  await (await read).finished()
+  await expect(page.getByRole('group', { name: 'Node T-S0', exact: true })).toBeVisible()
+  await pageSettled(page)
   const asked: string[] = []
   page.on('request', (request) => {
     const path = new URL(request.url()).pathname
@@ -28,6 +47,9 @@ test('a change fetches the energy view once, and the history only when shown', a
   await pageSettled(page)
   expect(count('/api/energies/view')).toBe(1)
   expect(count('/api/history')).toBe(0)
+  expect(drawerAsked).toEqual([])
+  await page.getByRole('button', { name: 'Profile and table' }).click()
+  for (const path of drawerPaths) await expect.poll(() => drawerAsked).toContain(path)
 
   await page.getByRole('button', { name: 'History', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Investigation history' })).toBeVisible()

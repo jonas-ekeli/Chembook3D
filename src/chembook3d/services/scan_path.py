@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 from chembook3d import cloud_jobs, pathtools
 from chembook3d.models import GroupNode, Node, Role, Status, Transition
 from chembook3d.services import atom_matching, imports, scan_species, species
-from chembook3d.services.geometry import _coords, _fit
+from chembook3d.services.geometry import turned
 from chembook3d.services.records import RecordError, get
 
 # xTB's ALPB solvents, and the names other programs give some of them (Gaussian, ORCA).
@@ -124,7 +124,9 @@ def solvent_of(node: Node) -> str | None:
 
 
 def imaginary_mode(node: Node) -> tuple[float, list[list[float]]] | None:
-    """The node's latest imaginary mode (wavenumber, [atom][xyz]) for its own geometry."""
+    """The node's latest imaginary mode (wavenumber, [atom][xyz]) in the frame of the node's
+    own geometry: a calculation is matched to its node in any orientation (ID-7), so its mode
+    is turned from the calculation's coordinates onto the node's (D325)."""
     calcs = sorted(node.calculations, key=lambda c: c.created_at, reverse=True)
     for calc in calcs:
         result = calc.result
@@ -133,7 +135,12 @@ def imaginary_mode(node: Node) -> tuple[float, list[list[float]]] | None:
         modes = result.normal_modes
         if not modes or len(modes[0]) != len(node.geometry or []):
             continue
-        return float(result.frequencies[0]), modes[0]
+        mode = modes[:1]
+        if calc.geometry:
+            mode = turned(mode, calc.geometry, node.geometry)
+            if mode is None:  # other atoms than the node's
+                continue
+        return float(result.frequencies[0]), mode[0]
     return None
 
 
@@ -276,13 +283,6 @@ NO_BOND_CHANGE = (
     "mostly change their conformation. Check that these are the two structures you meant; a "
     "path that ends in a nearby conformer is returned with a note."
 )
-
-
-def _turned(vectors: list[list[float]], stored: list[list[Any]], placed: list[list[Any]]):
-    """Mode vectors of `stored` turned the way `stored` was turned onto `placed`."""
-    a, b = _coords(stored), _coords(placed)
-    rotation, _ = _fit(a - a.mean(axis=0), b - b.mean(axis=0), allow_mirror=False)
-    return (np.array(vectors, dtype=float) @ rotation).tolist()
 
 
 def _formula(counts: Counter) -> str:
@@ -510,7 +510,7 @@ def plan(
                 wavenumber,
                 renumbered_mode
                 if which == "start"
-                else _turned(renumbered_mode, reordered, renumbered),
+                else turned([renumbered_mode], reordered, renumbered)[0],
             )
         suggested = suggest(rows, other, renumbered_mode, changed)
         for row in suggested:

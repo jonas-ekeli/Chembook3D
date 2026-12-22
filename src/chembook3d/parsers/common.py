@@ -151,7 +151,12 @@ class ParsedStep:
     basis_definition: dict[str, str] | None = None
     frequencies: list[float] = field(default_factory=list)
     reduced_masses: list[float] = field(default_factory=list)
-    normal_modes: list[list[list[float]]] = field(default_factory=list)  # [mode][atom][xyz]
+    # [mode][atom][xyz], in the frame of `final_geometry` (D325)
+    normal_modes: list[list[list[float]]] = field(default_factory=list)
+    # D325: a Gaussian step's modes as the file prints them: the same list, or, when the file
+    # prints them in the standard orientation and the geometry is the input one, that frame's.
+    # Only for a reader that takes the structure from that orientation too (saga_verify).
+    printed_modes: list[list[list[float]]] = field(default_factory=list, repr=False)
     thermo: dict[str, Any] = field(default_factory=dict)
     # D242: a local TS guess's check of its saddle over the reacting region (see
     # CalculationResult.mode_check); None for any other step.

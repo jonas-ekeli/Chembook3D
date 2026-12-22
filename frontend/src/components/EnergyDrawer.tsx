@@ -148,6 +148,7 @@ export function EnergyDrawer({
   saved,
   onViewChange,
   asked,
+  open,
   onFigure,
 }: {
   canvas: Canvas
@@ -174,6 +175,8 @@ export function EnergyDrawer({
   onViewChange?: (view: DrawerView) => void
   /** D184: "Start energy pathway here" from a right-click menu or the palette. */
   asked?: Request | null
+  /** Whether the drawer is shown: while it is not, it asks the server for no numbers or ways. */
+  open: boolean
   /** D226: the profile figure that was asked for (`figure:svg`, `figure:png`), or why not. */
   onFigure?: (figure: { name: string; blob: Blob } | { error: string }) => void
 }) {
@@ -396,9 +399,14 @@ export function EnergyDrawer({
   const currentResultKey = useRef(resultKey)
   currentResultKey.current = resultKey
 
+  // D226: a figure Claude asked for is made once the profile's numbers are in, also with the
+  // drawer closed, so they are fetched then too.
+  const [figureAsked, setFigureAsked] = useState<'svg' | 'png' | null>(null)
+  const wantsNumbers = open || figureAsked !== null
+
   useEffect(() => {
     const request = JSON.parse(requestKey) as ProfileRequest | null
-    if (!request) return
+    if (!request || !wantsNumbers) return
     let current = true
     Promise.all([api.profiles(request), api.energyTable(request)]).then(
       ([p, t]) => {
@@ -413,7 +421,7 @@ export function EnergyDrawer({
     return () => {
       current = false
     }
-  }, [requestKey, resultKey])
+  }, [requestKey, resultKey, wantsNumbers])
 
   // D189: the ways on from each pathway's end are asked for again whenever its nodes or the
   // canvas change, so a step undone or an edge drawn later never leaves a pathway at a dead end.
@@ -427,7 +435,10 @@ export function EnergyDrawer({
     [canvas],
   )
   const endsKey = JSON.stringify(paths.map((p) => [p.ids, p.branchId]))
+  // Opening a profile empties the choices, and it may hold the pathways shown before (a copy).
+  const [opened, setOpened] = useState(0)
   useEffect(() => {
+    if (!open) return
     const ends = JSON.parse(endsKey) as [string[], string | null][]
     let current = true
     for (const [ids, branchId] of ends) {
@@ -454,7 +465,7 @@ export function EnergyDrawer({
     return () => {
       current = false
     }
-  }, [endsKey, graphKey, refreshKey])
+  }, [endsKey, graphKey, refreshKey, open, opened])
 
   // D314: the chosen step is forgotten once it is gone (A228).
   // Escape goes back to the list, unless something else took it (a menu, a field).
@@ -476,14 +487,14 @@ export function EnergyDrawer({
   // D314: what the chosen step can swap for and the ways on and in, asked for again whenever the
   // step, its pathway's nodes or the canvas change.
   useEffect(() => {
-    if (!step || !stepKey) return
+    if (!open || !step || !stepKey) return
     let current = true
     loadWays(step.entry.path, step.at).then((ways) => current && setPanelWays({ key: stepKey, ways }))
     return () => {
       current = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `stepKey` names the step and its pathway
-  }, [stepKey, graphKey])
+  }, [stepKey, graphKey, open])
 
   const replace = (index: number, next: Path | null) =>
     setPaths((current) => (next ? current.map((p, i) => (i === index ? next : p)) : current.filter((_, i) => i !== index)))
@@ -500,33 +511,49 @@ export function EnergyDrawer({
     setNotice(null)
   }
 
+  /** Put the server's answer about `path`, asked for while the profile `asked` was open, into
+   * the pathway at `index`; dropped when another profile is open by now or that place holds
+   * another pathway. Only what the answer says changes, so a colour or tick changed meanwhile
+   * stays. */
+  const answered = (asked: string | null, index: number, path: Path, change: (now: Path) => Partial<Path>) => {
+    if (openRef.current !== asked) return
+    const key = JSON.stringify([path.ids, path.branchId])
+    setPaths((current) =>
+      current.map((p, i) => (i === index && JSON.stringify([p.ids, p.branchId]) === key ? { ...p, ...change(p) } : p)),
+    )
+  }
+
   /** Go on to `ids`; with `follow`, as far as one arrow leads on (D189). A step taken against
    * its arrow is one step: the walk only ever follows arrows (D228). */
-  const extend = (index: number, path: Path, ids: string[], follow = true) =>
-    api.extendPathway(ids, path.branchId, follow).then(
-      (found) => replace(index, { ...path, ids: found.path, choices: found.choices, before: found.before ?? [] }),
+  const extend = (index: number, path: Path, ids: string[], follow = true) => {
+    const asked = openRef.current
+    return api.extendPathway(ids, path.branchId, follow).then(
+      (found) =>
+        answered(asked, index, path, () => ({ ids: found.path, choices: found.choices, before: found.before ?? [] })),
       (err: unknown) => setError(errorText(err)),
     )
+  }
 
   /** D228: put `id` before the first node (none: the pathway as it is); with `follow`, as far
    * back as one arrow leads in. The steps already there keep their moves along the axis (D194),
    * counted from the new start. */
   const extendBack = (index: number, path: Path, id: string | null, follow = true) =>
     growBack(index, path, id ? [id] : [], follow)
-  const growBack = (index: number, path: Path, ids: string[], follow: boolean) =>
-    api.extendPathway([...ids, ...path.ids], path.branchId, follow, true).then(
+  const growBack = (index: number, path: Path, ids: string[], follow: boolean) => {
+    const asked = openRef.current
+    return api.extendPathway([...ids, ...path.ids], path.branchId, follow, true).then(
       (found) => {
         const added = found.path.length - path.ids.length
-        replace(index, {
-          ...path,
+        answered(asked, index, path, (now) => ({
           ids: found.path,
           choices: found.choices,
           before: found.before ?? [],
-          shifts: path.shifts.map((shift) => ({ ...shift, at: shift.at + added })),
-        })
+          shifts: now.shifts.map((shift) => ({ ...shift, at: shift.at + added })),
+        }))
       },
       (err: unknown) => setError(errorText(err)),
     )
+  }
 
   /** D314: what the step at `at` can be swapped for and the ways on and in that its pathway does
    * not list itself (the pathway lists those of its last and first step). The ways on leave out
@@ -579,9 +606,11 @@ export function EnergyDrawer({
   // D190: the saved profiles, read once each time the drawer opens; the remembered one opens,
   // else the first. Before the view is restored (no `saved`) none opens: this drawer is about
   // to be replaced, and naming a profile now could undo what is being restored.
+  // A pathway added meanwhile waits for them (`addPath`); settled either way.
+  const loading = useRef<Promise<unknown>>(Promise.resolve())
   useEffect(() => {
     let current = true
-    api.energyProfiles().then(
+    loading.current = api.energyProfiles().then(
       (found) => {
         if (!current) return
         const open = saved ? (found.find((p) => p.id === saved.profile_id) ?? found[0]) : undefined
@@ -602,8 +631,10 @@ export function EnergyDrawer({
     const ref = profile?.reference_id ?? null
     lastSaved.current = profile ? JSON.stringify({ paths: storedOf(next), reference_id: ref }) : null
     openRef.current = profile?.id ?? null
+    pathsRef.current = next // a pathway added before the next render is compared with these
     setOpenId(profile?.id ?? null)
     setPaths(next)
+    setOpened((count) => count + 1)
     setProfileRef(ref)
     setPicked(null)
     setStepMenu(null)
@@ -661,30 +692,33 @@ export function EnergyDrawer({
   }
 
   /** Add a pathway to the open profile, or to the one being made; "Profile 1" is made first
-   * when none is open, and two pathways added at once share the one profile made for them. */
+   * when none is open, and two pathways added at once share the one profile made for them.
+   * Before the saved profiles are in, it waits for them: it joins the one that opens then. */
   const addPath = (path: Path) => {
-    if (!openRef.current && !creating.current) void newProfile().catch(() => undefined)
-    // A profile being made is empty, and `pathsRef` still holds the one open before it.
-    const made = creating.current !== null
-    const ready = creating.current ?? Promise.resolve()
-    ready.then(
-      () => {
-        // D221: the same nodes in the same order would be drawn on top of the pathway already
-        // there; that one is shown instead, and the list says so.
-        const key = JSON.stringify(path.ids)
-        const same = made ? -1 : pathsRef.current.findIndex((p) => JSON.stringify(p.ids) === key)
-        if (same < 0) {
-          setNotice(null)
-          return setPaths((current) => [...current, path])
-        }
-        const { name } = pathwayLegend(canvas, branches, labels, path.ids, pathsRef.current[same].branchId, same)
-        setNotice({ text: `“${name}” is already in this profile.` })
-        setPaths((current) =>
-          current.map((p) => (JSON.stringify(p.ids) === key && !p.shown ? { ...p, shown: true } : p)),
-        )
-      },
-      (err: unknown) => setError(errorText(err)),
-    )
+    void loading.current.then(() => {
+      if (!openRef.current && !creating.current) void newProfile().catch(() => undefined)
+      // A profile being made is empty, and `pathsRef` still holds the one open before it.
+      const made = creating.current !== null
+      const ready = creating.current ?? Promise.resolve()
+      ready.then(
+        () => {
+          // D221: the same nodes in the same order would be drawn on top of the pathway already
+          // there; that one is shown instead, and the list says so.
+          const key = JSON.stringify(path.ids)
+          const same = made ? -1 : pathsRef.current.findIndex((p) => JSON.stringify(p.ids) === key)
+          if (same < 0) {
+            setNotice(null)
+            return setPaths((current) => [...current, path])
+          }
+          const { name } = pathwayLegend(canvas, branches, labels, path.ids, pathsRef.current[same].branchId, same)
+          setNotice({ text: `“${name}” is already in this profile.` })
+          setPaths((current) =>
+            current.map((p) => (JSON.stringify(p.ids) === key && !p.shown ? { ...p, shown: true } : p)),
+          )
+        },
+        (err: unknown) => setError(errorText(err)),
+      )
+    })
   }
 
   const startAtSelection = () => {
@@ -704,8 +738,6 @@ export function EnergyDrawer({
     )
   }
 
-  // D226: a figure Claude asked for is made once the profile's numbers are in.
-  const [figureAsked, setFigureAsked] = useState<'svg' | 'png' | null>(null)
   // D314 (d): "Add to energy profile" from the canvas, as `place:<after|before>:<pathway>:<node>:
   // <profile>`; kept until the profile is open, since the drawer may only just have opened.
   const [placeAsked, setPlaceAsked] = useState<string[] | null>(null)
@@ -728,6 +760,7 @@ export function EnergyDrawer({
       else {
         // Asked again for the pathway as it is now: it may have changed since the menu opened.
         const place = (found: PathPlacement[]) => {
+          if (openRef.current !== profileId) return
           const ids = side === 'after' ? found[0]?.after : found[0]?.before
           if (!ids) return setError(found[0]?.why ?? 'It no longer fits there')
           // After: the ways on are listed again (follow off); before: grown back, the moves kept.
@@ -863,8 +896,11 @@ export function EnergyDrawer({
   const continueWith = (index: number, path: Path, at: number, choice: Choice) => {
     const follow = !choice.against
     if (at === path.ids.length - 1) return extend(index, path, [...path.ids, choice.node_id], follow)
+    const asked = openRef.current
     return api.extendPathway([...path.ids.slice(0, at + 1), choice.node_id], path.branchId, follow).then(
-      (found) =>
+      (found) => {
+        // It is a way on from a pathway of the profile it was asked in, not of another one.
+        if (openRef.current !== asked) return
         addPath({
           ids: found.path,
           choices: found.choices,
@@ -873,7 +909,8 @@ export function EnergyDrawer({
           shown: true,
           shifts: path.shifts.filter((shift) => shift.at <= at),
           colour: null,
-        }),
+        })
+      },
       (err: unknown) => setError(errorText(err)),
     )
   }
@@ -885,8 +922,10 @@ export function EnergyDrawer({
     const follow = !choice?.against
     if (at === 0) return extendBack(index, path, choice?.node_id ?? null, follow)
     const suffix = path.ids.slice(at)
+    const asked = openRef.current
     return api.extendPathway(choice ? [choice.node_id, ...suffix] : suffix, path.branchId, follow, true).then(
       (found) => {
+        if (openRef.current !== asked) return
         const added = found.path.length - suffix.length
         addPath({
           ids: found.path,

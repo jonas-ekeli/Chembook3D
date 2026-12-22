@@ -6,6 +6,16 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Vibrations now move the right way, and several outputs are read more carefully (D325). For
+  Gaussian jobs run without NoSymm, the arrows and the animation of a vibration pointed in
+  another direction than the molecule on screen; they are turned onto it, also for files you
+  imported earlier (once, when you open the investigation, after a backup). No energy or
+  frequency changes. A minimum with two or more imaginary frequencies is now warned about, as one
+  with a single one was. A frequency of exactly 0 cm⁻¹ no longer stops every energy of the
+  investigation: only that G_qh is n/a, with the reason. The G of an IRC end point run at another
+  pressure than 1 atm is n/a, as on a node. An output cut off inside a number is refused with a
+  clear message. Pull, rebuild and restart.
+
 - Your edits no longer fail while a large import or its preview runs (D324): they wait for it and
   are then saved, and the canvas can be read meanwhile. The same import, undo, merge or delete
   sent twice at once, by a double click, two tabs or Claude, now acts once instead of making two
@@ -13,6 +23,12 @@ artifacts and publishes nothing.
   at the same time or a crash; a damaged settings file is kept as settings.json.unreadable. The
   canvas, the overview and the energies load in about half the time on Python 3.11 and 3.12, and
   previewing a folder import is faster. Pull, rebuild and restart.
+
+- Dragging cards is much faster, and the closed energy drawer no longer slows the app down.
+  A card dropped while the canvas was being refreshed no longer jumps back. In the drawer,
+  "Continue with" answered after you switched profiles no longer overwrites the other profile's
+  pathway, a duplicated profile has its "Continue with" buttons, and a pathway started while the
+  profiles load no longer makes an extra "Profile 1". Pull, rebuild and restart.
 
 - Text you type is no longer lost, and windows stay with their investigation (D323). Notes and xyz
   text not saved yet are still there after you select another node, reload the page or Claude
