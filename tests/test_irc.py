@@ -16,6 +16,7 @@ from chembook3d.parsers import gaussian, orca
 from chembook3d.services import folder_survey, follow_mode, irc_ends
 from chembook3d.services import irc as irc_service
 from tests import gaussian_text as g
+from tests.test_energies import settings
 from tests.test_import import calculations, commit, copied_files, node, preview, upload
 from tests.test_pre_optimization import xyz
 
@@ -282,6 +283,11 @@ def test_end_point_energies_relative_to_the_ts(open_client):
     assert values["G"]["value"] is None and values["G"]["relative"] is None
     assert "used 10 atm" in values["G"]["message"]
     assert values["G_qh"]["value"] == end["values"]["G_qh"]["value"]
+    # D95: at 1 M the free energies shift, never H.
+    settings(open_client, standard_state="1 M")
+    sides = {s["direction"]: s for s in read(open_client, ts)["sides"]}
+    molar = sides["forward"]["end_point"]["values"]
+    assert {t for t in molar if molar[t]["value"] != end["values"][t]["value"]} == {"G", "G_qh"}
     summary = open_client.get(f"/api/nodes/{ts}/irc/summary").json()
     assert summary["optimizations"] == {"reverse": 1, "forward": 1}
     assert summary["frequencies"] == {"reverse": 1, "forward": 1}

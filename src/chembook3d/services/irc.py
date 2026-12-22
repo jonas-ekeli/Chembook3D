@@ -723,8 +723,8 @@ def _end_value(
             )
             value = None if found.value is None else energy + found.value
             message = found.message
-            if value is not None and settings.standard_state == "1 M":
-                # D160: G's shift at its own job temperature, G_qh's at the G_qh temperature.
+            if value is not None and energy_type != "H" and settings.standard_state == "1 M":
+                # D95: H never shifts. D160: G at its own job temperature, G_qh at the G_qh one.
                 value += thermochem.standard_state_correction(found.temperature)
     relative = None
     if value is not None and optimization.level_id:
