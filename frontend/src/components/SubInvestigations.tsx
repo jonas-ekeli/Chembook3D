@@ -339,7 +339,7 @@ function RemoveSubDialog({
               <li>{many(preview.transitions, 'transition')} touching any of them</li>
             </ul>
           )}
-          <p className="muted small">Either way the change is recorded in the investigation history.</p>
+          <p className="muted small">{choice === 'delete' ? 'This cannot be undone. The history only keeps a record of it.' : 'The change is recorded in the investigation history.'}</p>
         </div>
       )}
       {error && <p role="alert">{error}</p>}

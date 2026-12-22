@@ -150,6 +150,7 @@ export function EnergyDrawer({
   asked,
   open,
   onFigure,
+  investigationName,
 }: {
   canvas: Canvas
   settings: Settings | null
@@ -179,6 +180,8 @@ export function EnergyDrawer({
   open: boolean
   /** D226: the profile figure that was asked for (`figure:svg`, `figure:png`), or why not. */
   onFigure?: (figure: { name: string; blob: Blob } | { error: string }) => void
+  /** Names the table's file (D330). */
+  investigationName: string
 }) {
   const [tab, setTab] = useState<'profile' | 'table'>(saved?.tab ?? 'profile')
   // D190: the saved profiles (null while loading), the one open and its pathways.
@@ -402,6 +405,10 @@ export function EnergyDrawer({
   // D226: a figure Claude asked for is made once the profile's numbers are in, also with the
   // drawer closed, so they are fetched then too.
   const [figureAsked, setFigureAsked] = useState<'svg' | 'png' | null>(null)
+  // D330: an export asked from the palette waits for its numbers in the same way.
+  const [exportAsked, setExportAsked] = useState<{ format: string } | null>(null)
+  // A render can come between the export and its state being cleared, and must not export again.
+  const exported = useRef<object | null>(null)
   const wantsNumbers = open || figureAsked !== null
 
   useEffect(() => {
@@ -745,6 +752,7 @@ export function EnergyDrawer({
     if (action.startsWith('place:')) setPlaceAsked(action.split(':').slice(1))
     else if (action === 'start') startAtSelection()
     else if (action === 'figure:svg' || action === 'figure:png') setFigureAsked(action === 'figure:svg' ? 'svg' : 'png')
+    else if (action.startsWith('export:')) setExportAsked({ format: action.slice('export:'.length) })
   })
 
   useEffect(() => {
@@ -1277,16 +1285,21 @@ export function EnergyDrawer({
     if (svg) saveProfileSvg(svg)
   }
 
+  /** Why nothing can be made of the profile (`verb`: draw, export), null when it can, or
+   * undefined while its numbers are still being worked out. */
+  const refusalTo = (verb: string) =>
+    !drawn.length
+      ? `The open profile shows no pathway, so there is nothing to ${verb}`
+      : !request
+        ? `There are no energies to ${verb} yet`
+        : fresh
+          ? (shownResult.error ?? null)
+          : undefined
+
   useEffect(() => {
     if (!figureAsked || stored === null) return
-    const refusal = !drawn.length
-      ? 'The open profile shows no pathway, so there is nothing to draw'
-      : !request
-        ? 'There are no energies to draw yet'
-        : exportProfiles
-          ? null
-          : error // the profile could not be worked out
-    if (!refusal && !exportProfiles) return // still being worked out
+    const refusal = refusalTo('draw')
+    if (refusal === undefined) return
     // After this render: drawing the figure renders it off screen (figureOf).
     const timer = setTimeout(() => {
       setFigureAsked(null)
@@ -1312,7 +1325,8 @@ export function EnergyDrawer({
     const key = resultKey
     api.energyTableCsv(request).then(
       (blob) => {
-        if (currentResultKey.current === key) downloadBlob(blob, 'energy-table.csv')
+        const name = fileName(`energy-table ${investigationName} ${openProfile?.name ?? ''}`.trim(), 'energy-table')
+        if (currentResultKey.current === key) downloadBlob(blob, `${name}.csv`)
       },
       (err: unknown) => {
         if (currentResultKey.current !== key) return
@@ -1320,6 +1334,23 @@ export function EnergyDrawer({
       },
     )
   }
+
+  useEffect(() => {
+    if (!exportAsked || stored === null) return
+    const refusal = refusalTo('export')
+    if (refusal === undefined) return
+    // After this render, as the figure above.
+    const timer = setTimeout(() => {
+      if (exported.current === exportAsked) return
+      exported.current = exportAsked
+      setExportAsked(null)
+      if (refusal) setError(refusal)
+      else if (exportAsked.format === 'csv') exportCsv()
+      else if (exportAsked.format === 'svg') exportSvg()
+      else exportPng()
+    }, 0)
+    return () => clearTimeout(timer)
+  })
 
   const shownError = shownResult?.error ?? error
   const errorLine = shownError && (

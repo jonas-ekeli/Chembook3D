@@ -41,6 +41,7 @@ import {
   useState,
   useSyncExternalStore,
   type DragEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
 } from 'react'
 import {
@@ -75,7 +76,7 @@ import { Menu } from './MoreMenu'
 import { cardEnergy, cardWarnings, minus, type CanvasEnergy, type CardEnergy } from '../cardEnergy'
 import { memberShare, populationSummary } from '../populations'
 import { curveOf, LabelPlacer, leaderEnd, pointAt, type Curve, type Rect } from '../labelLayout'
-import { useRequest, type Request } from '../commands'
+import { dialogOpen, useRequest, type Request } from '../commands'
 import { chainOf, contentsText, isWithin, openInside, placeOf, subName, subsOf, visibleCanvases, canvasName } from '../subCanvas'
 import { facingSides, tidy, TIDY_MODES, type Positions, type TidyBox, type TidyLink, type TidyMode } from '../tidy'
 import { useStable, useStableOptional } from '../stable'
@@ -1651,9 +1652,11 @@ function CanvasView({
     const [what, layout] = action.split(':') as [string, TidyMode | undefined]
     if (what === 'tidy' || what === 'tidy-all') void tidyUp(what === 'tidy-all', layout ?? 'columns')
     // D226: "image:full:png", handed to the app rather than downloaded.
-    else if (what === 'image') {
+    // "export:…" is the same image saved as a download, as the Export menu does (D330).
+    else if (what === 'image' || what === 'export') {
       const [, part, format] = action.split(':')
-      void exportImage(part === 'viewport' ? 'viewport' : 'full', format === 'svg' ? 'svg' : 'png', onImage)
+      const hand = what === 'image' ? onImage : undefined
+      void exportImage(part === 'viewport' ? 'viewport' : 'full', format === 'svg' ? 'svg' : 'png', hand)
     }
     else if (action.startsWith('fit:'))
       void flow.fitView({ nodes: action.slice(4).split(',').map((id) => ({ id })), duration: 300, maxZoom: 1.5 })
@@ -1784,6 +1787,35 @@ function CanvasView({
   const onPaneContextMenu = useStable((event: MouseEvent | globalThis.MouseEvent) =>
     menuAt(event, { kind: 'pane', at: position(event) }),
   )
+  // D330: React Flow takes Enter, Space and Escape on a focused card or arrow for its own
+  // selection only; the app's follows as a click would.
+  const onElementKey = (event: ReactKeyboardEvent) => {
+    const element = event.target as HTMLElement
+    const isNode = element.classList.contains('react-flow__node')
+    if (!isNode && !element.classList.contains('react-flow__edge')) return
+    if (event.key === 'Escape') {
+      if (dialogOpen() || document.querySelector('[role="menu"]')) return
+      if (selection || multi.length) {
+        // As a click on the empty canvas; Esc does no more than that (it may also go up, D193).
+        event.stopPropagation()
+        event.preventDefault()
+        onPaneClick()
+      } else setNodes(flowNodes) // React Flow may have selected the card it was pressed on
+      return
+    }
+    if (event.key !== 'Enter' && event.key !== ' ') return
+    const id = element.getAttribute('data-id')
+    const node = isNode ? flow.getNode(id ?? '') : undefined
+    const edge = isNode ? undefined : flow.getEdge(id ?? '')
+    const adding = event.ctrlKey || event.metaKey || event.shiftKey
+    // Space on the one selected card is left to the app: it opens the 3D view (D184).
+    if (event.key === ' ' && !adding && !multi.length && node?.selected) return
+    // Not also the app's Space, which would act on what this has only just selected.
+    event.stopPropagation()
+    event.preventDefault()
+    if (node) onNodeClick(event as unknown as MouseEvent, node)
+    else if (edge) onEdgeClick(event as unknown as MouseEvent, edge)
+  }
   const onSelectionEnd = useStable(() => {
     // Box selection (Shift-drag); single clicks are handled above, so the app owns the selection.
     const ids = flow
@@ -1823,6 +1855,7 @@ function CanvasView({
       ref={wrapper}
       className={`canvas${dragging ? ' dragging' : ''}${connecting ? ' connecting' : ''}${readOnly ? ' read-only' : ''}`}
       aria-label="Canvas"
+      onKeyDown={onElementKey}
       onDoubleClick={(event: MouseEvent) => {
         if (readOnly) return
         if ((event.target as HTMLElement).classList.contains('react-flow__pane')) onAddNode(position(event))

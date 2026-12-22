@@ -88,6 +88,22 @@ test('settings are a two-pane page that says where each setting is kept', async 
     await login.fill('100')
     await login.press('Tab')
     await expect.poll(async () => (await (await page.request.get('/api/settings')).json()).idle_hours).toBe(72)
+    // D330: the field shows what was stored, and says when that is not what was typed.
+    await expect(login).toHaveValue('72')
+    await expect(dialog.getByText('Saved as 72, not 100.')).toBeVisible()
+    // A save that fails says so beside the buttons and puts the stored value back.
+    await page.route('**/api/settings', (route) =>
+      route.request().method() === 'PUT' ? route.fulfill({ status: 500, json: { detail: 'disk full' } }) : route.fallback(),
+    )
+    await conformers.fill('9')
+    await conformers.press('Tab')
+    await expect(dialog.locator('.modal-note').getByRole('alert')).toHaveText('Not saved: disk full')
+    await expect(conformers).toHaveValue('7')
+    await page.unroute('**/api/settings')
+    await conformers.fill('8')
+    await conformers.press('Tab')
+    await expect(dialog.getByRole('alert')).toHaveCount(0)
+    await expect(conformers).toHaveValue('8')
 
     // The page fits a smaller window.
     for (const width of [1280, 900]) {
@@ -100,6 +116,15 @@ test('settings are a two-pane page that says where each setting is kept', async 
     }
     await search.press('Escape')
     await expect(dialog).toHaveCount(0)
+
+    // The theme chosen in the palette says in the app's banner when it cannot be saved.
+    await page.route('**/api/settings', (route) =>
+      route.request().method() === 'PUT' ? route.fulfill({ status: 500, json: { detail: 'disk full' } }) : route.fallback(),
+    )
+    await page.keyboard.press('Control+k')
+    await page.keyboard.type('theme dark')
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('alert')).toContainText('disk full')
   } finally {
     await page.request.put('/api/settings', { data: { crest_count: before.crest_count, idle_hours: before.idle_hours } })
   }

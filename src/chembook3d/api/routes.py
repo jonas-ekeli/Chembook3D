@@ -1268,7 +1268,7 @@ def delete_node(node_id: str, session: ChangeSession):
 
 @router.get("/history", response_model=list[HistoryOut])
 def get_history(session: DbSession, record_id: str | None = None, limit: int = 200):
-    return _history_list(session, history.entries(session, record_id, min(limit, 1000)))
+    return _history_list(session, history.entries(session, record_id, min(limit, 5000)))
 
 
 # ---------- settings ----------

@@ -206,6 +206,8 @@ test('profile along branches with a "no TS" connection, the energy table and exp
     ),
   )
   const caption = (await drawer.locator('.energy-caption').textContent()) ?? ''
+  await expect(table).not.toContainText('cm-1')
+  await expect(table.locator('thead')).toContainText('cm⁻¹')
   expect(heads[3]).toBe('ΔG 1 atm (kcal/mol)') // D160: the standard state is named
   expect(heads.at(-1)).toBe('Check') // D154
   expect(shown.find((row) => row[0] === 'A-S3')?.[3]).toBe('−8.50')
@@ -216,7 +218,7 @@ test('profile along branches with a "no TS" connection, the energy table and exp
   await drawer.getByRole('button', { name: 'Export ▾' }).click()
   await page.getByRole('menuitem', { name: 'Table as CSV' }).click()
   const file = await download
-  expect(file.suggestedFilename()).toBe('energy-table.csv')
+  expect(file.suggestedFilename()).toMatch(/^energy-table Demo investigation .+\.csv$/)
   const text = readFileSync(await file.path(), 'utf8').replace(/^﻿/, '')
   const [columns, ...rows] = text
     .trim()
@@ -227,8 +229,9 @@ test('profile along branches with a "no TS" connection, the energy table and exp
   expect(rows.length).toBe(shown.length)
   rows.forEach((row, i) =>
     columns.forEach((name, j) => {
-      if (name === 'Level' || name === 'Thermochemistry') expect(caption).toContain(row[j])
-      else expect(shown[i][heads.indexOf(name)].replace('−', '-')).toBe(row[j])
+      const onScreen = (text: string) => text.replaceAll('cm-1', 'cm⁻¹') // D330: on screen only
+      if (name === 'Level' || name === 'Thermochemistry') expect(caption).toContain(onScreen(row[j]))
+      else expect(shown[i][heads.indexOf(onScreen(name))].replace('−', '-')).toBe(row[j])
     }),
   )
 })

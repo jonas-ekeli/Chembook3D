@@ -9,6 +9,7 @@ import {
   type Calculation,
   type Canvas,
   type GeometryRows,
+  HISTORY_PAGE,
   type HistoryEntry,
   type IrcSummary,
   type LocalJob,
@@ -224,8 +225,10 @@ export function NodeInspector({
   const nodes = [...canvas.nodes, ...canvas.species]
   // D69: a free species has no step, branch, group or edges; transitions list it instead.
   const isSpecies = node.kind === 'species'
+  const pinnedNotes = canvas.notes.filter((n) => n.node_id === node.id)
   const [dragging, setDragging] = useState(false)
   const [history, setHistory] = useState<HistoryEntry[]>([])
+  const [historyAsked, setHistoryAsked] = useState(HISTORY_PAGE)
   const [error, setError] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<NodeDeletePreview | null>(null)
   const [splitting, setSplitting] = useState(false)
@@ -285,8 +288,8 @@ export function NodeInspector({
   }
 
   useEffect(() => {
-    api.history(node.id).then(setHistory, (err: unknown) => setError(String(err)))
-  }, [node.id, refreshKey])
+    api.history(node.id, historyAsked).then(setHistory, (err: unknown) => setError(String(err)))
+  }, [node.id, refreshKey, historyAsked])
 
   // D131: a TS node's IRC, which never changes the node itself, is one line here.
   const [irc, setIrc] = useState<IrcSummary | null>(null)
@@ -882,7 +885,7 @@ export function NodeInspector({
         <Notes key={node.id} record={node.id} notes={node.notes} onSave={(notes) => update({ notes })} />
         {!isSpecies && (
           <PinnedNotesSection
-            notes={canvas.notes.filter((n) => n.node_id === node.id)}
+            notes={pinnedNotes}
             onAdd={() => onEditNote(null)}
             onEdit={onEditNote}
           />
@@ -891,7 +894,13 @@ export function NodeInspector({
 
       <section aria-label="Node history" className="jump-target" id="node-history" ref={target('history')} tabIndex={-1}>
         <h3>History of this node</h3>
-        <HistoryList entries={history} names={recordNames(canvas)} onRestore={restore} onUndo={setUndoing} />
+        <HistoryList
+          entries={history}
+          names={recordNames(canvas)}
+          onRestore={restore}
+          onUndo={setUndoing}
+          older={{ asked: historyAsked, ask: setHistoryAsked }}
+        />
       </section>
 
       {undoing && undoing.undo === 'node_merge' && (
@@ -950,6 +959,12 @@ export function NodeInspector({
                 </ul>
               )}
             </li>
+            {node.notes.trim() && <li>the text in its Notes field</li>}
+            {pinnedNotes.length > 0 && (
+              <li>
+                {pinnedNotes.length} note{pinnedNotes.length === 1 ? '' : 's'} pinned to its card
+              </li>
+            )}
           </ul>
           {confirmDelete.species_on.length > 0 && (
             <>
@@ -963,8 +978,11 @@ export function NodeInspector({
               </ul>
             </>
           )}
-          <p className="muted">No other transition is changed (INV-7).</p>
-          <p className="muted">The deletion is recorded in the investigation history.</p>
+          <p className="muted">No other transition is changed.</p>
+          <p>
+            <strong>This cannot be undone.</strong> The history keeps a record of the deletion, but nothing can be brought
+            back from it.
+          </p>
         </ConfirmDialog>
       )}
       {splitting && branch && (

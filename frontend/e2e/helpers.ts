@@ -70,6 +70,17 @@ export async function openFolder(page: Page, folder: string) {
   await expect(page.getByRole('dialog')).toHaveCount(0)
 }
 
+/** Moves a colour field's picker through `colours`: the DOM's `input` for each, no `change`. */
+export async function inPicker(field: Locator, colours: string[]) {
+  await field.evaluate((element, all) => {
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    for (const colour of all) {
+      set.call(element, colour)
+      element.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+  }, colours)
+}
+
 /**
  * Opens the test's own copy of the demo (demoFolder) in kcal/mol and waits until its canvas and
  * energies are drawn. Returns the folder.

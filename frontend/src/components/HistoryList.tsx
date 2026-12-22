@@ -1,5 +1,5 @@
 import type { GeometryRows, HistoryEntry } from '../api'
-import { CALCULATION_TYPES, NOTE_CORNER_LABEL, ROLES, speciesChip, STATUSES, type NoteCorner } from '../api'
+import { CALCULATION_TYPES, HISTORY_MOST, HISTORY_PAGE, NOTE_CORNER_LABEL, ROLES, speciesChip, STATUSES, type NoteCorner } from '../api'
 import { noteTitle } from '../notes'
 import { hartree, ranges } from '../util'
 
@@ -459,6 +459,7 @@ export function HistoryList({
   onRestore,
   onSelect,
   onUndo,
+  older,
 }: {
   entries: HistoryEntry[]
   labels?: Map<string, string>
@@ -467,10 +468,12 @@ export function HistoryList({
   onSelect?: (recordId: string) => void
   /** D102: undo the import an entry records (one file, or a whole batch) */
   onUndo?: (entry: HistoryEntry) => void
+  /** D330: how many entries were asked for, and how to ask for more. */
+  older?: { asked: number; ask: (count: number) => void }
 }) {
   const names = known ?? labels ?? new Map<string, string>()
   if (entries.length === 0) return <p className="muted">No changes recorded yet.</p>
-  return (
+  const list = (
     <ol className="history" aria-label="History">
       {entries.map((entry) => (
         <li key={entry.id}>
@@ -503,5 +506,20 @@ export function HistoryList({
         </li>
       ))}
     </ol>
+  )
+  return (
+    <>
+      {list}
+      {older && entries.length >= HISTORY_MOST ? (
+        <p className="muted small">Only the newest {HISTORY_MOST} changes are listed.</p>
+      ) : (
+        older &&
+        entries.length >= older.asked && (
+          <button className="small" onClick={() => older.ask(older.asked + HISTORY_PAGE)}>
+            Show older
+          </button>
+        )
+      )}
+    </>
   )
 }

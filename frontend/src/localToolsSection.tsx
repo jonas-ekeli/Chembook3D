@@ -42,15 +42,17 @@ function useLocalTools(): [LocalTools | null, (next: LocalTools) => void, string
 /** D213, FR-LOC-01: the Settings section "Local calculations": installing the tools (Psi4,
  * tblite and geomeTRIC from conda-forge into the app's own folder) and the cores and memory a
  * job may use on this computer. */
-export function useLocalToolsSection(): SettingSection {
+export function useLocalToolsSection(attempt: (saving: () => Promise<unknown>) => Promise<boolean>): SettingSection {
   const [tools, setTools, error] = useLocalTools()
   const saveResources = (fields: { cores?: number | null; memory_mb?: number | null }) =>
-    api
-      .saveLocalResources({
-        cores: fields.cores !== undefined ? fields.cores : (tools?.cores ?? null),
-        memory_mb: fields.memory_mb !== undefined ? fields.memory_mb : (tools?.memory_mb ?? null),
-      })
-      .then(setTools)
+    attempt(() =>
+      api
+        .saveLocalResources({
+          cores: fields.cores !== undefined ? fields.cores : (tools?.cores ?? null),
+          memory_mb: fields.memory_mb !== undefined ? fields.memory_mb : (tools?.memory_mb ?? null),
+        })
+        .then(setTools),
+    )
   return {
     id: 'local',
     title: SETTINGS_SECTIONS.local,
@@ -119,10 +121,9 @@ export function useLocalToolsSection(): SettingSection {
           : 'For each job.',
         control: tools ? (
           <NumberSetting
-            key={`cores:${tools.cores}`}
             label="Cores for local jobs"
             value={tools.cores}
-            onSave={(cores) => void saveResources({ cores: Math.max(1, Math.round(cores)) })}
+            onSave={(cores) => saveResources({ cores: Math.max(1, Math.round(cores)) })}
           />
         ) : (
           <span className="muted">…</span>
@@ -135,11 +136,10 @@ export function useLocalToolsSection(): SettingSection {
           : 'For each job.',
         control: tools ? (
           <NumberSetting
-            key={`memory:${tools.memory_mb}`}
             label="Memory for local jobs (GB)"
             unit="GB"
             value={Math.round(tools.memory_mb / 100) / 10}
-            onSave={(gb) => void saveResources({ memory_mb: Math.max(500, Math.round(gb * 1000)) })}
+            onSave={(gb) => saveResources({ memory_mb: Math.max(500, Math.round(gb * 1000)) })}
           />
         ) : (
           <span className="muted">…</span>
