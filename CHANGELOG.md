@@ -6,6 +6,16 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Vibrations now move the right way, and several outputs are read more carefully (D325). For
+  Gaussian jobs run without NoSymm, the arrows and the animation of a vibration pointed in
+  another direction than the molecule on screen; they are turned onto it, also for files you
+  imported earlier (once, when you open the investigation, after a backup). No energy or
+  frequency changes. A minimum with two or more imaginary frequencies is now warned about, as one
+  with a single one was. A frequency of exactly 0 cm⁻¹ no longer stops every energy of the
+  investigation: only that G_qh is n/a, with the reason. The G of an IRC end point run at another
+  pressure than 1 atm is n/a, as on a node. An output cut off inside a number is refused with a
+  clear message. Pull, rebuild and restart.
+
 - Text you type is no longer lost, and windows stay with their investigation (D323). Notes and xyz
   text not saved yet are still there after you select another node, reload the page or Claude
   opens a playground, and the editor says so when the saved text changed meanwhile. A Merge,
