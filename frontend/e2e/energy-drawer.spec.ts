@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
-import { DEMO_MISMATCH_TEMPLATE, deferred, openDemo, pageSettled } from './helpers.ts'
+import { DEMO_MISMATCH_TEMPLATE, deferred, openDemo, pageSettled, inPicker } from './helpers.ts'
 
 // T-UI-58, D181 (UI9): the energy drawer's head is one compact row (Pathways with an icon,
 // Profile | Table, the zoom as one group, Style…, one Export menu); on screen the profile's text
@@ -123,7 +123,23 @@ test('energy drawer: a compact head and a profile you can point at', async ({ pa
   const csv = page.waitForEvent('download')
   await head.getByRole('button', { name: 'Export ▾' }).click()
   await page.getByRole('menuitem', { name: 'Table as CSV' }).click()
-  expect((await csv).suggestedFilename()).toBe('energy-table.csv')
+  expect((await csv).suggestedFilename()).toBe('energy-table Demo investigation Profile 1.csv')
+
+  // D330: the palette's exports, also with the drawer closed or the canvas not drawn yet.
+  const run = async (query: string) => {
+    const file = page.waitForEvent('download')
+    await page.keyboard.press('Control+k')
+    await page.getByRole('dialog', { name: 'Command palette' }).getByRole('combobox').fill(query)
+    await page.keyboard.press('Enter')
+    return (await file).suggestedFilename()
+  }
+  await page.getByRole('button', { name: 'Profile and table' }).click()
+  await expect(drawer).toBeHidden()
+  expect(await run('profile as svg')).toBe('energy-profile.svg')
+  await expect(drawer).toBeVisible()
+  await page.getByRole('button', { name: 'History', exact: true }).click()
+  expect(await run('csv')).toBe('energy-table Demo investigation Profile 1.csv')
+  expect(await run('canvas image whole png')).toBe('canvas-full.png')
 })
 
 // T-UI-64, D188: a node label longer than the pathways list is wide wraps in the list, so the
@@ -528,7 +544,12 @@ test('energy drawer: a pathway takes the colour picked on its swatch', async ({ 
   // Any colour through the browser's colour field, then back to the branch's.
   await swatch.click()
   await expect(pop.getByRole('radio', { name: 'Colour 2' })).toHaveAttribute('aria-checked', 'true')
-  await pop.getByLabel('Any colour').fill('#123456')
+  // D330: moving in the picker only shows the colour; it is saved once, when the picking ends.
+  const any = pop.getByLabel('Any colour')
+  await inPicker(any, ['#101010', '#123456'])
+  await expect(any).toHaveValue('#123456')
+  await expect(line).not.toHaveAttribute('stroke', '#123456')
+  await any.dispatchEvent('change')
   await expect(line).toHaveAttribute('stroke', '#123456')
   await pop.getByRole('button', { name: 'Branch colour' }).click()
   await expect(line).toHaveAttribute('stroke', branch!)

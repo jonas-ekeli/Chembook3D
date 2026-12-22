@@ -8,6 +8,7 @@ import { thermoSection } from './ThermoSettings'
 import { useLocalToolsSection } from '../localToolsSection'
 import { SETTINGS_SECTIONS } from '../settingsSections'
 import type { ThemeChoice } from '../theme'
+import { errorText } from '../util'
 
 /** One setting: its name and a line or two of help beside its control; `more` is the rest of a
  * long explanation, shown in place by "More…" (D183). */
@@ -89,6 +90,7 @@ export function SettingsDialog({
   investigation,
   onSettings,
   onThermoSaved,
+  onError,
   onClose,
   section,
 }: {
@@ -96,18 +98,44 @@ export function SettingsDialog({
   investigation: { name: string; folder: string } | null
   onSettings: (settings: Settings) => void
   onThermoSaved: (settings: Settings) => void
+  /** Where a save that fails after the dialog has closed is said. */
+  onError: (message: string) => void
   onClose: () => void
   /** D184: the section to open on (its id). */
   section?: string
 }) {
-  const save = (fields: Parameters<typeof api.saveSettings>[0]) => api.saveSettings(fields).then(onSettings)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  // D330: every save of the dialog: a failure is said, the next success clears it. A field
+  // that loses focus on Done may fail after the dialog is gone, so then the app says it.
+  const attempt = (saving: () => Promise<unknown>): Promise<boolean> =>
+    saving().then(
+      () => {
+        setSaveError(null)
+        return true
+      },
+      (err: unknown) => {
+        const message = `Not saved: ${errorText(err)}`
+        if (mounted.current) setSaveError(message)
+        else onError(message)
+        return false
+      },
+    )
+  const save = (fields: Parameters<typeof api.saveSettings>[0], saved = onSettings) =>
+    attempt(() => api.saveSettings(fields).then(saved))
   const thermo = thermoSection({
     settings,
     investigationName: investigation?.name ?? null,
     resetKey: `${settings.thermo_scope}:${investigation?.folder ?? ''}`,
-    onSaved: onThermoSaved,
+    save: (fields) => save(fields, onThermoSaved),
   })
-  const local = useLocalToolsSection() // D213
+  const local = useLocalToolsSection(attempt) // D213
   // D252: the geometry tolerance is the open investigation's, like its thermochemistry; with
   // none open it is what a new investigation starts with.
   const ownTolerance = settings.thermo_scope === 'investigation'
@@ -122,9 +150,7 @@ export function SettingsDialog({
         label="Same geometry"
         unit="Å"
         value={settings.geometry_tolerance}
-        onSave={(geometry_tolerance) =>
-          api.saveSettings({ geometry_tolerance }).then(ownTolerance ? onThermoSaved : onSettings)
-        }
+        onSave={(geometry_tolerance) => save({ geometry_tolerance }, ownTolerance ? onThermoSaved : onSettings)}
       />
     ),
   }
@@ -249,7 +275,7 @@ export function SettingsDialog({
         {
           name: 'Map colours',
           help: 'From low (far below the centre) to high (crowding it). Difference maps stay blue–grey–red.',
-          control: <StericColourSelect bare />,
+          control: <StericColourSelect bare onPick={(steric_colours) => void save({ steric_colours })} />,
         },
       ],
     },
@@ -418,7 +444,16 @@ export function SettingsDialog({
           />
         </span>
       }
-      note={thermo.note}
+      note={
+        <>
+          {saveError && (
+            <p role="alert" className="error small">
+              {saveError}
+            </p>
+          )}
+          {thermo.note}
+        </>
+      }
       onClose={onClose}
       actions={<button onClick={onClose}>Done</button>}
     >

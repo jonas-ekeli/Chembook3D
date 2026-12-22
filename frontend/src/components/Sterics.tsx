@@ -46,10 +46,18 @@ const DIVERGING = ['#0d366b', '#1c5cab', '#3987e5', '#86b6ef', '#cde2fb', '#f0ef
 
 /** The map colours setting, where the maps are (D84); `bare` leaves out the label, for a
  * Settings row that names it (D183). */
-export function StericColourSelect({ bare = false }: { bare?: boolean }) {
+export function StericColourSelect({
+  bare = false,
+  onPick,
+}: {
+  bare?: boolean
+  /** Saves the choice where the failure is to be said; else the app's way. */
+  onPick?: (colours: StericColours) => void
+}) {
   const { colours, setColours } = useContext(StericColourSetting)
+  const pick = onPick ?? setColours
   const select = (
-    <select aria-label="Map colours" value={colours} onChange={(e) => setColours(e.target.value as StericColours)}>
+    <select aria-label="Map colours" value={colours} onChange={(e) => pick(e.target.value as StericColours)}>
       {Object.entries(STERIC_PALETTES).map(([key, palette]) => (
         <option key={key} value={key}>
           {palette.name}

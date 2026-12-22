@@ -9,6 +9,7 @@ import {
   type Calculation,
   type Canvas,
   type GeometryRows,
+  HISTORY_PAGE,
   type HistoryEntry,
   type IrcSummary,
   type LocalJob,
@@ -226,6 +227,7 @@ export function NodeInspector({
   const isSpecies = node.kind === 'species'
   const [dragging, setDragging] = useState(false)
   const [history, setHistory] = useState<HistoryEntry[]>([])
+  const [historyAsked, setHistoryAsked] = useState(HISTORY_PAGE)
   const [error, setError] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState<NodeDeletePreview | null>(null)
   const [splitting, setSplitting] = useState(false)
@@ -285,8 +287,8 @@ export function NodeInspector({
   }
 
   useEffect(() => {
-    api.history(node.id).then(setHistory, (err: unknown) => setError(String(err)))
-  }, [node.id, refreshKey])
+    api.history(node.id, historyAsked).then(setHistory, (err: unknown) => setError(String(err)))
+  }, [node.id, refreshKey, historyAsked])
 
   // D131: a TS node's IRC, which never changes the node itself, is one line here.
   const [irc, setIrc] = useState<IrcSummary | null>(null)
@@ -891,7 +893,13 @@ export function NodeInspector({
 
       <section aria-label="Node history" className="jump-target" id="node-history" ref={target('history')} tabIndex={-1}>
         <h3>History of this node</h3>
-        <HistoryList entries={history} names={recordNames(canvas)} onRestore={restore} onUndo={setUndoing} />
+        <HistoryList
+          entries={history}
+          names={recordNames(canvas)}
+          onRestore={restore}
+          onUndo={setUndoing}
+          older={{ asked: historyAsked, ask: setHistoryAsked }}
+        />
       </section>
 
       {undoing && undoing.undo === 'node_merge' && (

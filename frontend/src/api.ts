@@ -3035,6 +3035,10 @@ export type SagaBudget = {
   renew: string
 }
 
+/** D330: how many history entries are asked for at a time, and the most the backend sends. */
+export const HISTORY_PAGE = 200
+export const HISTORY_MOST = 1000
+
 /** D91: this tab's name in the backend's change counter, so it reloads only for changes made
  * elsewhere (by Claude, or in another tab). */
 export const CLIENT_ID = `tab-${Math.random().toString(36).slice(2, 10)}`
@@ -3103,6 +3107,22 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
   const result = (await response.json()) as T
   checkResponseIdentity(path, generation)
   return result
+}
+
+const inFlight = new Map<string, Promise<unknown>>()
+
+/** One GET for callers that ask in the same tick (the node panel's three lists of one node's
+ * calculations). The key holds the investigation's generation, so a caller after a switch
+ * never gets the request of the one before. */
+function shared<T>(path: string): Promise<T> {
+  const key = `${investigationGeneration} ${path}`
+  let found = inFlight.get(key) as Promise<T> | undefined
+  if (!found) {
+    found = request<T>('GET', path)
+    inFlight.set(key, found)
+    setTimeout(() => inFlight.delete(key), 0)
+  }
+  return found
 }
 
 /** GET a text file. A refusal throws an ApiError. */
@@ -3553,11 +3573,12 @@ export const api = {
   deleteNode: (id: string) => request<unknown>('DELETE', `/nodes/${id}`),
   xyzDownloadUrl: (id: string) => investigationUrl(`/api/nodes/${id}/xyz`),
 
-  history: (recordId?: string) =>
-    request<HistoryEntry[]>(
-      'GET',
-      recordId ? `/history?record_id=${encodeURIComponent(recordId)}` : '/history',
-    ),
+  history: (recordId?: string, limit?: number) => {
+    const query = new URLSearchParams()
+    if (recordId) query.set('record_id', recordId)
+    if (limit) query.set('limit', String(limit))
+    return request<HistoryEntry[]>('GET', query.size ? `/history?${query}` : '/history')
+  },
 
   undoPreview: (entryId: number) => request<UndoPreview>('GET', `/history/${entryId}/undo`),
   undoImport: (entryId: number) => request<UndoPreview>('POST', `/history/${entryId}/undo`),
@@ -3636,7 +3657,7 @@ export const api = {
     request<BatchImported>('POST', `/batch-imports/${token}/commit`, options),
   cancelBatch: (token: string) => request<void>('DELETE', `/batch-imports/${token}`),
 
-  calculations: (nodeId: string) => request<Calculation[]>('GET', `/nodes/${nodeId}/calculations`),
+  calculations: (nodeId: string) => shared<Calculation[]>(`/nodes/${nodeId}/calculations`),
   /** D259: what removing a calculation takes with it, and the removal itself */
   calculationRemoval: (id: string) => request<CalculationRemoval>('GET', `/calculations/${id}/removal`),
   removeCalculation: (id: string, keepCoordinates = false) =>

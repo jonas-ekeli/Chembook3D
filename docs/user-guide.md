@@ -80,7 +80,8 @@ member's Boltzmann population. **Order members…** sets their order; **Expand g
 **History and undo.** Every change is listed in the **History** tab, marked as made by you, an
 import or Claude. A single field can be set back with **Restore old value**; an import, or a whole
 batch import, is undone with **Undo import** or **Undo batch** on its entry, after a preview of
-what will be removed.
+what will be removed. The tab lists the newest 200 changes; **Show older** adds 200 more (up to
+1000).
 
 ## Energy profiles and the table
 
@@ -136,7 +137,9 @@ the pathway stays in the list as **Not drawn** until you remove it.
 
 A drawer can keep several saved profiles, each with its own pathways and reference: **New**, and
 the profile menu's **Rename**, **Duplicate** and **Delete…**. **Style…** changes the profile's
-look, and **Export** writes **Profile as PNG**, **Profile as SVG** or **Table as CSV**.
+look, and **Export** writes **Profile as PNG**, **Profile as SVG** or **Table as CSV** (the table's
+file is named after the investigation and the profile). The command palette has these too, and the
+canvas images.
 
 Temperature, the quasi-harmonic cutoff and the standard state (1 atm or 1 M) are set per
 investigation in Settings → **Thermochemistry**; every change is recorded in the history.
@@ -424,7 +427,9 @@ since the viewer inside the file is built with it.
 **Settings**, in the top bar, has two groups: settings of this computer, which hold for every
 investigation, and settings of the open investigation, which are saved in it and synced with it,
 each change recorded in its History. With no investigation open, the investigation's settings are
-what new investigations start with. The search box at the top finds a setting by name.
+what new investigations start with. The search box at the top finds a setting by name. A number
+is saved when you leave its field; the field then shows what was stored, and a save that fails is
+said beside **Done**.
 
 On this computer:
 

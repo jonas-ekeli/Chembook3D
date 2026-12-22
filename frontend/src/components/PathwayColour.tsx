@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { PATHWAY_PRESETS } from '../profileStyle'
+import { ColourInput } from './ColourInput'
 
 /** D195: a pathway's swatch in the drawer; a click opens its colours: a set to pick from, any
  * colour through the browser's colour field, and back to the branch's (or the default) colour.
@@ -110,12 +111,7 @@ export function PathwayColour({
             ))}
           </div>
           <label className="colour-custom">
-            <input
-              type="color"
-              aria-label="Any colour"
-              value={chosen ?? colour}
-              onChange={(event) => onChange(event.target.value)}
-            />
+            <ColourInput label="Any colour" value={chosen ?? colour} onSave={onChange} />
             <span>Any colour…</span>
           </label>
           <button className="small" disabled={chosen === null} onClick={() => pick(null)}>

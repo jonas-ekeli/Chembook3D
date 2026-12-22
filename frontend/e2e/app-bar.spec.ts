@@ -75,6 +75,26 @@ test('the app bar, the investigation menu and the canvas toolbar', async ({ page
   await expect(toolbar).toHaveCount(0)
   expect(await page.getByRole('navigation', { name: 'Views' }).boundingBox()).toEqual(tabBox)
   expect(await height(page, 'header.appbar')).toBeCloseTo(44, 0)
+  // D330: with as many entries as were asked for, older ones can be asked for.
+  await page.route(/\/api\/history\?/, (route) => {
+    const limit = Number(new URL(route.request().url()).searchParams.get('limit'))
+    const entry = { record_type: 'node', record_id: 'x', action: 'create', field: null, old_value: null, new_value: null }
+    const made = Array.from({ length: Math.min(limit, 201) }, (_, i) => ({
+      ...entry,
+      id: i + 1,
+      timestamp: '2026-01-01T00:00:00Z',
+      source: 'manual',
+      undo: null,
+    }))
+    return route.fulfill({ json: made })
+  })
+  await page.getByRole('button', { name: 'Canvas', exact: true }).click()
+  await page.getByRole('button', { name: 'History', exact: true }).click()
+  const entries = page.getByRole('list', { name: 'History' }).getByRole('listitem')
+  await expect(entries).toHaveCount(200)
+  await page.getByRole('button', { name: 'Show older' }).click()
+  await expect(entries).toHaveCount(201)
+  await expect(page.getByRole('button', { name: 'Show older' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Canvas', exact: true }).click()
 
   // At 1280 px with the Claude panel open, both bars keep one row: the toolbar's rarer labels

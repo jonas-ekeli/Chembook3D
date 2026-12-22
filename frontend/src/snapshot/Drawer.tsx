@@ -8,7 +8,7 @@ import { ProfileChart, SCREEN_TEXT } from '../components/ProfileChart'
 import { Icon } from '../icons'
 import { figureOf } from '../profileFigure'
 import { pathwayColours, pathwayLabels, pathwayLegend, saveProfilePng, saveProfileSvg, styleOf } from '../profileStyle'
-import { closesCycle, csvTitle, downloadBlob } from '../util'
+import { closesCycle, csvTitle, downloadBlob, fileName } from '../util'
 import { tableCsv, type SnapshotData } from './data'
 
 /** The profile and table of the exported pathways (A30), for the chosen level, type and
@@ -69,7 +69,8 @@ export function SnapshotDrawer({
 
   const exportCsv = () => {
     if (!shown) return
-    downloadBlob(new Blob([tableCsv(shown.table)], { type: 'text/csv;charset=utf-8' }), 'energy-table.csv')
+    const name = fileName(`energy-table ${data.investigation.name}`, 'energy-table')
+    downloadBlob(new Blob([tableCsv(shown.table)], { type: 'text/csv;charset=utf-8' }), `${name}.csv`)
   }
 
   return (

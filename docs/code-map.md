@@ -301,7 +301,7 @@ Routes for all of these are in `api/pathway.py`.
 
 - `App.tsx` holds the selection and the energy view (level, type, reference).
   - `reload` after a change fetches the canvas, the energy options and the energy view side by side, `loadView` keeping only the latest answer.
-  - The history is fetched only while History is shown (`e2e/refetch.spec.ts`).
+  - The history is fetched only while History is shown (`e2e/refetch.spec.ts`), `HISTORY_PAGE` entries with **Show older** for more (`HistoryList`'s `older`; also a node's own History).
   - Moving or resizing a note patches `canvas.notes` in place.
 - The app bar (D180): the investigation's commands in the `Menu` of `components/MoreMenu.tsx` on its name, the view tabs, the sync chip `SyncDialogs.SyncChip`.
 - The canvas toolbar under it: Fit and Export are drawn into it by `Canvas.tsx` through a portal (its `tools` prop).
@@ -309,7 +309,7 @@ Routes for all of these are in `api/pathway.py`.
 
 ### Menus and command palette (D184)
 
-- `components/CommandPalette.tsx`: the command palette (Ctrl K) over nodes, sub-investigations, branches, steps and commands, and the keyboard shortcuts list ("?").
+- `components/CommandPalette.tsx`: the command palette (Ctrl K) over nodes, sub-investigations, branches, steps and commands, and the keyboard shortcuts list ("?"). Its export commands ask the drawer (`export:csv|png|svg`, which waits for the numbers or says why there are none) and the canvas (`export:<full|viewport>:<png|svg>`).
 - `components/ContextMenu.tsx`: right-click menus at the pointer, with the entries of the shared menu lists (D179, D180).
 - `menuKeys.ts`: the keys of the menu lists, shared by the button menus and the right-click menus.
 - `panelActions.ts` (`PanelAction`): a panel's button row, which its record's right-click menu offers too.
@@ -317,7 +317,7 @@ Routes for all of these are in `api/pathway.py`.
 
 ### Canvas
 
-- `components/Canvas.tsx` is the React Flow canvas, memoised (`CanvasPane`).
+- `components/Canvas.tsx` is the React Flow canvas, memoised (`CanvasPane`). Enter, Space and Escape on a focused card or arrow also set the app's selection (`onElementKey`, D330; React Flow sets only its own).
   - The app hands it handlers kept stable by `stable.ts`'s `useStable`, and the selection is added in a pass after the cards are built, so a click or an unrelated render of the app redraws no other card or arrow. Its own copy of the nodes keeps measured sizes.
   - Edge labels are placed clear of each other and of the cards by `labelLayout.ts` (D98); a label whose line and neighbourhood have not changed keeps its placement, so dragging stays quick.
   - Positions saved on the page win over a canvas fetched before the save was in (`savedPositions.ts`).
@@ -356,7 +356,7 @@ Routes for all of these are in `api/pathway.py`.
 - D190: the pathways belong to the saved energy profile the drawer has open: `services/energy_profiles.py` (`EnergyProfile`, migration 0028, not in the history), routes `api/energy_profiles.py` (quiet in `live.QUIET`), MCP tools `list_energy_profiles` and, D227, `create_`, `update_`, `duplicate_` and `delete_energy_profile`. Repair `energy_profiles` makes the old drawer pathways "Profile 1". Saved on every change. A pathway added while they load joins the one that opens, and an answer about a pathway of a profile no longer open is dropped. The Analyses view lists them.
 - Each pathway has `shown` and:
   - D194 `shifts`: a step moved whole columns later along the axis with every step after it (`ProfileChart`'s `shifts` prop).
-  - D195 `colour`: picked on the pathway's swatch (`components/PathwayColour.tsx`). It wins over the branch's colour and the style's set (`profileStyle.pathwayColours(..., chosen)`, `ProfileChart`'s `chosen` prop).
+  - D195 `colour`: picked on the pathway's swatch (`components/PathwayColour.tsx`; its colour field and the branch's are `ColourInput.tsx`, which saves on the DOM's `change`). It wins over the branch's colour and the style's set (`profileStyle.pathwayColours(..., chosen)`, `ProfileChart`'s `chosen` prop).
 - D205: the profile's own `reference_id` (migration 0031): the drawer's "Reference node", apart from the cards' reference in `App`. `onPathsChange` hands it to the read-only copy as `profile_reference_id`.
 - D228, editing a pathway: `services/pathways.py` `extend` (an edge into a group leads to the group; `back` grows at the start; `before` beside `choices`, each with `against` for an arrow drawn the other way) and `alternatives` (what a step can be swapped for; route `POST /api/pathways/alternatives`, MCP `list_pathway_alternatives`). In `EnergyDrawer.tsx`: `choiceRow` (the "Start before" and "Continue with" rows on each pathway card, along-arrow ways only) and `extendBack`.
 - D314, a step's actions, all in `EnergyDrawer.tsx`: `stepActions(index, at, path, name, ways)` is the one list of a step's actions (`MenuItem[]` with the heading); `stepContent` hands it to the right-click `ContextMenu` (`openStep` below a name in the list, `openStepAt` at the pointer on a chart level) and `panel` draws it as buttons, with the move row (`MOVE_ENTRY`, `RESET_ENTRY` left out of the buttons), so the two cannot drift apart. `picked` is the chosen step (pathway index, place, node); `step` finds it again each render, by place or else by node (A228), and the list is shown when it is gone; `choose` sets it (a click on a name, on a chart level through `Pointing.onChoose`, or the menu's Move along the axis); `Pointing.onMenu` in `ProfileChart.tsx` is the right-click. `loadWays` asks for what a step can swap for and the ways on and in that its pathway does not list (`POST /api/pathways/alternatives`, `/pathways/extend` with `follow` off, `back` for the ways in); `continueWith` and `startBefore` grow the pathway on its last or first step and otherwise add a new pathway through `addPath`. Never in a saved figure (`Pointing` is on screen only).
@@ -408,7 +408,7 @@ Routes for all of these are in `api/pathway.py`.
 - The app's values are only the default for new investigations, taken once by an older one through the repair `thermochemistry`.
 - `/api/settings` reads and writes the open investigation's; `thermo_scope` and `thermo_defaults` say which.
 - D252: the geometry tolerance is kept the same way: `InvestigationInfo.geometry_tolerance` (migration 0036), `thermo_settings.tolerance(session)` (also in `settings(session)`), seeded by the repair `geometry_tolerance`, merged with the thermochemistry (`playground_merge.THERMO_FIELDS`). Every matcher reads it there, never `app_settings.load()`. Its Settings section is `tolerance` in `SettingsDialog.tsx`.
-- `components/ThermoSettings.tsx`'s `thermoSection` is its section of `components/SettingsDialog.tsx`, the two-pane Settings dialog of D183: sections under This computer and This investigation, a scope badge on each, a search, one row per setting with `NumberSetting`'s unit inside the field.
+- `components/ThermoSettings.tsx`'s `thermoSection` is its section of `components/SettingsDialog.tsx`, the two-pane Settings dialog of D183: sections under This computer and This investigation, a scope badge on each, a search, one row per setting with `NumberSetting`'s unit inside the field. Every save there goes through `SettingsDialog`'s `attempt`, which says a failure beside the buttons (D330); `NumberSetting` shows the stored value.
 - `NodeEnergies` adds `thermochem.standard_state_correction` to G and G_qh, and the results name it (`standard_state`) so the labels can.
 
 ### Checks and W-* warnings (D154, D158, D162, D245)

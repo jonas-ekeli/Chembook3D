@@ -30,6 +30,7 @@ import { ScanPathsSection } from './ScanPathsOnEdge'
 import { MAX_OVERLAY, OverlayDialog } from './OverlayDialog'
 import { CompareStericsDialog } from './Sterics'
 import { useRequest, type Request } from '../commands'
+import { ColourInput } from './ColourInput'
 import { groupActions, scanPathEnds, selectionActions, singlePointNodes } from '../panelActions'
 import { memberShare, populationSummary } from '../populations'
 import { errorText } from '../util'
@@ -553,12 +554,7 @@ export function BranchInspector({
         <TextField key={branch.id} label="Name" value={branch.name} onCommit={(name) => update({ name })} />
         <label className="field">
           <span>Colour</span>
-          <input
-            type="color"
-            aria-label="Colour"
-            value={branch.colour}
-            onChange={(event) => update({ colour: event.target.value })}
-          />
+          <ColourInput key={branch.id} label="Colour" value={branch.colour} onSave={(colour) => update({ colour })} />
         </label>
         <StatusField value={branch.status} onChange={(status) => update({ status })} />
         <fieldset className="field parents">

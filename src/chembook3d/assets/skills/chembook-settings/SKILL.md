@@ -18,7 +18,9 @@ Some of these you can set with the notebook tools when the person asks (the ther
 **Settings**, in the top bar, has two groups: settings of this computer, which hold for every
 investigation, and settings of the open investigation, which are saved in it and synced with it,
 each change recorded in its History. With no investigation open, the investigation's settings are
-what new investigations start with. The search box at the top finds a setting by name.
+what new investigations start with. The search box at the top finds a setting by name. A number
+is saved when you leave its field; the field then shows what was stored, and a save that fails is
+said beside **Done**.
 
 On this computer:
 

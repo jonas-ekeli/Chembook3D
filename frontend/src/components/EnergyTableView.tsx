@@ -8,6 +8,9 @@ const ABSOLUTE = [4, 5, 6, 7]
 const BSSE = 9
 const BSSE_COLUMN = 'BSSE correction (hartree)'
 
+/** D330: cm⁻¹ on screen where the columns, which the CSV keeps, say "cm-1". */
+const units = (text: string) => text.replaceAll('cm-1', 'cm⁻¹')
+
 /** D175, D176: a real minus sign, as on the cards and the arrows. */
 const minus = (text: string) => text.replace(/^-/, '−')
 
@@ -42,7 +45,7 @@ export function EnergyTableView({
   const absolute = columns[BSSE] === BSSE_COLUMN ? [...ABSOLUTE, BSSE] : ABSOLUTE
   const constant = [LEVEL, THERMO].filter((j) => rows.length > 0 && rows.every((row) => row[j] === rows[0][j]))
   const tail = [...[LEVEL, THERMO].filter((j) => !constant.includes(j)), free, check]
-  const caption = [...constant.map((j) => rows[0][j]), columns[relative]].filter(Boolean).join(' · ')
+  const caption = units([...constant.map((j) => rows[0][j]), columns[relative]].filter(Boolean).join(' · '))
   const unit = /\(([^()]*)\)$/.exec(columns[relative])?.[1] ?? ''
   const symbol = `Δ${type}`
 
@@ -65,15 +68,15 @@ export function EnergyTableView({
             <th className="text">{columns[0]}</th>
             <th className="text">{columns[1]}</th>
             <th className="text">{columns[2]}</th>
-            <th title={columns[relative]}>{symbol}</th>
+            <th title={units(columns[relative])}>{symbol}</th>
             <th
               title={`${symbol}‡ of the step into each transition state: the TS less the lowest state before it on the pathway since the previous TS (where the step starts), not the reference (D177)`}
             >
               {symbol}‡ of step
             </th>
             {absolute.map((j) => (
-              <th key={j} title={columns[j]}>
-                {columns[j].replace(/ \(hartree\)$/, '')}
+              <th key={j} title={units(columns[j])}>
+                {units(columns[j]).replace(/ \(hartree\)$/, '')}
               </th>
             ))}
             {tail.map((j) => (
@@ -115,7 +118,7 @@ export function EnergyTableView({
                 ))}
                 {tail.map((j) => (
                   <td key={j} className={j === check ? 'check' : undefined}>
-                    {row[j]}
+                    {j === THERMO ? units(row[j]) : row[j]}
                   </td>
                 ))}
               </tr>

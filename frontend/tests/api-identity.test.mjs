@@ -162,3 +162,21 @@ test('queued profile operations finish in the same notebook but never dispatch a
   await assert.rejects(run(operation), (error) => error instanceof ApiError && error.status === 409)
   assert.equal(mutations, 2)
 })
+
+test('callers in one tick share a node’s calculations request, never across a switch', async () => {
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls += 1
+    return Response.json([])
+  }
+  setInvestigationIdentity('C:/A')
+  await Promise.all([api.calculations('n'), api.calculations('n'), api.calculations('n')])
+  assert.equal(calls, 1)
+  await new Promise((done) => setTimeout(done))
+  const before = api.calculations('n')
+  setInvestigationIdentity('C:/B')
+  const after = api.calculations('n')
+  await assert.rejects(before, ApiError)
+  await after
+  assert.equal(calls, 3)
+})

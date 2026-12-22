@@ -2,6 +2,7 @@ import { ReactFlowProvider } from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   api,
+  HISTORY_PAGE,
   displayUnit,
   ApiError,
   setInvestigationIdentity,
@@ -211,12 +212,14 @@ function App() {
   const identity = useRef<string | null | undefined>(undefined)
   const identityVersion = useRef(0)
   const [settings, setSettings] = useState<Settings | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
   // D84: the steric maps' colours, changed from the settings or beside any map.
   const stericColours = useMemo(
     () => ({
       colours: settings?.steric_colours ?? 'blue',
       setColours: (steric_colours: StericColours) => {
-        api.saveSettings({ steric_colours }).then(setSettings, () => undefined)
+        api.saveSettings({ steric_colours }).then(setSettings, (err: unknown) => setError(errorText(err)))
       },
     }),
     [settings?.steric_colours],
@@ -244,8 +247,6 @@ function App() {
   const [singlePoint, setSinglePoint] = useState<string[] | null>(null) // D240: the nodes of a single point dialog
   // D89: the group whose member order list is open
   const [ordering, setOrdering] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
   // Git sync (D71)
   const [sync, setSync] = useState<SyncStatus | null>(null)
   const [syncing, setSyncing] = useState(false)
@@ -325,6 +326,7 @@ function App() {
   const [subDialog, setSubDialog] = useState<{ kind: 'new' | 'move'; ids: string[] } | null>(null)
   const [boxEnd, setBoxEnd] = useState<{ source: string; target: string; sides: TransitionSides } | null>(null)
   const [history, setHistory] = useState<HistoryEntry[]>([])
+  const [historyAsked, setHistoryAsked] = useState(HISTORY_PAGE) // D330
   const [undoing, setUndoing] = useState<HistoryEntry | null>(null) // D102
   const [refreshKey, setRefreshKey] = useState(0)
   const [importRequest, setImportRequest] = useState<ImportRequest | null>(null)
@@ -579,14 +581,14 @@ function App() {
     if (!investigation || view !== 'history') return
     let current = true
     const version = identityVersion.current
-    api.history().then(
+    api.history(undefined, historyAsked).then(
       (found) => current && version === identityVersion.current && setHistory(found),
       (err: unknown) => current && version === identityVersion.current && setError(errorText(err)),
     )
     return () => {
       current = false
     }
-  }, [investigation, view, canvas])
+  }, [investigation, view, canvas, historyAsked])
 
   /** fresh: the investigation was closed in between (to resolve a sync conflict), so it is
    * shown anew even if it is the one this render still has. */
@@ -646,6 +648,7 @@ function App() {
     setCanvas(EMPTY_CANVAS)
     setCanvasIn(false)
     setHistory([])
+    setHistoryAsked(HISTORY_PAGE)
     setEnergyOptions(null)
     setEnergyLevel(null)
     setReferenceId(null)
@@ -1683,6 +1686,7 @@ function App() {
           settings={settings}
           investigation={investigation ?? null}
           onSettings={setSettings}
+          onError={setError}
           onThermoSaved={(s) => {
             setSettings(s)
             if (s.thermo_scope === 'investigation') reload()
@@ -2788,6 +2792,36 @@ function App() {
       shortcut: 'P',
       keywords: 'energy profile drawer pathway',
     })
+    // D330: what the Export menus of the drawer and the canvas offer.
+    if (levelKey && drawerPaths.length)
+      for (const [format, label] of [
+        ['csv', 'Export energy table as CSV'],
+        ['png', 'Export profile as PNG'],
+        ['svg', 'Export profile as SVG'],
+      ] as const)
+        command(
+          `export-${format}`,
+          label,
+          'download',
+          onCanvas(() => {
+            setDrawerOpen(true)
+            ask('drawer', `export:${format}`)
+          }),
+          { keywords: 'download figure image' },
+        )
+    if (view === 'canvas' && canvas.nodes.length)
+      for (const [part, partName] of [
+        ['full', 'whole canvas'],
+        ['viewport', 'visible area'],
+      ])
+        for (const format of ['png', 'svg'])
+          command(
+            `image-${part}-${format}`,
+            `Export canvas image: ${partName} as ${format.toUpperCase()}`,
+            'download',
+            () => ask('canvas', `export:${part}:${format}`),
+            { keywords: 'download figure picture' },
+          )
     command('edge-energies', edgeEnergies ? 'Hide energies on arrows' : 'Show energies on arrows', 'chart', () =>
       setEdgeEnergies(!edgeEnergies),
     )
@@ -2859,7 +2893,7 @@ function App() {
           `Theme: ${label}`,
           'moon',
           () => {
-            api.saveSettings({ theme }).then(setSettings, () => undefined)
+            api.saveSettings({ theme }).then(setSettings, (err: unknown) => setError(errorText(err)))
           },
           { keywords: 'dark mode light mode colours' },
         )
@@ -3573,6 +3607,7 @@ function App() {
                 saved={drawerView ?? undefined}
                 onViewChange={setDrawerView}
                 onFigure={canvasHandlers.figure}
+                investigationName={investigation.name}
                 onTurnover={newTurnover}
                 onSelectNode={(id) => (canvas.groups.some((g) => g.id === id) ? selectGroup(id) : selectNode(id, true))}
                 onSettings={setSettings}
@@ -3610,6 +3645,7 @@ function App() {
               names={names}
               onSelect={(id) => selectNode(id, true)}
               onUndo={setUndoing}
+              older={{ asked: historyAsked, ask: setHistoryAsked }}
             />
             {undoing && undoing.undo !== 'merge' && undoing.undo !== 'node_merge' && undoing.undo !== 'archive' && (
               <UndoImportDialog

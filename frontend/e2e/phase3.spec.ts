@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test, type Page, type Request } from '@playwright/test'
-import { E2E_DIR, browseTo, openDemo, newInvestigation, investigationCommand, canvasNode, pressInView, deferred, pageSettled } from './helpers.ts'
+import { E2E_DIR, browseTo, openDemo, newInvestigation, investigationCommand, canvasNode, pressInView, deferred, pageSettled, inPicker } from './helpers.ts'
 
 // Synthetic Gaussian files with a custom basis set, written by global-setup.ts
 const CUSTOM = join(E2E_DIR, 'gaussian')
@@ -76,6 +76,22 @@ test('build steps, branches and transitions on the canvas', async ({ page }) => 
   await branchList.getByRole('button', { name: /T1/ }).click()
   await expect(branchInspector.getByLabel('Lineage')).toContainText('T1 → T')
   await expect(branchInspector.getByLabel('Lineage')).toContainText('Split from T-S0')
+
+  // D330: the branch colour is saved once, when the picking ends; a failed save puts it back.
+  const colour = branchInspector.getByLabel('Colour')
+  const stored = await colour.inputValue()
+  let saves = 0
+  await page.route('**/api/branches/*', (route) => {
+    saves += 1
+    return route.fulfill({ status: 500, json: { detail: 'disk full' } })
+  })
+  await inPicker(colour, ['#101010', '#123456'])
+  await expect(colour).toHaveValue('#123456')
+  expect(saves).toBe(0)
+  await colour.dispatchEvent('change')
+  await expect(colour).toHaveValue(stored)
+  await expect(branchInspector.getByRole('alert')).toContainText('disk full')
+  expect(saves).toBe(1)
 })
 
 test('an arrow can leave from and arrive at any side of a node', async ({ page }) => {

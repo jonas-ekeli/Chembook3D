@@ -1,4 +1,4 @@
-import { api, displayUnit, standardStateCorrection, type Settings, type StandardState } from '../api'
+import { displayUnit, standardStateCorrection, type api, type Settings, type StandardState } from '../api'
 import { NumberSetting } from './NumberSetting'
 import type { SettingSection } from './SettingsDialog'
 
@@ -15,15 +15,14 @@ export function thermoSection({
   settings,
   investigationName,
   resetKey,
-  onSaved,
+  save,
 }: {
   settings: Settings
   investigationName: string | null
   resetKey: string
-  onSaved: (settings: Settings) => void
+  save: (fields: Parameters<typeof api.saveSettings>[0]) => Promise<boolean>
 }): SettingSection {
   const own = settings.thermo_scope === 'investigation'
-  const save = (fields: Parameters<typeof api.saveSettings>[0]) => api.saveSettings(fields).then(onSaved)
   const defaults = settings.thermo_defaults
   const differs =
     own &&
