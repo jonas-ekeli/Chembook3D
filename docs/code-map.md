@@ -309,7 +309,8 @@ Routes for all of these are in `api/pathway.py`.
 
 - `components/Canvas.tsx` is the React Flow canvas, memoised (`CanvasPane`).
   - The app hands it handlers kept stable by `stable.ts`'s `useStable`, and the selection is added in a pass after the cards are built, so a click or an unrelated render of the app redraws no other card or arrow. Its own copy of the nodes keeps measured sizes.
-  - Edge labels are placed clear of each other and of the cards by `labelLayout.ts` (D98).
+  - Edge labels are placed clear of each other and of the cards by `labelLayout.ts` (D98); a label whose line and neighbourhood have not changed keeps its placement, so dragging stays quick.
+  - Positions saved on the page win over a canvas fetched before the save was in (`savedPositions.ts`).
   - An edge on the same side of two lined-up boxes bows out from it (`bowedOut`, D147).
   - `components/MoleculeSketch.tsx` (D43): the card's ball-and-stick picture in structure view mode, drawn as SVG.
 - Tidy (D199) measures the boxes drawn at the top of the open canvas and hands them to `tidy.ts`, which lays them out in step columns, orders the columns against crossings and keeps them apart.
@@ -341,8 +342,8 @@ Routes for all of these are in `api/pathway.py`.
 
 - `EnergyDrawer.tsx`: the pathways, profile and energy table below the canvas (the table drawn by `components/EnergyTableView.tsx`, shared with the read-only copy).
 - Its height is dragged from the top edge, its list hideable, the profile zoomed; kept in localStorage (D106).
-- D189: each pathway's "Continue with" is asked for again with `pathways.extend(..., follow=False)` after Undo step and whenever the canvas changes.
-- D190: the pathways belong to the saved energy profile the drawer has open: `services/energy_profiles.py` (`EnergyProfile`, migration 0028, not in the history), routes `api/energy_profiles.py` (quiet in `live.QUIET`), MCP tools `list_energy_profiles` and, D227, `create_`, `update_`, `duplicate_` and `delete_energy_profile`. Repair `energy_profiles` makes the old drawer pathways "Profile 1". Saved on every change. The Analyses view lists them.
+- D189: each pathway's "Continue with" is asked for again with `pathways.extend(..., follow=False)` after Undo step, when a profile is opened and whenever the canvas changes. While the drawer is closed it asks for no profile, table or ways on, except the numbers for a figure Claude asked for.
+- D190: the pathways belong to the saved energy profile the drawer has open: `services/energy_profiles.py` (`EnergyProfile`, migration 0028, not in the history), routes `api/energy_profiles.py` (quiet in `live.QUIET`), MCP tools `list_energy_profiles` and, D227, `create_`, `update_`, `duplicate_` and `delete_energy_profile`. Repair `energy_profiles` makes the old drawer pathways "Profile 1". Saved on every change. A pathway added while they load joins the one that opens, and an answer about a pathway of a profile no longer open is dropped. The Analyses view lists them.
 - Each pathway has `shown` and:
   - D194 `shifts`: a step moved whole columns later along the axis with every step after it (`ProfileChart`'s `shifts` prop).
   - D195 `colour`: picked on the pathway's swatch (`components/PathwayColour.tsx`). It wins over the branch's colour and the style's set (`profileStyle.pathwayColours(..., chosen)`, `ProfileChart`'s `chosen` prop).

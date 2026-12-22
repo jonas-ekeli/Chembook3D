@@ -55,6 +55,7 @@ import { scanText, tsCheckText, useLocalJobs } from './localJobs'
 import { CanvasPane, type CanvasEnergy, type CanvasContextMenu, type CanvasTarget, type TidySides } from './components/Canvas'
 import { EnergyDrawer, type DrawerPath, type DrawerView } from './components/EnergyDrawer'
 import { downloadBlob, errorText } from './util'
+import { SavedPositions, withPositions } from './savedPositions'
 import { FilterMenu } from './components/FilterMenu'
 import { FolderPicker } from './components/FolderPicker'
 import { BuildMechanismDialog } from './components/BuildMechanism'
@@ -532,6 +533,8 @@ function App() {
   // Answers to earlier fetches can arrive after later ones (slow runners, a large import); only
   // the latest is shown, or a stale canvas without a just-created node would drop its inspector.
   const fetched = useRef(0)
+  // Cards moved here that a canvas fetched before their save was in would put back.
+  const savedPositions = useRef(new SavedPositions())
   const fetchRecords = useCallback(() => {
     if (!investigation) return
     const n = ++fetched.current
@@ -544,7 +547,7 @@ function App() {
     const failed = (err: unknown) => n === fetched.current && version === identityVersion.current && setError(errorText(err))
     api.canvas().then(
       latest((found: Canvas) => {
-        setCanvas(found)
+        setCanvas(savedPositions.current.apply(found, n))
         setCanvasIn(true)
       }),
       (err: unknown) => {
@@ -591,6 +594,7 @@ function App() {
     identityVersion.current += 1
     setInvestigationIdentity(identity.current)
     fetched.current += 1
+    savedPositions.current.clear()
     viewFetched.current += 1
     restored.current = null
     lastSaved.current = null
@@ -1182,17 +1186,15 @@ function App() {
   const savePositions = (positions: Record<string, { x: number; y: number }>) => {
     // Shown at once; saved in the background. Positions are layout, not history. The answer is
     // what went wrong with the save, if anything, for the one who waits for it (D226).
-    setCanvas((current) => ({
-      ...current,
-      nodes: current.nodes.map((n) => (positions[n.id] ? { ...n, pos_x: positions[n.id].x, pos_y: positions[n.id].y } : n)),
-      groups: current.groups.map((g) => (positions[g.id] ? { ...g, pos_x: positions[g.id].x, pos_y: positions[g.id].y } : g)),
-      sub_investigations: current.sub_investigations?.map((b) =>
-        positions[b.id] ? { ...b, pos_x: positions[b.id].x, pos_y: positions[b.id].y } : b,
-      ),
-    }))
+    setCanvas((current) => withPositions(current, positions))
+    const settled = savedPositions.current.record(positions)
     return api.savePositions(positions).then(
-      () => null,
+      () => {
+        settled(true, fetched.current)
+        return null
+      },
       (err: unknown) => {
+        settled(false, fetched.current)
         setError(errorText(err))
         return errorText(err)
       },
@@ -3520,6 +3522,7 @@ function App() {
                 onSelectNode={(id) => (canvas.groups.some((g) => g.id === id) ? selectGroup(id) : selectNode(id, true))}
                 onSettings={setSettings}
                 asked={asked}
+                open={drawerOpen}
               />
             </div>
           </div>

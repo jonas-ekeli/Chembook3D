@@ -386,6 +386,36 @@ test('a late canvas answer does not drop the node just added', async ({ page }) 
   await pageSettled(page)
   await expect(page.getByLabel('Node inspector')).toBeVisible()
   await expect(nodes).toHaveCount(2)
+
+  // A card dropped while a refresh is on its way stays where it was dropped.
+  const again = deferred()
+  let old: Request | undefined
+  await page.unroute('**/api/canvas')
+  await page.route('**/api/canvas', async (route) => {
+    if (old) return route.continue()
+    old = route.request()
+    const response = await route.fetch() // the place before the drag
+    await again.promise
+    await route.fulfill({ response })
+  })
+  const [first] = (await canvasRecords(page)).nodes
+  expect((await page.request.patch(`/api/nodes/${first.id}`, { data: { notes: 'changed elsewhere' } })).ok()).toBe(true)
+  await expect.poll(() => old).toBeTruthy()
+  const card = page.locator('.react-flow__node').last() // the one added last, on top
+  const before = (await card.boundingBox())!
+  const moved = page.waitForResponse((r) => r.request().method() !== 'GET' && r.url().includes('/positions'))
+  await page.mouse.move(before.x + 20, before.y + 10)
+  await page.mouse.down()
+  await page.mouse.move(before.x + 140, before.y + 130, { steps: 5 })
+  await page.mouse.up()
+  await (await moved).finished()
+  const dropped = (await card.boundingBox())!
+  expect(dropped.y).toBeGreaterThan(before.y + 50)
+  const arrived = page.waitForEvent('requestfinished', (request) => request === old)
+  again.resolve()
+  await arrived
+  await pageSettled(page)
+  expect(await card.boundingBox()).toEqual(dropped)
 })
 
 test('arrange a branch and inspect a transition', async ({ page }) => {

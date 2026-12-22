@@ -14,6 +14,12 @@ artifacts and publishes nothing.
   canvas, the overview and the energies load in about half the time on Python 3.11 and 3.12, and
   previewing a folder import is faster. Pull, rebuild and restart.
 
+- Dragging cards is much faster, and the closed energy drawer no longer slows the app down.
+  A card dropped while the canvas was being refreshed no longer jumps back. In the drawer,
+  "Continue with" answered after you switched profiles no longer overwrites the other profile's
+  pathway, a duplicated profile has its "Continue with" buttons, and a pathway started while the
+  profiles load no longer makes an extra "Profile 1". Pull, rebuild and restart.
+
 - Text you type is no longer lost, and windows stay with their investigation (D323). Notes and xyz
   text not saved yet are still there after you select another node, reload the page or Claude
   opens a playground, and the editor says so when the saved text changed meanwhile. A Merge,
