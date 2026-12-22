@@ -81,6 +81,36 @@ def _fit(moving: np.ndarray, reference: np.ndarray, allow_mirror: bool) -> tuple
     return proper, False
 
 
+MODE_DECIMALS = 4  # of a turned mode: two past the printed ones, so the table stays small
+
+
+def turned(
+    modes: list[list[list[float]]], stored: Rows, placed: Rows, tolerance: float | None = None
+) -> list[list[list[float]]] | None:
+    """D325: the normal modes ([mode][atom][xyz]) of the structure `stored`, turned the way it
+    is turned onto `placed`, the same atoms in another frame: one proper rotation for every
+    mode, never a mirror (also for planar and linear molecules). None when the atoms differ,
+    or the two do not superpose within `tolerance` (RMSD, Å)."""
+    if elements(stored) != elements(placed):
+        return None
+    if stored == placed:
+        return modes
+    a, b = _coords(stored), _coords(placed)
+    if not (np.isfinite(a).all() and np.isfinite(b).all()):
+        return None
+    a, b = a - a.mean(axis=0), b - b.mean(axis=0)
+    rotation, _ = _fit(a, b, allow_mirror=False)
+    if tolerance is not None and not _rmsd(a @ rotation, b) <= tolerance:
+        return None
+    # + 0.0 writes a rounded -0.0 as 0.0; a table cut off in the file may hold no atoms
+    return [
+        (
+            np.round(np.array(mode, dtype=float).reshape(-1, 3) @ rotation, MODE_DECIMALS) + 0.0
+        ).tolist()
+        for mode in modes
+    ]
+
+
 def _pairs(reference: Rows, moving: Rows, ref_atoms: list[int], mov_atoms: list[int]) -> None:
     if len(ref_atoms) != len(mov_atoms):
         raise AlignmentError(

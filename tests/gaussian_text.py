@@ -8,6 +8,7 @@ tests.
 """
 
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -37,6 +38,25 @@ def orientation(atoms) -> list[str]:
         lines.append(f" {n:6d} {number:10d} {0:11d} {x:15.6f} {y:11.6f} {z:11.6f}")
     lines.append(DASHES)
     return lines
+
+
+def with_standard(text: str) -> str:
+    """D325: an output printing both orientations: the tables of `text`, which its normal modes
+    fit, become the standard orientation, after an input orientation turned by 120° about the
+    diagonal (x, y, z → y, z, x, which rounds nothing and mirrors nothing)."""
+    lines, out = text.splitlines(), []
+    for table in re.split(r"(?m)^(?= +Input orientation:)", "\n".join(lines) + "\n"):
+        rows = table.splitlines()
+        if rows and rows[0].strip() == "Input orientation:":
+            end = rows.index(DASHES, 5) + 1
+            out += rows[:5]
+            for row in rows[5 : end - 1]:
+                x, y, z = map(float, row[30:].split())
+                out.append(f"{row[:30]} {y:15.6f} {z:11.6f} {x:11.6f}")
+            out += [DASHES, rows[0].replace("Input", "Standard"), *rows[1:]]
+        else:
+            out += rows
+    return "\n".join(out) + "\n"
 
 
 def frequency_block(frequencies, natoms) -> list[str]:

@@ -32,6 +32,7 @@ from chembook3d.parsers.common import (
     coordinate_name,
     set_thermo_model,
 )
+from chembook3d.services.geometry import turned
 from chembook3d.xyz import ELEMENTS, Atom
 
 PROGRAM = "Gaussian"
@@ -278,6 +279,10 @@ _COUNTERPOISE_RE = re.compile(r"^\s*Counterpoise:?\s+corrected energy\s*=\s*" + 
 _BSSE_RE = re.compile(r"^\s*(?:Counterpoise:\s+)?BSSE energy\s*=\s*" + _NUMBER)
 _ONIOM_RE = re.compile(r"^ ONIOM: extrapolated energy\s*=\s*" + _NUMBER)
 _ORIENTATIONS = ("Input orientation:", "Z-Matrix orientation:", "Standard orientation:")
+_STANDARD = _ORIENTATIONS[-1]
+# D325: the two orientations of one structure superpose to their six printed decimals; past
+# this RMSD (Å) they are two structures, and no mode is turned from one onto the other.
+_SAME_STRUCTURE = 0.01
 # D123b: Berny's convergence table after each optimization step, and its predicted change.
 _CRITERION_RE = re.compile(r"^ (Maximum|RMS)\s+(Force|Displacement)\s+(\S+)\s+(\S+)\s+(YES|NO)\s*$")
 _PREDICTED_RE = re.compile(r"^ Predicted change in Energy=\s*(\S+)")
@@ -663,7 +668,9 @@ def _correlated_total(line: str, wanted: str) -> tuple[str, float] | None:
     return None
 
 
-def _parse_step(lines: list[str], index: int) -> ParsedStep:
+def _parse_step(lines: list[str], index: int) -> tuple[ParsedStep, list[Atom] | None]:
+    """The step, and the standard orientation its normal modes are printed in (the last one
+    before them, D325) when the step's geometry is another one's; None when it is not."""
     step = ParsedStep(index=index)
     route_text, step.title = _read_route_and_title(lines)
     if route_text:
@@ -678,6 +685,7 @@ def _parse_step(lines: list[str], index: int) -> ParsedStep:
     basis: dict[int, str] = {}
     ecp: dict[int, str] = {}
     frequencies: list[float] = []
+    standard: list[Atom] | None = None
     irc = _IrcReader(step.route) if step.route and step.route.irc is not None else None
     scanned_table: list[list[int]] = []
     scanned_input: list[list[int]] = []
@@ -830,6 +838,7 @@ def _parse_step(lines: list[str], index: int) -> ParsedStep:
         elif re.match(r"^ Frequencies --\s", line):  # HPModes blocks use '---' and are skipped
             values = [float(v) for v in line.split()[2:]]
             frequencies += values
+            standard = orientations[_STANDARD][-1] if orientations[_STANDARD] else None
             i = _read_mode_block(lines, i, len(values), step)
             continue
         elif (match := _SCALED_BY_RE.search(line)) is not None:
@@ -895,6 +904,8 @@ def _parse_step(lines: list[str], index: int) -> ParsedStep:
                 "ONIOM extrapolated energy (not printed, the job may have been cut off; the "
                 "layer energies are not used)"
             )
+    if not frequencies and orientations[_STANDARD]:
+        standard = orientations[_STANDARD][-1]
     chosen = None
     for name in _ORIENTATIONS:
         if orientations[name]:
@@ -925,7 +936,7 @@ def _parse_step(lines: list[str], index: int) -> ParsedStep:
         step.optimization_converged = None
     if basis and step.geometries:
         step.basis_definition = _element_basis(step.geometries[0], basis, ecp)
-    return step
+    return step, standard if chosen != _STANDARD else None
 
 
 def _read_mode_block(lines: list[str], start: int, count: int, step: ParsedStep) -> int:
@@ -991,19 +1002,36 @@ def parse(text: str) -> ParsedFile:
         chunks.append((chunk, internal_next))
 
     steps = []
+    frames = []
     for n, (chunk, internal_next) in enumerate(chunks, start=1):
-        step = _parse_step(chunk, n)
+        step, standard = _parse_step(chunk, n)
+        frames.append(standard)
         if internal_next and step.termination != "normal":
             # A compound route's first step has no termination line of its own; the next
             # internal step starting means it finished.
             step.termination = "normal"
         steps.append(step)
 
-    _carry_forward(steps)
+    _carry_forward(steps, frames)
     _thermo_models(steps)
-    for step in steps:
+    for step, standard in zip(steps, frames, strict=True):
+        _turn_modes(step, standard)
         step.missing = _missing_fields(step)
     return ParsedFile(program=PROGRAM, version=version, steps=steps)
+
+
+def _turn_modes(step: ParsedStep, standard: list[Atom] | None) -> None:
+    """D325: Gaussian prints normal modes in the standard orientation whenever it uses one,
+    while the step's geometry is the input orientation: turn them onto the geometry. Without
+    a standard orientation (NoSymm) they are in the geometry's frame already. When the two are
+    not one structure the modes are left out, which W-PARSE says, rather than kept turned."""
+    step.printed_modes = step.normal_modes
+    if not step.normal_modes or standard is None or not step.final_geometry:
+        return
+    rows, onto = (
+        [[a.element, a.x, a.y, a.z] for a in atoms] for atoms in (standard, step.final_geometry)
+    )
+    step.normal_modes = turned(step.normal_modes, rows, onto, _SAME_STRUCTURE) or []
 
 
 def _thermo_models(steps: list[ParsedStep]) -> None:
@@ -1019,11 +1047,11 @@ def _thermo_models(steps: list[ParsedStep]) -> None:
         set_thermo_model(step, "RRHO", scale)
 
 
-def _carry_forward(steps: list[ParsedStep]) -> None:
+def _carry_forward(steps: list[ParsedStep], frames: list[list[Atom] | None] | None = None) -> None:
     """Steps without a route of their own, or reading from the checkpoint, inherit what an
     earlier step in the same file defined: the basis (CHKBASIS), the solvation model
     (SCRF=Check), charge and multiplicity, and the geometry (Geom=Check steps that print no
-    coordinate table)."""
+    coordinate table) with the standard orientation it was printed in (`frames`, D325)."""
     basis: str | None = None
     definition: dict[str, str] | None = None
     solvation: tuple[str | None, str | None] = (None, None)
@@ -1040,6 +1068,8 @@ def _carry_forward(steps: list[ParsedStep]) -> None:
             step.resolved_basis, step.resolved_basis_definition = basis, definition
         if n > 0 and not step.geometries and steps[n - 1].geometries:
             step.geometries = [steps[n - 1].geometries[-1]]
+            if frames is not None:
+                frames[n] = frames[n - 1]
 
 
 def _missing_fields(step: ParsedStep) -> list[str]:
@@ -1059,6 +1089,8 @@ def _missing_fields(step: ParsedStep) -> list[str]:
         missing.append("charge and multiplicity")
     if not step.geometries:
         missing.append("geometry")
+    if step.printed_modes and not step.normal_modes:
+        missing.append("normal modes (printed for another structure than the final one)")  # D325
     if step.energy_missing:
         missing.append(step.energy_missing)  # D161
     elif step.correlated_missing:

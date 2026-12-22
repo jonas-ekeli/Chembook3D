@@ -27,7 +27,14 @@ def sideways(along: float) -> list[tuple[float, float, float]]:
 
 
 def check(record, text, bonds=None):
-    return saga_verify.verify(record, text.encode("ascii"), bonds)
+    """The verdict; D325: exactly the same one when the output prints both orientations, the
+    imaginary mode then read in the standard one it is printed in."""
+    verdict = saga_verify.verify(record, text.encode("ascii"), bonds)
+    both = saga_verify.verify(record, g.with_standard(text).encode("ascii"), bonds)
+    if verdict is not None:
+        own = {k: verdict[k] for k in ("output_sha256", "checked")}
+        assert {**both, **own} == verdict
+    return verdict
 
 
 def test_a_ts_child_along_the_frozen_bond_is_verified():
