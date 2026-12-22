@@ -2184,6 +2184,7 @@ def salvage_text(salvaged: dict) -> str:
         f"Attempt {salvaged['attempt']} (Slurm job {salvaged['job_id']}) was stopped to "
         f"salvage {how}: {rule}. Claude's reason: {exception['reason']}. "
         f"Salvage snapshots: {names}."
+        + (" Slurm had not confirmed that stop." if salvaged.get("stop_unconfirmed") else "")
     )
 
 
@@ -2257,10 +2258,40 @@ async def _snapshot(server_id: str, attempt: str, record: dict, purpose: str) ->
     return result
 
 
+# What the helper's scancel says when Slurm took the stop, or when the job is over already: Slurm
+# has forgotten an "invalid" job ID, since the ID comes from the job's receipt.
+_SCANCEL_DONE = "scancel exited with 0"
+_JOB_OVER = re.compile(
+    r"(scancel: )?(error: )?(Kill job error on job id \d+: )?"
+    r"(Job/step already completing or completed|Invalid job id specified)\.?",
+    re.IGNORECASE,
+)
+
+
+def _stop_confirmed(detail) -> bool:
+    """D272b: whether the helper's `detail` says that Slurm accepted the stop, or that the job
+    is over already. Any other text (Slurm not reached, "scancel did not run") is no stop."""
+    if not isinstance(detail, str):
+        return False
+    lines = [line.strip() for line in detail.splitlines() if line.strip()]
+    return lines == [_SCANCEL_DONE] or (
+        bool(lines) and all(_JOB_OVER.fullmatch(line) for line in lines)
+    )
+
+
+def _not_stopped(job_id: str, detail) -> str:
+    """What the person and Claude are told when a stop was not confirmed."""
+    return (
+        f"The stop of Slurm job {job_id} was not confirmed ({str(detail).strip()[:500]}): the "
+        "job may still be running."
+    )
+
+
 async def _salvage(server_id: str, attempt: str, record: dict, exception: dict) -> dict:
     """D303e: the helper's signed stop to salvage: snapshot, stop marker, scancel, and a
     second snapshot when the output grew. Recorded in the app once, and followed by the
-    watcher as stopped to salvage."""
+    watcher as stopped to salvage. The snapshots are kept when Slurm did not confirm the stop
+    (the helper salvages a job once); `stop_unconfirmed` then says so, for the person's Stop."""
     from chembook3d import saga_watch
 
     wire = {"operation": "salvage_node", "attempt": attempt, "revision": record["revision"],
@@ -2294,16 +2325,26 @@ async def _salvage(server_id: str, attempt: str, record: dict, exception: dict) 
         "again": result["again"],
         "detail": result["detail"],
     }
+    if not _stop_confirmed(result["detail"]):
+        salvaged["stop_unconfirmed"] = (
+            _not_stopped(result["job_id"], result["detail"])
+            + " The person should press Stop for it in the Claude panel, or Stop all in the Saga "
+            "section."
+        )
     try:
         _store_salvage(record["folder"], attempt, salvaged)
     except FileExistsError:
         raise HTTPException(409, "This attempt was stopped to salvage already.") from None
-    saga_watch.mark_salvaged(record["folder"], attempt, result["job_id"], exception)
+    saga_watch.mark_salvaged(
+        record["folder"], attempt, result["job_id"], exception, salvaged.get("stop_unconfirmed")
+    )
     return salvaged
 
 
 def salvage_follow_up(salvaged: dict | None, kind: str | None) -> str:
     """D303e: what may follow a job stopped to salvage."""
+    if unconfirmed := (salvaged or {}).get("stop_unconfirmed"):
+        return f"{unconfirmed} Tell the person. " + salvage_follow_up(None, kind)
     if kind == "scan":
         return (
             "It was stopped to salvage at the person's approval: it is not retried, but the "
@@ -2377,17 +2418,19 @@ async def saga_exception(server_id: str, attempt: str, body: ExceptionIn, reques
         "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     entry: dict = {**exception, "attempt": attempt, "choice": approved.choice}
+    salvaged = None
     try:
         if approved.exception == "stop_salvage":
             salvaged = await _salvage(server_id, attempt, record, exception)
             entry["salvaged"] = salvaged
-            return {
+            out = {
                 "attempt": attempt,
                 "exception": exception,
                 "salvaged": salvaged,
                 "follow_up": salvage_follow_up(salvaged, record.get("kind")),
             }
-        salvaged = None
+            _say_unconfirmed(out, salvaged)
+            return out
         if approved.choice == "stop":  # D303d-e: stopped to salvage, the top from its snapshot
             salvaged = await _salvage(server_id, attempt, record, exception)
             entry["salvaged"] = salvaged
@@ -2402,13 +2445,23 @@ async def saga_exception(server_id: str, attempt: str, body: ExceptionIn, reques
         entry["prepared"] = result["attempt"]
     except HTTPException as exc:
         entry["error"] = str(exc.detail)
+        if unconfirmed := (salvaged or {}).get("stop_unconfirmed"):  # the job may go on
+            raise HTTPException(exc.status_code, f"{exc.detail} {unconfirmed}") from exc
         raise
     finally:
         _exception_history(investigation, record["node_id"], entry)
     out = {**result, "exception": exception, "snapshot": taken}
     if salvaged is not None:
         out["salvaged"] = salvaged
+        _say_unconfirmed(out, salvaged)
     return out
+
+
+def _say_unconfirmed(out: dict, salvaged: dict) -> None:
+    """An approved exception's answer says at its top that the stop was not confirmed: Claude
+    reads it there, and the page shows it to the person who confirmed."""
+    if unconfirmed := salvaged.get("stop_unconfirmed"):
+        out["stop_unconfirmed"] = unconfirmed
 
 
 NOT_CLEAR = (
@@ -2517,7 +2570,9 @@ async def _top_on_rule(
         raise
     finally:
         if result is not None or stopped:
-            if stopped:
+            if stopped and stopped["salvaged"].get("stop_unconfirmed"):
+                done = "the scan's stop to salvage was not confirmed, so it may still be running"
+            elif stopped:
                 done = "the scan was stopped to salvage"
             elif standing["choice"] == "stop":
                 done = "the scan could not be stopped and keeps running"
@@ -2536,6 +2591,7 @@ async def _top_on_rule(
     out = {**result, "exception": exception, "snapshot": entry["snapshot"]}
     if stopped:
         out["salvaged"] = stopped["salvaged"]
+        _say_unconfirmed(out, stopped["salvaged"])
     elif "stop_error" in entry:
         out["stop_error"] = entry["stop_error"]
     return out
@@ -4315,7 +4371,8 @@ def _persons_own(request: Request, refusal: str, page_only: bool = True) -> None
 
 
 async def _cancel(server_id: str, attempt: str, record: dict) -> dict:
-    """The person's signed Stop of one node attempt: scancel on its receipt's job ID."""
+    """The person's signed Stop of one node attempt: scancel on its receipt's job ID. Refused
+    (409) when Slurm did not confirm it; pressing Stop again asks Slurm again."""
     from chembook3d import saga_watch
 
     wire = {"operation": "cancel_node", "attempt": attempt, "revision": record["revision"]}
@@ -4335,6 +4392,10 @@ async def _cancel(server_id: str, attempt: str, record: dict) -> dict:
     result = response.get("result")
     if not isinstance(result, dict) or result.get("attempt") != attempt:
         raise HTTPException(409, "The helper returned a different attempt.")
+    if not _stop_confirmed(result.get("detail")):  # not marked stopped, so Stop stays offered
+        raise HTTPException(
+            409, _not_stopped(result["job_id"], result.get("detail")) + " Press Stop again."
+        )
     saga_watch.mark_stopped(record["folder"], attempt, result["job_id"])
     return {"attempt": attempt, "job_id": result["job_id"], "detail": result["detail"]}
 

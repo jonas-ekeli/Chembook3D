@@ -36,6 +36,8 @@ export function ClaudeRequestDialog({
       (answered) => {
         setBusy(false)
         if (answered.status === 'failed') onError(`Claude's request could not be done: ${answered.error}`)
+        // D303e: done, but Slurm did not confirm that the job was stopped
+        else if (answered.result?.stop_unconfirmed) onError(answered.result.stop_unconfirmed)
       },
       (err: unknown) => {
         setBusy(false)
