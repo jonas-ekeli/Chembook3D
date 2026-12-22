@@ -3018,6 +3018,9 @@ let investigationIdentity: string | null = null
 let investigationGeneration = 0
 
 /** Bind requests to the notebook this tab displays, including while another tab switches it. */
+/** The folder of the investigation this tab shows. */
+export const investigationFolder = () => investigationIdentity
+
 export function setInvestigationIdentity(folder: string | null): void {
   investigationIdentity = folder
   investigationGeneration += 1

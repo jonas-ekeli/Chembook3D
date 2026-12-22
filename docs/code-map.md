@@ -321,6 +321,13 @@ Routes for all of these are in `api/pathway.py`.
 - `NodeInspector.tsx` and `PathwayInspectors.tsx`: the side panel. The node panel's sticky header (D179): stat strip with the card's ΔX from `cardEnergy.ts` (which `Canvas.tsx` uses too) and the imaginary count of the value's `check_calculation_id` (D250, `energies.Value`), the ⋯ `MoreMenu.tsx`, the jump bar over one scroll.
 - In the node panel: `components/CalculationList.tsx` lists the node's calculations and results (`ResultValues`), `components/HistoryList.tsx` the history (also the History view), `components/Vibrations.tsx` picks a vibrational mode, imaginary first.
 
+### Unsaved text, saves and windows (D323)
+
+- `drafts.ts`: `useDraft` keeps a text not saved yet per investigation folder and record (memory and the tab's sessionStorage) and tells when the stored text changed meanwhile. Used by `Fields.tsx`'s `Notes` and `XyzEditor.tsx`; `NoteEditor.tsx` keeps its fields with `keepDraft` when it is closed from outside. These editors' React key is the record's id, never the stored text, which would remount them on a change made elsewhere.
+- `drafts.ts` `useSent`: a stored value as it will be once what was sent has arrived. A list saved whole (tags, parent branches, equilibrium members) is built from its `current`, not from the loaded record. `useField` (behind `TextField` and `IntField`) is on it. A save answers `Saved`: false when it was refused.
+- `components/Modal.tsx` keeps the stack of open windows: Escape goes to the top one. `above` puts a window over all others (Claude's question).
+- A new window that acts on records must be closed in `App.tsx`'s `resetInvestigation`.
+
 ### 3D view and structures
 
 - `Viewer3D.tsx`: the view-only 3Dmol viewer. `components/PopOut.tsx` and `popOut.ts` (D82): the pop-out 3D view, its place and size remembered per browser.

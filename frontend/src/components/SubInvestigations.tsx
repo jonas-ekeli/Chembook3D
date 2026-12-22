@@ -386,7 +386,16 @@ export function SubInspector({
     if (action === 'remove') setRemoving(true)
   })
   const update = (fields: Parameters<typeof api.updateSubInvestigation>[1]) =>
-    api.updateSubInvestigation(sub.id, fields).then(onChanged, (err: unknown) => setError(errorText(err)))
+    api.updateSubInvestigation(sub.id, fields).then(
+      () => {
+        onChanged()
+        return true
+      },
+      (err: unknown) => {
+        setError(errorText(err))
+        return false
+      },
+    )
   const subs = subsOf(canvas)
   const faces = nodesInside(canvas, sub.id)
   const direct = [
@@ -417,7 +426,7 @@ export function SubInspector({
         (D193).
       </p>
       <section className="fields" aria-label="Details">
-        <TextField key={sub.label} label="Name" value={sub.label} onCommit={(label) => update({ label })} />
+        <TextField key={sub.id} label="Name" value={sub.label} onCommit={(label) => update({ label })} />
         <label className="field">
           <span>Face</span>
           <select
@@ -469,7 +478,7 @@ export function SubInspector({
           </button>
         </div>
       </section>
-      <Notes key={sub.notes} notes={sub.notes} onSave={(notes) => update({ notes })} />
+      <Notes key={sub.id} record={sub.id} notes={sub.notes} onSave={(notes) => update({ notes })} />
       {removing && <RemoveSubDialog sub={sub} canvas={canvas} onClose={() => setRemoving(false)} onDone={onRemoved} />}
     </div>
   )

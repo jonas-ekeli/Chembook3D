@@ -241,6 +241,8 @@ function App() {
   // D262: the Merge window: the node kept, and the one merged into it (null: picked, for a free species)
   const [nodeMerge, setNodeMerge] = useState<[Node, Node | null] | null>(null)
   const [singlePoint, setSinglePoint] = useState<string[] | null>(null) // D240: the nodes of a single point dialog
+  // D89: the group whose member order list is open
+  const [ordering, setOrdering] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   // Git sync (D71)
@@ -579,6 +581,12 @@ function App() {
   /** fresh: the investigation was closed in between (to resolve a sync conflict), so it is
    * shown anew even if it is the one this render still has. */
   const resetInvestigation = (inv: Investigation | null) => {
+    // The Inspect window and the scan editor also work from the start page: only those opened
+    // in an investigation close with it.
+    if (identity.current) {
+      setInspecting(null)
+      setScanEditing(null)
+    }
     identity.current = inv?.folder ?? null
     identityVersion.current += 1
     setInvestigationIdentity(identity.current)
@@ -597,6 +605,22 @@ function App() {
     setEditingNode(null)
     setIrcNode(null)
     setRefineNode(null)
+    setConformerNode(null)
+    setSinglePoint(null)
+    setNodeMerge(null)
+    setArchiving(null)
+    setArchiveOffer(null)
+    setNoteEditing(null)
+    setOrdering(null)
+    setBuilding(false)
+    setMerging(null)
+    // Not on closing: a discarded playground is closed before its dialog has the answer.
+    if (inv) setDiscarding(null)
+    setMenu(null)
+    setPalette(false)
+    setPlacing(null)
+    setAsked(null)
+    setTidied(null)
     setSubDialog(null)
     setBoxEnd(null)
     setUndoing(null)
@@ -1142,6 +1166,18 @@ function App() {
     choose({ kind: 'node', id: node.id })
     reload()
   }
+  // The node the inspector shows, read when a save answers, which may be after another click.
+  const inspected = useRef<string | null>(null)
+  useEffect(() => {
+    inspected.current = multi.length < 2 && selection?.kind === 'node' ? selection.id : null
+  })
+  // A field saved in the inspector selects nothing; a node derived by it is selected only while
+  // the edited one still is (D323d).
+  const savedInInspector = (edited: string, node: Node, message?: string) => {
+    setNotice(message ?? null)
+    if (node.id !== edited && inspected.current === edited) choose({ kind: 'node', id: node.id })
+    reload()
+  }
 
   const savePositions = (positions: Record<string, { x: number; y: number }>) => {
     // Shown at once; saved in the background. Positions are layout, not history. The answer is
@@ -1262,8 +1298,6 @@ function App() {
     api.updateGroup(id, { layout }).catch((err: unknown) => setError(errorText(err)))
   }, [])
 
-  // D89: the group whose member order list is open
-  const [ordering, setOrdering] = useState<string | null>(null)
   const orderGroup = useCallback((id: string) => setOrdering(id), [])
 
   const openNote = useCallback((noteId: string) => setNoteEditing({ noteId }), [])
@@ -1372,9 +1406,6 @@ function App() {
 
   const dialogs = (
     <StericColourSetting value={stericColours}>
-      {claudeRequests.length > 0 && (
-        <ClaudeRequestDialog key={claudeRequests[0].id} request={claudeRequests[0]} onError={setError} />
-      )}
       {notedNode && (
         <NoteEditor
           note={editedNote ?? null}
@@ -1847,6 +1878,10 @@ function App() {
             reload()
           }}
         />
+      )}
+      {/* D323: last, so it is over any other window */}
+      {claudeRequests.length > 0 && (
+        <ClaudeRequestDialog key={claudeRequests[0].id} request={claudeRequests[0]} onError={setError} />
       )}
     </StericColourSetting>
   )
@@ -2972,7 +3007,7 @@ function App() {
         node={selectedNode}
         canvas={canvas}
         refreshKey={refreshKey}
-        onChanged={changed}
+        onChanged={(node, message) => savedInInspector(selectedNode.id, node, message)}
         onSelect={(id) => selectNode(id, true)}
         onSelectGroup={selectGroup}
         onSelectBranch={selectBranch}
