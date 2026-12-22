@@ -6,6 +6,14 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Your edits no longer fail while a large import or its preview runs (D324): they wait for it and
+  are then saved, and the canvas can be read meanwhile. The same import, undo, merge or delete
+  sent twice at once, by a double click, two tabs or Claude, now acts once instead of making two
+  nodes. The app's settings (recent list, theme, units) can no longer be reset by two requests
+  at the same time or a crash; a damaged settings file is kept as settings.json.unreadable. The
+  canvas, the overview and the energies load in about half the time on Python 3.11 and 3.12, and
+  previewing a folder import is faster. Pull, rebuild and restart.
+
 - Merging and undoing no longer lose records (D321). Merging a playground in which you had merged
   two nodes could drop the merged node's calculations, edges and notes when you ticked its
   removal; the removal now brings the changes that moved them, and a merge that would still lose
