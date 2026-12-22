@@ -10,10 +10,13 @@
 - Linear molecules, which the script does not support (D58), get the linear rigid rotor
   (D164): one rotational temperature, U_rot = RT and S_rot = R(ln(T/(σΘ_rot)) + 1), with
   the 3N − 5 vibrations the file lists. Everything else is as for a non-linear molecule.
+- A single atom, which the script stops on, has no vibrations and no rotation (D328):
+  H = E + 5/2 RT and S = S_trans + R ln(multiplicity). The caller says it is one atom, so a
+  molecule whose frequencies were not read never counts as one.
 
 Each formula is written in the same form and order as the script, so the results agree with
-it to the last digits rather than only within the test tolerance. The linear rotor is ours
-(D164) and leaves the non-linear path untouched.
+it to the last digits rather than only within the test tolerance. The linear rotor (D164) and
+the single atom (D328) are ours and leave the non-linear path untouched.
 """
 
 import math
@@ -123,6 +126,15 @@ def _rrho_entropy(frequency: float, temperature: float) -> float:
     ) / J_PER_MOL_HARTREE
 
 
+def _refuse_missing(values: dict[str, object]) -> None:
+    """W-PARSE naming every value the file did not give."""
+    missing = [name for name, value in values.items() if value is None]
+    if missing:
+        raise NotComputable(
+            "W-PARSE", f"G_qh needs values not read from the file: {', '.join(missing)}"
+        )
+
+
 def quasi_harmonic(
     *,
     frequencies: list[float],
@@ -134,12 +146,16 @@ def quasi_harmonic(
     point_group: str | None = None,
     temperature: float = DEFAULT_TEMPERATURE,
     cutoff: float = DEFAULT_CUTOFF,
+    single_atom: bool = False,
 ) -> QuasiHarmonic:
-    """G_qh correction of one frequency job step. Raises NotComputable with the reason."""
+    """G_qh correction of one frequency job step. Raises NotComputable with the reason.
+    `single_atom` (D328): the structure is one atom, which has no frequencies to give."""
     if temperature <= 0 or cutoff < 0:
         raise NotComputable(
             "W-QH", "the temperature must be above zero and the cutoff not negative"
         )
+    if single_atom:
+        return _single_atom(scf_energy, molecular_mass, multiplicity, temperature, cutoff)
     # D164: a linear point group, or the one rotational temperature printed for one.
     linear = (point_group or "").upper() in LINEAR_POINT_GROUPS or (
         rotational_temperatures is not None and len(rotational_temperatures) == 1
@@ -160,21 +176,15 @@ def quasi_harmonic(
     imaginary = len(frequencies) - len(real)
     if not real:
         raise NotComputable("W-NOFREQ", "the frequency calculation has no real frequencies")
-    missing = [
-        name
-        for name, value in (
-            ("SCF energy", scf_energy),
-            ("molecular mass", molecular_mass),
-            ("multiplicity", multiplicity),
-            ("rotational temperatures", rotational_temperatures),
-            ("rotational symmetry number", symmetry_number),
-        )
-        if value is None
-    ]
-    if missing:
-        raise NotComputable(
-            "W-PARSE", f"G_qh needs values not read from the file: {', '.join(missing)}"
-        )
+    _refuse_missing(
+        {
+            "SCF energy": scf_energy,
+            "molecular mass": molecular_mass,
+            "multiplicity": multiplicity,
+            "rotational temperatures": rotational_temperatures,
+            "rotational symmetry number": symmetry_number,
+        }
+    )
     zeros = real.count(0.0)
     if zeros:
         # D325: the formulas divide by zero for such a mode. It is never dropped: the file does
@@ -280,6 +290,45 @@ def _linear(
         raised_modes=sum(1 for f in real if f < cutoff),
         imaginary_excluded=imaginary,
         linear=True,
+    )
+
+
+def _single_atom(
+    scf_energy: float | None,
+    molecular_mass: float | None,
+    multiplicity: int | None,
+    temperature: float,
+    cutoff: float,
+) -> QuasiHarmonic:
+    """D328: one atom has translation and its electronic degeneracy only: H = E + 5/2 RT
+    (U_trans + PV), S = S_trans at 1 atm (D57) + R ln(multiplicity), no zero-point energy."""
+    _refuse_missing(
+        {
+            "SCF energy": scf_energy,
+            "molecular mass": molecular_mass,
+            "multiplicity": multiplicity,
+        }
+    )
+    assert molecular_mass is not None and multiplicity is not None
+    t = temperature
+    s_trans = _translational_entropy(molecular_mass, t)
+    s_elec = GAS_CONSTANT * math.log(multiplicity) / J_PER_MOL_HARTREE
+    h_corr = 2.5 * GAS_CONSTANT * t / J_PER_MOL_HARTREE
+    entropy = s_trans + s_elec
+    return QuasiHarmonic(
+        temperature=t,
+        cutoff=cutoff,
+        g_corr=h_corr - t * entropy,
+        h_corr=h_corr,
+        zpe=0.0,
+        entropy=entropy,
+        s_vib=0.0,
+        s_rot=0.0,
+        s_trans=s_trans,
+        s_elec=s_elec,
+        real_modes=0,
+        raised_modes=0,
+        imaginary_excluded=0,
     )
 
 

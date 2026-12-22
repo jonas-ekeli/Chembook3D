@@ -371,6 +371,11 @@ def _step(job: ET.Element, index: int) -> ParsedStep:
     method = step.route.method if step.route else None
     if gaussian.correlated_total_of(method) is not None:
         step.scf_energy, step.correlated_missing = None, True  # D153: never the reference's
+    elif step.route is not None and step.route.excited:
+        # D327: the energies kept are the ground state's.
+        step.scf_energy = None
+        step.geometry_energies = [None] * len(step.geometry_energies)
+        step.energy_missing = "excited-state energy (not kept in the CML)"
     elif step.route is not None and step.route.counterpoise:
         step.scf_energy = None
         step.energy_missing = "counterpoise-corrected energy (not kept in the CML)"

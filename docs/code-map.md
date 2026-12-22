@@ -26,6 +26,7 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 
 - `src/chembook3d/investigation.py`: the investigation folder: database, `files/`, lock file, migrations with backup, clean-up of copies left by an interrupted import.
 - One-off repairs of records an earlier version got wrong: `services/repairs.py`, run once per investigation when it is opened and remembered in `InvestigationInfo.repairs`. Before they run, `investigation._run_repairs` backs the database up (`_back_up_for_repairs`, one `repair-<set>` copy per set of pending repairs, D248) unless the migration just did.
+- `services/level_repair.py` is the repair `level_names` (D327): levels read wrongly before, judged per calculation by its own route against `parsed_level`; levels set by hand stay. Geometry levels, set-aside marks (D262d, also in the merge's entry) and saved keys (D251) follow. One history entry, record type `levels`.
 - `investigation.py` refuses a database from a newer app (`InvestigationTooNew`) and, on request, asks before upgrading (`NeedsUpgrade`).
 - A folder named in a request goes through `api/routes.py` `folder_path` (whole paths only); `_not_possible` words what the system refused, and `investigation.InvestigationDamaged` (raised by `open_investigation`) a database SQLite cannot read, with the newest backup (D329).
 - Records in `models.py`, Alembic revisions in `migrations/`, rules in `services/`.
@@ -93,6 +94,9 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 
 - `src/chembook3d/parsers/`: output parsers, one `ParsedStep` per job step (`common.py`), all our own code, not cclib.
   - `gaussian.py`, `orca.py`, `xtb.py`; `crest.py` reads a conformer ensemble.
+  - Gaussian routes (D327): `split_route_words`, `_beside` (method and basis as separate words), `_solvation` (all SCRF words together, solvents with commas, `Solvent=Generic` with its dielectric constant from the output). `Route.excited`: the job follows an excited state, its energy is the last printed total TD energy; `Route.vertical`: excitations at the ground state's energy.
+  - ORCA keywords (D327): `SETTINGS`, `_GRID` and `_hamiltonian` separate settings and relativistic keywords from the method; `relativistic_block` reads `%rel` from the echoed input.
+  - `common.is_atom`: a single atom has no frequencies to miss (no W-PARSE).
   - `ParsedStep.normal_modes` are in the frame of `final_geometry`: `gaussian._turn_modes` turns Gaussian's from the standard orientation onto it with `services/geometry.py` `turned` (D325), and `printed_modes` keeps them as printed, for `remote/saga_verify.py`, whose structure is the standard orientation too. A mode set beside another structure of the same atoms (a node's coordinates, `scan_path.imaginary_mode`) goes through `turned`.
   - `cml.py` reads ioChem-BD's CML of a Gaussian output as `gaussian.py` reads the log (D186): one step per `cc:job`, route through `gaussian.parse_route`, basis via `gaussian._element_basis`; only the first and final structures, no correlated totals. Fixtures in `tests/fixtures/iochem/`, CC BY 4.0.
 - `services/imports.py` detects which one a file is, stages it, plans which steps attach to which node (preview) and commits. A CREST ensemble imports as a group (`_plan_ensemble`, `_commit_ensemble`).
@@ -100,6 +104,7 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 - A step whose (file checksum, step number) is already on the target node or a node derived from it is not written again: `_held_steps`, `StepPlan.already`, warning `ALREADY` (D304); the step shows as "preview".
 - Steps that only prepare a later optimization of the file (SCF guess, single point, stability check, frequency job at its start geometry) stay in the preview: `imports.setup_steps`, `StepPlan.prepares`, warning `SETUP` (D307); a Saga node import lists them in `steps_left_out` (`hpc_jobs._whole_file`). Repair `setup_steps` removes those an older version attached and, for a Saga parent cut short before D305, imports its left-out constrained optimization and frequency job beside the node (`repairs._finish_saga_parent`).
 - `services/levels.py`: levels of theory and the named custom basis sets and dispersions.
+  `levels.method_of(program, route, multiplicity)` is the one place that composes a level's method (import, repair, scan editor); `Route.with_state` puts the state (`TD-`, `TDA-`, `TD(ROOT=2)-`) in front for a job on an excited state's surface (D327).
 - `services/basis_sets.py` reads a saved basis set back into shells and ECP terms and writes it as a Gaussian `.gbs` file (D94; routes `/api/custom-bases`, dialog `components/BasisSets.tsx`).
 - `services/warnings.py` computes W-* warnings; `units.py` holds the energy conversion factors and physical constants (R in hartree/K, k/h).
 
@@ -386,7 +391,7 @@ Routes for all of these are in `api/pathway.py`.
 
 ### Values, levels and pathways
 
-- `thermochem.py` computes quasi-harmonic G from stored frequency results. It mirrors the reference script; tests compare both. A linear molecule gets the linear rigid rotor (`_linear`, D164), checked against Gaussian on `HCN_singlet.out` and `gaussian_text.co2_freq`.
+- `thermochem.py` computes quasi-harmonic G from stored frequency results. It mirrors the reference script; tests compare both. A linear molecule gets the linear rigid rotor (`_linear`, D164), checked against Gaussian on `HCN_singlet.out` and `gaussian_text.co2_freq`. A single atom has translation and electronic entropy only (`_single_atom`, D328); `thermo_model.is_single_atom` says so from the calculation's geometry, and `thermo_model.has_thermochemistry` is what makes a frequency job a thermo source.
 - `services/energies.py` resolves E/H/G/G_qh at a composite level key `levelId~geometryLevelId`.
 - D251: `energies.LEVEL_KEY_TABLES`/`LEVEL_KEY_MODELS` list the records that keep a level key (selectivities, turnovers, conformer equilibria) and `rekey_saved` moves them and the remembered view; repairs, `playground_merge` and its undo use them. `routes._follow_level` moves them after a level override that leaves the old level empty; `level_gone` gives each analysis its note.
 - `services/pathways.py` builds pathways (also across edges drawn to or from a group: `_sides`, `_onward`, D108), profiles and the energy table (values pre-formatted, CSV uses the same strings, T-EN-08).
@@ -451,13 +456,13 @@ Routes for all of these are in `api/pathway.py`.
 - The result: one composite level and energy type with no fallback, the same atoms and charge, ΔΔG‡ and percentages both as a Boltzmann sum over each outcome's TSs and from its lowest TS, ee or de, the experiment.
 - With a `reference_id` (D103, migration 0017) each TS is balanced by `species.balances_from` the reference, as node cards are, and the atom check includes the species.
 - G_qh is recomputed at the selectivity's temperature (`Energies(temperature=…)`).
-- Rejected, failed and superseded members are left out, and a duplicate member (geometry and energy) counts once (D156: `LEFT_OUT`, `_drop_duplicates`). D254: the geometries compared are those at the analysis's geometry level (`levels.geometry_at_level`), in `selectivity._drop_duplicates` and `equilibrium.drop_duplicates` (also used by `group_populations`).
+- Rejected, failed and superseded members are left out, and a duplicate member (geometry and energy) counts once (D156: `LEFT_OUT`, `drop_duplicates`, the one check also used by `equilibrium`, for its members and its next step (D328), and by `group_populations`). D254: the geometries compared are those at the analysis's geometry level (`levels.geometry_at_level`).
 - Routes are in `api/selectivity.py`. `components/Analyses.tsx` is the Analyses view (a tab beside History); the selection inspector's "Selectivity…" makes one outcome per selected TS or group.
 
 ## Turnover (D86, A36)
 
 - `services/turnover.py` keeps the saved turnovers (`Turnover`, migration 0012; the pathway as a JSON list of node and group ids, a comparison with another turnover; in the history).
-- It computes the energetic-span model: the cycle from the node a closed pathway returns to, valued with `pathways.profiles` from its first node (so free species give ΔG_r), the full TOF formula, degrees of TOF control, TDTS, TDI and δE (`span_model`, tested against the exact steady-state rate).
+- It computes the energetic-span model: the cycle from the node a closed pathway returns to, valued with `pathways.profiles` from its first node (so free species give ΔG_r), the full TOF formula, degrees of TOF control, and the TDTS and TDI as the pair with the largest span δE (D328; `span_model`, tested against the exact steady-state rate).
 - Routes are in `api/turnover.py`. The Analyses view lists turnovers below selectivities, and a closed pathway in the energy drawer has "Turnover". `ProfileChart` takes `marks` for the TDTS and TDI.
 
 ## Conformer equilibrium (D171, D173)

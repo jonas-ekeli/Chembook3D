@@ -12,8 +12,8 @@ from chembook3d import settings as app_settings
 from chembook3d.models import GroupNode, Node, Role
 from chembook3d.services import groups as group_service
 from chembook3d.services.energies import Energies
-from chembook3d.services.equilibrium import check_atoms, drop_duplicates, shares
-from chembook3d.services.selectivity import LEFT_OUT
+from chembook3d.services.equilibrium import check_atoms, shares
+from chembook3d.services.selectivity import LEFT_OUT, drop_duplicates
 
 
 def _label(node: Node) -> str:

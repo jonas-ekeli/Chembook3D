@@ -490,7 +490,7 @@ def _resolve_level(
         # ORCA and xTB: the parser already gives the level as it counts (A12 for ORCA).
         fields = {
             "program": program,
-            "method": route.method or "",
+            "method": levels.method_of(program, route, step.multiplicity),
             "basis": step.resolved_basis or given or "",
             "dispersion": route.dispersion or "",
             "solvation_model": route.solvation_model or "",
@@ -549,7 +549,7 @@ def _resolve_level(
         stand_ins["dispersion"] = name or f"?{key}"
     fields = {
         "program": gaussian.PROGRAM,
-        "method": levels.canonical_method(route.method or "", step.multiplicity),
+        "method": levels.method_of(program, route, step.multiplicity),
         "basis": basis,
         "dispersion": dispersion,
         "solvation_model": route.solvation_model or "",
@@ -691,7 +691,8 @@ def _role_conflict(target: Node | None, steps: list[ParsedStep]) -> str | None:
 def _suggested_role(written: list[ParsedStep]) -> str:
     """The role the file's last optimization, else its last frequency job, suggests. D157: a
     constrained one (a scan, frozen coordinates or atoms) suggests none: its structure is no
-    free minimum or TS."""
+    free minimum or TS. D328: nor does a frequency job alone with two or more imaginary
+    frequencies: what its structure was optimized to is not known."""
     for step in reversed(written):
         if step.job_type in OPTIMIZATION_TYPES and step.constrained:
             return Role.UNSPECIFIED
@@ -703,7 +704,8 @@ def _suggested_role(written: list[ParsedStep]) -> str:
         if step.frequencies:
             if step.constrained:
                 return Role.UNSPECIFIED
-            return Role.TRANSITION_STATE if step.imaginary_count == 1 else Role.MINIMUM
+            suggested = {0: Role.MINIMUM, 1: Role.TRANSITION_STATE}
+            return suggested.get(step.imaginary_count, Role.UNSPECIFIED)
     return Role.UNSPECIFIED
 
 

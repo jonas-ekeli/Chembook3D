@@ -20,7 +20,7 @@ from chembook3d.app import create_app
 from chembook3d.investigation import LOCK_NAME, OWNER_NAME
 from chembook3d.models import Calculation, CalculationResult
 from chembook3d.parsers import gaussian
-from chembook3d.services import levels, pathways
+from chembook3d.services import levels, pathways, thermo_model
 from chembook3d.units import GAS_CONSTANT, J_PER_MOL_HARTREE
 from tests import gaussian_text as g
 from tests.test_gaussian_parser import FIXTURES, MINIMUM, TS, TS_SP
@@ -40,6 +40,7 @@ from tests.test_pathway import (  # noqa: F401
 SCRIPT = Path(__file__).parents[1] / "docs" / "reference" / "thermochem_corr_G16.py"
 KCAL = 627.5094740631
 TOLERANCE = 0.01 / KCAL  # P29: 0.01 kcal/mol, in hartree
+LINEAR_TOLERANCE = 0.001 / KCAL  # D164, D328: 0.001 kcal/mol, in hartree
 SVP = {"program": "Gaussian", "method": "B3LYP", "basis": "def2SVP"}
 TZVP = {"program": "Gaussian", "method": "B3LYP", "basis": "def2TZVP"}
 
@@ -62,6 +63,12 @@ def level_key(client, label: str) -> str:
 
 def view(client, level: str, energy_type: str) -> dict:
     return get(client, f"/energies/view?level={level}&type={energy_type}")
+
+
+def put(client, path: str, body: dict) -> dict:
+    response = client.put(f"/api{path}", json=body)
+    assert response.status_code == 200, response.text
+    return response.json()
 
 
 def settings(client, **fields) -> dict:
@@ -285,17 +292,52 @@ def test_no_qh_with_a_frequency_of_zero(cutoff):
     assert error.code == "W-QH" and "lists 1 frequency of 0 cm⁻¹" in error.message
 
 
-def test_no_qh_for_a_single_atom():
-    # A single atom has no vibrations; Gaussian prints zero rotational temperatures for it.
-    # The script stops with "No frequencies found"; the app gives W-NOFREQ.
-    error = not_computable(
-        variant_step(MINIMUM),
-        frequencies=[],
-        rotational_temperatures=[0.0, 0.0, 0.0],
-        point_group="KH",
-        molecular_mass=39.96238,
-    )
-    assert error.code == "W-NOFREQ"
+def test_no_qh_for_an_atom_unless_the_caller_says_it_is_one():
+    # The script stops with "No frequencies found". D328: empty frequencies alone never mean an
+    # atom (they may not have been read), so this stays W-NOFREQ.
+    changes = {
+        "frequencies": [],
+        "rotational_temperatures": [0.0, 0.0, 0.0],
+        "point_group": "KH",
+        "molecular_mass": 39.96238,
+    }
+    assert not_computable(variant_step(MINIMUM), **changes).code == "W-NOFREQ"
+
+
+# T-EN-66, D328. H and H+: what Gaussian 09 printed (CCL list, 2012-04-12, "energy for proton").
+# The others: S°(298.15 K) in J/(mol K) at 1 bar (NIST-JANAF), as G − E at 1 atm.
+@pytest.mark.parametrize(
+    ("mass", "multiplicity", "g_corr"),
+    [
+        (1.00783, 2, -0.010654),
+        (1.00783, 1, -0.010000),
+        (35.453, 1, (6.19737 - 0.29815 * (153.356 - 0.10944)) / 2625.49964),  # Cl-
+        (39.948, 1, (6.19737 - 0.29815 * (154.845 - 0.10944)) / 2625.49964),  # Ar
+    ],
+)
+def test_a_single_atom_has_translation_and_electronic_entropy_only(mass, multiplicity, g_corr):
+    given = {
+        "frequencies": [],
+        "scf_energy": -0.5,
+        "molecular_mass": mass,
+        "multiplicity": multiplicity,
+        "rotational_temperatures": None,
+        "symmetry_number": None,
+        "single_atom": True,
+    }
+    qh = thermochem.quasi_harmonic(**given)
+    assert abs(qh.g_corr - g_corr) < LINEAR_TOLERANCE
+    assert abs(qh.h_corr - 0.002360) < LINEAR_TOLERANCE
+    assert (qh.zpe, qh.s_vib, qh.s_rot, qh.real_modes) == (0.0, 0.0, 0.0, 0)
+    # A bare proton with no SCF energy printed is n/a, never 0.
+    for name, said in (
+        ("scf_energy", "SCF energy"),
+        ("molecular_mass", "molecular mass"),
+        ("multiplicity", "multiplicity"),
+    ):
+        with pytest.raises(thermochem.NotComputable, match=f"from the file: {said}$") as raised:
+            thermochem.quasi_harmonic(**{**given, name: None})
+        assert raised.value.code == "W-PARSE"
 
 
 @pytest.mark.parametrize(
@@ -345,7 +387,6 @@ def test_quasi_harmonic_without_low_modes_equals_the_printed_correction(name):
 
 
 LINEAR = "HCN_singlet.out"  # GoodVibes example: G09, B97D/6-31G(d), HCN, C*V, σ = 1
-LINEAR_TOLERANCE = 0.001 / KCAL  # D164: 0.001 kcal/mol, in hartree
 
 
 def linear_qh(step, cutoff: float = 0.0, **changes) -> thermochem.QuasiHarmonic:
@@ -425,6 +466,81 @@ def test_linear_molecule_has_a_quasi_harmonic_value(open_client):
     printed = view(open_client, key, "G")["values"][node_id]
     assert value["value"] is not None and value.get("code") is None
     assert abs(value["value"] - printed["value"]) < LINEAR_TOLERANCE
+
+
+CHLORIDE = ("Cl", 17, 3.0, 0.0, 0.0)
+# As Gaussian prints a single atom's: no rotational temperatures, no vibrations.
+CHLORIDE_THERMO = """ Temperature   298.150 Kelvin.  Pressure   1.00000 Atm.
+ Molecular mass:    34.96885 amu.
+ Rotational symmetry number  1.
+ Zero-point correction=                           0.000000 (Hartree/Particle)
+ Thermal correction to Energy=                    0.001416
+ Thermal correction to Enthalpy=                  0.002360
+ Thermal correction to Gibbs Free Energy=        -0.015023
+ Sum of electronic and thermal Free Energies=        -460.265023"""
+
+
+def test_an_atom_balances_a_quasi_harmonic_profile(open_client):
+    # T-EN-66, D328: chloride as a free species has G_qh, equal to its printed G; it was
+    # W-NOFREQ, which left every G_qh profile it balances n/a.
+    route = "#P B3LYP/6-31G(d) Freq"
+    chloride = g.output(
+        g.step(route, [[CHLORIDE]], -460.25, charge=-1, after=CHLORIDE_THERMO.splitlines())
+    )
+    ion = import_file(open_client, "cl.out", chloride)["node_id"]
+    modes = [1650.0, 3700.0, 3800.0]
+    # D163: the water's Scale=0.97 is behind its H and G; an atom has no frequency to scale.
+    water = import_file(
+        open_client, "a.out", g.output(g.step(f"{route} Scale=0.97", [g.WATER], frequencies=modes))
+    )["node_id"]
+    adduct = import_file(
+        open_client,
+        "b.out",
+        g.output(
+            g.step(
+                f"{route} Scale=0.97", [[*g.WATER, CHLORIDE]], -536.67, charge=-1, frequencies=modes
+            )
+        ),
+    )["node_id"]
+    key = level_key(open_client, "Gaussian B3LYP/6-31G(D)")
+
+    def value(node_id, energy_type="G_qh"):
+        return view(open_client, key, energy_type)["values"][node_id]
+
+    printed = value(ion, "G")
+    assert printed["value"] == pytest.approx(-460.265023, abs=1e-9) and printed["check"] is None
+    found = value(ion)
+    assert abs(found["value"] - printed["value"]) < LINEAR_TOLERANCE
+    assert found["code"] is None and found["check"] is None and not value(water, "G")["check"]
+    qh = calculations(open_client, ion)[-1]["quasi_harmonic"]
+    assert (qh["code"], qh["raised_modes"], qh["imaginary_excluded"]) == (None, 0, 0)
+
+    # An atom's job is found by its mass where no G was read; a molecule's without either is not.
+    given = CalculationResult(frequencies=[], molecular_mass=34.96885)
+    for rows, there in (([["Cl", 0.0, 0.0, 0.0]], True), ([["Cl", 0.0, 0.0, 0.0]] * 2, False)):
+        calculation = Calculation(geometry=rows, result=given)
+        assert thermo_model.has_thermochemistry(calculation) is there
+
+    put(open_client, f"/nodes/{ion}/kind", {"kind": "species"})
+    joined = edge(open_client, water, adduct)["id"]
+    body = {"species_id": ion, "direction": "joins", "count": 1}
+    put(open_client, f"/transitions/{joined}/species", body)
+    body = {"paths": [[water, adduct]], "reference_id": water, "level": key, "type": "G_qh"}
+    points = post(open_client, "/energies/profile", body, status=200)["profiles"][0]["points"]
+    expected = value(adduct)["value"] - value(water)["value"] - found["value"]
+    assert points[1]["relative"] == pytest.approx(expected, abs=1e-9)
+
+    # D95, D160: 1 M, another temperature and the species' own concentration.
+    r = GAS_CONSTANT / J_PER_MOL_HARTREE
+    settings(open_client, standard_state="1 M")
+    assert (value(ion)["value"] - found["value"]) * KCAL == pytest.approx(1.894, abs=1e-3)
+    settings(open_client, standard_state="1 atm", qh_temperature=350.0)
+    warm = -460.25 + 350.0 * (2.5 * r - (36.586 / 1000 / KCAL + 2.5 * r * math.log(350 / 298.15)))
+    assert abs(value(ion)["value"] - warm) < LINEAR_TOLERANCE  # S(298.15 K) 36.586 cal/mol-K
+    patch(open_client, f"/nodes/{ion}", {"concentration": {"kind": "molar", "molarity": 0.1}})
+    settings(open_client, qh_temperature=298.15)
+    shift = 1.8943 + 298.15 * r * KCAL * math.log(0.1)
+    assert (value(ion)["value"] - found["value"]) * KCAL == pytest.approx(shift, abs=1e-3)
 
 
 def test_inconsistent_rotational_data_is_a_parse_warning():

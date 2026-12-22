@@ -24,6 +24,15 @@ class Route:
     irc: list[str] | None = None  # D131: an IRC job's options as written (upper case)
     counterpoise: int | None = None  # D161: Counterpoise=N, the number of fragments
     frequency_scale: str | None = None  # D163: Scale=…, the thermochemistry's scale factor
+    # D327: a Gaussian TD-DFT or TDA job on an excited state's surface (an optimization,
+    # frequencies, an IRC, a scan, forces): the state, "TD", "TDA" or "TD(ROOT=2)". The level
+    # names it before the method (`levels.method_of`); `method` stays the functional.
+    excited: str | None = None
+    vertical: bool = False  # D327: TD or TDA at one structure: the ground state's energy
+
+    def with_state(self, method: str) -> str:
+        """D327: a spelling of the method with the excited state in front: `TD-B3LYP`."""
+        return f"{self.excited}-{method}" if self.excited and method else method
 
 
 # D158: the key in `ParsedStep.printed` (and the stored result's `printed`) of a frequency
@@ -213,6 +222,11 @@ def add_constraint(step: ParsedStep, description: str) -> None:
     """D157: add one constraint to a step, once."""
     if description not in step.constraints:
         step.constraints.append(description)
+
+
+def is_atom(step: ParsedStep) -> bool:
+    """D327: a single atom, whose frequency job has no frequencies to print."""
+    return len(step.final_geometry or []) == 1
 
 
 @dataclass

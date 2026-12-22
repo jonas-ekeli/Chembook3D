@@ -245,6 +245,35 @@ def test_not_a_gaussian_file():
             "# opt(ts) b3lyp/genecp empiricaldispersion=gd3bj",
             ("B3LYP", "GENECP", "ts_optimization", None, None),
         ),
+        # T-IMP-89 (D327): a comma inside a solvent's name; options after it still count.
+        (
+            "# M06/def2SVP SCRF=(Solvent=1,4-Dioxane,SMD)",
+            ("M06", "DEF2SVP", "single_point", "SMD", "1,4-dioxane"),
+        ),
+        (
+            "# M06/def2SVP SCRF=(SMD,Solvent=1,1,2-TriChloroEthane)",
+            ("M06", "DEF2SVP", "single_point", "SMD", "1,1,2-trichloroethane"),
+        ),
+        (
+            "# M06/def2SVP SCRF=(Solvent=E-1,2-DiChloroEthene)",
+            ("M06", "DEF2SVP", "single_point", "IEFPCM", "e-1,2-dichloroethene"),
+        ),
+        (
+            "# M06/def2SVP SCRF=(Solvent=n,n-DiMethylFormamide,Read)",
+            ("M06", "DEF2SVP", "single_point", "IEFPCM", "n,n-dimethylformamide"),
+        ),
+        (
+            "# M06/def2SVP SCRF=(SMD,Solvent=(Generic,Read))",
+            ("M06", "DEF2SVP", "single_point", "SMD", "generic"),
+        ),
+        (
+            "# M06/def2SVP scrf=(solvent=thf) scrf=smd",
+            ("M06", "DEF2SVP", "single_point", "SMD", "thf"),
+        ),
+        # A separate basis set: the method is the nearest word that is no job or setting.
+        ("# opt freq 6-31g(d) b3lyp", ("B3LYP", "6-31G(D)", "optimization", None, None)),
+        ("# b3lyp opt nosymm def2svp/w06", ("B3LYP", "DEF2SVP/W06", "optimization", None, None)),
+        ("# b3lyp/def2svp/w06", ("B3LYP", "DEF2SVP/W06", "single_point", None, None)),
     ],
 )
 def test_route_parsing(route, expected):
