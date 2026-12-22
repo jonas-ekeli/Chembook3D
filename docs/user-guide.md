@@ -49,6 +49,11 @@ of theory before anything is written; see the README for how a file is
 [matched to a node](../README.md#from-output-file-to-energy). A whole folder is imported with
 **Import this folder…** in the import dialog's file browser.
 
+A node made with **Import…** is put at a free spot, and the canvas moves to it. To add the file to
+a node you already have, choose it under **Import onto** in the preview. Do this for a file that
+prints no coordinates, such as an xTB single point or frequency job. When **Import** is greyed
+out, the reason is shown beside it.
+
 **Transitions, steps and branches.** Draw an arrow from one card to another to add a transition.
 Reaction steps (the stages of the mechanism) are listed in the outline, where you can reorder
 them; a node is placed on a step. Branches hold lines of descent, for example one per catalyst;

@@ -57,7 +57,7 @@ def test_xtb_file_without_coordinates_needs_a_node(open_client):
     # A15: an xTB single point prints no geometry, so it cannot make a node by itself.
     plan = upload(open_client, "dvb_sp.out", read("xtb", "dvb_sp.out"))
     assert plan["program"] == "xTB"
-    assert any("import the file onto the node" in b for b in plan["blockers"])
+    assert any("choose the node it was run on" in b for b in plan["blockers"])
 
 
 def test_xtb_optimization_then_frequency_job_onto_it(open_client):

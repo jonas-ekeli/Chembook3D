@@ -115,15 +115,16 @@ def test_batch_import_continues_the_pre_optimization(open_client, tmp_path):
 
 
 def test_batch_continues_from_a_calculation_of_other_elements(open_client, tmp_path):
-    # A Replace (D260) can leave a node with a calculation of another molecule than its own
-    # coordinates; batch matching still looks at that geometry, not only at the node's.
+    # A Replace (D260) before D326 could leave a node with a calculation of another molecule than
+    # its own coordinates; batch matching still looks at that geometry, not only at the node's.
     node_id = pre_optimized_node(open_client)
     plan = upload(open_client, "opt.log", g.opt_freq(PRE_END, DFT_END), node_id)
     commit(open_client, plan, target_node_id=node_id)
     sulfide = [("S", 16, *g.WATER[0][2:]), *g.WATER[1:]]
-    other = pre_optimization(g.moved(sulfide, 0.2), sulfide)
-    plan = upload(open_client, "other.log", other, node_id)
-    commit(open_client, plan, target_node_id=node_id, replace=True)
+    with open_client.app.state.investigation.sessions.begin() as session:
+        (pre, *_) = session.get(Node, node_id).calculations
+        assert levels.label(pre.level) == PRE
+        pre.geometry = [[a[0], *a[2:]] for a in sulfide]
     folder = tmp_path / "results"
     folder.mkdir()
     (folder / "run7_opt.log").write_text(g.opt_freq(sulfide, g.moved(sulfide, 0.4)), "utf-8")
