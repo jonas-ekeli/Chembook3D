@@ -85,11 +85,18 @@ def _call(lines: list[str]) -> list[str]:
 def _flag_value(args: list[str], *names: str) -> str | None:
     for n, arg in enumerate(args):
         for name in names:
-            if arg == name and n + 1 < len(args) and not args[n + 1].startswith("-"):
-                return args[n + 1]
+            following = args[n + 1] if arg == name and n + 1 < len(args) else "-"
+            # D325: the next word, a negative number too (`--chrg -1`), but never the next flag.
+            if not following.startswith("-") or re.fullmatch(r"-\d+", following):
+                return following
             if arg.startswith(name + "="):
                 return arg.split("=", 1)[1]
     return None
+
+
+# D325: the method flags xTB takes as one word.
+METHOD_FLAGS = {"--gfn0": "GFN0-xTB", "--gfn1": "GFN1-xTB", "--gfn2": "GFN2-xTB",
+                "--gfnff": "GFN-FF", "--gff": "GFN-FF"}  # fmt: skip
 
 
 def _method(lines: list[str], args: list[str]) -> str | None:
@@ -98,10 +105,11 @@ def _method(lines: list[str], args: list[str]) -> str | None:
             return match.group(1)
     if any(line.strip() == "|                 G F N - F F                 |" for line in lines):
         return "GFN-FF"
-    if "--gfnff" in args:
-        return "GFN-FF"
+    for arg in args:
+        if arg in METHOD_FLAGS:
+            return METHOD_FLAGS[arg]
     level = _flag_value(args, "--gfn")
-    return f"GFN{level}-xTB" if level else None
+    return METHOD_FLAGS.get(f"--gfn{level}", f"GFN{level}-xTB") if level else None
 
 
 def route_from_call(args: list[str], method: str | None) -> Route:
@@ -164,6 +172,7 @@ def _read_values(lines: list[str], start: int, pattern: re.Pattern[str]) -> list
     return values
 
 
+NO_VIBRATION = 1.0  # cm⁻¹: xTB's thermochemistry counts no smaller frequency as a vibration
 _EIGVAL = re.compile(r"^eigval :\s+(.*)$")
 _MASSES = re.compile(r"^\s+(\d+:.*)$")
 _SUMMARY = {
@@ -217,12 +226,38 @@ def thresholds_of(lines: list[str]) -> tuple[float, float] | None:
     return None
 
 
-def _parse_block(lines: list[str], step: ParsedStep) -> None:
+def _vibrations(values: list[float], linear: bool | None, atom_count: int | None) -> list[int]:
+    """D325: which of the printed frequencies are vibrations, as indexes: all but the 6
+    translations and rotations (5 for a linear molecule), which the projection leaves near zero
+    but not always at 0.00. In the whole list of 3N they are the smallest; in any other list (cut
+    off, or the size not known) only values as small as xTB itself leaves out are."""
+    zero = 5 if linear else 6
+    smallest = sorted(range(len(values)), key=lambda n: abs(values[n]))[:zero]
+    if linear is None or atom_count is None or len(values) != 3 * atom_count:
+        smallest = [n for n in smallest if abs(values[n]) <= NO_VIBRATION]
+    return [n for n in range(len(values)) if n not in smallest]
+
+
+def _atom_count(lines: list[str]) -> int | None:
+    """The number of atoms, from the element table (`1  6 C   1-6, 11, 12`) of the setup."""
+    rows = iter(lines[:2000])
+    if not any(line.split() == ["ID", "Z", "sym.", "atoms"] for line in rows):
+        return None
+    atoms: list[int] = []
+    for line in rows:
+        if not line.strip():
+            break
+        listed = re.sub(r"^\s*\d+\s+\d+\s+[A-Za-z]+", "", line)
+        atoms += [int(n) for n in re.findall(r"\d+", listed)]
+    return max(atoms, default=None)
+
+
+def _parse_block(lines: list[str], step: ParsedStep, atom_count: int | None = None) -> None:
     energies: list[float] = []
     total: float | None = None
     raw_frequencies: list[float] = []
     reduced_masses: list[float] = []
-    linear = False
+    linear: bool | None = None  # None until the thermo setup says
     scale: str | None = None  # D163: the "scaling factor" of the thermo setup
     cycle: tuple[float | None, float | None] = (None, None)  # D123b: the last cycle's change, gnorm
     i = 0
@@ -246,8 +281,8 @@ def _parse_block(lines: list[str], step: ParsedStep) -> None:
         elif stripped == "reduced masses (amu)" and not reduced_masses:
             pairs = _read_values(lines, i, _MASSES)
             reduced_masses = [float(v) for v in pairs if not v.endswith(":")]
-        elif re.match(r"^\s+:\s+linear\?\s+true", line):
-            linear = True
+        elif match := re.match(r"^\s+:\s+linear\?\s+(true|false)", line):
+            linear = match.group(1) == "true"
         elif match := re.match(r"^\s+:\s+symmetry\s+(\S+)\s+:", line):
             step.thermo["point_group"] = match.group(1).upper()
         elif match := re.match(r"^\s+:\s+scaling factor\s+(\d*\.?\d+)\s+:", line):
@@ -280,14 +315,7 @@ def _parse_block(lines: list[str], step: ParsedStep) -> None:
         step.geometry_criteria = [[] for _ in step.geometries[:-1]]
         step.geometry_criteria.append(criteria(*cycle, thresholds))
     if raw_frequencies:
-        # Drop the translations and rotations, printed as ±0.00 (5 for a linear molecule).
-        zero = 5 if linear else 6
-        kept, dropped = [], []
-        for n, value in enumerate(raw_frequencies):
-            if len(dropped) < zero and value == 0.0:
-                dropped.append(n)
-            else:
-                kept.append(n)
+        kept = _vibrations(raw_frequencies, linear, atom_count)
         step.frequencies = [raw_frequencies[n] for n in kept]
         if len(reduced_masses) == len(raw_frequencies):
             step.reduced_masses = [reduced_masses[n] for n in kept]
@@ -378,6 +406,10 @@ def parse(text: str) -> ParsedFile:
     termination = _termination(lines)
     held = constraints_of(lines)  # D157: held for the whole run, its Hessian included
 
+    # Frozen atoms leave other zeros than the translations and rotations, not 6 of them.
+    frozen = any("frozen atom" in description for description in held)
+    atom_count = None if frozen else _atom_count(lines)
+
     chunks = [(lines, route.job_type)]
     if route.compound_freq:
         start = next((n for n, line in enumerate(lines) if "Numerical Hessian" in line), None)
@@ -388,7 +420,7 @@ def parse(text: str) -> ParsedFile:
     for n, (chunk, job_type) in enumerate(chunks, start=1):
         step_route = Route(**{**route.__dict__, "job_type": job_type, "compound_freq": False})
         step = ParsedStep(index=n, route=step_route, charge=charge, multiplicity=multiplicity)
-        _parse_block(chunk, step)
+        _parse_block(chunk, step, atom_count)
         step.termination = "normal" if n < len(chunks) else termination
         if n > 1 and not step.geometries and steps[-1].geometries:
             step.geometries = [steps[-1].geometries[-1]]

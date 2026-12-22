@@ -153,6 +153,16 @@ def test_orca_opt_freq_is_two_steps():
     assert second.scf_energy == -382.05510711  # its own "Electronic energy"
     assert len(second.frequencies) == 54 and not second.missing
 
+    # D325: a starting Hessian (Calc_Hess) printed before the cycles is not the optimization's.
+    end = optimization.index("\n", optimization.index("FINAL SINGLE POINT ENERGY")) + 1
+    hessian = frequency[start:].split("****ORCA TERMINATED NORMALLY****")[0].replace("26.", "27.")
+    first_again, second_again = orca.parse(text[:end] + hessian + text[end:]).steps
+    assert (first_again, second_again) == (first, second)
+    alone = text[:end].replace("opt freq", "OptTS") + hessian + text[end:]
+    (step,) = orca.parse(alone).steps
+    assert step.job_type == "ts_optimization" and step.scf_energy is not None
+    assert not step.frequencies and not step.normal_modes and not step.thermo and not step.printed
+
 
 def test_orca_multi_job_file_reads_the_first_job():
     # A18: no sample has $new_job, so one is made by appending a second job to a frequency job.
@@ -200,7 +210,8 @@ def test_xtb_optimization():
 
 
 def test_xtb_frequency_job():
-    (step,) = xtb.parse(read("xtb", "dvb_ir.out")).steps
+    text = read("xtb", "dvb_ir.out")
+    (step,) = xtb.parse(text).steps
     assert step.job_type == "frequency"
     assert len(step.frequencies) == 54 and step.frequencies[0] == 26.15
     assert len(step.reduced_masses) == 54 and step.reduced_masses[0] == 8.66
@@ -211,6 +222,14 @@ def test_xtb_frequency_job():
     assert thermo["g"] == pytest.approx(step.scf_energy + thermo["g_corr"], abs=1e-9)
     assert (thermo["point_group"], thermo["symmetry_number"]) == ("C2H", 2)
     assert step.missing == ["geometry"]
+    # D325: translations and rotations printed off zero are dropped; a small imaginary mode stays.
+    zeros = (
+        "eigval :       -0.00    -0.00    -0.00    -0.00     0.00     0.00\neigval :       26.15"
+    )
+    assert zeros in text
+    near = "eigval :       -3.10    -0.02    -0.01     0.00     0.01     0.01\neigval :        1.20"
+    (moved,) = xtb.parse(text.replace(zeros, near)).steps
+    assert moved.frequencies == [-3.10, *step.frequencies[1:]]
 
 
 def test_xtb_ohess_is_two_steps():
@@ -245,10 +264,21 @@ def test_xtb_command_line(call, expected):
 
 def test_xtb_charge_and_multiplicity_from_the_command_line():
     text = read("xtb", "dvb_sp.out").replace(
-        ": xtb dvb_sp.xyz", ": xtb dvb_sp.xyz --chrg 1 --uhf 1"
+        ": xtb dvb_sp.xyz", ": xtb dvb_sp.xyz --chrg -1 --uhf 1"
     )
     (step,) = xtb.parse(text).steps
-    assert (step.charge, step.multiplicity) == (1, 2)
+    assert (step.charge, step.multiplicity) == (-1, 2)
+    assert xtb._flag_value(["-c", "-12", "--opt"], "--chrg", "-c") == "-12"
+    assert xtb._flag_value(["--chrg", "--opt"], "--chrg", "-c") is None  # never the next flag
+
+
+@pytest.mark.parametrize(
+    ("call", "method"),
+    [("--gfn1", "GFN1-xTB"), ("--gfn 1", "GFN1-xTB"), ("--gfn0", "GFN0-xTB"),
+     ("--gfnff", "GFN-FF"), ("--gfn ff", "GFN-FF"), ("--opt", None)],
+)  # fmt: skip
+def test_xtb_method_from_the_command_line(call, method):
+    assert xtb._method([], ["xtb", "a.xyz", *call.split()]) == method
 
 
 def test_xtb_abnormal_termination():

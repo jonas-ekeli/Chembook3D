@@ -94,7 +94,7 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 - Steps that only prepare a later optimization of the file (SCF guess, single point, stability check, frequency job at its start geometry) stay in the preview: `imports.setup_steps`, `StepPlan.prepares`, warning `SETUP` (D307); a Saga node import lists them in `steps_left_out` (`hpc_jobs._whole_file`). Repair `setup_steps` removes those an older version attached and, for a Saga parent cut short before D305, imports its left-out constrained optimization and frequency job beside the node (`repairs._finish_saga_parent`).
 - `services/levels.py`: levels of theory and the named custom basis sets and dispersions.
 - `services/basis_sets.py` reads a saved basis set back into shells and ECP terms and writes it as a Gaussian `.gbs` file (D94; routes `/api/custom-bases`, dialog `components/BasisSets.tsx`).
-- `services/warnings.py` computes W-* warnings; `units.py` holds the energy conversion factors.
+- `services/warnings.py` computes W-* warnings; `units.py` holds the energy conversion factors and physical constants (R in hartree/K, k/h).
 
 ### Geometry levels (D100, D204, D253, D255)
 
@@ -540,7 +540,7 @@ Routes for all of these are in `api/pathway.py`.
 
 ### Reading it back
 
-- `services/irc.py` reads the parts back from the copies (`read`: runs per direction, continuation and replacement, the mass-weighted distance after `geometry.place` onto the TS, end-point energies relative to the TS node; `summary`; `remove` is `import_undo` of the file).
+- `services/irc.py` reads the parts back from the copies (`read`: runs per direction, continuation and replacement, the mass-weighted distance after `geometry.place` onto the TS, end-point energies relative to the TS node, H/G/G_qh corrections read by `energies.correction_of` as for a node; `summary`; `remove` is `import_undo` of the file).
 - Routes `/api/nodes/{id}/irc`, `/irc/summary` and `DELETE /irc/files/{source_file_id}` in `api/irc.py`. `get_irc` is the MCP read tool (`structures=true` adds each point's coordinates).
 - Connection check (D132, A77): `irc.read` judges each end (its optimization, else the last point) against `_neighbours` (nodes on edges touching the TS or its group) by the bonds among `pathtools.active_atoms`, and sets `Side.connection` and `Side.same_as` (`imports._duplicates`). `_left_side` puts the end reaching an incoming edge's node on the left (points reversed and negated).
 - `irc.make_node` (POST `/irc/{direction}/node`) re-imports the end point's files as a new node.

@@ -40,10 +40,8 @@ from chembook3d.services.energies import (
     temperatures_text,
 )
 from chembook3d.services.records import RecordError, get, number_value, text_value
-from chembook3d.units import BOLTZMANN, GAS_CONSTANT, J_PER_MOL_HARTREE, PLANCK
+from chembook3d.units import K_OVER_H, R_HARTREE
 
-R_HARTREE = GAS_CONSTANT / J_PER_MOL_HARTREE  # hartree/K, as the reference script's R
-K_OVER_H = BOLTZMANN / PLANCK  # 1/(K s)
 FIELDS = ("name", "path", "level", "energy_type", "temperature", "compare_id", "notes")
 
 

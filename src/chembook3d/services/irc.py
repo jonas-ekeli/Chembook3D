@@ -711,28 +711,21 @@ def _end_value(
             value, message = None, "no frequency job on this end point"
         elif frequency.level_id != optimization.level_id:
             value, message = None, "the frequency job is at another level than the optimization"
-        elif energy_type in ("H", "G"):
-            correction = frequency.result.h_corr if energy_type == "H" else frequency.result.g_corr
-            value = None if correction is None else energy + correction
-            message = (
-                f"the frequency job has no printed {energy_type} correction"
-                if correction is None
-                else None
-            )
         else:
-            try:
-                qh = energy_service.quasi_harmonic(
-                    frequency, settings.qh_temperature, settings.qh_cutoff
-                )
-                value = energy + qh.g_corr
-            except thermochem.NotComputable as exc:
-                value, message = None, exc.message
-        if value is not None and energy_type != "H" and settings.standard_state == "1 M":
-            # D160: G's shift at its own job temperature, G_qh's at the G_qh temperature.
-            temperature = settings.qh_temperature
-            if energy_type == "G" and frequency.result.temperature:
-                temperature = frequency.result.temperature
-            value += thermochem.standard_state_correction(temperature)
+            # D325: read as a node's (a G printed at another pressure than 1 atm is refused).
+            found = energy_service.correction_of(
+                frequency,
+                energy_type,
+                lambda c: energy_service.quasi_harmonic(
+                    c, settings.qh_temperature, settings.qh_cutoff
+                ),
+                settings.qh_temperature,
+            )
+            value = None if found.value is None else energy + found.value
+            message = found.message
+            if value is not None and settings.standard_state == "1 M":
+                # D160: G's shift at its own job temperature, G_qh's at the G_qh temperature.
+                value += thermochem.standard_state_correction(found.temperature)
     relative = None
     if value is not None and optimization.level_id:
         key = energy_service.LevelKey(optimization.level_id, optimization.level_id)

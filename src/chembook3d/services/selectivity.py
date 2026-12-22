@@ -54,9 +54,8 @@ from chembook3d.services.energies import (
     temperatures_text,
 )
 from chembook3d.services.records import RecordError, get, number_value, text_value
-from chembook3d.units import GAS_CONSTANT, J_PER_MOL_HARTREE
+from chembook3d.units import HARTREE_IN, R_HARTREE
 
-R_HARTREE = GAS_CONSTANT / J_PER_MOL_HARTREE  # hartree/K, as the reference script's R
 CONFORMERS = ("boltzmann", "lowest")
 EXCESS = ("ee", "de", "none")
 FIELDS = (
@@ -242,7 +241,7 @@ def _name_of(node: Node) -> str:
 LEFT_OUT = (Status.REJECTED, Status.FAILED, Status.SUPERSEDED)
 # D156: members of one outcome this close in energy and within the duplicate tolerance in
 # geometry are one TS counted twice (0.1 kcal/mol).
-SAME_ENERGY = 0.1 / 627.5094740631
+SAME_ENERGY = 0.1 / HARTREE_IN["kcal/mol"]
 
 
 def _members(session: Session, outcome: SelectivityOutcome) -> tuple[list, list[str]]:

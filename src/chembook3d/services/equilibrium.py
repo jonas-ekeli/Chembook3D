@@ -56,11 +56,8 @@ from chembook3d.services.energies import (
 )
 from chembook3d.services.records import RecordError, get, number_value, text_value
 from chembook3d.services.selectivity import LEFT_OUT, SAME_ENERGY
-from chembook3d.units import BOLTZMANN, GAS_CONSTANT, J_PER_MOL_HARTREE, PLANCK
+from chembook3d.units import HARTREE_PER_KCAL, K_OVER_H, R_HARTREE
 
-R_HARTREE = GAS_CONSTANT / J_PER_MOL_HARTREE  # hartree/K
-K_OVER_H = BOLTZMANN / PLANCK  # 1/(K s)
-KCAL = 1 / 627.5094740631  # hartree per kcal/mol
 FIELDS = (
     "name",
     "members",
@@ -769,8 +766,8 @@ def result(
         if height > top["value"]:
             below = a if values[a] > top["value"] else b
             notes.append(
-                f"“{top['label']}” is {(height - top['value']) / KCAL:.2f} kcal/mol below "
-                f"“{states[below]['label']}”, so it counts at that conformer's energy (ΔG‡ 0 "
+                f"“{top['label']}” is {(height - top['value']) / HARTREE_PER_KCAL:.2f} kcal/mol "
+                f"below “{states[below]['label']}”, so it counts at that conformer's energy (ΔG‡ 0 "
                 "from there)."
             )
         for i in (a, b):
@@ -862,7 +859,7 @@ def result(
             f"No computed path of TSs joins {names} to “{states[lowest]['label']}”: their shares "
             "come from the energies alone, and how fast they exchange is not known."
         )
-    factor = math.exp(KCAL / rt)
+    factor = math.exp(HARTREE_PER_KCAL / rt)
     notes.append(
         f"An error of 1 kcal/mol in a ΔG changes a ratio by a factor of {factor:.1f} at "
         f"{temperature:g} K, and a rate by the same factor."

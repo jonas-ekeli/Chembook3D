@@ -97,7 +97,7 @@ Notes:
 | W-OPT-INC | Node carries the `optimization-incomplete` tag |
 | W-NOFREQ | Free energy requested but the node has no frequency calculation at the required level |
 | W-LINEAR | No longer raised: linear molecules get G_qh from the linear rigid rotor (D164; was D58, A14) |
-| W-QH | G_qh cannot be computed at the chosen temperature or cutoff (A14) |
+| W-QH | G_qh cannot be computed at the chosen temperature or cutoff (A14), or the file lists a frequency of 0 cm⁻¹ (D325) |
 | W-CHG | Calculations on one node disagree on charge or multiplicity; those for another state than the node's give none of its energies (D155) |
 | W-GEOM | A calculation's geometry does not match its node's geometry; never on a pre-optimization a later free optimization on the node started from (D168); an optimization the node's geometry did not come from shows it on its own row and on the values at its level, not on the node (D299) |
 | W-LINK | A single point or frequency job is linked to a calculation whose geometry its coordinates are not, or its geometry level was set by hand to a level while its coordinates are another of the node's geometries (D255) |

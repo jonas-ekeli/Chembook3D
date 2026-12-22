@@ -103,6 +103,12 @@ def test_unknown_file_is_refused(open_client):
     )
     assert response.status_code == 422
     assert "Gaussian, ORCA or xTB" in response.json()["detail"]
+    # D325: an output that ends inside a number is refused with a reason, not an error 500.
+    text = read("orca", "water_hf_solvent_cpcm.log")
+    cut = text[: text.index("0.476637   -") + len("0.476637   -")]
+    response = open_client.post("/api/imports", params={"filename": "w.out"}, content=cut)
+    assert response.status_code == 422
+    assert response.json()["detail"].startswith("w.out cannot be read: it seems to be cut off")
 
 
 # ---------- CREST (T-IMP-09, FR-IMP-10, FR-IMP-11) ----------

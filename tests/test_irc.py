@@ -274,9 +274,17 @@ def test_end_point_energies_relative_to_the_ts(open_client):
     assert end["values"]["G"]["relative"] == pytest.approx(-0.02)
     assert end["values"]["G_qh"]["relative"] is not None
     assert by_side["reverse"]["end_point"] is None
+    # D325: a G printed at another pressure than 1 atm is refused as on a node (D57); not G_qh.
+    text = g.end_point_opt_freq("reverse", 4, -52.46).replace("1.00000 Atm.", "10.00000 Atm.")
+    add(open_client, ts, "end-r.out", text, "end", "reverse")
+    sides = {s["direction"]: s for s in read(open_client, ts)["sides"]}
+    values = sides["reverse"]["end_point"]["values"]
+    assert values["G"]["value"] is None and values["G"]["relative"] is None
+    assert "used 10 atm" in values["G"]["message"]
+    assert values["G_qh"]["value"] == end["values"]["G_qh"]["value"]
     summary = open_client.get(f"/api/nodes/{ts}/irc/summary").json()
-    assert summary["optimizations"] == {"reverse": 0, "forward": 1}
-    assert summary["frequencies"] == {"reverse": 0, "forward": 1}
+    assert summary["optimizations"] == {"reverse": 1, "forward": 1}
+    assert summary["frequencies"] == {"reverse": 1, "forward": 1}
     # The TS's own energies are untouched: its frequency job is still its own.
     assert [c["type"] for c in calculations(open_client, ts)] == ["ts_optimization", "frequency"]
 
