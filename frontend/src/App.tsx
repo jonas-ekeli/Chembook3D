@@ -7,8 +7,6 @@ import {
   ApiError,
   setInvestigationIdentity,
   energyTypeName,
-  STATUS_LABEL,
-  STATUSES,
   SYNC_PROBLEMS,
   syncMessage,
   type Canvas,
@@ -32,19 +30,17 @@ import {
   type RemoteServer,
   type RemoteStatus,
   type Settings,
-  type Status,
   type SubInvestigation,
   type SyncConflict,
-  type Transition,
   type TransitionSides,
   type SyncStatus,
   type ViewState,
 } from './api'
 import { pathwayLabels, pathwayLegend } from './profileStyle'
-import { hiddenCount, NO_FILTERS, openProposals, type Filters, type Selection, type ViewMode } from './canvasView'
+import { NO_FILTERS, openProposals, type Filters, type Selection, type ViewMode } from './canvasView'
 import { BasisSetsDialog } from './components/BasisSets'
 import { BoxEndDialog, MoveToDialog, NewSubDialog, SubInspector } from './components/SubInvestigations'
-import { canvasOf, chainOf, contentsText, placeText, subName, subsOf, transitionCanvas, visibleCanvases } from './subCanvas'
+import { canvasOf, chainOf, subName, subsOf, transitionCanvas, visibleCanvases } from './subCanvas'
 import { CloudJobsDialog } from './components/CloudJobsDialog'
 import { useScanPathImports } from './cloudJobs'
 import { LocalJobsDialog } from './components/LocalJobsDialog'
@@ -64,7 +60,6 @@ import type { BuildRun } from './components/ClaudePanel'
 import { GModelBadge } from './components/GModelBadge'
 import { HistoryList } from './components/HistoryList'
 import { SettingsDialog } from './components/SettingsDialog'
-import { SETTINGS_SECTIONS } from './settingsSections'
 import { UndoImportDialog } from './components/UndoImportDialog'
 import { BatchImportDialog } from './components/BatchImportDialog'
 import { ImportDialog } from './components/ImportDialog'
@@ -97,22 +92,19 @@ import { LaunchNotices, ShutDownDialog } from './components/ShutDown'
 import { isShuttingDown } from './lifecycle'
 import { StartPage } from './components/StartPage'
 import { Menu, type MenuItem } from './components/MoreMenu'
-import { TIDY_MODES, type Positions, type TidyBox, type TidyLink } from './tidy'
-import { ContextMenu, type MenuHeading } from './components/ContextMenu'
+import type { Positions, TidyBox, TidyLink } from './tidy'
+import { ContextMenu } from './components/ContextMenu'
 import { CommandPalette, KeyListener, ShortcutsDialog } from './components/CommandPalette'
 import {
   dialogOpen,
   isPaletteKey,
   MAC,
-  MOD,
   PALETTE_KEY,
   request,
   typingIn,
-  type PaletteEntry,
   type Request,
 } from './commands'
-import { cardEnergy, minus } from './cardEnergy'
-import { Icon, type IconName } from './icons'
+import { Icon } from './icons'
 import { useLive } from './live'
 import { usePageCommands, type PageResult } from './pageCommands'
 import type { HydrogenMode } from './chem'
@@ -125,7 +117,6 @@ import {
   ConflictDialog,
   LinkDialog,
   SyncChip,
-  SyncState,
   UpgradeDialog,
 } from './components/SyncDialogs'
 import {
@@ -135,8 +126,19 @@ import {
   SelectionInspector,
   TransitionInspector,
 } from './components/PathwayInspectors'
-import { groupActions, selectionActions } from './panelActions'
 import { useStable } from './stable'
+import {
+  endLabel,
+  investigationItems,
+  menuContent,
+  nodeOrSpeciesName,
+  type ImportRequest,
+  type InspectorSelection,
+  type MenuContext,
+  type PlaceEntry,
+  type Placing,
+} from './appMenus'
+import { paletteEntries, type PaletteContext } from './paletteEntries'
 
 type LockPrompt = {
   folder: string
@@ -146,33 +148,6 @@ type LockPrompt = {
   /** D235: what Open anyway (or Upgrade) does instead of opening the folder: make a playground of it. */
   again?: (force: boolean, upgrade: boolean) => void
 }
-
-/** One import dialog at a time; dropped files wait in a queue (WF-04: one or more files). */
-type ImportRequest = {
-  targetId: string | null
-  files: File[]
-  position: { x: number; y: number } | null
-  /** Create a free species rather than a node (D69). */
-  species?: boolean
-  /** D122e: an output on an SSH server instead of a file here. */
-  remote?: { server: string; path: string }
-  /** D123c: the file read in the Inspect window, staged from its copy. */
-  inspection?: { id: string; name: string }
-  /** D137: a joined scan from the scan editor, shown on this edge only. */
-  pathEdge?: string | null
-  /** D318: a conformer search's ensemble, with the level, charge and multiplicity it ran with. */
-  ensemble?: { method: string; charge: number; multiplicity: number }
-}
-
-/** An edge's end as the scan editor lists it: the node's label, or the group's. */
-function endLabel(canvas: Canvas, id: string): string {
-  const node = canvas.nodes.find((n) => n.id === id)
-  if (node) return nodeName(node)
-  const group = canvas.groups.find((g) => g.id === id)
-  return group ? group.label || 'Group' : '?'
-}
-
-type InspectorSelection = Selection | { kind: 'branch'; id: string }
 
 const EMPTY_CANVAS: Canvas = { nodes: [], species: [], steps: [], branches: [], transitions: [], groups: [], notes: [] }
 
@@ -293,8 +268,7 @@ function App() {
   const ask = (target: string, action: string) => setAsked(request(target, action))
   // D314 (d): where the node or group the menu (or the palette) is on fits on the pathways of the
   // profile the drawer has open, asked for when it opens (`entries` is null while asking).
-  type PlaceEntry = { label: string; side: 'after' | 'before' | null; at: number; why: string | null }
-  const [placing, setPlacing] = useState<{ id: string; profile: string | null; entries: PlaceEntry[] } | null>(null)
+  const [placing, setPlacing] = useState<Placing | null>(null)
   // A right-click selects what it is on, as a click does, and opens its menu; on a node or
   // group of a multi-selection it keeps the selection and offers the selection's actions.
   const openMenu: CanvasContextMenu = useCallback(
@@ -2314,102 +2288,6 @@ function App() {
       )
   }
 
-  const syncItems: MenuItem[] = investigation.playground
-    ? []
-    : [
-        investigation.linked
-          ? {
-              label: 'Sync with GitHub',
-              icon: 'branch',
-              detail: <SyncState status={sync} busy={syncing} />,
-              disabled: syncing,
-              onSelect: syncNow,
-              separated: true,
-            }
-          : { label: 'Sync with GitHub…', icon: 'branch', onSelect: () => setLinking(true), separated: true },
-      ]
-  // D180: the investigation menu's commands; the palette offers them too (D184).
-  const investigationItems: MenuItem[] = [
-    { label: 'New investigation…', icon: 'plus', onSelect: () => setPicker('create') },
-    { label: 'Open investigation…', icon: 'folder', onSelect: () => setPicker('open') },
-    { label: 'Close investigation', icon: 'x', onSelect: close },
-    // D235: a playground stays on this computer, so it has no Sync (Q71)
-    ...syncItems,
-    {
-      label: 'Share read-only copy…',
-      icon: 'share',
-      title: 'Save a read-only HTML file to send to others (D79)',
-      onSelect: () => {
-        setShareError(null)
-        setShareOrigins(true)
-        setSharing('ask')
-      },
-    },
-    ...(investigation.playground || investigation.read_only
-      ? []
-      : [
-          {
-            label: 'Archive to long-term storage…',
-            icon: 'folder' as const,
-            title: 'Copy the calculations from the work cluster to long-term storage, sorted as the investigation is (D315)',
-            onSelect: () => setArchiving({ server: null, run: null }),
-          },
-        ]),
-    {
-      label: 'Basis sets',
-      icon: 'book',
-      title: 'The saved custom basis sets, to inspect and download (D94)',
-      onSelect: () => setShowBases(true),
-    },
-    {
-      label: 'Shut down Chembook3D',
-      icon: 'power',
-      danger: true,
-      separated: true,
-      title: 'Close the investigation and stop Chembook3D',
-      onSelect: () => setShuttingDown(true),
-    },
-  ]
-
-  // D184: the right-click menus and the palette. Every entry runs what a panel, the outline or a
-  // bar already does: directly when App holds it, else asked of the panel (`ask`), which runs its
-  // own code with its own checks and dialogs.
-  const nodeOrSpeciesName = (n: Node) => n.label || (n.kind === 'species' ? 'Untitled species' : 'Untitled node')
-  const startPathway = () => {
-    setView('canvas')
-    setDrawerOpen(true)
-    ask('drawer', 'start')
-  }
-  /** D314 (d): the drawer adds `id` to the pathway (by its place in the profile) as it has it now. */
-  const placeOnProfile = (profile: string, side: 'after' | 'before', at: number, id: string) => {
-    setView('canvas')
-    setDrawerOpen(true)
-    ask('drawer', `place:${side}:${at}:${id}:${profile}`)
-  }
-  /** D314 (d): "Add to energy profile ▸": where `id` fits on each pathway of the profile open in
-   * the drawer, and starting a new pathway with it. */
-  const addToProfile = (id: string, separated: boolean): MenuItem => {
-    const found = placing?.id === id ? placing : null
-    return {
-      label: 'Add to energy profile',
-      icon: 'chart',
-      separated,
-      onSelect: () => undefined,
-      aside: found ? undefined : '…',
-      title: found ? undefined : 'Looking for where it fits',
-      items: [
-        ...(found?.entries ?? []).map(
-          (entry): MenuItem => ({
-            label: entry.label,
-            disabled: !entry.side,
-            title: entry.why ?? undefined,
-            onSelect: () => entry.side && found?.profile && placeOnProfile(found.profile, entry.side, entry.at, id),
-          }),
-        ),
-        { label: 'Start a new pathway here', separated: !!found?.entries.length, onSelect: startPathway },
-      ],
-    }
-  }
   const importOnto = (id: string) => setImportRequest({ targetId: id, files: [], position: null })
   // As the coordinates' Copy does (FR-3D-06).
   const copyXyz = (node: Node) => {
@@ -2419,574 +2297,34 @@ function App() {
       () => setError('The browser did not allow copying; use Copy under Coordinates in the node’s panel.'),
     )
   }
-  const statusItems = (current: Status, set: (status: Status) => Promise<unknown>): MenuItem => ({
-    label: 'Status',
-    icon: 'clock',
-    aside: STATUS_LABEL[current],
-    onSelect: () => undefined,
-    items: STATUSES.map((s) => ({
-      label: s.label,
-      checked: s.value === current,
-      onSelect: () => void set(s.value).then(reload, (err: unknown) => setError(errorText(err))),
-    })),
-  })
   const goTo = (id: string) =>
     canvas.groups.some((g) => g.id === id)
       ? selectGroup(id)
       : subs.some((b) => b.id === id)
         ? selectSub(id)
         : selectNode(id, true)
-  // D193: "Move to…" and "Move into new sub-investigation…", for a record or the selection.
-  const moveItems = (ids: string[]): MenuItem[] => [
-    { label: 'Move to…', icon: 'layers', separated: true, onSelect: () => setSubDialog({ kind: 'move', ids }) },
-    {
-      label: 'Move into new sub-investigation…',
-      icon: 'layers',
-      onSelect: () => setSubDialog({ kind: 'new', ids }),
-    },
-  ]
-
-  const nodeItems = (node: Node): MenuItem[] => {
-    const species = node.kind === 'species'
-    const others = canvas.groups.filter((g) => g.id !== node.group_id)
-    const items: (MenuItem | false)[] = [
-      {
-        label: 'Open 3D view',
-        icon: 'cube',
-        shortcut: 'Space',
-        disabled: !node.xyz,
-        detail: node.xyz ? undefined : 'No coordinates yet',
-        onSelect: () => ask(node.id, 'open-3d'),
-      },
-      !species && {
-        label: referenceId === node.id ? 'Energy reference' : 'Set as energy reference',
-        icon: 'target',
-        shortcut: 'R',
-        disabled: referenceId === node.id,
-        onSelect: () => setReferenceId(node.id),
-      },
-      {
-        label: species ? 'Import output onto species…' : 'Import output onto node…',
-        icon: 'upload',
-        shortcut: 'I',
-        onSelect: () => importOnto(node.id),
-      },
-      { label: 'Edit structure in 3D…', icon: 'pencil', onSelect: () => setEditingNode(node.id) },
-      node.atom_count > 0 && { label: 'Refine geometry…', icon: 'flask', onSelect: () => setRefineNode(node.id) },
-      node.atom_count > 0 && { label: 'Single point on this computer…', icon: 'flask', onSelect: () => setSinglePoint([node.id]) },
-      node.atom_count > 0 && { label: 'Conformer search (CREST)…', icon: 'flask', onSelect: () => setConformerNode(node.id) },
-      species &&
-        node.atom_count > 0 && {
-          label: 'Merge another species into this one…',
-          icon: 'layers',
-          title: 'D262: the other free species dissolves into this one, its calculations moving onto it',
-          onSelect: () => setNodeMerge([node, null]),
-        },
-      !species &&
-        node.role === 'transition_state' && { label: 'IRC…', icon: 'wave', onSelect: () => setIrcNode(node.id) },
-      !species && addToProfile(node.id, true),
-      !species && {
-        label: 'Add to group',
-        icon: 'group',
-        disabled: others.length === 0,
-        title: others.length ? undefined : 'There is no group yet',
-        onSelect: () => undefined,
-        items: others.map((g) => ({
-          label: g.label || 'Group',
-          onSelect: () => {
-            // A20: the selection inspector's Add to group, with the group and this node selected.
-            setSelection(null)
-            setMulti([g.id, node.id])
-            ask('selection', 'add-to-group')
-          },
-        })),
-      },
-      { ...statusItems(node.status, (status) => api.updateNode(node.id, { status })), separated: species },
-      !species && { label: 'Add pinned note', icon: 'note', onSelect: () => setNoteEditing({ nodeId: node.id }) },
-      ...(species ? [] : moveItems([node.id])),
-      {
-        label: 'Copy xyz',
-        icon: 'copy',
-        shortcut: `${MOD} C`,
-        separated: true,
-        disabled: !node.xyz,
-        onSelect: () => copyXyz(node),
-      },
-      {
-        label: species ? 'Delete species…' : 'Delete node…',
-        icon: 'trash',
-        shortcut: 'Del',
-        danger: true,
-        onSelect: () => ask(node.id, 'delete'),
-      },
-    ]
-    return items.filter((item): item is MenuItem => !!item)
-  }
-
-  const groupItems = (group: Group): MenuItem[] => {
-    const open = expanded.has(group.id)
-    const items: (MenuItem | false)[] = [
-      { label: open ? 'Collapse group' : 'Expand group', icon: 'group', onSelect: () => toggleGroup(group.id) },
-      {
-        label: referenceId === group.id ? 'Energy reference' : 'Set as energy reference',
-        icon: 'target',
-        shortcut: 'R',
-        disabled: referenceId === group.id,
-        onSelect: () => setReferenceId(group.id),
-      },
-      addToProfile(group.id, false),
-      group.member_ids.length > 1 && { label: 'Order members…', icon: 'arrowdown', onSelect: () => orderGroup(group.id) },
-      ...groupActions(group, canvas).map(
-        (action, index): MenuItem => ({
-          label: action.label,
-          icon: action.key === 'overlay' ? 'cube' : action.key === 'single-point' ? 'flask' : 'target',
-          title: action.title,
-          disabled: action.disabled,
-          separated: index === 0,
-          onSelect: () => ask(group.id, action.key),
-        }),
-      ),
-      ...moveItems([group.id]),
-      {
-        label: 'Remove group…',
-        icon: 'trash',
-        shortcut: 'Del',
-        danger: true,
-        separated: true,
-        onSelect: () => ask(group.id, 'remove'),
-      },
-    ]
-    return items.filter((item): item is MenuItem => !!item)
-  }
-
-  const subItems = (sub: SubInvestigation): MenuItem[] => [
-    { label: 'Open', icon: 'enter', onSelect: () => setCanvasId(sub.id) },
-    {
-      label: expanded.has(sub.id) ? 'Collapse' : 'Expand here',
-      icon: 'layers',
-      onSelect: () => toggleGroup(sub.id),
-    },
-    ...moveItems([sub.id]),
-    {
-      label: 'Remove sub-investigation…',
-      icon: 'trash',
-      shortcut: 'Del',
-      danger: true,
-      separated: true,
-      onSelect: () => ask(sub.id, 'remove'),
-    },
-  ]
-
-  const edgeItems = (edge: Transition): MenuItem[] => [
-    { label: `Go to start: ${endLabel(canvas, edge.source_id)}`, icon: 'arrowright', onSelect: () => goTo(edge.source_id) },
-    { label: `Go to end: ${endLabel(canvas, edge.target_id)}`, icon: 'arrowright', onSelect: () => goTo(edge.target_id) },
-    { ...statusItems(edge.status, (status) => api.updateTransition(edge.id, { status })), separated: true },
-    { label: 'Free species…', icon: 'flask', onSelect: () => ask(edge.id, 'species') },
-    {
-      label: 'Delete transition…',
-      icon: 'trash',
-      shortcut: 'Del',
-      danger: true,
-      separated: true,
-      onSelect: () => ask(edge.id, 'delete'),
-    },
-  ]
-
-  const SELECTION_ICONS: Record<string, IconName> = {
-    'add-to-group': 'group',
-    'create-group': 'group',
-    overlay: 'cube',
-    match: 'link',
-    merge: 'layers',
-    'scan-path': 'wave',
-    'ts-guess': 'flask',
-    'single-point': 'flask',
-    sterics: 'target',
-    selectivity: 'chart',
-    equilibrium: 'chart',
-  }
-  // D199, D207: each way Tidy can lay the cards out.
-  const tidyItems = (what: 'tidy' | 'tidy-all'): MenuItem[] =>
-    TIDY_MODES.map(({ mode: layout, label, title }) => ({ label, title, onSelect: () => ask('canvas', `${what}:${layout}`) }))
-  const selectionItems = (): MenuItem[] => [
-    ...(multiNodes.length + multiGroups.length >= 2 ? selectionActions(multiNodes, multiGroups, canvas) : []).map(
-      (action): MenuItem => ({
-        label: action.label,
-        icon: SELECTION_ICONS[action.key],
-        title: action.title,
-        disabled: action.disabled,
-        separated: action.key === 'match' || action.key === 'selectivity',
-        onSelect: () => ask('selection', action.key),
-      }),
-    ),
-    ...moveItems(multi),
-    { label: 'Fit to selection', icon: 'fit', shortcut: 'F', separated: true, onSelect: () => ask('canvas', 'fit') },
-    { label: 'Tidy selection', icon: 'tidy', onSelect: () => ask('canvas', 'tidy'), items: tidyItems('tidy') },
-    ...(tidyUndo ? [{ label: 'Undo tidy', icon: 'undo', onSelect: undoTidy } satisfies MenuItem] : []),
-  ]
-
-  const paneItems = (at: { x: number; y: number }): MenuItem[] => [
-    { label: 'Add node here', icon: 'plus', onSelect: () => addNode(at) },
-    {
-      label: 'Import file here…',
-      icon: 'upload',
-      onSelect: () => setImportRequest({ targetId: null, files: [], position: at }),
-    },
-    { label: 'Fit view', icon: 'fit', shortcut: 'F', separated: true, onSelect: () => ask('canvas', 'fit-all') },
-    { label: 'Tidy canvas', icon: 'tidy', onSelect: () => ask('canvas', 'tidy-all'), items: tidyItems('tidy-all') },
-    ...(tidyUndo ? [{ label: 'Undo tidy', icon: 'undo', onSelect: undoTidy } satisfies MenuItem] : []),
-    { label: 'Search and commands…', icon: 'search', shortcut: PALETTE_KEY, onSelect: () => setPalette(true) },
-    { label: 'Keyboard shortcuts', icon: 'keyboard', shortcut: '?', onSelect: () => setShortcuts(true) },
-  ]
-
-  const stepName = (id: string | null) => {
-    const step = id ? canvas.steps.find((s) => s.id === id) : undefined
-    return step ? step.name || 'Unnamed step' : null
-  }
-  const branchName = (id: string | null) => {
-    const branch = id ? canvas.branches.find((b) => b.id === id) : undefined
-    return branch ? branch.name || 'Unnamed branch' : null
-  }
-
-  /** The open menu's heading and entries; none when its record is gone. */
-  const menuContent = (): { label: string; heading: MenuHeading; items: MenuItem[] } | null => {
-    if (!menu) return null
-    const { target } = menu
-    if (target.kind === 'node') {
-      const node = canvas.nodes.find((n) => n.id === target.id)
-      if (!node) return null
-      const detail = [node.role === 'transition_state' ? 'TS' : null, stepName(node.step_id)].filter(Boolean).join(' · ')
-      return {
-        label: 'Node actions',
-        heading: { title: nodeOrSpeciesName(node), detail: detail || undefined },
-        items: nodeItems(node),
-      }
-    }
-    if (target.kind === 'group') {
-      const group = canvas.groups.find((g) => g.id === target.id)
-      if (!group) return null
-      const count = group.member_ids.length
-      return {
-        label: 'Group actions',
-        heading: { title: group.label || 'Group', detail: `group · ${count} member${count === 1 ? '' : 's'}` },
-        items: groupItems(group),
-      }
-    }
-    if (target.kind === 'sub') {
-      const sub = subs.find((b) => b.id === target.id)
-      if (!sub) return null
-      return {
-        label: 'Sub-investigation actions',
-        heading: { title: subName(sub), detail: 'sub-investigation' },
-        items: subItems(sub),
-      }
-    }
-    if (target.kind === 'edge') {
-      const edge = canvas.transitions.find((t) => t.id === target.id)
-      if (!edge) return null
-      return {
-        label: 'Transition actions',
-        heading: {
-          title: `${endLabel(canvas, edge.source_id)} → ${endLabel(canvas, edge.target_id)}`,
-          detail: 'transition',
-        },
-        items: edgeItems(edge),
-      }
-    }
-    if (target.kind === 'selection') {
-      if (multiNodes.length + multiGroups.length + multiSubs.length < 2) return null
-      const parts = [
-        multiNodes.length && `${multiNodes.length} node${multiNodes.length === 1 ? '' : 's'}`,
-        multiGroups.length && `${multiGroups.length} group${multiGroups.length === 1 ? '' : 's'}`,
-        multiSubs.length && `${multiSubs.length} sub-investigation${multiSubs.length === 1 ? '' : 's'}`,
-      ].filter(Boolean)
-      return { label: 'Selection actions', heading: { title: `${parts.join(' and ')} selected` }, items: selectionItems() }
-    }
-    if (target.kind === 'pane')
-      return { label: 'Canvas actions', heading: { title: 'Canvas' }, items: paneItems(target.at) }
-    return null
-  }
-
-  /** D184: the palette's entries: the selection's commands first, then the app's; the nodes,
-   * branches and steps. A command's submenu is one entry per choice. */
-  const paletteEntries = (): PaletteEntry[] => {
-    const entries: PaletteEntry[] = []
-    const command = (id: string, label: string, icon: IconName, run: () => void, extra: Partial<PaletteEntry> = {}) =>
-      entries.push({ id: `command:${id}`, group: 'Commands', label, icon, run, ...extra })
-    const fromMenu = (prefix: string, items: MenuItem[]) => {
-      for (const item of items) {
-        if (item.disabled) continue
-        if (item.items) {
-          for (const choice of item.items)
-            if (!choice.disabled && !choice.checked)
-              command(
-                `${prefix}:${item.label}:${choice.label}`,
-                `${prefix}: ${item.label}: ${choice.label}`,
-                item.icon ?? 'more',
-                choice.onSelect,
-              )
-        } else {
-          command(`${prefix}:${item.label}`, `${prefix}: ${item.label}`, item.icon ?? 'more', item.onSelect, {
-            shortcut: item.shortcut,
-          })
-        }
-      }
-    }
-    if (multiNodes.length + multiGroups.length + multiSubs.length >= 2) fromMenu('Selection', selectionItems())
-    else if (selectedNode) fromMenu(nodeOrSpeciesName(selectedNode), nodeItems(selectedNode))
-    else if (selectedGroup) fromMenu(selectedGroup.label || 'Group', groupItems(selectedGroup))
-    else if (selectedSub) fromMenu(subName(selectedSub), subItems(selectedSub))
-    else if (selectedEdge)
-      fromMenu(
-        `${endLabel(canvas, selectedEdge.source_id)} → ${endLabel(canvas, selectedEdge.target_id)}`,
-        edgeItems(selectedEdge),
-      )
-
-    const onCanvas = (run: () => void) => () => {
-      setView('canvas')
-      run()
-    }
-    command('add-node', 'Add node', 'plus', onCanvas(() => addNode()))
-    const importFiles = () => setImportRequest({ targetId: null, files: [], position: null })
-    command('import', 'Import output files…', 'upload', importFiles, { keywords: 'Gaussian ORCA xTB CREST' })
-    command('add-species', 'Add free species', 'plus', addSpecies)
-    command('import-species', 'Import free species…', 'upload', () =>
-      setImportRequest({ targetId: null, files: [], position: null, species: true }),
-    )
-    command('view-canvas', 'Go to Canvas', 'hexagon', () => setView('canvas'))
-    command('view-history', 'Go to History', 'clock', () => setView('history'))
-    command('view-analyses', 'Go to Analyses', 'chart', () => setView('analyses'))
-    const analysis = (action: string) => () => {
-      setOpenAnalysis(null)
-      setView('analyses')
-      ask('analyses', action)
-    }
-    command('new-selectivity', 'New selectivity', 'chart', analysis('new-selectivity'), {
-      keywords: 'compare TSs ΔΔG‡ ratio ee de',
-    })
-    command('new-turnover', 'New turnover', 'chart', analysis('new-turnover'), { keywords: 'TOF energetic span cycle' })
-    command('new-equilibrium', 'New conformer equilibrium', 'chart', analysis('new-equilibrium'), {
-      keywords: 'populations Boltzmann',
-    })
-    const modes: [ViewMode, string, string][] = [
-      ['compact', 'Compact', 'C'],
-      ['energy', 'Energy', 'E'],
-      ['structure', 'Structure', 'S'],
-    ]
-    for (const [value, label, key] of modes)
-      if (mode !== value)
-        command(`mode-${value}`, `Node view: ${label}`, 'cube', onCanvas(() => chooseMode(value)), { shortcut: key })
-    command('fit', 'Fit view', 'fit', onCanvas(() => ask('canvas', 'fit')), { shortcut: 'F', keywords: 'zoom' })
-    for (const { mode: layout, label } of TIDY_MODES)
-      command(`tidy-${layout}`, `Tidy canvas: ${label}`, 'tidy', onCanvas(() => ask('canvas', `tidy-all:${layout}`)), {
-        keywords: 'layout arrange overlap columns springs force cycle',
-      })
-    if (tidyUndo) command('undo-tidy', 'Undo tidy', 'undo', onCanvas(undoTidy), { keywords: 'layout positions' })
-    for (const item of groupsItems)
-      if (!item.disabled)
-        command(item.label.toLowerCase().replaceAll(' ', '-'), item.label, 'group', onCanvas(item.onSelect), {
-          keywords: 'open close fold unfold members',
-        })
-    const drawer = drawerOpen ? 'Hide profile and table' : 'Show profile and table'
-    command('drawer', drawer, 'bottompanel', onCanvas(() => setDrawerOpen(!drawerOpen)), {
-      shortcut: 'P',
-      keywords: 'energy profile drawer pathway',
-    })
-    // D330: what the Export menus of the drawer and the canvas offer.
-    if (levelKey && drawerPaths.length)
-      for (const [format, label] of [
-        ['csv', 'Export energy table as CSV'],
-        ['png', 'Export profile as PNG'],
-        ['svg', 'Export profile as SVG'],
-      ] as const)
-        command(
-          `export-${format}`,
-          label,
-          'download',
-          onCanvas(() => {
-            setDrawerOpen(true)
-            ask('drawer', `export:${format}`)
-          }),
-          { keywords: 'download figure image' },
-        )
-    if (view === 'canvas' && canvas.nodes.length)
-      for (const [part, partName] of [
-        ['full', 'whole canvas'],
-        ['viewport', 'visible area'],
-      ])
-        for (const format of ['png', 'svg'])
-          command(
-            `image-${part}-${format}`,
-            `Export canvas image: ${partName} as ${format.toUpperCase()}`,
-            'download',
-            () => ask('canvas', `export:${part}:${format}`),
-            { keywords: 'download figure picture' },
-          )
-    command('edge-energies', edgeEnergies ? 'Hide energies on arrows' : 'Show energies on arrows', 'chart', () =>
-      setEdgeEnergies(!edgeEnergies),
-    )
-    for (const level of energyOptions?.levels ?? [])
-      if (level.key !== levelKey)
-        command(`level-${level.key}`, `Energies: ${level.label}`, 'flask', () => setEnergyLevel(level.key), {
-          keywords: 'level of theory',
-        })
-    for (const type of levelOption?.types ?? []) {
-      if (type === shownType) continue
-      const name = energyTypeName(
-        type,
-        energyOptions?.temperature,
-        energyOptions?.cutoff,
-        energyOptions?.standard_state,
-        levelOption?.job_temperatures,
-      )
-      command(`type-${type}`, `Energy type: ${name}`, 'flask', () => setEnergyType(type))
-    }
-    if (levelOption?.bsse)
-      command('bsse', withBsse ? 'Energies without BSSE' : 'Energies with BSSE', 'flask', () => setWithBsse(!withBsse))
-    if (hiddenCount(filters)) command('filters-all', 'Filters: show all', 'filter', () => setFilters(NO_FILTERS))
-    if (openProposals(canvas) || filters.review)
-      command('filter-review', filters.review ? 'Filter: show all edges, not only those to review' : 'Filter: only edges to review', 'filter', () =>
-        setFilters({ ...filters, review: !filters.review }),
-      )
-    const filter = (key: 'branches' | 'statuses' | 'steps', value: string, label: string) => {
-      const off = filters[key].includes(value)
-      command(`filter-${key}-${value}`, `Filter: ${off ? 'show' : 'hide'} ${label}`, 'filter', () =>
-        setFilters({ ...filters, [key]: off ? filters[key].filter((v) => v !== value) : [...filters[key], value] }),
-      )
-    }
-    for (const b of canvas.branches) filter('branches', b.id, `branch ${b.name || 'Unnamed branch'}`)
-    for (const st of STATUSES) filter('statuses', st.value, `${st.label.toLowerCase()} nodes and transitions`)
-    for (const st of canvas.steps) filter('steps', st.id, `step ${st.name || 'Unnamed step'}`)
-    command('scan-editor', 'Scan editor', 'wave', () => openScanEditor([]))
-    // D235 (Q71): cloud jobs need a linked repository, which a playground never has
-    if (!investigation.playground) command('cloud-jobs', 'Cloud jobs', 'cloud', () => setShowJobs(true))
-    command('local-jobs', 'Local jobs', 'flask', () => setShowLocalJobs(true))
-    command('claude', sideTab === 'claude' ? 'Hide the Claude panel' : 'Claude panel', 'spark', () =>
-      setSideTab(sideTab === 'claude' ? null : 'claude'),
-    )
-    if (!investigation.read_only)
-      command('build-mechanism', 'Build mechanism from folder…', 'spark', () => setBuilding(true), {
-        keywords: 'Claude playground outputs import link',
-      })
-    if (remote?.enabled)
-      command('hpc', hpcLabel(remote.servers), 'terminal', () => {
-        const first = remote.servers.find((server) => server.connected)
-        setSideTab(first?.id ?? HPC)
-      }, { keywords: 'cluster server ssh Saga' })
-    for (const item of investigationItems)
-      if (!item.disabled)
-        command(`investigation:${item.label}`, item.label, item.icon ?? 'more', item.onSelect, { keywords: 'investigation' })
-    command('settings', 'Settings', 'sliders', () => openSettings())
-    for (const [id, title] of Object.entries(SETTINGS_SECTIONS))
-      command(`settings-${id}`, `Settings: ${title}`, 'sliders', () => openSettings(id), {
-        keywords: id === 'thermochemistry' ? 'quasi-harmonic G temperature cutoff standard state 1 M' : undefined,
-      })
-    // D185: the theme, as in Settings, General.
-    for (const [theme, label] of [
-      ['light', 'Light'],
-      ['dark', 'Dark'],
-      ['system', 'Follow system'],
-    ] as const)
-      if (settings && settings.theme !== theme)
-        command(
-          `theme-${theme}`,
-          `Theme: ${label}`,
-          'moon',
-          () => {
-            api.saveSettings({ theme }).then(setSettings, (err: unknown) => setError(errorText(err)))
-          },
-          { keywords: 'dark mode light mode colours' },
-        )
-    command('shortcuts', 'Keyboard shortcuts', 'keyboard', () => setShortcuts(true), { shortcut: '?' })
-
-    for (const node of [...canvas.nodes, ...canvas.species]) {
-      const energy = node.kind === 'species' ? null : cardEnergy(canvasEnergy, node.id)
-      const branch = branchName(node.branch_id)
-      const place = node.kind === 'species' ? '' : placeText(canvas, node.id)
-      const detail = [
-        node.kind === 'species' ? 'free species' : stepName(node.step_id),
-        branch && `branch ${branch}`,
-        place,
-        energy?.value != null && energy.value !== '…' ? `${energy.type} ${minus(energy.value)}` : null,
-      ].filter(Boolean)
-      entries.push({
-        id: `node:${node.id}`,
-        group: 'Nodes',
-        label: nodeOrSpeciesName(node),
-        icon: 'cube',
-        ts: node.role === 'transition_state' && node.kind !== 'species',
-        detail: detail.join(' · ') || undefined,
-        keywords: [
-          stepName(node.step_id),
-          branch,
-          node.role === 'transition_state' ? 'TS transition state' : null,
-          node.formula,
-          place,
-          ...node.tags,
-        ]
-          .filter(Boolean)
-          .join(' '),
-        run: () => selectNode(node.id, true),
-      })
-    }
-    // D193: a sub-investigation opens its canvas.
-    for (const sub of subs) {
-      const place = placeText(canvas, sub.id)
-      entries.push({
-        id: `sub:${sub.id}`,
-        group: 'Sub-investigations',
-        label: subName(sub),
-        icon: 'layers',
-        detail: [contentsText(sub), place].filter(Boolean).join(' · '),
-        keywords: `sub-investigation open ${place}`,
-        run: () => {
-          setView('canvas')
-          setCanvasId(sub.id)
-          choose(null)
-        },
-      })
-    }
-    for (const branch of canvas.branches) {
-      const count = canvas.nodes.filter((n) => n.branch_id === branch.id).length
-      entries.push({
-        id: `branch:${branch.id}`,
-        group: 'Branches',
-        label: branch.name || 'Unnamed branch',
-        icon: 'branch',
-        colour: branch.colour,
-        detail: `${count} node${count === 1 ? '' : 's'}`,
-        run: () => {
-          setView('canvas')
-          selectBranch(branch.id)
-          const first = canvas.nodes.find((n) => n.branch_id === branch.id && !n.on_edge)
-          if (first) focusOn(first.group_id ?? first.id)
-        },
-      })
-    }
-    canvas.steps.forEach((step, index) => {
-      const members = canvas.nodes.filter((n) => n.step_id === step.id && !n.on_edge)
-      entries.push({
-        id: `step:${step.id}`,
-        group: 'Steps',
-        label: step.name || 'Unnamed step',
-        icon: 'arrowright',
-        detail: `step ${index + 1} · ${members.length} node${members.length === 1 ? '' : 's'}`,
-        run: () => {
-          // The step's nodes selected together, and fitted into view.
-          if (members.length === 1) return selectNode(members[0].id, true)
-          setView('canvas')
-          setSelection(null)
-          setMulti(members.map((n) => n.id))
-          if (members.length) ask('canvas', `fit:${[...new Set(members.map((n) => n.group_id ?? n.id))].join(',')}`)
-        },
-      })
-    })
-    return entries
-  }
-
   const openSettings = (section?: string) => {
     setSettingsSection(section)
     setShowSettings(true)
+  }
+
+  // D184: what the right-click menus (appMenus.tsx) and the palette (paletteEntries.ts) read and run.
+  const menuContext: MenuContext = {
+    investigation, canvas, subs, expanded, referenceId, multi, multiNodes, multiGroups, multiSubs, placing, tidyUndo,
+    sync, syncing,
+    ask, reload, setError, setView, setDrawerOpen, setPalette, setShortcuts, setSelection, setMulti, goTo, setCanvasId,
+    toggleGroup, orderGroup, addNode, setImportRequest, importOnto, copyXyz, setReferenceId, setEditingNode,
+    setRefineNode, setSinglePoint, setConformerNode, setNodeMerge, setIrcNode, setNoteEditing, setSubDialog, undoTidy,
+    setPicker, close, syncNow, setLinking, setShareError, setShareOrigins, setSharing, setArchiving, setShowBases,
+    setShuttingDown,
+  }
+  const paletteContext: PaletteContext = {
+    ...menuContext,
+    selectedNode, selectedGroup, selectedSub, selectedEdge, view, mode, chooseMode, filters, setFilters, edgeEnergies,
+    setEdgeEnergies, energyOptions, levelOption, levelKey, setEnergyLevel, shownType, setEnergyType, withBsse,
+    setWithBsse, canvasEnergy, drawerOpen, drawerPaths, sideTab, setSideTab, remote, settings, setSettings, groupsItems,
+    addSpecies, setOpenAnalysis, openScanEditor, setShowJobs, setShowLocalJobs, setBuilding, openSettings, selectNode,
+    selectBranch, choose, focusOn,
   }
 
   /** D184: Ctrl K (⌘ K) anywhere but in a terminal or Ketcher; the single keys only while the
@@ -3232,7 +2570,7 @@ function App() {
             buttonClass="investigation"
             buttonLabel={`${investigation.name}, investigation menu`}
             title={investigation.folder}
-            items={investigationItems}
+            items={investigationItems(menuContext)}
           >
             <span className="investigation-name">{investigation.name}</span>
             <Icon name="chevron" />
@@ -3724,12 +3062,12 @@ function App() {
             key={`${menu.x},${menu.y}`}
             x={menu.x}
             y={menu.y}
-            content={menuContent}
+            content={() => menuContent(menuContext, menu)}
             onClose={() => setMenu(null)}
           />
         )}
         {palette && (
-          <CommandPalette build={paletteEntries} onClose={() => setPalette(false)} onShortcuts={() => setShortcuts(true)} />
+          <CommandPalette build={() => paletteEntries(paletteContext)} onClose={() => setPalette(false)} onShortcuts={() => setShortcuts(true)} />
         )}
         {shortcuts && <ShortcutsDialog onClose={() => setShortcuts(false)} />}
       </div>
