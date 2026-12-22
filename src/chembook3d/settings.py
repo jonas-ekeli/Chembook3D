@@ -2,6 +2,7 @@
 (docs/spec/06 §3). Investigation-specific values live in the investigation's database."""
 
 import json
+import math
 import os
 import sys
 import threading
@@ -305,7 +306,7 @@ def load() -> Settings:
             setattr(settings, key, data[key])
     for key in ("geometry_tolerance", "duplicate_tolerance", "qh_temperature"):
         value = data.get(key)
-        if isinstance(value, int | float) and not isinstance(value, bool) and value > 0:
+        if isinstance(value, int | float) and not isinstance(value, bool) and 0 < value < math.inf:
             setattr(settings, key, float(value))
     count = data.get("crest_count")
     if isinstance(count, int) and not isinstance(count, bool) and count >= 1:
@@ -330,7 +331,7 @@ def load() -> Settings:
     if "profile_style" in data:
         settings.profile_style = clean_profile_style(data["profile_style"])
     cutoff = data.get("qh_cutoff")
-    if isinstance(cutoff, int | float) and not isinstance(cutoff, bool) and cutoff >= 0:
+    if isinstance(cutoff, int | float) and not isinstance(cutoff, bool) and 0 <= cutoff < math.inf:
         settings.qh_cutoff = float(cutoff)
     return settings
 

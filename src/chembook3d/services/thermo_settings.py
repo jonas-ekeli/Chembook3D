@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from chembook3d import settings as app_settings
 from chembook3d.models import InvestigationInfo
 from chembook3d.services import history
+from chembook3d.services.records import finite
 
 RECORD_TYPE = "thermochemistry"
 RECORD_ID = "investigation"
@@ -30,6 +31,10 @@ FIELDS = ("qh_temperature", "qh_cutoff", "standard_state")
 TOLERANCE = "geometry_tolerance"  # D252
 # Every value the investigation keeps of its own.
 SAVED = (*FIELDS, TOLERANCE)
+# D329: far beyond any real use; a value an investigation already holds is read as it is.
+MAX_QH_TEMPERATURE = 10_000  # K
+MAX_QH_CUTOFF = 10_000  # cm⁻¹
+MAX_GEOMETRY_TOLERANCE = 10  # Å
 
 
 class Invalid(ValueError):
@@ -90,7 +95,7 @@ def check(field: str, value: Any) -> Any:
         if value not in app_settings.STANDARD_STATES:
             raise Invalid(f"Unknown standard state '{value}'")
         return value
-    if isinstance(value, bool) or not isinstance(value, int | float) or value != value:
+    if not finite(value):
         raise Invalid(f"{field} must be a number")
     if field == TOLERANCE and value <= 0:
         raise Invalid("The geometry tolerance must be above zero")
@@ -98,6 +103,12 @@ def check(field: str, value: Any) -> Any:
         raise Invalid("The G_qh temperature must be above zero")
     if field == "qh_cutoff" and value < 0:
         raise Invalid("The G_qh cutoff must not be negative")
+    if field == TOLERANCE and value > MAX_GEOMETRY_TOLERANCE:
+        raise Invalid(f"The geometry tolerance must be at most {MAX_GEOMETRY_TOLERANCE} Å")
+    if field == "qh_temperature" and value > MAX_QH_TEMPERATURE:
+        raise Invalid(f"The G_qh temperature must be at most {MAX_QH_TEMPERATURE} K")
+    if field == "qh_cutoff" and value > MAX_QH_CUTOFF:
+        raise Invalid(f"The G_qh cutoff must be at most {MAX_QH_CUTOFF} cm⁻¹")
     return float(value)
 
 

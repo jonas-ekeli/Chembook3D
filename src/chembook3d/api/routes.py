@@ -1,6 +1,7 @@
 """HTTP API used by the web interface. One investigation is open at a time (single user, D42)."""
 
 import asyncio
+import math
 import os
 import string
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -16,7 +17,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from pydantic import AfterValidator, BaseModel, Field, field_validator
 from sqlalchemy import event, select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session, object_session
 
 from chembook3d import investigation as investigation_module
@@ -32,6 +33,7 @@ from chembook3d.investigation import (
     NeedsUpgrade,
     acquire_ownership,
     create_investigation,
+    is_busy,
     open_investigation,
 )
 from chembook3d.models import (
@@ -796,6 +798,37 @@ def _set_open(
 # ---------- investigations ----------
 
 
+def folder_path(text: str) -> Path:
+    """D329: a folder as a request names it: the whole path, so nothing is ever made relative to
+    where the server was started."""
+    if "\0" in text:
+        raise HTTPException(422, "The path contains a character that folder names cannot have")
+    folder = Path(text)
+    try:
+        folder = folder.expanduser()
+    except RuntimeError:  # "~someone" who has no home folder: refused below
+        pass
+    if not folder.is_absolute():
+        raise HTTPException(
+            422,
+            "Give the whole path of the folder, such as ~/chemistry/my-study "
+            f"(~ is your home folder). “{text}” is not one.",
+        )
+    return folder
+
+
+def _not_possible(done: str, folder: Path, exc: OSError | OperationalError) -> HTTPException:
+    """D329: the folder or its database refused by the system (no permission, a name too long,
+    a full disk)."""
+    if isinstance(exc, OperationalError):
+        if is_busy(exc):
+            raise exc  # the app's 503 answer (D324)
+        why = str(exc.orig)
+    else:
+        why = exc.strerror or str(exc)
+    return HTTPException(422, f"The investigation could not be {done} in {folder}: {why}")
+
+
 @router.get("/investigation", response_model=InvestigationOut | None)
 def current_investigation(request: Request):
     investigation = getattr(request.app.state, "investigation", None)
@@ -806,11 +839,14 @@ def current_investigation(request: Request):
 
 @router.post("/investigations", response_model=InvestigationOut)
 def create(body: CreateInvestigationIn, request: Request):
+    folder = folder_path(body.folder)
     switch = _begin_switch(request)
     try:
-        investigation = create_investigation(Path(body.folder), body.name)
+        investigation = create_investigation(folder, body.name)
     except InvestigationError as exc:
         raise HTTPException(422, str(exc)) from exc
+    except (OSError, OperationalError) as exc:
+        raise _not_possible("created", folder, exc) from exc
     return _set_open(request, investigation, switch)
 
 
@@ -824,8 +860,11 @@ def _open_folder(
     request: Request, folder: Path, force: bool, upgrade: bool, switch: int
 ) -> InvestigationOut:
     current = getattr(request.app.state, "investigation", None)
-    if current is not None and folder.resolve() == current.folder.resolve():
-        return _investigation_out(current)
+    try:
+        if current is not None and folder.resolve() == current.folder.resolve():
+            return _investigation_out(current)
+    except OSError as exc:
+        raise _not_possible("opened", folder, exc) from exc
     investigation, status = open_pulled(folder, force, upgrade)
     return _set_open(request, investigation, switch, status)
 
@@ -863,6 +902,8 @@ def open_pulled(
         ) from exc
     except InvestigationError as exc:
         raise HTTPException(422, str(exc)) from exc
+    except (OSError, OperationalError) as exc:
+        raise _not_possible("opened", folder, exc) from exc
     finally:
         if ownership is not None and investigation is None:
             ownership.release()
@@ -871,19 +912,22 @@ def open_pulled(
 
 @router.post("/investigations/open", response_model=InvestigationOut)
 def open_(body: OpenInvestigationIn, request: Request):
+    folder = folder_path(body.folder)
     switch = _begin_switch(request)
-    return _open_folder(request, Path(body.folder), body.force, body.upgrade, switch)
+    return _open_folder(request, folder, body.force, body.upgrade, switch)
 
 
 @router.post("/investigations/clone", response_model=InvestigationOut)
 def clone(body: CloneInvestigationIn, request: Request):
     """FR-SYNC-03: Open from GitHub."""
+    folder = folder_path(body.folder)
     switch = _begin_switch(request)
-    folder = Path(body.folder).expanduser()
     try:
         sync.clone(body.url, folder)
     except sync.SyncError as exc:
         raise HTTPException(422, str(exc)) from exc
+    except OSError as exc:
+        raise _not_possible("created", folder, exc) from exc
     return _open_folder(request, folder, force=False, upgrade=False, switch=switch)
 
 
@@ -958,7 +1002,7 @@ def sync_link(body: LinkIn, request: Request):
 def sync_resolve(body: ResolveIn, request: Request):
     """FR-SYNC-06: keep one copy. The investigation is closed first if it is open; the
     interface opens it again afterwards."""
-    folder = Path(body.folder)
+    folder = folder_path(body.folder)
     current = getattr(request.app.state, "investigation", None)
     check_investigation_identity(request, current)
     ownership = None
@@ -998,15 +1042,16 @@ def _roots() -> list[str]:
 def list_folders(path: str | None = None, files: bool = False):
     """Browse local folders for the open and create dialogs, since a browser page cannot
     read local paths itself. The server listens on 127.0.0.1 only (NFR-SEC-01)."""
-    folder = Path(path).expanduser() if path else Path.home()
+    folder = folder_path(path) if path else Path.home()
     try:
         folder = folder.resolve()
+        if app_settings.inside_config(folder):  # D312b
+            raise HTTPException(422, app_settings.CONFIG_REFUSED)
+        if not folder.is_dir():
+            raise HTTPException(422, f"{folder} is not a folder")
+        is_investigation = _is_investigation(folder)
     except OSError as exc:
-        raise HTTPException(422, f"Cannot read {path}") from exc
-    if app_settings.inside_config(folder):  # D312b
-        raise HTTPException(422, app_settings.CONFIG_REFUSED)
-    if not folder.is_dir():
-        raise HTTPException(422, f"{folder} is not a folder")
+        raise HTTPException(422, f"Cannot read {path}: {exc.strerror or exc}") from exc
     entries = []
     try:
         children = sorted(folder.iterdir(), key=lambda p: p.name.lower())
@@ -1039,7 +1084,7 @@ def list_folders(path: str | None = None, files: bool = False):
     return FolderListing(
         path=str(folder),
         parent=str(folder.parent) if folder.parent != folder else None,
-        is_investigation=_is_investigation(folder),
+        is_investigation=is_investigation,
         entries=entries,
         roots=[str(Path.home()), *_roots()],
     )
@@ -1323,7 +1368,7 @@ def put_settings(body: SettingsIn, request: Request):
     for key in ("geometry_tolerance", "duplicate_tolerance"):
         value = getattr(body, key)
         if value is not None:
-            if value <= 0:
+            if not 0 < value < math.inf:  # D329: not nan either
                 raise HTTPException(422, f"{key.replace('_', ' ')} must be above zero")
             if key == "duplicate_tolerance":
                 changes[key] = value

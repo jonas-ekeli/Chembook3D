@@ -25,6 +25,7 @@ from chembook3d.api.routes import (
     _set_open,
     _staging,
     close_and_push,
+    folder_path,
     open_pulled,
 )
 from chembook3d.investigation import (
@@ -140,8 +141,8 @@ def make_playground(body: PlaygroundIn, request: Request):
     into playgrounds/<name>/, close it again (pushing a linked one) and open the playground."""
     if body.alone is not None:
         _from_the_page(request, "change how Claude works")  # as the switch itself
+    folder = folder_path(body.folder)
     switch = _begin_switch(request)
-    folder = Path(body.folder)
     name = body.name if body.name is not None else playgrounds.next_name(folder)
     current = getattr(request.app.state, "investigation", None)
     try:
@@ -190,7 +191,7 @@ def make_playground(body: PlaygroundIn, request: Request):
 def discard_preview(folder: str):
     """What Discard's confirmation names: the playground, its original and its size."""
     try:
-        return playgrounds.discard_preview(Path(folder))
+        return playgrounds.discard_preview(folder_path(folder))
     except InvestigationError as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -200,7 +201,7 @@ def discard_playground(body: DiscardIn, request: Request):
     """Discard…: the playground's folder goes to the recycle bin (D235g, Q68). Closed first when
     it is the open investigation; refused while another app has it open."""
     _from_the_page(request, "discard a playground")
-    folder = Path(body.folder)
+    folder = folder_path(body.folder)
     try:
         # a playground with no Saga job still running (D311d), before anything is closed
         playgrounds.refuse_saga_running(folder)
@@ -253,7 +254,7 @@ class DetachedOut(InvestigationOut):
 def detach_preview(folder: str):
     """What Make its own investigation… starts from: the name and the place (A171)."""
     try:
-        return playgrounds.detach_preview(Path(folder))
+        return playgrounds.detach_preview(folder_path(folder))
     except InvestigationError as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -265,9 +266,11 @@ def detach_playground(body: DetachIn, request: Request):
     is the open investigation (Work on its own turned off, A171); refused before anything is
     closed while another app has it open, a local job runs in it, or the place is taken."""
     _from_the_page(request, "turn a playground into its own investigation")
-    folder = Path(body.folder)
+    folder = folder_path(body.folder)
     try:
         playgrounds.check(folder)  # a playground, before anything is closed
+        if "\0" in body.target:
+            folder_path(body.target)  # refused; a relative one detach_target refuses itself
         playgrounds.detach_target(folder, Path(body.target))
         if local_jobs.busy(folder):
             raise playgrounds.PlaygroundError(
@@ -396,7 +399,7 @@ def _merge_errors(exc: InvestigationError) -> HTTPException:
 def _playground_folder(folder: str, originals: list[Path], refusal: str) -> Path:
     """The playground folder the page names, accepted only as a folder directly inside the
     playgrounds/ folder of one of `originals`; anything else is refused before it is read."""
-    candidate = os.path.realpath(folder)
+    candidate = os.path.realpath(folder_path(folder))
     for original in originals:
         inside = os.path.join(os.path.realpath(original), playgrounds.PLAYGROUNDS_DIR) + os.sep
         name = candidate[len(inside) :]

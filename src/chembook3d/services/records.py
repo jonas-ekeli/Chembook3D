@@ -1,5 +1,6 @@
 """Shared helpers for the pathway-structure services (steps, branches, transitions, groups)."""
 
+import math
 import re
 from typing import Any, TypeVar
 
@@ -66,7 +67,17 @@ def colour_value(value: Any) -> str:
     return value.lower()
 
 
-def number_value(field: str, value: Any) -> float:
+def finite(value: Any) -> bool:
+    """D329: a number that is not nan, infinite or too large for a float."""
     if not isinstance(value, int | float) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an int beyond the floats
+        return False
+
+
+def number_value(field: str, value: Any) -> float:
+    if not finite(value):
         raise RecordError(f"{field} must be a number")
     return float(value)

@@ -6,6 +6,7 @@ importing jobs are offered.
 Every write is refused from a web page of another origin, as for cloud jobs (`api/jobs.py`).
 """
 
+import math
 import time
 from dataclasses import asdict
 from typing import Any, Literal
@@ -296,6 +297,8 @@ def _check_atoms(constraints: ConstraintsIn | None, count: int) -> dict[str, Any
         for item in getattr(constraints, key):
             if len(item.atoms) != size or len(set(item.atoms)) != size:
                 raise HTTPException(422, f"Each of the {key} needs {size} different atoms")
+            if item.value is not None and not math.isfinite(item.value):  # D329
+                raise HTTPException(422, f"Each of the {key} needs an ordinary number")
             out[key].append({"atoms": item.atoms, "value": item.value})
     atoms = out["frozen"] + [a for key in sizes for item in out[key] for a in item["atoms"]]
     if any(a < 0 or a >= count for a in atoms):

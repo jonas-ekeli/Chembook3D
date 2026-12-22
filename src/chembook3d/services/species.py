@@ -49,6 +49,7 @@ from chembook3d.services.warnings import Finding
 
 JOINS, LEAVES = "joins", "leaves"
 DIRECTIONS = (JOINS, LEAVES)
+MAX_COUNT = 1000  # D329: of one species on a transition
 
 Balance = dict[str, int]  # species id → how many times its energy is added (negative: taken)
 
@@ -91,6 +92,8 @@ def attach(
         raise RecordError("direction must be 'joins' or 'leaves'")
     if not isinstance(count, int) or isinstance(count, bool) or count < 1:
         raise RecordError("count must be a whole number of at least 1")
+    if count > MAX_COUNT:
+        raise RecordError(f"count must be at most {MAX_COUNT}")
     before = listing(transition)
     entry = next((e for e in transition.species if e.species_id == species.id), None)
     if entry is None:

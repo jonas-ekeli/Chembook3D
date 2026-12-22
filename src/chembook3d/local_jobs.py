@@ -25,6 +25,7 @@ is the node's optimization (FR-CALC-04).
 from __future__ import annotations
 
 import json
+import math
 import os
 import platform
 import re
@@ -843,6 +844,8 @@ def _check_scanned(
     if scan.get("start") is None or scan.get("end") is None:
         raise LocalJobError(f"A scanned {kind} needs the values it goes from and to")
     start, end = float(scan["start"]), float(scan["end"])
+    if not (math.isfinite(start) and math.isfinite(end)):  # D329
+        raise LocalJobError(f"A scanned {kind} needs the values it goes from and to")
     if start == end:
         raise LocalJobError("A scan's start and end differ")
     if kind == "distance" and min(start, end) <= 0.3:

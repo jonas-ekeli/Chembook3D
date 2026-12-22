@@ -8,6 +8,7 @@ the app's tabs show it at once. It never opens the database itself.
 
 import argparse
 import copy
+import difflib
 import json
 import time
 from typing import Any
@@ -21,7 +22,15 @@ from mcp.server.stdio import stdio_server
 
 from chembook3d import __version__
 from chembook3d.api.live import AGENT, CLIENT_HEADER, DEFAULT_TIMEOUT, LOOPBACK
-from chembook3d.mcp_tools import BY_NAME, TOOLS, ToolSpec, body_fields, description, input_schema
+from chembook3d.mcp_tools import (
+    BY_NAME,
+    TOOLS,
+    ToolSpec,
+    body_fields,
+    description,
+    input_schema,
+    unknown_keys,
+)
 
 DEFAULT_URL = "http://127.0.0.1:8765"
 
@@ -357,6 +366,25 @@ def _text(text: str, error: bool = False) -> types.CallToolResult:
     return types.CallToolResult(content=[types.TextContent(type="text", text=text)], is_error=error)
 
 
+def _refused_arguments(spec: ToolSpec, arguments: dict[str, Any]) -> str | None:
+    """D329: why a call with a misspelt or unknown argument is refused, or None. The app would
+    ignore the argument and answer as if it had done what was asked."""
+    unknown = unknown_keys(input_schema(spec), arguments)
+    if not unknown:
+        return None
+    where = unknown[0][0]
+    takes = unknown[0][2]
+    said = []
+    for path, key, known in unknown:
+        if path != where:
+            continue
+        close = difflib.get_close_matches(key, known, n=1)
+        hint = f" (did you mean '{close[0]}'?)" if close else ""
+        said.append(f"'{path}.{key}'{hint}" if path else f"'{key}'{hint}")
+    listed = f"{where or 'It'} takes: {', '.join(takes)}." if takes else "It takes no arguments."
+    return f"{spec.name} has no argument {', '.join(said)}, so nothing was done. {listed}"
+
+
 def _answer(value: Any) -> types.CallToolResult:
     """A JSON answer as text; pictures in its `images` (D232: PNG pages of a PDF, each with a
     `page`) follow as image content, which Claude sees, each after a line naming it."""
@@ -405,6 +433,9 @@ class Bridge:
         spec = BY_NAME.get(name)
         if spec is None:
             return _text(f"Unknown tool: {name}", error=True)
+        refused = _refused_arguments(spec, arguments)
+        if refused:
+            return _text(refused, error=True)
         try:
             if spec.kind == "confirm":
                 return await self._ask(spec, arguments)
