@@ -1738,6 +1738,10 @@ section {
   padding-top: 10vh;
   z-index: 10;
 }
+/* D323: Claude's question, over any window, menu or palette open when it comes. */
+.modal-backdrop.above {
+  z-index: 1100;
+}
 .modal {
   background: var(--panel);
   border-radius: 8px;

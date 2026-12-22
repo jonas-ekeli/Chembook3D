@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
-import { E2E_DIR, canvasNode } from './helpers.ts'
+import { E2E_DIR, canvasNode, investigationCommand } from './helpers.ts'
 
 // T-MCP-11, D91: what Claude changes through `chembook3d mcp` shows at once, the tab reports
 // what is selected, and a delete Claude asks for happens only on the user's Confirm. Claude is
@@ -98,6 +98,22 @@ test('Claude works in the open investigation, and deletes only when confirmed', 
       data: { action: 'delete_node', params: { node_id: node.id }, reason: 'It duplicates INT2.' },
       headers: CLAUDE,
     })
+
+  // D323: the question is over a window already open, and Escape answers only it.
+  await investigationCommand(page, 'Basis sets')
+  const basis = page.getByRole('dialog', { name: /basis/i })
+  await expect(basis).toBeVisible()
+  await ask()
+  const question = page.getByRole('dialog', { name: 'Claude asks to delete' })
+  await question.getByRole('button', { name: 'Refuse' }).click()
+  await expect(question).toHaveCount(0)
+  await ask()
+  await expect(question).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(question).toHaveCount(0)
+  await expect(basis).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(basis).toHaveCount(0)
 
   // Refused: nothing changes.
   await ask()

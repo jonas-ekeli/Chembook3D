@@ -348,8 +348,12 @@ function SelectivityEditor({
       (saved) => {
         setError(null)
         onSaved(saved)
+        return true
       },
-      (err: unknown) => setError(errorText(err)),
+      (err: unknown) => {
+        setError(errorText(err))
+        return false
+      },
     )
   const saveOutcomes = (outcomes: SelectivityOutcome[]) =>
     save({ outcomes: outcomes.map(({ name, members, experimental }) => ({ name, members, experimental })) })
@@ -375,7 +379,7 @@ function SelectivityEditor({
         </button>
       </div>
       <section className="fields" aria-label="Selectivity settings">
-        <TextField key={selectivity.name} label="Name" value={selectivity.name} onCommit={(name) => save({ name })} />
+        <TextField key={selectivity.id} label="Name" value={selectivity.name} onCommit={(name) => save({ name })} />
         <div className="field-pair">
           <label className="field">
             <span>Level of theory</span>
@@ -523,7 +527,7 @@ function SelectivityEditor({
       </section>
       {error && <p role="alert">{error}</p>}
       {result && <ResultView result={result} settings={settings} onSelectNode={onSelectNode} />}
-      <Notes key={selectivity.notes} notes={selectivity.notes} onSave={(notes) => save({ notes })} />
+      <Notes key={selectivity.id} record={selectivity.id} notes={selectivity.notes} onSave={(notes) => save({ notes })} />
       {deleting && (
         <Modal
           title="Delete selectivity"
@@ -740,19 +744,24 @@ function TurnoverEditor({
       (saved) => {
         setError(null)
         onSaved(saved)
+        return true
       },
-      (err: unknown) => setError(errorText(err)),
+      (err: unknown) => {
+        setError(errorText(err))
+        return false
+      },
     )
 
   const takeBranch = (branchId: string) => {
     const branch = canvas.branches.find((b) => b.id === branchId)
     api.branchPathway(branchId).then(
-      (found) =>
-        found.closed
-          ? save({ path: found.path })
-          : setError(
-              `The pathway of “${branch?.name || 'Unnamed branch'}” does not close a cycle here. Close it in the energy drawer and use “Turnover” on it there.`,
-            ),
+      (found) => {
+        if (found.closed) void save({ path: found.path })
+        else
+          setError(
+            `The pathway of “${branch?.name || 'Unnamed branch'}” does not close a cycle here. Close it in the energy drawer and use “Turnover” on it there.`,
+          )
+      },
       (err: unknown) => setError(errorText(err)),
     )
   }
@@ -813,7 +822,7 @@ function TurnoverEditor({
         </p>
       </section>
       <section className="fields" aria-label="Turnover settings">
-        <TextField key={turnover.name} label="Name" value={turnover.name} onCommit={(name) => save({ name })} />
+        <TextField key={turnover.id} label="Name" value={turnover.name} onCommit={(name) => save({ name })} />
         <div className="field-pair">
           <label className="field">
             <span>Level of theory</span>
@@ -889,7 +898,7 @@ function TurnoverEditor({
           onSelectNode={onSelectNode}
         />
       )}
-      <Notes key={turnover.notes} notes={turnover.notes} onSave={(notes) => save({ notes })} />
+      <Notes key={turnover.id} record={turnover.id} notes={turnover.notes} onSave={(notes) => save({ notes })} />
       {deleting && (
         <Modal
           title="Delete turnover"

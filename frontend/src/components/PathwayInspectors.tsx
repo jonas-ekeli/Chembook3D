@@ -21,6 +21,7 @@ import {
 } from '../api'
 import { Modal } from './Modal'
 import { Notes, TextField } from './Fields'
+import { useSent } from '../drafts'
 import { AtomMatchDialog } from './AtomMatchDialog'
 import { ScanPathDialog } from './ScanPathDialog'
 import { TsGuessDialog } from './TsGuessDialog'
@@ -369,7 +370,16 @@ export function TransitionInspector({
     }
   })
   const update = (fields: Partial<Pick<Transition, 'status' | 'notes' | 'source_side' | 'target_side'>>) =>
-    api.updateTransition(transition.id, fields).then(onChanged, (err: unknown) => setError(errorText(err)))
+    api.updateTransition(transition.id, fields).then(
+      () => {
+        onChanged()
+        return true
+      },
+      (err: unknown) => {
+        setError(errorText(err))
+        return false
+      },
+    )
   const ends = { canvas, onSelectNode, onSelectGroup }
   return (
     <div className="inspector" aria-label="Transition inspector">
@@ -422,7 +432,7 @@ export function TransitionInspector({
         onChanged={onNotice}
         onSelectNode={onSelectNode}
       />
-      <Notes key={transition.notes} notes={transition.notes} onSave={(notes) => update({ notes })} />
+      <Notes key={transition.id} record={transition.id} notes={transition.notes} onSave={(notes) => update({ notes })} />
       {error && <p role="alert">{error}</p>}
       {confirm && (
         <Modal
@@ -480,8 +490,25 @@ export function BranchInspector({
   const [sterics, setSterics] = useState(false)
   const byId = new Map(canvas.branches.map((b) => [b.id, b]))
   const update = (fields: Parameters<typeof api.updateBranch>[1]) =>
-    api.updateBranch(branch.id, fields).then(onChanged, (err: unknown) => setError(errorText(err)))
+    api.updateBranch(branch.id, fields).then(
+      () => {
+        onChanged()
+        return true
+      },
+      (err: unknown) => {
+        setError(errorText(err))
+        return false
+      },
+    )
   const members = canvas.nodes.filter((n) => n.branch_id === branch.id)
+  // Each change builds on the last list sent, not on one loaded before it (D323d).
+  const { current: parents, sent, refused } = useSent(branch.parent_ids)
+  const setParents = (parent_ids: string[]) => {
+    sent(parent_ids)
+    void update({ parent_ids }).then((ok) => {
+      if (!ok) refused()
+    })
+  }
   const splitNode = canvas.nodes.find((n) => n.id === branch.split_node_id)
   const startedBy = canvas.groups.find((g) => g.outgoing_branch_id === branch.id)
   const link = (id: string) => (
@@ -531,7 +558,7 @@ export function BranchInspector({
         {startedBy && <p className="muted small">Starts at group “{startedBy.label || 'Group'}”.</p>}
       </section>
       <section className="fields" aria-label="Details">
-        <TextField key={branch.name} label="Name" value={branch.name} onCommit={(name) => update({ name })} />
+        <TextField key={branch.id} label="Name" value={branch.name} onCommit={(name) => update({ name })} />
         <label className="field">
           <span>Colour</span>
           <input
@@ -550,13 +577,9 @@ export function BranchInspector({
               <label key={b.id} className="check">
                 <input
                   type="checkbox"
-                  checked={branch.parent_ids.includes(b.id)}
+                  checked={parents.includes(b.id)}
                   onChange={(event) =>
-                    update({
-                      parent_ids: event.target.checked
-                        ? [...branch.parent_ids, b.id]
-                        : branch.parent_ids.filter((p) => p !== b.id),
-                    })
+                    setParents(event.target.checked ? [...parents, b.id] : parents.filter((p) => p !== b.id))
                   }
                 />
                 <span className="swatch" style={{ background: b.colour }} /> {branchName(b)}
@@ -564,7 +587,7 @@ export function BranchInspector({
             ))}
         </fieldset>
       </section>
-      <Notes key={branch.notes} notes={branch.notes} onSave={(notes) => update({ notes })} />
+      <Notes key={branch.id} record={branch.id} notes={branch.notes} onSave={(notes) => update({ notes })} />
       <section aria-label="Branch nodes">
         <h3>Nodes ({members.length})</h3>
         <ul className="plain">
@@ -876,7 +899,16 @@ export function GroupInspector({
   const [overlay, setOverlay] = useState(false)
   const [sterics, setSterics] = useState(false)
   const update = (fields: Parameters<typeof api.updateGroup>[1]) =>
-    api.updateGroup(group.id, fields).then(onChanged, (err: unknown) => setError(errorText(err)))
+    api.updateGroup(group.id, fields).then(
+      () => {
+        onChanged()
+        return true
+      },
+      (err: unknown) => {
+        setError(errorText(err))
+        return false
+      },
+    )
   const byId = new Map(canvas.branches.map((b) => [b.id, b]))
   const listed = group.member_ids.map((id) => canvas.nodes.find((n) => n.id === id)).filter((n): n is Node => !!n)
   // FR-GRP-03: members can be sorted by energy at the view's level and type. Sorting only
@@ -915,7 +947,7 @@ export function GroupInspector({
       </div>
       {error && <p role="alert">{error}</p>}
       <section className="fields" aria-label="Details">
-        <TextField key={group.label} label="Label" value={group.label} onCommit={(label) => update({ label })} />
+        <TextField key={group.id} label="Label" value={group.label} onCommit={(label) => update({ label })} />
         <label className="field">
           <span>Step</span>
           <select value={group.step_id ?? ''} onChange={(event) => update({ step_id: event.target.value || null })}>
@@ -1076,7 +1108,7 @@ export function GroupInspector({
           </p>
         )}
       </section>
-      <Notes key={group.notes} notes={group.notes} onSave={(notes) => update({ notes })} />
+      <Notes key={group.id} record={group.id} notes={group.notes} onSave={(notes) => update({ notes })} />
       {overlay && <OverlayDialog nodes={shapes} onClose={() => setOverlay(false)} />}
       {sterics && (
         <CompareStericsDialog nodes={shapes} title={`Members of “${group.label || 'Group'}”`} onClose={() => setSterics(false)} />

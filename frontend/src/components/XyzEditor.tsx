@@ -1,13 +1,14 @@
 import { useState } from 'react'
 import { api, ApiError, type Node, type RemoteServer, type XyzLineError } from '../api'
 import { Modal } from './Modal'
+import { useDraft } from '../drafts'
 import { errorText } from '../util'
 
 /** Coordinates as xyz text (FR-NODE-03). Saving follows the identity rules in the backend:
  * in place while the node has no calculations (ID-4), otherwise a new derived node (ID-5).
  * Saving empty text removes the coordinates, only while there are no calculations (D90).
- * Copy and Save .xyz give the stored coordinates (FR-3D-06). Remount with a new key when the
- * stored coordinates change. "Send to <server>" writes the same file into the directory a
+ * Copy and Save .xyz give the stored coordinates (FR-3D-06). Text not saved yet is
+ * kept per node (D323a); the editor's key is the node's id. "Send to <server>" writes the same file into the directory a
  * logged-in server's terminal is in, asking before it replaces one (D122f). "Edit in 3D…" opens
  * the Edit structure window (D139). */
 export function XyzEditor({
@@ -23,14 +24,13 @@ export function XyzEditor({
   onEdit?: () => void
   onSaved: (node: Node, derived: boolean) => void
 }) {
-  const stored = node.xyz ?? ''
-  const [text, setText] = useState(stored)
+  const draft = useDraft(`${node.id}:xyz`, node.xyz ?? '')
+  const { text, current: stored, dirty } = draft
   const [errors, setErrors] = useState<XyzLineError[]>([])
   const [message, setMessage] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [replacing, setReplacing] = useState<{ server: RemoteServer; path: string } | null>(null)
 
-  const dirty = text !== stored
   const derives = node.calculation_count > 0
   const clearing = !text.trim() && !!node.xyz
 
@@ -40,6 +40,8 @@ export function XyzEditor({
     try {
       const result = await api.setGeometry(node.id, text)
       setErrors([])
+      if (result.derived) draft.discard()
+      else draft.saved(text)
       onSaved(result.node, result.derived)
     } catch (err) {
       if (err instanceof ApiError && err.xyzErrors) setErrors(err.xyzErrors)
@@ -112,8 +114,9 @@ export function XyzEditor({
         spellCheck={false}
         rows={10}
         value={text}
+        readOnly={saving}
         placeholder={'Paste xyz here: one atom per line, e.g.\nO  0.000  0.000  0.117'}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => draft.change(event.target.value)}
       />
       {errors.length > 0 && (
         <ul className="errors" role="alert" aria-label="xyz errors">
@@ -123,6 +126,12 @@ export function XyzEditor({
             </li>
           ))}
         </ul>
+      )}
+      {draft.overtaken && !derives && (
+        <p role="note" className="small">
+          The saved coordinates changed after you started this edit. Saving replaces them with this text; Discard
+          changes shows them.
+        </p>
       )}
       {derives && clearing && (
         <p className="muted" role="note">
@@ -152,7 +161,7 @@ export function XyzEditor({
         {dirty && (
           <button
             onClick={() => {
-              setText(stored)
+              draft.discard()
               setErrors([])
             }}
           >
