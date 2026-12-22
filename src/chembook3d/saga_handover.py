@@ -158,14 +158,13 @@ def _state(data: dict) -> str:
         state = f"ended ({watch['ending']}), not imported"
     else:
         state = str(watch.get("state") or "submitted")
-    if salvaged := watch.get("salvaged"):
-        unconfirmed = salvaged.get("stop_unconfirmed") and not watch.get("ending")
-        if unconfirmed and not watch.get("stopped"):
+    if watch.get("stopped"):  # also after a salvage: the person's Stop is the later word
+        state += ", stopped by the person"
+    elif salvaged := watch.get("salvaged"):
+        if salvaged.get("stop_unconfirmed") and not watch.get("ending"):
             state += ", salvaged, but its stop was not confirmed: it may still be running"
         else:
             state += ", stopped to salvage"
-    elif watch.get("stopped"):
-        state += ", stopped by the person"
     return state
 
 

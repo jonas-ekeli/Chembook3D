@@ -354,7 +354,8 @@ def ended_text(entry: dict) -> str:
         )
     failure = entry.get("failure")
     salvaged = entry.get("salvaged")
-    if salvaged or (failure and failure.get("class") == "salvaged"):
+    # a Stop pressed after a salvage replaces the helper's salvage marker: the node stops then
+    if (salvaged and not entry.get("stopped")) or (failure and failure.get("class") == "salvaged"):
         when = f" at {salvaged['at']}" if salvaged else ""
         why = f" ({salvaged['reason']})" if salvaged else ""
         if entry.get("kind") == "scan":

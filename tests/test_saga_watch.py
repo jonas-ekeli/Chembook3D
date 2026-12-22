@@ -499,6 +499,9 @@ def test_a_salvaged_job_is_told_apart_from_the_persons_stop():
     assert "Node goes on" in parent and "ts_from_structure" in parent
     stopped = saga_watch.ended_text({**base, "stopped": "2026-12-04T10:00:00Z"})
     assert "stopped by the person" in stopped and "Stop this node" in stopped
+    # Stop pressed after a salvage (Slurm had not confirmed its stop) replaces the helper's marker
+    both = saga_watch.ended_text({**base, "salvaged": salvaged, "stopped": "2026-12-04T11:00:00Z"})
+    assert "stopped by the person" in both and "Node goes on" not in both
 
 
 # ---------- D320a: the records are in the investigation folder ----------
