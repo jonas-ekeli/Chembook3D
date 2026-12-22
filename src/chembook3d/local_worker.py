@@ -1748,6 +1748,10 @@ def run(folder: Path, lock: Path | None) -> int:
     try:
         queue = Queue(lock)
         queue.wait(cancel_file.exists)
+        # A cancel sent before progress.json existed could only leave the file, and a free lock
+        # never looks at it; a single point would then run to its end.
+        if cancel_file.exists():
+            raise Cancelled()
         progress.update(state="running", started_at=now())
         t_run = time.time()  # D240: the time computing, without the wait for other jobs
         result["versions"] = versions(method)

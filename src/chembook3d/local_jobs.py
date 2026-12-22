@@ -253,7 +253,18 @@ def _read(path: Path) -> dict[str, Any] | None:
 def _write(path: Path, data: dict[str, Any]) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
-    os.replace(tmp, path)
+    _replace(tmp, path)
+
+
+def _replace(source: Path, target: Path) -> None:
+    """os.replace; on Windows a reader holding the target briefly refuses it, so try again."""
+    for delay in (0.02, 0.05, 0.1, 0.2, 0.4):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            time.sleep(delay)
+    os.replace(source, target)
 
 
 def read_job(folder: Path, job_id: str) -> dict[str, Any]:
@@ -1331,9 +1342,12 @@ def cancel(folder: Path, job_id: str) -> dict[str, Any]:
         deadline = time.time() + 5
         while time.time() < deadline and _running(pid):
             time.sleep(0.1)
-        if not _running(pid) and not (path / RESULT).exists():
-            # The worker had no time to say so itself.
-            _write(path / RESULT, {"format": "chembook3d-local-result", "state": "cancelled"})
+        if not _running(pid):
+            # The worker had no time to remove its scratch files or to say so itself.
+            for name in ("scratch", "gxtb-run"):
+                shutil.rmtree(path / name, ignore_errors=True)
+            if not (path / RESULT).exists():
+                _write(path / RESULT, {"format": "chembook3d-local-result", "state": "cancelled"})
     return job_status(folder, job_id)
 
 
