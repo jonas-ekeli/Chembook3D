@@ -29,6 +29,7 @@ from chembook3d.parsers.common import (
     Route,
     add_constraint,
     coordinate_name,
+    is_atom,
     set_thermo_model,
 )
 from chembook3d.services.geometry import turned
@@ -57,6 +58,24 @@ _BASIS_WORD = re.compile(
     r"^(STO-\dG|\d-\d+\+*G.*|CC-P.*|AUG-CC-P.*|DEF2.*|LANL.*|SDD.*|GEN|GENECP|CHKBASIS|"
     r"MIDIX|DGDZVP.*|TZVP|SVP|QZVP|SV|EPR-I+|UGBS.*|D95.*|CBSB.*|(JUN|JUL|MAY|APR)-CC-P.*)$"
 )
+# D327: job types and settings that may stand beside a separate basis set word
+# (`opt freq 6-31g(d) b3lyp`), so are never its method. Those written with "=" need no entry.
+_NOT_A_METHOD = OTHER_JOB_KEYWORDS | set(
+    """
+    5D 6D 7F 10F CHARGE COUNTERPOISE CPHF DENFIT DENSITY DENSITYFITTING EMPIRICALDISPERSION
+    EXTRABASIS EXTRADENSITYBASIS FIELD FMM FORCE FORMCHECK FREQ GEOM GFINPUT GFOLDPRINT GFPRINT
+    GENCHK GUESS INT INTEGRAL IOP NODENFIT NOFMM NOSYM NOSYMM NOSYMMETRY OPT OUTPUT POP POPULATION
+    PRESSURE PRINT PROP PROPERTIES PSEUDO PUNCH SCALE SCF SCRF SCRTYP SP SPARSE SYMM SYMMETRY TDA
+    TEMPERATURE TEST TESTRT TRACKIO TRAN TRANSFORMATION UNITS VOLUME WINDOW
+    """.split()
+)
+# D327: TD-DFT and TDA jobs that move on, or differentiate, the excited state's surface.
+_EXCITED_KEYWORDS = ("TD", "TDA")
+_ON_SURFACE = {"OPT", "FREQ", "IRC", "SCAN", "FORCE"}
+# D327: a solvent name of which only the locants are read yet (`1`, `1,1`, `N`, `E-1`,
+# `CIS-1`): its comma is part of the name (`1,4-Dioxane`), not the end of the option.
+_ONLY_LOCANTS = re.compile(r"^(?:(?:E|Z|CIS|TRANS)-)?(?:\d+|N)(?:,(?:\d+|N))*$")
+GENERIC = "generic"  # Solvent=Generic,Read: a solvent given by its dielectric constant
 
 
 def split_route_words(route: str) -> list[str]:
@@ -147,12 +166,49 @@ def _scale_in_route(keywords: dict[str, list[str]]) -> str | None:
 _SCALE_VALUE = re.compile(r"^\d*\.?\d+$")
 
 
+def _beside(words: list[str], basis: int) -> str | None:
+    """D327: the method of a route whose basis set is the separate word at `basis`: the nearest
+    word before it that is no job type or setting, else the nearest after it."""
+    for word in [*reversed(words[:basis]), *words[basis + 1 :]]:
+        if "=" not in word and keyword_of(word)[0] not in _NOT_A_METHOD:
+            return word
+    return None
+
+
+def _solvation(options: list[str]) -> tuple[str, str]:
+    """The model and solvent of SCRF's options, Gaussian's defaults for what they leave out."""
+    model, solvent = "IEFPCM", "water"
+    rest = list(options)
+    while rest:
+        key, _, value = rest.pop(0).partition("=")
+        if key in SOLVATION_MODELS:
+            model = SOLVATION_MODELS[key]
+        elif key == "SOLVENT" and value:
+            name, *more = _split_options(value) or [""]  # Solvent=(Generic,Read)
+            rest = more + rest
+            while rest and _ONLY_LOCANTS.match(name):  # D327: 1,4-Dioxane
+                name += f",{rest.pop(0)}"
+            solvent = name.lower()
+    return model, solvent
+
+
+def _excited_state(name: str, options: list[str]) -> str:
+    """D327: the excited state as the level names it: `TD`, `TDA`, and in brackets what is not
+    the default: `TD(ROOT=2)`, `TD(TRIPLETS)`."""
+    root = next((o.partition("=")[2].strip() for o in options if o.startswith("ROOT=")), "1")
+    named = [] if root == "1" else [f"ROOT={root}"]
+    named += [o for o in ("TRIPLETS", "50-50") if o in options]
+    return f"{name}({','.join(named)})" if named else name
+
+
 def parse_route(text: str) -> Route:
     route = Route(text=text)
     words = split_route_words(text)
-    keywords = {}
+    keywords: dict[str, list[str]] = {}
     for word in words:
         name, options = keyword_of(word)
+        if name == "SCRF" and name in keywords:
+            keywords[name] = keywords[name] + options  # D327: scrf=(solvent=thf) scrf=smd
         keywords.setdefault(name, options)
         if name == "IOP":
             for option in options:
@@ -167,6 +223,8 @@ def parse_route(text: str) -> Route:
     else:
         for word in words:
             slash = word.find("/")
+            if _BASIS_WORD.match(word[:slash].upper()):
+                continue  # D327: a basis set and its fitting set, def2SVP/W06
             if slash > 0 and (
                 not re.search(r"[=(]", word[:slash]) or _METHOD_WITH_OPTIONS.match(word[:slash])
             ):
@@ -174,8 +232,9 @@ def parse_route(text: str) -> Route:
                 break
         else:
             for i, word in enumerate(words):
-                if _BASIS_WORD.match(word.upper()) and i > 0 and "=" not in words[i - 1]:
-                    route.method, route.basis = words[i - 1].upper(), word.upper()
+                if _BASIS_WORD.match(word.upper()):
+                    method = _beside(words, i)
+                    route.method, route.basis = method and method.upper(), word.upper()
                     break
     if route.basis:
         route.basis = _basis_spelling(route.basis)
@@ -206,14 +265,13 @@ def parse_route(text: str) -> Route:
         # checkpoint; _carry_forward takes it from the step before.
         route.solvation_model = _FROM_CHECKPOINT
     elif "SCRF" in keywords:
-        model, solvent = "IEFPCM", "water"  # Gaussian's defaults
-        for option in keywords["SCRF"]:
-            key, _, value = option.partition("=")
-            if key in SOLVATION_MODELS:
-                model = SOLVATION_MODELS[key]
-            elif key == "SOLVENT" and value:
-                solvent = value.lower()
-        route.solvation_model, route.solvent = model, solvent
+        route.solvation_model, route.solvent = _solvation(keywords["SCRF"])
+
+    excited = next((k for k in _EXCITED_KEYWORDS if k in keywords), None)
+    if excited and _ON_SURFACE & keywords.keys():
+        route.excited = _excited_state(excited, keywords[excited])  # D327
+    elif excited:
+        route.vertical = True
     return route
 
 
@@ -274,6 +332,15 @@ _CORRELATED_NAME = re.compile(r"MP\d|CC|QCI|CID|CISD|BD|B2|MPW2|DSD|PBE0DH|PBEQ"
 # `ONIOM: extrapolated energy =`. Both print their total after each structure of an
 # optimization.
 _COUNTERPOISE_FRAGMENT = " Counterpoise: doing "
+# D327: the total energy of the excited state a TD-DFT or TDA job follows, after "This state for
+# optimization and/or second-order correction."
+_EXCITED_TOTAL = " Total Energy, E("
+_EXCITED_RE = re.compile(
+    r"^ Total Energy, (E\((?:TD-HF/TD-(?:DFT|KS)|CIS(?:/TDA)?)\))\s*=\s*" + _NUMBER + r"\s*$",
+    re.IGNORECASE,  # Gaussian 09 also writes E(TD-HF/TD-KS) and E(Cis)
+)
+# D327: the solvent a PCM or SMD job says it uses, with its dielectric constant.
+_SOLVENT_RE = re.compile(r"^ Solvent\s+:\s.*,\s*Eps=\s*(\d+\.?\d*)")
 _COUNTERPOISE_RE = re.compile(r"^\s*Counterpoise:?\s+corrected energy\s*=\s*" + _NUMBER)
 _BSSE_RE = re.compile(r"^\s*(?:Counterpoise:\s+)?BSSE energy\s*=\s*" + _NUMBER)
 _ONIOM_RE = re.compile(r"^ ONIOM: extrapolated energy\s*=\s*" + _NUMBER)
@@ -667,13 +734,48 @@ def _correlated_total(line: str, wanted: str) -> tuple[str, float] | None:
     return None
 
 
-def _parse_step(lines: list[str], index: int) -> tuple[ParsedStep, list[Atom] | None]:
-    """The step, and the standard orientation its normal modes are printed in (the last one
+def _with_epsilon(route: Route, lines: list[str]) -> None:
+    """D327: Solvent=Generic names no solvent; its dielectric constant, from the solvent line
+    the job prints, is what tells two of them apart: `generic, eps=7.25`."""
+    if route.solvent != GENERIC:
+        return
+    for line in lines:
+        if line.startswith(" Solvent ") and (match := _SOLVENT_RE.match(line)):
+            route.solvent = f"{GENERIC}, eps={format_epsilon(match.group(1))}"
+            return
+
+
+def format_epsilon(printed: str) -> str:
+    return printed.rstrip("0").rstrip(".") if "." in printed else printed
+
+
+def _excited_missing(route: Route, counterpoise: bool, oniom: bool) -> str | None:
+    """D327: why the printed excited-state total is not a job's energy; None when it is."""
+    if correlated_total_of(route.method) is not None:
+        return f"it leaves out the correlation part of {route.method}"
+    if counterpoise or oniom:
+        return f"it is not read for {'a counterpoise' if counterpoise else 'an ONIOM'} job"
+    return None
+
+
+def _parse_step(
+    lines: list[str], index: int, before: Route | None = None
+) -> tuple[ParsedStep, list[Atom] | None]:
+    """`before`: the route of the step this internal step of a compound job follows. Returns
+    the step, and the standard orientation its normal modes are printed in (the last one
     before them, D325) when the step's geometry is another one's; None when it is not."""
     step = ParsedStep(index=index)
     route_text, step.title = _read_route_and_title(lines)
     if route_text:
         step.route = parse_route(route_text)
+        _with_epsilon(step.route, lines)
+        if (
+            before is not None
+            and before.excited
+            and not step.route.excited
+            and any(line.startswith(_EXCITED_TOTAL) for line in lines)
+        ):
+            step.route.excited = before.excited  # D327: its own route need not repeat TD
 
     orientations: dict[str, list[list[Atom]]] = {name: [] for name in _ORIENTATIONS}
     # D101: per orientation, the energy and scan point of each structure and the converged ones.
@@ -693,7 +795,10 @@ def _parse_step(lines: list[str], index: int) -> tuple[ParsedStep, list[Atom] | 
     held_table: list[str] = []
     held_input: list[str] = []
     frozen_atoms = 0
-    wanted = correlated_total_of(step.route.method) if step.route else None
+    # D327: on an excited state's surface, that state's total, never the SCF's.
+    excited = step.route.excited if step.route else None
+    excited_total: float | None = None
+    wanted = correlated_total_of(step.route.method) if step.route and not excited else None
     correlated: float | None = None
     # D161: a counterpoise job's corrected total and whether a fragment's own calculation is
     # being read (its structure and energies are not the complex's); an ONIOM job's total.
@@ -757,8 +862,14 @@ def _parse_step(lines: list[str], index: int) -> tuple[ParsedStep, list[Atom] | 
             # D161: a new structure's (or layer's) SCF: its own total is still to come.
             corrected = extrapolated = None
             for name in _ORIENTATIONS:
-                if energies[name]:
+                if energies[name] and not excited:
                     energies[name][-1] = step.scf_energy
+        elif excited and (match := _EXCITED_RE.match(line)) is not None:
+            excited_total = float(match.group(2).replace("D", "E"))
+            step.energy_label, step.printed["energy"] = match.group(1), line.strip()
+            for name in _ORIENTATIONS:
+                if energies[name]:
+                    energies[name][-1] = excited_total
         elif wanted and (total := _correlated_total(line, wanted)) is not None:
             (step.energy_label, correlated), step.printed["energy"] = total, line.strip()
             for name in _ORIENTATIONS:
@@ -903,6 +1014,23 @@ def _parse_step(lines: list[str], index: int) -> tuple[ParsedStep, list[Atom] | 
                 "ONIOM extrapolated energy (not printed, the job may have been cut off; the "
                 "layer energies are not used)"
             )
+    elif step.route is not None and step.route.vertical and wanted is None:
+        # D327: excitations at one structure; the ground state's energy stays the step's.
+        step.energy_label = "E(SCF), ground state"
+    if excited:
+        # D327: the total of the state the job follows, never the ground state's SCF energy.
+        step.scf_energy, step.correlated_missing = excited_total, False
+        unusable = _excited_missing(step.route, bool(counterpoise), oniom)
+        if unusable or excited_total is None:
+            step.scf_energy = step.energy_label = None
+            step.printed = {k: v for k, v in step.printed.items() if k not in ("energy", BSSE)}
+            step.energy_missing = (
+                f"excited-state energy ({excited}: "
+                + (unusable or "E(TD-HF/TD-DFT) or E(CIS/TDA) not printed")
+                + "; the ground state's SCF energy is not used)"
+            )
+        if unusable:
+            energies = {name: [None] * len(found) for name, found in energies.items()}
     if not frequencies and orientations[_STANDARD]:
         standard = orientations[_STANDARD][-1]
     chosen = None
@@ -1003,7 +1131,8 @@ def parse(text: str) -> ParsedFile:
     steps = []
     frames = []
     for n, (chunk, internal_next) in enumerate(chunks, start=1):
-        step, standard = _parse_step(chunk, n)
+        continues = n > 1 and chunks[n - 2][1]
+        step, standard = _parse_step(chunk, n, steps[-1].route if continues else None)
         frames.append(standard)
         if internal_next and step.termination != "normal":
             # A compound route's first step has no termination line of its own; the next
@@ -1097,7 +1226,7 @@ def _missing_fields(step: ParsedStep) -> list[str]:
     elif step.scf_energy is None and step.job_type != "other":
         missing.append("SCF energy")
     if step.job_type == "frequency":
-        if not step.frequencies:
+        if not step.frequencies and not is_atom(step):
             missing.append("frequencies")
         for key, label in (("g", "free energy"), ("temperature", "temperature and pressure")):
             if key not in step.thermo:

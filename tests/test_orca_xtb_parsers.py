@@ -2,6 +2,7 @@
 regression data (tests/fixtures/README.md), plus keyword strings for cases the files lack.
 Expected values were read by hand from the files."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -121,6 +122,16 @@ def test_orca_solvation_from_the_cpcm_block():
         ("ROHF cc-pVTZ", 3, ("ROHF", "CC-PVTZ", None, None, None, "single_point", False)),
         ("wB97X-V ma-def2-TZVP SMD(toluene) Freq", 1,
          ("WB97X-V", "MA-DEF2-TZVP", None, "SMD", "toluene", "frequency", False)),
+        # T-IMP-89 (D327): a relativistic Hamiltonian is part of the level, wherever it stands,
+        # and print or setting words are never the method.
+        ("ZORA PBE0 ZORA-def2-TZVP", 1,
+         ("ZORA-PBE0", "ZORA-DEF2-TZVP", None, None, None, "single_point", False)),
+        ("NoMOPrint UKS PBE0 KeepFock SCFConv11 def2-SVP ZORA/RI", 1,
+         ("ZORA-UPBE0", "DEF2-SVP", None, None, None, "single_point", False)),
+        ("DKH BP86 DKH-def2-SVP SARC/J", 1,
+         ("DKH2-BP86", "DKH-DEF2-SVP", None, None, None, "single_point", False)),
+        ("B3LYP/G def2-SVP def2/J", 1,
+         ("B3LYP/G", "DEF2-SVP", None, None, None, "single_point", False)),
     ],
 )  # fmt: skip
 def test_orca_keywords(keywords, multiplicity, expected):
@@ -135,6 +146,31 @@ def test_orca_keywords(keywords, multiplicity, expected):
         route.compound_freq,
     )
     assert found == expected
+
+
+def orca_water(words: str, block: list[str]) -> str:
+    """The water single point with other keywords and input block in its echoed input."""
+    text = read("orca", "water_hf_solvent_cpcm.log")
+    line = next(li for li in text.splitlines() if re.match(r"\|\s*1> !", li))
+    echo = [f"|  1> ! {words} def2-SVP", *(f"|  2> {b.upper()}" for b in block)]
+    return text.replace(line, "\n".join(echo))
+
+
+@pytest.mark.parametrize(
+    ("words", "block", "method"),
+    [
+        ("PBE0", ["%rel", "method zora  # scalar", "end"], "ZORA-PBE0"),
+        ("PBE0", ["%rel method dkh order 1 end"], "DKH1-PBE0"),
+        ("DKH2 PBE0", ["%rel method dkh", "order 2", "end"], "DKH2-PBE0"),
+        ("ZORA PBE0", ["%rel method none end"], "PBE0"),
+        ("X2C PBE0", ["%rel picturechange 2 end"], "X2C-PBE0"),
+        ("PBE0", ["%scf", "maxiter 200", "end"], "PBE0"),
+    ],
+)
+def test_orca_relativistic_block(words, block, method):
+    # T-IMP-89 (D327), through a whole output whose input is echoed.
+    (step,) = orca.parse(orca_water(words, block)).steps
+    assert step.route.method == method
 
 
 def test_orca_opt_freq_is_two_steps():

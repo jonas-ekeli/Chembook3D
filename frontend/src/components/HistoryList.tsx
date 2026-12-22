@@ -306,6 +306,11 @@ function describeThermo(entry: HistoryEntry): string | null {
   return `${label ?? field}: ${thermoValue(field, entry.old_value)} → ${thermoValue(field, entry.new_value)}`
 }
 
+/** D327: levels of theory an earlier version read wrongly, corrected when it was opened. */
+function describeLevels(entry: HistoryEntry): string | null {
+  return entry.record_type === 'levels' ? `Levels of theory read again: ${String(entry.new_value)}` : null
+}
+
 /** D235h, D235j, D236: a playground merged into this investigation, that merge undone, and this
  * investigation made from a playground. */
 function describeMerge(entry: HistoryEntry): string | null {
@@ -381,6 +386,7 @@ function describe(entry: HistoryEntry, names: Names): string {
     describeRemoval(entry) ??
     describeNote(entry) ??
     describeThermo(entry) ??
+    describeLevels(entry) ??
     describeOther(entry) ??
     describeStructure(entry, names)
   if (other !== null) return other
@@ -426,7 +432,7 @@ function RecordLink({
   // A pinned note's changes are recorded on its node (D85).
   const nodeId =
     entry.record_type === 'node' || entry.record_type === 'note' ? entry.record_id : (value?.node_id ?? null)
-  if (entry.record_type === 'thermochemistry' || entry.record_type === 'playground') {
+  if (['thermochemistry', 'playground', 'levels'].includes(entry.record_type)) {
     return <span className="muted">investigation</span>
   }
   if (STRUCTURE_TYPES[entry.record_type]) {

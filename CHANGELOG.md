@@ -21,6 +21,17 @@ artifacts and publishes nothing.
   back, a folder that cannot be made or read gives the reason, and a folder must be given by its
   whole path. Coordinates with nan or inf, as in the output of a failed job, and impossible
   settings are refused instead of breaking the energies later. Pull, rebuild and restart.
+- Levels of theory are named by what was computed, also in investigations you already have (D327).
+  Gaussian solvents with a comma were cut, so 1,4-dioxane and 1,2-dichloroethane were one level;
+  a generic solvent now shows its dielectric constant. ORCA's ZORA, DKH and X2C are part of the
+  level. A TD-DFT optimization has the excited state's energy, at a level such as TD-B3LYP, instead
+  of the ground state's. When you open an investigation its stored levels are read again once, after
+  a backup, and one history entry lists what changed; levels you set by hand stay. Some energies
+  that looked comparable then no longer are, and a saved analysis may ask for its level again.
+- A single atom, such as chloride, now has G_qh, so profiles it balances are no longer n/a. The same
+  TS imported twice counts once in the Curtin–Hammett check. A turnover's δE, TDTS and TDI are the
+  pair with the largest energetic span. A file with only a frequency job and two or more imaginary
+  frequencies suggests no role (D328). Pull, rebuild and restart.
 
 - Vibrations now move the right way, and several outputs are read more carefully (D325). For
   Gaussian jobs run without NoSymm, the arrows and the animation of a vibration pointed in

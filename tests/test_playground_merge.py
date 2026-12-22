@@ -648,6 +648,10 @@ def test_an_older_base_is_read_from_a_migrated_copy(page, tmp_path):
         inv.command.downgrade(inv._alembic_config(connection), "0032")
     engine.dispose()
     before = base.read_bytes()
+    # T-IMP-91, D327: a playground not opened since an update gets its repairs before it is read.
+    with closing(sqlite3.connect(playground / DB_NAME)) as connection:
+        connection.execute("UPDATE investigation_info SET repairs = '[]'")
+        connection.commit()
 
     started = page.post(
         "/api/playgrounds/merge/start", json={"folder": str(playground)}, headers=ORIGIN
@@ -655,3 +659,5 @@ def test_an_older_base_is_read_from_a_migrated_copy(page, tmp_path):
     assert started.status_code == 200, started.text
     assert list(_changes(started.json()["review"])) == [f"node:{added}"]
     assert base.read_bytes() == before
+    (info,) = _rows(playground, "SELECT repairs FROM investigation_info")
+    assert "level_names" in json.loads(info["repairs"])

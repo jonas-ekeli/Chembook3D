@@ -8,8 +8,10 @@ model (Kozuch and Shaik, Acc. Chem. Res. 2011, 44, 101).
   the closing point is the reaction energy ΔG_r. One point without a value makes it n/a.
 - TOF = (k_BT/h)·(e^(−ΔG_r/RT) − 1) / Σ_ij e^((T_i − I_j − δG'_ij)/RT), with δG'_ij = ΔG_r
   when TS i comes after intermediate j in the cycle and 0 otherwise. The degree of TOF control
-  of each TS and intermediate is its share of that sum; the TDTS and TDI have the largest.
-  δE = T_TDTS − I_TDI, plus ΔG_r when the TDTS comes before the TDI.
+  of each TS and intermediate is its share of that sum.
+- The energetic span δE is the largest T_i − I_j (plus ΔG_r when TS i comes before
+  intermediate j), and the TDTS and TDI are that pair (D328). With states close in energy
+  each need not be the one with the largest degree of control.
 - A point is a TS when its node (or a group's representative, EN-7) is marked as one; every
   other point is an intermediate. A "no TS" connection (D53) adds no barrier, so the TOF is
   an upper bound there, and the result says so.
@@ -162,7 +164,8 @@ def span_model(
     values: list[float], is_ts: list[bool], reaction: float, temperature: float
 ) -> dict[str, Any]:
     """T2: the energetic-span model for the states of one cycle in order (hartree, relative to
-    the first) and the reaction energy ΔG_r (the first state one turnover later)."""
+    the first) and the reaction energy ΔG_r (the first state one turnover later). `tdts` and
+    `tdi` are the pair with the largest energetic span, the first one on a tie (D328)."""
     rt = R_HARTREE * temperature
     states = range(len(values))
     tss = [i for i in states if is_ts[i]]
@@ -178,8 +181,9 @@ def span_model(
         control[i] = math.exp(_log_sum([exponent[i, j] for j in intermediates]) - total)
     for j in intermediates:
         control[j] = math.exp(_log_sum([exponent[i, j] for i in tss]) - total)
-    tdts = max(tss, key=lambda i: control[i])
-    tdi = max(intermediates, key=lambda j: control[j])
+    # D328: the pair with the largest term, so δE is the span that limits the TOF; the TS and
+    # the intermediate of largest control can belong to two different pairs.
+    tdts, tdi = max(exponent, key=lambda pair: exponent[pair])
     span = values[tdts] - values[tdi] + (reaction if tdts < tdi else 0.0)
     # (e^x − 1) with x = −ΔG_r/RT, in logs so a very exergonic cycle does not overflow.
     x = -reaction / rt

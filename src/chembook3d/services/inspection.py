@@ -96,7 +96,7 @@ def _step(step: ParsedStep) -> Step:
         index=step.index,
         job_type=step.job_type,
         route=route.text if route else "",
-        method=route.method if route else None,
+        method=route.with_state(route.method or "") or None if route else None,  # D327
         basis=(step.resolved_basis or route.basis) if route else None,
         charge=step.charge,
         multiplicity=step.multiplicity,

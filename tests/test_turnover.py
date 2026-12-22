@@ -102,6 +102,19 @@ def test_determining_states_and_the_span():
     # One term dominates, so the TOF is close to the energetic-span approximation.
     assert before["tof"] == pytest.approx(before["tof_span"], rel=0.01)
 
+    # T-TOF-11, D328: with states this close, the TS of largest control (20.27) and the
+    # intermediate of largest control (−0.92) span only 16.19; the largest span is to the next
+    # TS, 19.52 + 0.92 = 20.44.
+    values = [0.0, 16.8, 0.06, 20.27, -0.92, 19.52]
+    close = span_model([v / KCAL for v in values], [False, True] * 3, -5 / KCAL, T)
+    assert (close["tdts"], close["tdi"]) == (5, 4)
+    assert close["span"] * KCAL == pytest.approx(20.44)
+    assert max((1, 3, 5), key=lambda i: close["control"][i]) == 3  # the control is unchanged
+    assert close["tof"] == pytest.approx(hand_tof(values, [False, True] * 3, -5.0), rel=1e-9)
+    # Two equal pairs: the first in the cycle.
+    tied = span_model([0.0, 20 / KCAL, 0.0, 20 / KCAL], [False, True] * 2, 0.0, T)
+    assert (tied["tdts"], tied["tdi"]) == (1, 0)
+
 
 def test_very_exergonic_cycle_does_not_overflow():
     found = span_model([0.0, 25 / KCAL], [False, True], -900 / KCAL, T)
