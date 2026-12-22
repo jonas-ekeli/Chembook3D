@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import { E2E_DIR, newInvestigation, nameCustom, investigationCommand, deferred, pageSettled } from './helpers.ts'
@@ -191,6 +191,12 @@ test('the file browser starts where the last file was picked and filters by name
   const files = dialog.getByRole('list', { name: 'Files' })
   // wait for the first listing, so it cannot replace the folder typed below
   await expect(path).not.toHaveValue('')
+  // Enter in the path goes there, and an empty folder says so.
+  const empty = join(E2E_DIR, 'nothing-here')
+  await mkdir(empty, { recursive: true })
+  await path.fill(empty)
+  await path.press('Enter')
+  await expect(files).toContainText('No files or folders here.')
   await path.fill(CUSTOM)
   await dialog.getByRole('button', { name: 'Go' }).click()
   await expect(files.getByRole('listitem')).toHaveCount(3)
@@ -274,4 +280,42 @@ test('an import is undone from the node history', async ({ page }) => {
   await expect(page.getByRole('list', { name: 'History' })).toContainText(
     'Undid the import of aminationTS-full-unfrz-c1.log',
   )
+})
+
+test('a file without coordinates is attached to the node chosen in the preview', async ({ page }) => {
+  await newInvestigation(page, 'Onto test')
+  const dialog = page.getByRole('dialog')
+  const importButton = dialog.getByRole('button', { name: 'Import', exact: true })
+  const pick = async (name: string) => {
+    await page.getByRole('button', { name: 'Import file…' }).click()
+    await dialog.getByLabel('Upload a file').setInputFiles(join(FIXTURES, '..', 'xtb', name))
+  }
+  await pick('dvb_opt.out')
+  await importButton.click()
+  await expect(dialog).toHaveCount(0)
+  // The same file again is a possible duplicate; as a node of its own it gets its own place,
+  // and the canvas shows it.
+  await pick('dvb_opt.out')
+  await dialog.getByRole('radio', { name: 'Create a new node' }).check()
+  await dialog.getByLabel('Node label').fill('copy')
+  await importButton.click()
+  await expect(dialog).toHaveCount(0)
+  const nodes = (await (await page.request.get('/api/nodes')).json()) as { pos_x: number; pos_y: number }[]
+  expect(new Set(nodes.map((n) => `${n.pos_x},${n.pos_y}`)).size).toBe(2)
+  await expect(page.locator('.cnode', { hasText: 'copy' })).toBeInViewport()
+
+  // An xTB single point prints no coordinates: the reason stands beside Import.
+  await pick('dvb_sp.out')
+  const needed = dialog.getByRole('list', { name: 'Needed before import' })
+  await expect(needed).toContainText('the node it was run on')
+  await expect(needed).toBeInViewport()
+  await expect(importButton).toBeDisabled()
+  const onto = dialog.getByLabel('Import onto')
+  await onto.selectOption({ label: 'copy' })
+  await expect(page.getByRole('dialog', { name: 'Import onto “copy”' })).toBeVisible()
+  await expect(needed).toHaveCount(0)
+  await importButton.click()
+  const inspector = page.getByLabel('Node inspector')
+  await expect(inspector.getByRole('heading', { name: 'copy' })).toBeVisible()
+  await expect(inspector.getByRole('list', { name: 'Calculations' }).getByRole('listitem')).toHaveCount(2)
 })

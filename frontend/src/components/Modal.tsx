@@ -29,7 +29,7 @@ export function Modal({
   className?: string
   /** Shown beside the title, at the right (Settings' search). */
   head?: ReactNode
-  /** A line at the left of the buttons. */
+  /** Said at the left of the buttons. */
   note?: ReactNode
   /** Over every other window, also one opened later: a question that expires (D323b). */
   above?: boolean
@@ -68,7 +68,7 @@ export function Modal({
         )}
         <div className="modal-body">{children}</div>
         <div className="modal-actions">
-          {note && <span className="modal-note">{note}</span>}
+          {note && <div className="modal-note">{note}</div>}
           {actions}
         </div>
       </div>

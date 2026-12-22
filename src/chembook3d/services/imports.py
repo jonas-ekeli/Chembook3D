@@ -62,6 +62,7 @@ from chembook3d.services import (
 )
 from chembook3d.services import groups as group_service
 from chembook3d.services import nodes as node_service
+from chembook3d.services.layout import COLUMN_WIDTH
 from chembook3d.services.records import RecordError, finite
 from chembook3d.services.warnings import OPTIMIZATION_INCOMPLETE
 
@@ -922,12 +923,15 @@ def _replace(
     """D260: the file's optimization ends elsewhere at a level the node already has (which
     would give a derived node, D246 f): what replacing the node's geometry at that level would
     remove. The optimizations at that level go with every calculation sitting on them (D259).
+    Only the node's own molecule can (D326).
     When the node's own geometry is one of theirs, its coordinates move to the file's; any other
     calculation still at an old geometry (or with no coordinates, at the node's, A15) blocks it,
     since it would be left on a geometry the node no longer holds."""
     step = _last_free_optimization(steps, chosen_rows, tolerance)
     if step is None or resolved[step.index].identity is None:
         return None
+    if not _same_molecule(target, step, chosen_rows):
+        return None  # D326: what stays on the node would be another molecule's
     identity = resolved[step.index].identity
     old = [c for c in levels.optimizations(target) if levels.fields_of(c.level) == identity]
     if not old:
@@ -1141,7 +1145,7 @@ def _plan_steps(
     if not with_geometry and not no_coordinates:
         blockers.append(
             "No geometry was found in the file. If the program does not print one (xTB single "
-            "points and frequency jobs), import the file onto the node it was run on"
+            "points and frequency jobs), choose the node it was run on"
         )
     if no_coordinates:
         warnings.append(
@@ -1345,7 +1349,13 @@ def _plan_steps(
                 "code": "W-GEOM",
                 "message": (
                     f"The geometry of step {chosen.index} differs from the node "
-                    f"'{target.label}'. Its results cannot be attached to that node"
+                    f"'{target.label}'"
+                    + (
+                        ""
+                        if not target.geometry or _same_molecule(target, chosen, chosen_rows)
+                        else ", which has other atoms or another charge or multiplicity"  # D326
+                    )
+                    + ". Its results cannot be attached to that node"
                     + (
                         "; they go to a new derived node."
                         if options.create_derived
@@ -2088,11 +2098,12 @@ def _commit_ensemble(
         )
         session.add(source)
         canvas_id = _canvas(session, options.canvas_id)
+        pos_x, pos_y = _position(session, options, canvas_id)
         group = GroupNode(
             label=label,
             canvas_id=canvas_id,
-            pos_x=_place(options.pos_x) or 0.0,
-            pos_y=_place(options.pos_y) or 0.0,
+            pos_x=pos_x,
+            pos_y=pos_y,
         )
         session.add(group)
         session.flush()
@@ -2198,27 +2209,43 @@ class CommitResult:
 _UNSAFE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
+# D326: the longest name of a stored copy, in bytes: file systems take 255, and Windows only 260
+# characters for the whole path. The file's own name is kept in the record.
+STORED_NAME_BYTES = 100
+
+
 def _stored_name(name: str) -> str:
-    cleaned = _UNSAFE.sub("_", name).strip(" .")
-    return cleaned or "output.log"
+    cleaned = _UNSAFE.sub("_", name).strip(" .") or "output.log"
+    if len(cleaned.encode()) <= STORED_NAME_BYTES:
+        return cleaned
+    suffix = PurePath(cleaned).suffix
+    if len(suffix.encode()) > 20:
+        suffix = ""  # a dot somewhere in a long name, not an extension
+    room = STORED_NAME_BYTES - len(suffix.encode())
+    stem = cleaned.removesuffix(suffix).encode()[:room].decode(errors="ignore")
+    return stem.rstrip(" .") + suffix
 
 
 def _copy_into(
     folder: Path, staged: StagedFile, source_id: str, name: str, dry_run: bool = False
 ) -> str:
-    """Copy the file to files/<source-file-id>/<name> (D16). Returns the relative path; a dry
-    run (a batch preview, D97) only returns it."""
+    """Copy the file to files/<source-file-id>/<name> (D16), leaving nothing behind when that
+    fails. Returns the relative path; a dry run (a batch preview, D97) only returns it."""
     if dry_run:
         return f"{FILES_DIR}/{source_id}/{name}"
     directory = folder / FILES_DIR / source_id
     directory.mkdir(parents=True)
     target = directory / name
     partial = directory / (name + ".part")
-    shutil.copyfile(staged.path, partial)
-    # Windows only flushes a handle opened for writing (fsync on "rb" raises EBADF).
-    with open(partial, "r+b") as handle:
-        os.fsync(handle.fileno())
-    os.replace(partial, target)
+    try:
+        shutil.copyfile(staged.path, partial)
+        # Windows only flushes a handle opened for writing (fsync on "rb" raises EBADF).
+        with open(partial, "r+b") as handle:
+            os.fsync(handle.fileno())
+        os.replace(partial, target)
+    except BaseException:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
     return f"{FILES_DIR}/{source_id}/{name}"
 
 
@@ -2301,11 +2328,13 @@ def _node_fields(session: Session, plan_: Plan, options: ImportOptions) -> dict[
         if options.kind not in {k.value for k in NodeKind}:
             raise ImportFailed(f"unknown kind '{options.kind}'")
         fields["kind"] = options.kind
-    fields["pos_x"], fields["pos_y"] = _place(options.pos_x), _place(options.pos_y)
     fields["step_id"], fields["branch_id"] = options.step_id, options.branch_id
     fields["notes"] = options.notes
     fields["path_edge_id"], fields["on_edge_only"] = options.path_edge_id, options.on_edge_only
     fields["canvas_id"] = _canvas(session, options.canvas_id)
+    fields["pos_x"], fields["pos_y"] = _place(options.pos_x), _place(options.pos_y)
+    if plan_.mode == "new" and fields.get("kind", NodeKind.NODE) == NodeKind.NODE:
+        fields["pos_x"], fields["pos_y"] = _position(session, options, fields["canvas_id"])
     return fields
 
 
@@ -2318,6 +2347,52 @@ def _canvas(session: Session, canvas_id: str | None) -> str | None:
     if canvas_id is not None and session.get(SubInvestigation, canvas_id) is None:
         raise ImportFailed("unknown sub-investigation")
     return canvas_id
+
+
+def free_spot(session: Session, canvas_id: str | None, columns: int = 1) -> tuple[float, float]:
+    """`columns` right of everything on a canvas (None: the main one), level with its top (A44,
+    D193, D326)."""
+    points = [
+        (n.pos_x, n.pos_y)
+        for n in session.scalars(
+            select(Node).where(
+                Node.kind == NodeKind.NODE,
+                Node.group_id.is_(None),
+                Node.canvas_id.is_(None) if canvas_id is None else Node.canvas_id == canvas_id,
+            )
+        )
+    ]
+    points += [
+        (g.pos_x, g.pos_y)
+        for g in session.scalars(
+            select(GroupNode).where(
+                GroupNode.canvas_id.is_(None)
+                if canvas_id is None
+                else GroupNode.canvas_id == canvas_id
+            )
+        )
+    ]
+    points += [
+        (s.pos_x, s.pos_y)
+        for s in session.scalars(
+            select(SubInvestigation).where(
+                SubInvestigation.parent_id.is_(None)
+                if canvas_id is None
+                else SubInvestigation.parent_id == canvas_id
+            )
+        )
+    ]
+    if not points:
+        return 0.0, 0.0
+    return max(x for x, _ in points) + columns * COLUMN_WIDTH, min(y for _, y in points)
+
+
+def _position(
+    session: Session, options: ImportOptions, canvas_id: str | None
+) -> tuple[float, float]:
+    """Where a new node or group goes: where the file was dropped, or a free spot (D326)."""
+    x, y = _place(options.pos_x), _place(options.pos_y)
+    return free_spot(session, canvas_id) if x is None or y is None else (x, y)
 
 
 def commit(

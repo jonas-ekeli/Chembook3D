@@ -33,6 +33,7 @@ from tests.test_pre_optimization import DFT_END
 SP_ROUTE = "#P B3LYP/def2SVP SP"
 NEW_LOW_END = g.moved(g.WATER, 0.12)  # where the corrected xTB optimization ended
 NEW_DFT_END = g.moved(g.WATER, 0.08)
+SULFIDE = [("S", 16, *atom[2:]) if atom[0] == "O" else atom for atom in NEW_DFT_END]
 
 
 def types(client, node_id: str) -> list[tuple[str, str]]:
@@ -85,6 +86,16 @@ def test_replace_a_geometry_beside_the_node_s(open_client):
     assert len(copied_files(open_client)) == copies + 1 - 2  # the new file in, two copies out
     entries = open_client.get("/api/history", params={"record_id": species}).json()
     assert "remove_calculations" in [e["action"] for e in entries]
+
+    # T-IMP-93: another molecule's file at a level the node has replaces nothing (D326).
+    held = types(open_client, species)
+    plan = upload(open_client, "H2S.log", g.opt_freq(SULFIDE, SULFIDE), species)
+    assert plan["replace"] is None and plan["derived_offered"]
+    (told,) = [w["message"] for w in plan["warnings"] if w["code"] == "W-GEOM"]
+    assert "other atoms or another charge or multiplicity" in told
+    result = onto(open_client, plan, replace=True)
+    assert result["derived_node_id"] not in (None, species)
+    assert types(open_client, species) == held and geometry_is(open_client, species, DFT_END)
 
 
 def test_replace_the_node_s_own_geometry_or_be_refused(open_client):

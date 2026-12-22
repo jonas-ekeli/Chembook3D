@@ -35,10 +35,8 @@ from chembook3d.models import (
     Calculation,
     GroupNode,
     Node,
-    NodeKind,
     Role,
     SourceFile,
-    SubInvestigation,
     new_id,
 )
 from chembook3d.parsers import cml, crest, gaussian, orca, xtb
@@ -429,43 +427,6 @@ def _closest(
     return best[1] if best else None
 
 
-def _grid_start(session: Session, canvas_id: str | None) -> tuple[float, float]:
-    """Right of everything on the canvas the batch goes on, level with its top (A44, D193)."""
-    points = [
-        (n.pos_x, n.pos_y)
-        for n in session.scalars(
-            select(Node).where(
-                Node.kind == NodeKind.NODE,
-                Node.group_id.is_(None),
-                Node.canvas_id.is_(None) if canvas_id is None else Node.canvas_id == canvas_id,
-            )
-        )
-    ]
-    points += [
-        (g.pos_x, g.pos_y)
-        for g in session.scalars(
-            select(GroupNode).where(
-                GroupNode.canvas_id.is_(None)
-                if canvas_id is None
-                else GroupNode.canvas_id == canvas_id
-            )
-        )
-    ]
-    points += [
-        (s.pos_x, s.pos_y)
-        for s in session.scalars(
-            select(SubInvestigation).where(
-                SubInvestigation.parent_id.is_(None)
-                if canvas_id is None
-                else SubInvestigation.parent_id == canvas_id
-            )
-        )
-    ]
-    if not points:
-        return 0.0, 0.0
-    return max(x for x, _ in points) + 2 * COLUMN_WIDTH, min(y for _, y in points)
-
-
 def _skipped(session: Session, batch: Batch) -> dict[str, tuple[str, str]]:
     """Files imported before (T-ID-06) or a second copy of a file in this folder."""
     found: dict[str, tuple[str, str]] = {}
@@ -591,7 +552,7 @@ def run(
     basis_names = dict(options.basis_names)
     dispersion_names = dict(options.dispersion_names)
     tolerance = thermo_settings.tolerance(session, settings)  # D252
-    x0, y0 = _grid_start(session, options.canvas_id)
+    x0, y0 = imports.free_spot(session, options.canvas_id, 2)
     slot = 0
     copied: list[str] = []
     written: list[dict[str, Any]] = []

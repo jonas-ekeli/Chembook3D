@@ -763,6 +763,7 @@ function CanvasView({
   selection,
   multi,
   focus,
+  onFocused,
   expanded,
   onToggleGroup,
   onGroupLayout,
@@ -801,6 +802,8 @@ function CanvasView({
   selection: Selection
   multi: string[]
   focus: { id: string; n: number } | null
+  /** The centring asked for by `focus` was done. */
+  onFocused?: () => void
   expanded: Set<string>
   onToggleGroup: (id: string) => void
   onGroupLayout: (id: string, layout: GroupLayout) => void
@@ -1482,15 +1485,20 @@ function CanvasView({
     [moving],
   )
 
+  // A card just made (an import, Add node) is not in the flow yet when its centring is asked
+  // for, so the request waits for the cards to change.
+  const focused = useRef<typeof focus>(null)
   useLayoutEffect(() => {
-    if (!focus) return
+    if (!focus || focused.current === focus) return
     const internal = flow.getInternalNode(focus.id)
     if (!internal) return
+    focused.current = focus
+    onFocused?.()
     const { x, y } = internal.internals.positionAbsolute
     const width = internal.measured.width ?? NODE_WIDTH
     const height = internal.measured.height ?? 60
     move(() => flow.setCenter(x + width / 2, y + height / 2, { zoom: Math.max(flow.getZoom(), 1), duration: 300 }))
-  }, [focus, flow, move])
+  }, [focus, onFocused, nodes, flow, move])
 
   const position = (event: { clientX: number; clientY: number }) =>
     flow.screenToFlowPosition({ x: event.clientX, y: event.clientY })

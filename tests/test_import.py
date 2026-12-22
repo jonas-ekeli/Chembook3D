@@ -1,7 +1,7 @@
 """Import through the API: FR-IMP-*, FR-FILE-*, FR-CALC-*, identity rules ID-6…ID-8.
 Test IDs from docs/spec/07 are named in each test."""
 
-from pathlib import Path
+from pathlib import Path, PurePath
 
 import pytest
 
@@ -287,8 +287,16 @@ def test_cancel_writes_nothing(open_client):
 
 
 def test_failure_during_import_leaves_no_records_or_files(open_client, monkeypatch):
-    # T-IMP-08, NFR-DATA-04: an import that stops after copying the file
+    # T-IMP-08, NFR-DATA-04: an import that stops while (T-IMP-93) or after copying the file
     plan = upload(open_client, TS, fixture(TS))
+
+    def full(*args):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patched, pytest.raises(OSError, match="disk full"):
+        patched.setattr(imports.shutil, "copyfile", full)
+        open_client.post(f"/api/imports/{plan['token']}/commit", json=named(plan))
+    assert list((folder(open_client) / "files").iterdir()) == []
 
     def crash(*args, **kwargs):
         raise RuntimeError("process killed")
@@ -377,11 +385,20 @@ def test_possible_duplicate_asks_before_anything_is_merged(open_client):
 
 
 def test_same_file_twice_shows_a_notice(open_client):
-    # T-ID-06
+    # T-ID-06, T-IMP-93: imported again as a new node, it lies beside the first, not on it, and
+    # its long name is shortened for the stored copy only (D326).
     import_ts(open_client)
-    plan = upload(open_client, f"copy of {TS}", fixture(TS))
+    long = "é" * 125 + ".out"
+    plan = upload(open_client, long, fixture(TS))
     assert plan["already_imported"][0]["original_name"] == TS
     assert plan["already_imported"][0]["nodes"] == [TS_LABEL]
+    again = commit(open_client, plan, duplicate_action="new", **named(plan))
+    places = [(n["pos_x"], n["pos_y"]) for n in open_client.get("/api/canvas").json()["nodes"]]
+    assert places == [(0, 0), (240, 0)]
+    (calculation,) = calculations(open_client, again["node_id"])[:1]
+    assert calculation["source_file"]["original_name"] == long
+    stored = PurePath(calculation["source_file"]["stored_path"]).name
+    assert stored == "é" * 48 + ".out"
 
 
 def test_frequency_job_added_later(open_client):

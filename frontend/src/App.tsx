@@ -281,6 +281,8 @@ function App() {
   const [focus, setFocus] = useState<{ id: string; n: number } | null>(null)
   // Centre the canvas on a card; the count makes a repeat on the same card a new request.
   const focusOn = (id: string) => setFocus((f) => ({ id, n: (f?.n ?? 0) + 1 }))
+  // Done with, so a canvas drawn again later keeps the view it remembers.
+  const clearFocus = useCallback(() => setFocus(null), [])
   // D184: the right-click menu, the command palette, the shortcut list, and the action a menu
   // asked of the panel that holds it.
   const [menu, setMenu] = useState<{ x: number; y: number; target: CanvasTarget } | null>(null)
@@ -369,6 +371,11 @@ function App() {
   const [building, setBuilding] = useState(false)
   const [buildRun, setBuildRun] = useState<(BuildRun & { folder: string }) | null>(null)
   const buildAfterCreate = useRef(false)
+  // FR-INV-02: the folder dialog stays open while an investigation is created, and says why one
+  // could not be; `createAttempt` tells an answer to a dialog since closed or changed.
+  const [creating, setCreating] = useState(false)
+  const [createProblem, setCreateProblem] = useState<{ message: string; existing: string | null } | null>(null)
+  const createAttempt = useRef(0)
   const [remote, setRemote] = useState<RemoteStatus | null>(null)
   const loadRemote = useCallback(() => api.remoteStatus().then(setRemote, () => undefined), [])
   // A cd in a server's terminal: Send to and Import from here follow it without a reload (D122).
@@ -1047,20 +1054,43 @@ function App() {
     )
   }
 
-  const createAt = (folder: string, name: string) => {
-    setPicker(null)
-    const version = identityVersion.current
-    const build = buildAfterCreate.current
+  /** Closing the folder dialog, or moving on in it: forget the last try to create. */
+  const clearCreate = () => {
+    createAttempt.current += 1
+    setCreating(false)
+    setCreateProblem(null)
+  }
+  const closePicker = () => {
+    clearCreate()
     buildAfterCreate.current = false
+    setPicker(null)
+  }
+
+  const createAt = (folder: string, name: string) => {
+    const version = identityVersion.current
+    const attempt = ++createAttempt.current
+    setCreating(true)
+    setCreateProblem(null)
     api.createInvestigation(folder, name).then(
       (inv) => {
+        const build = attempt === createAttempt.current && buildAfterCreate.current
+        if (attempt === createAttempt.current) closePicker()
         // The live update may open the new investigation before this answer arrives; its
         // build dialog (D263a) is still wanted then.
         if (!answerStands(version, inv)) return
         opened(inv)
         if (build) setBuilding(true)
       },
-      (err: unknown) => setError(errorText(err)),
+      async (err: unknown) => {
+        // A folder that holds an investigation already can be opened instead.
+        const exists = await api.folders(folder).then(
+          (found) => found.is_investigation,
+          () => false,
+        )
+        if (attempt !== createAttempt.current) return setError(errorText(err))
+        setCreating(false)
+        setCreateProblem({ message: errorText(err), existing: exists ? folder : null })
+      },
     )
   }
 
@@ -1423,11 +1453,31 @@ function App() {
       {picker && (
         <FolderPicker
           mode={picker}
-          onCancel={() => {
-            buildAfterCreate.current = false
-            setPicker(null)
-          }}
+          onCancel={closePicker}
           onChoose={(folder, name) => (picker === 'open' ? openFolder(folder) : createAt(folder, name))}
+          busy={creating}
+          onEdit={clearCreate}
+          problem={
+            createProblem && (
+              <>
+                {createProblem.message}
+                {createProblem.existing && (
+                  <>
+                    {' '}
+                    <button
+                      className="small"
+                      onClick={() => {
+                        closePicker()
+                        openFolder(createProblem.existing!)
+                      }}
+                    >
+                      Open it
+                    </button>
+                  </>
+                )}
+              </>
+            )
+          }
         />
       )}
       {cloning === 'address' && (
@@ -1738,7 +1788,11 @@ function App() {
           onImported={(imported, message) => {
             setNotice(message)
             choose(imported)
-            if (imported.kind === 'group') focusOn(imported.id)
+            // A node the backend placed (no drop point) is brought into view.
+            const placed = !importRequest.position && !importRequest.targetId && !importRequest.pathEdge
+            // An existing node chosen in the preview may be inside a group: the group's card is shown.
+            const card = canvas.nodes.find((n) => n.id === imported.id)?.group_id ?? imported.id
+            if (imported.kind === 'group' || placed) focusOn(card)
             setView('canvas')
             reload()
             nextImport()
@@ -3452,6 +3506,7 @@ function App() {
                   selection={canvasSelection}
                   multi={multi}
                   focus={focus}
+                  onFocused={clearFocus}
                   expanded={expanded}
                   canvasId={openCanvas}
                   onOpenSub={setCanvasId}

@@ -6,6 +6,15 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Importing an output is easier (D326). A new node goes to a free spot and the canvas moves to it,
+  instead of onto the last imported one. The preview has "Import onto", to attach the file to a
+  node you already have, such as an xTB frequency job that prints no coordinates. When Import is
+  greyed out, the reason stands beside it. "Replace the node's geometry" is no longer offered for
+  a file of another molecule, which left the old molecule's calculations on the node. Outputs with
+  very long names can be imported. Enter works in the file browser's path, an empty folder says
+  so, and New investigation keeps your folder and name when it cannot be made there. Pull, rebuild
+  and restart.
+
 - Clearer errors and stricter Claude tools (D329). A tool Claude calls with a misspelt argument is
   now refused with the right name; before, it reported success and changed nothing. Opening an
   investigation whose database is damaged says so and names the newest backup and how to put it

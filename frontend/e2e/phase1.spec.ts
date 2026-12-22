@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { E2E_DIR, browseTo, openDemo, startPage } from './helpers.ts'
+import { E2E_DIR, browseTo, investigationCommand, openDemo, startPage } from './helpers.ts'
 
 const WATER = `3
 water
@@ -14,6 +14,18 @@ test('create an investigation, add a node by hand and edit its coordinates', asy
   await browseTo(page, E2E_DIR)
   await page.getByLabel('Investigation name').fill('UI test')
   await page.getByRole('dialog').getByRole('button', { name: 'Create' }).click()
+  await expect(page.locator('.investigation')).toHaveText('UI test')
+
+  // A folder that cannot be used keeps the dialog, says why and offers what can be done.
+  await investigationCommand(page, 'New investigation…')
+  await browseTo(page, E2E_DIR)
+  await page.getByLabel('Investigation name').fill('UI test')
+  const picker = page.getByRole('dialog')
+  await picker.getByRole('button', { name: 'Create' }).click()
+  await expect(picker.getByRole('alert')).toContainText('already contains an investigation')
+  await expect(page.getByLabel('Investigation name')).toHaveValue('UI test')
+  await picker.getByRole('button', { name: 'Open it' }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(page.locator('.investigation')).toHaveText('UI test')
 
   // FR-NODE-01: a node needs no fields.

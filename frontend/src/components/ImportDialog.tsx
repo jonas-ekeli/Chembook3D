@@ -84,16 +84,30 @@ export function FileBrowser({
 
   return (
     <div className="file-browser">
-      <div className="path-row">
+      <form
+        className="path-row"
+        onSubmit={(event) => {
+          event.preventDefault()
+          go(path)
+        }}
+      >
         <input aria-label="Folder path" value={path} onChange={(event) => setPath(event.target.value)} />
-        <button onClick={() => go(path)}>Go</button>
-        {listing?.parent && <button onClick={() => go(listing.parent!)}>Up</button>}
+        <button type="submit">Go</button>
+        {listing?.parent && (
+          <button type="button" onClick={() => go(listing.parent!)}>
+            Up
+          </button>
+        )}
         {onPickFolder && listing && (
-          <button onClick={() => onPickFolder(listing.path)} title="Read every output in this folder and its subfolders">
+          <button
+            type="button"
+            onClick={() => onPickFolder(listing.path)}
+            title="Read every output in this folder and its subfolders"
+          >
             Import this folder…
           </button>
         )}
-      </div>
+      </form>
       <input
         type="search"
         aria-label="Filter by name"
@@ -154,6 +168,7 @@ export function FileBrowser({
           </li>
         ))}
         {listing && needle && entries.length === 0 && <li className="muted">No names here match “{needle}”.</li>}
+        {listing && !needle && entries.length === 0 && <li className="muted">No files or folders here.</li>}
       </ul>
     </div>
   )
@@ -473,14 +488,33 @@ export function ImportDialog({
   }
 
   const species = options.kind === 'species'
+  // The node the file goes onto: the one the dialog was opened on, or the one chosen in it.
+  const onto = target ?? nodes.find((n) => n.id === options.target_node_id) ?? null
+  const offerOnto = !target && !pathEdge && plan !== null && !plan.ensemble && plan.kind !== 'irc' && !plan.irc_targets
+  // Attaching to a possible duplicate is a choice of node too, so the list shows it.
+  const ontoValue = (options.duplicate_action === 'attach' ? options.duplicate_node_id : options.target_node_id) ?? ''
+  const chooseOnto = (id: string) =>
+    change({
+      target_node_id: id || null,
+      kind: !id && asSpecies ? 'species' : null,
+      // What was chosen or typed for another node must not be written onto this one.
+      duplicate_action: null,
+      duplicate_node_id: null,
+      beside: null,
+      replace: false,
+      create_derived: true,
+      label: null,
+      role: null,
+      status: null,
+    })
   const forIrc = plan?.kind === 'irc'
   const ircPart = plan?.irc ?? irc
   const ircWhat =
     ircPart?.part === 'end' ? `a job on the ${ircPart.direction} end point` : 'an IRC path'
   const title = irc
     ? `Add ${ircWhat} to the IRC of “${nodeName(target)}”`
-    : target
-    ? `Import onto “${nodeName(target)}”`
+    : onto
+    ? `Import onto “${nodeName(onto)}”`
     : asSpecies
       ? 'Import a free species'
       : 'Import calculation output'
@@ -493,6 +527,16 @@ export function ImportDialog({
       title={title + (queued > 0 ? ` (${queued} more file${queued === 1 ? '' : 's'} waiting)` : '')}
       onClose={cancel}
       wide
+      note={
+        plan &&
+        plan.blockers.length > 0 && (
+          <ul className="blockers" aria-label="Needed before import">
+            {plan.blockers.map((b) => (
+              <li key={b}>{b}</li>
+            ))}
+          </ul>
+        )
+      }
       actions={
         <>
           <button onClick={cancel}>Cancel</button>
@@ -635,39 +679,59 @@ export function ImportDialog({
 
           {!plan.ensemble && (
             <>
-              <p className="plan-mode">
-                {plan.mode === 'new' &&
-                  (species ? 'Creates a new free species (not drawn on the canvas).' : 'Creates a new node.')}
-                {plan.mode === 'planned' &&
-                  `Replaces the guess geometry of “${plan.target_label || 'Untitled node'}”; the old coordinates stay in its history.`}
-                {plan.mode === 'onto' &&
-                  (forIrc
-                    ? `Adds ${ircWhat} to the IRC of “${plan.target_label || 'Untitled node'}”. The node itself does not change: its geometry, energies and card stay as they are.`
-                    : `Adds calculations to “${plan.target_label || 'Untitled node'}”.`)}
-              </p>
+              <div className="plan-line">
+                {offerOnto && (
+                  <label>
+                    <span>Import onto</span>
+                    <select aria-label="Import onto" value={ontoValue} onChange={(event) => chooseOnto(event.target.value)}>
+                      <option value="">{asSpecies || species ? 'A new free species' : 'A new node'}</option>
+                      {[...nodes]
+                        .sort((a, b) => (a.label || '').localeCompare(b.label || ''))
+                        .map((n) => (
+                          <option key={n.id} value={n.id}>
+                            {nodeName(n)}
+                            {n.kind === 'species' ? ' (free species)' : ''}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                )}
+                <p className="plan-mode">
+                  {plan.mode === 'new' &&
+                    (species ? 'Creates a new free species (not drawn on the canvas).' : 'Creates a new node.')}
+                  {plan.mode === 'planned' &&
+                    `Replaces the guess geometry of “${plan.target_label || 'Untitled node'}”; the old coordinates stay in its history.`}
+                  {plan.mode === 'onto' &&
+                    (forIrc
+                      ? `Adds ${ircWhat} to the IRC of “${plan.target_label || 'Untitled node'}”. The node itself does not change: its geometry, energies and card stay as they are.`
+                      : `Adds calculations to “${plan.target_label || 'Untitled node'}”.`)}
+                </p>
+              </div>
 
               {plan.duplicates.length > 0 && (
                 <fieldset className="choice">
                   <legend>Possible duplicate</legend>
                   {plan.duplicates.map((d) => (
-                    <label key={d.node_id}>
+                    <label className="check" key={d.node_id}>
                       <input
                         type="radio"
                         name="duplicate"
                         checked={options.duplicate_action === 'attach' && options.duplicate_node_id === d.node_id}
-                        onChange={() => change({ duplicate_action: 'attach', duplicate_node_id: d.node_id })}
+                        onChange={() => change({ duplicate_action: 'attach', duplicate_node_id: d.node_id, status: null })}
                       />
-                      Attach to “{nodeLabel(d.node_id)}” (RMSD {d.rmsd.toFixed(3)} Å)
+                      <span>
+                        Attach to “{nodeLabel(d.node_id)}” (RMSD {d.rmsd.toFixed(3)} Å)
+                      </span>
                     </label>
                   ))}
-                  <label>
+                  <label className="check">
                     <input
                       type="radio"
                       name="duplicate"
                       checked={options.duplicate_action === 'new'}
                       onChange={() => change({ duplicate_action: 'new', duplicate_node_id: null })}
                     />
-                    Create a new node
+                    <span>Create a new node</span>
                   </label>
                 </fieldset>
               )}
@@ -826,7 +890,7 @@ export function ImportDialog({
                     {plan.ensemble
                       ? 'Group'
                       : plan.mode === 'onto'
-                        ? target?.kind === 'species'
+                        ? onto?.kind === 'species'
                           ? 'Derived species'
                           : 'Derived node'
                         : species
@@ -849,8 +913,9 @@ export function ImportDialog({
                   <label className="field">
                     <span>Label</span>
                     <input
+                      key={`${plan.mode}-${plan.target_node_id}`}
                       aria-label="Node label"
-                      defaultValue={plan.suggested.label}
+                      defaultValue={options.label ?? plan.suggested.label}
                       onBlur={(event) => change({ label: event.target.value })}
                     />
                   </label>
@@ -974,14 +1039,6 @@ export function ImportDialog({
               <Viewer3D models={plan.xyz ? [{ xyz: plan.xyz }] : []} />
             </div>
           </div>
-
-          {plan.blockers.length > 0 && (
-            <ul className="blockers" aria-label="Needed before import">
-              {plan.blockers.map((b) => (
-                <li key={b}>{b}</li>
-              ))}
-            </ul>
-          )}
         </div>
       )}
     </Modal>

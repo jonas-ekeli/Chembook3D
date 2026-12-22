@@ -20,6 +20,8 @@ export function FolderPicker({
   initialPath,
   nameLabel,
   busy = false,
+  problem,
+  onEdit,
   children,
 }: {
   mode: 'open' | 'create' | 'folder'
@@ -34,6 +36,10 @@ export function FolderPicker({
   nameLabel?: string
   /** The choice is being carried out: the button waits. */
   busy?: boolean
+  /** Why the choice could not be carried out. */
+  problem?: ReactNode
+  /** Another folder or name is being chosen, so `problem` no longer applies. */
+  onEdit?: () => void
   /** Said above the folders, such as what choosing does (D236). */
   children?: ReactNode
 }) {
@@ -64,6 +70,11 @@ export function FolderPicker({
   }, [])
 
   useEffect(() => browse(initialPath), [browse, initialPath])
+  // While a choice is carried out, moving about must not drop its answer.
+  const go = (path: string) => {
+    if (!busy) onEdit?.()
+    browse(path)
+  }
 
   const trimmed = name.trim()
   const canChoose =
@@ -93,7 +104,7 @@ export function FolderPicker({
         className="path-row"
         onSubmit={(event) => {
           event.preventDefault()
-          browse(pathInput)
+          go(pathInput)
         }}
       >
         <input
@@ -109,7 +120,7 @@ export function FolderPicker({
       {listing && (
         <div className="roots">
           {listing.roots.map((root) => (
-            <button key={root} className="link" onClick={() => browse(root)}>
+            <button key={root} className="link" onClick={() => go(root)}>
               {root}
             </button>
           ))}
@@ -120,14 +131,14 @@ export function FolderPicker({
         <ul className="folder-list" aria-label="Folders">
           {listing.parent && (
             <li>
-              <button className="folder" onClick={() => browse(listing.parent!)}>
+              <button className="folder" onClick={() => go(listing.parent!)}>
                 ↑ Up
               </button>
             </li>
           )}
           {listing.entries.map((entry) => (
             <li key={entry.path}>
-              <button className="folder" onClick={() => browse(entry.path)}>
+              <button className="folder" onClick={() => go(entry.path)}>
                 📁 {entry.name}
                 {entry.is_investigation && <span className="badge">investigation</span>}
               </button>
@@ -145,7 +156,10 @@ export function FolderPicker({
           <input
             aria-label="Investigation name"
             value={name}
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) => {
+              if (!busy) onEdit?.()
+              setName(event.target.value)
+            }}
             onKeyDown={(event) => {
               if (event.key === 'Enter') choose()
             }}
@@ -158,6 +172,7 @@ export function FolderPicker({
           Creates <code>{join(listing.path, trimmed)}</code>
         </p>
       )}
+      {problem && <p role="alert">{problem}</p>}
     </Modal>
   )
 }
