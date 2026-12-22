@@ -14,6 +14,7 @@ import { formatAtomList, fragment, parseAtomList, parseXyz } from '../chem'
 import { STERIC_PALETTES, StericColourSetting, ramp, type StericColours } from '../display'
 import { download, downloadBlob, errorText, fileName } from '../util'
 import { Modal } from './Modal'
+import { ConfirmDialog } from './ConfirmDialog'
 import { Viewer3D } from './Viewer3D'
 import { nodeName } from '../names'
 
@@ -426,26 +427,17 @@ export function StericSettingsDialog({
       </div>
       {error && <p role="alert">{error}</p>}
       {confirming && profile && onDeleted && (
-        <Modal
+        <ConfirmDialog
           title="Delete steric profile?"
+          action={() => api.deleteStericProfile(profile.id)}
+          onDone={onDeleted}
           onClose={() => setConfirming(false)}
-          actions={
-            <>
-              <button onClick={() => setConfirming(false)}>Cancel</button>
-              <button
-                className="danger"
-                onClick={() => api.deleteStericProfile(profile.id).then(onDeleted, (err: unknown) => setError(errorText(err)))}
-              >
-                Delete
-              </button>
-            </>
-          }
         >
           <p>
             “{profile.name}” and the atoms and results of its {Object.keys(profile.atoms).length} node
             {Object.keys(profile.atoms).length === 1 ? '' : 's'} are deleted. The nodes themselves stay.
           </p>
-        </Modal>
+        </ConfirmDialog>
       )}
     </Modal>
   )

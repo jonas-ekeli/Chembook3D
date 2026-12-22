@@ -36,7 +36,7 @@ import { EmptyState } from './EmptyState'
 import { EnergyNotes } from './EnergyNotes'
 import { EnergyTableView } from './EnergyTableView'
 import { GModelBadge } from './GModelBadge'
-import { Modal } from './Modal'
+import { ConfirmDialog } from './ConfirmDialog'
 import { ContextMenu, type MenuHeading } from './ContextMenu'
 import { Menu, type MenuItem } from './MoreMenu'
 import { ProfileChart, SCREEN_TEXT } from './ProfileChart'
@@ -817,23 +817,19 @@ export function EnergyDrawer({
       ),
     )
   }
+  /** Deletes the open profile after any save still on its way; a refusal reaches the caller. */
   const deleteProfile = () => {
-    if (!openProfile) return
-    const gone = openProfile.id
-    saving.current = saving.current.then(() =>
-      inInvestigation(() => api.deleteEnergyProfile(gone)).then(
-        () => {
-          const rest = (stored ?? []).filter((p) => p.id !== gone)
-          setStored(rest)
-          show(rest[0])
-          setDeleting(false)
-        },
-        (err: unknown) => {
-          setDeleting(false)
-          setError(errorText(err))
-        },
-      ),
+    const gone = openProfile!.id
+    const deleted = saving.current.then(() => inInvestigation(() => api.deleteEnergyProfile(gone)))
+    saving.current = deleted.then(
+      () => {
+        const rest = (stored ?? []).filter((p) => p.id !== gone)
+        setStored(rest)
+        show(rest[0])
+      },
+      () => undefined,
     )
+    return deleted
   }
 
   // A result for another request (type, level, reference, pathways, BSSE) is never drawn.
@@ -1724,20 +1720,14 @@ export function EnergyDrawer({
         </div>
       </div>
       {deleting && openProfile && (
-        <Modal
+        <ConfirmDialog
           title="Delete profile"
+          action={deleteProfile}
+          onDone={() => setDeleting(false)}
           onClose={() => setDeleting(false)}
-          actions={
-            <>
-              <button onClick={() => setDeleting(false)}>Cancel</button>
-              <button className="danger" onClick={deleteProfile}>
-                Delete
-              </button>
-            </>
-          }
         >
           <p>Delete the profile “{openProfile.name}” and its pathways? The nodes and their energies are kept.</p>
-        </Modal>
+        </ConfirmDialog>
       )}
       {styling && settings && (
         <ProfileStyleDialog

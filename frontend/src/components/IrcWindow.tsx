@@ -15,6 +15,8 @@ import {
   type Settings,
   displayUnit,
 } from '../api'
+import { useFramePlayer } from '../framePlayer'
+import { FramePlayer } from './FramePlayer'
 import { ImportDialog } from './ImportDialog'
 import { Modal } from './Modal'
 import { RemoteFilesDialog } from './RemoteFilesDialog'
@@ -318,11 +320,19 @@ export function IrcWindow({
   const [read, setRead] = useState<{ id: string; frames: { rows: GeometryRows; energy: number | null }[] } | null>(
     null,
   )
-  const [index, setIndex] = useState(0)
-  const [playing, setPlaying] = useState(false)
-  const [speed, setSpeed] = useState(5)
   const [copied, setCopied] = useState<string | null>(null)
   const [making, setMaking] = useState<IrcDirection | null>(null)
+
+  const points = useMemo(() => irc?.points ?? [], [irc])
+  const fileFrames = source.kind === 'file' && read?.id === source.calculationId ? read.frames : null
+  const frames = useMemo(
+    () => (source.kind === 'file' ? (fileFrames ?? []).map((f) => f.rows) : points.map((p) => p.rows)),
+    [source, fileFrames, points],
+  )
+  const count = frames.length
+  const player = useFramePlayer(count)
+  const { at, setIndex, setPlaying } = player
+  const xyzFrames = useMemo(() => frames.map((rows, n) => geometryToXyz(rows, `structure ${n + 1}`)), [frames])
 
   const load = useCallback(() => {
     api.irc(node.id).then(
@@ -333,7 +343,7 @@ export function IrcWindow({
       },
       (err: unknown) => setError(errorText(err, { blockers: true })),
     )
-  }, [node.id])
+  }, [node.id, setIndex])
   useEffect(load, [load])
 
   useEffect(() => {
@@ -351,23 +361,7 @@ export function IrcWindow({
     return () => {
       cancelled = true
     }
-  }, [source])
-
-  const points = useMemo(() => irc?.points ?? [], [irc])
-  const fileFrames = source.kind === 'file' && read?.id === source.calculationId ? read.frames : null
-  const frames = useMemo(
-    () => (source.kind === 'file' ? (fileFrames ?? []).map((f) => f.rows) : points.map((p) => p.rows)),
-    [source, fileFrames, points],
-  )
-  const count = frames.length
-  const at = Math.min(index, Math.max(count - 1, 0))
-  const xyzFrames = useMemo(() => frames.map((rows, n) => geometryToXyz(rows, `structure ${n + 1}`)), [frames])
-
-  useEffect(() => {
-    if (!playing || count < 2) return
-    const timer = setInterval(() => setIndex((i) => (Math.min(i, count - 1) + 1) % count), 1000 / speed)
-    return () => clearInterval(timer)
-  }, [playing, speed, count])
+  }, [source, setIndex])
 
   useEffect(() => {
     if (!copied) return
@@ -680,9 +674,8 @@ export function IrcWindow({
                 at={source.kind === 'path' ? at : -1}
                 settings={settings}
                 onPick={(i) => {
-                  setPlaying(false)
+                  player.show(i)
                   setSource({ kind: 'path' })
-                  setIndex(i)
                 }}
               />
             )}
@@ -695,14 +688,13 @@ export function IrcWindow({
                     aria-label="Structures shown"
                     value={source.kind === 'path' ? '' : source.calculationId}
                     onChange={(event) => {
-                      setPlaying(false)
                       const chosen = pathParts.find((p) => p.calculation_ids.includes(event.target.value))
                       setSource(
                         event.target.value && chosen
                           ? { kind: 'file', calculationId: event.target.value, file: chosen.file }
                           : { kind: 'path' },
                       )
-                      setIndex(0)
+                      player.show(0)
                     }}
                   >
                     <option value="">The IRC path ({points.length} points)</option>
@@ -716,35 +708,7 @@ export function IrcWindow({
                     })}
                   </select>
                   {count > 1 && (
-                    <div className="step-controls">
-                      <button className="small" aria-label="Previous structure" onClick={() => setIndex((at - 1 + count) % count)}>
-                        ◀
-                      </button>
-                      <button className="small" aria-label={playing ? 'Pause' : 'Play'} onClick={() => setPlaying(!playing)}>
-                        {playing ? '❚❚' : '▶'}
-                      </button>
-                      <button className="small" aria-label="Next structure" onClick={() => setIndex((at + 1) % count)}>
-                        ▶|
-                      </button>
-                      <input
-                        type="range"
-                        aria-label="Point"
-                        min={0}
-                        max={count - 1}
-                        value={at}
-                        onChange={(event) => {
-                          setPlaying(false)
-                          setIndex(Number(event.target.value))
-                        }}
-                      />
-                      <select aria-label="Speed" value={speed} onChange={(event) => setSpeed(Number(event.target.value))}>
-                        {SPEEDS.map((s) => (
-                          <option key={s} value={s}>
-                            {s}/s
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                    <FramePlayer player={player} label="Point" noun="structure" speeds={SPEEDS} />
                   )}
                   <div className="inspect-copy">
                     <button className="small" onClick={() => void copyXyz()} title="Copy the coordinates of the structure shown, as xyz text">

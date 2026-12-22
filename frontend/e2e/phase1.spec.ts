@@ -11,6 +11,7 @@ H 0.000000 -0.757200 -0.469200
 test('create an investigation, add a node by hand and edit its coordinates', async ({ page }) => {
   await startPage(page)
   await page.getByRole('button', { name: 'New investigation…' }).click()
+  await expect(page.getByLabel('Investigation name')).toBeFocused() // D330a
   await browseTo(page, E2E_DIR)
   await page.getByLabel('Investigation name').fill('UI test')
   await page.getByRole('dialog').getByRole('button', { name: 'Create' }).click()
@@ -160,13 +161,33 @@ test('deleting a node asks first and lists what goes', async ({ page }) => {
   await page.getByRole('menuitem', { name: 'Delete node' }).click()
   const dialog = page.getByRole('dialog', { name: 'Delete node?' })
   await expect(dialog).toContainText('1 calculation on it')
-  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  // D330a: the focus starts on Cancel, Tab stays in the window, and it goes back afterwards.
+  const cancel = dialog.getByRole('button', { name: 'Cancel' })
+  await expect(cancel).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(dialog.getByRole('button', { name: 'Delete' })).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(cancel).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(dialog).toHaveCount(0)
   await expect(page.getByLabel('Node inspector')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'More node actions' })).toBeFocused()
 
   await page.getByRole('button', { name: /empty planned node/ }).click()
   await page.getByRole('button', { name: 'More node actions' }).click()
   await page.getByRole('menuitem', { name: 'Delete node' }).click()
-  await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click()
+  // A refusal is said in the window that asked, which stays open (D330b).
+  const nodeUrl = /\/api\/nodes\/[^/?]+(\?.*)?$/
+  await page.route(nodeUrl, (route) =>
+    route.request().method() === 'DELETE'
+      ? route.fulfill({ status: 409, json: { detail: 'Refused for the test' } })
+      : route.fallback(),
+  )
+  const asking = page.getByRole('dialog', { name: 'Delete node?' })
+  await asking.getByRole('button', { name: 'Delete' }).click()
+  await expect(asking.getByRole('alert')).toContainText('Refused for the test')
+  await page.unroute(nodeUrl)
+  await asking.getByRole('button', { name: 'Delete' }).click()
   await expect(page.getByRole('button', { name: /empty planned node/ })).toHaveCount(0)
 })
 

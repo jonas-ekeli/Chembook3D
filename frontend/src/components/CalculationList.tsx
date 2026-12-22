@@ -15,7 +15,7 @@ import {
 import { errorText, hartree } from '../util'
 import { modeCheckText } from '../localJobs'
 import { BasisSetsDialog } from './BasisSets'
-import { Modal } from './Modal'
+import { ConfirmDialog } from './ConfirmDialog'
 
 const LEVEL_FIELDS: { key: keyof LevelFields; label: string }[] = [
   { key: 'method', label: 'Method' },
@@ -473,22 +473,8 @@ function UseAsNodeGeometry({ calculation, onChanged }: { calculation: Calculatio
 function RemoveCalculation({ calculation, onRemoved }: { calculation: Calculation; onRemoved: () => void }) {
   const [asked, setAsked] = useState<CalculationRemoval | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
   const [keep, setKeep] = useState(false)
   const typeOf = (type: string) => (CALCULATION_TYPES[type] ?? type).toLowerCase()
-  const remove = () => {
-    setBusy(true)
-    api
-      .removeCalculation(calculation.id, keep)
-      .then(
-        () => {
-          setAsked(null)
-          onRemoved()
-        },
-        (err: unknown) => setError(errorText(err)),
-      )
-      .finally(() => setBusy(false))
-  }
   return (
     <>
       <div className="buttons">
@@ -496,6 +482,7 @@ function RemoveCalculation({ calculation, onRemoved }: { calculation: Calculatio
           className="danger"
           onClick={() => {
             setKeep(false)
+            setError(null)
             api.calculationRemoval(calculation.id).then(setAsked, (err: unknown) => setError(errorText(err)))
           }}
         >
@@ -503,17 +490,15 @@ function RemoveCalculation({ calculation, onRemoved }: { calculation: Calculatio
         </button>
       </div>
       {asked && (
-        <Modal
+        <ConfirmDialog
           title="Remove calculation?"
+          confirm="Remove"
+          action={() => api.removeCalculation(calculation.id, keep)}
+          onDone={() => {
+            setAsked(null)
+            onRemoved()
+          }}
           onClose={() => setAsked(null)}
-          actions={
-            <>
-              <button onClick={() => setAsked(null)}>Cancel</button>
-              <button className="danger" disabled={busy} onClick={remove}>
-                Remove
-              </button>
-            </>
-          }
         >
           <p>This removes from “{asked.node_label}”, for good:</p>
           <ul aria-label="Calculations removed">
@@ -546,10 +531,9 @@ function RemoveCalculation({ calculation, onRemoved }: { calculation: Calculatio
           ) : (
             <p className="muted small">The node keeps its coordinates and its other calculations.</p>
           )}
-          {error && <p role="alert">{error}</p>}
-        </Modal>
+        </ConfirmDialog>
       )}
-      {error && !asked && <p role="alert">{error}</p>}
+      {error && <p role="alert">{error}</p>}
     </>
   )
 }

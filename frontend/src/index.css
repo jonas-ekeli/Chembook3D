@@ -1753,6 +1753,10 @@ section {
   gap: 0.75rem;
   box-shadow: 0 10px 30px rgb(var(--shadow-rgb) / 0.25);
 }
+/* D330a: the window itself takes the focus when it has no field to start in. */
+.modal:focus {
+  outline: none;
+}
 .modal-body {
   overflow: auto;
   display: grid;

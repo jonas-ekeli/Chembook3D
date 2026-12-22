@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react'
 import { api, STATUS_LABEL, type Canvas, type Node, type Step, type SubInvestigation } from '../api'
 import { Icon } from '../icons'
-import { Modal } from './Modal'
+import { ConfirmDialog } from './ConfirmDialog'
 import { NodeRow } from './NodeRow'
 import { contentsText, placeText, subName, subsOf } from '../subCanvas'
 import { errorText } from '../util'
@@ -254,29 +254,22 @@ function Steps({ steps, fold, onChanged }: { steps: Step[]; fold: Fold; onChange
       )}
       {error && <p role="alert">{error}</p>}
       {confirm && (
-        <Modal
+        <ConfirmDialog
           title="Delete reaction step?"
+          confirm="Delete step"
+          action={() => api.deleteStep(confirm.id)}
+          onDone={() => {
+            setConfirm(null)
+            setError(null)
+            onChanged()
+          }}
           onClose={() => setConfirm(null)}
-          actions={
-            <>
-              <button onClick={() => setConfirm(null)}>Cancel</button>
-              <button
-                className="danger"
-                onClick={() => {
-                  run(api.deleteStep(confirm.id))
-                  setConfirm(null)
-                }}
-              >
-                Delete step
-              </button>
-            </>
-          }
         >
           <p>
             “{confirm.name || 'Unnamed step'}” is deleted. Its {confirm.node_count} node
             {confirm.node_count === 1 ? ' is' : 's are'} kept, with no step.
           </p>
-        </Modal>
+        </ConfirmDialog>
       )}
     </section>
   )
