@@ -33,8 +33,9 @@ from chembook3d import (
 )
 from chembook3d.api import hpc_jobs
 from chembook3d.models import Calculation, Node
-from chembook3d.remote import client, keeper, servers
+from chembook3d.remote import client, keeper, saga_access, saga_verify, servers
 from chembook3d.sync import SyncStatus
+from tests import preopt_fixture
 from tests.test_claude_panel import ORIGIN, local  # noqa: F401 - the fixture
 
 HOOK = {"X-Chembook-Client": "claude-stop"}
@@ -630,7 +631,7 @@ def test_one_computer_follows_and_the_other_takes_over_and_recovers(
     assert rebuilt["recovered"] == "Saga" and rebuilt["investigation_id"] == uuid
     assert rebuilt["prepared"]["input"] == text and rebuilt["prepared"]["node_label"] == "TS1"
     assert rebuilt["watch"]["job_id"] == "72413" and rebuilt["watch"]["submitted"] is None
-    assert "seed" not in rebuilt["prepared"]  # unknown stays unknown
+    assert rebuilt["prepared"]["seed"] is None  # unknown stays unknown, and says so
     found, _ = hpc_jobs._record("saga", later, folder, uuid, require_identity=True)
     assert found["revision"] == hashlib.sha256(text.encode()).hexdigest()
     assert all(op in ("status", "saga_node_lease", "read") for op, _ in saga.calls)
@@ -655,6 +656,78 @@ def test_one_computer_follows_and_the_other_takes_over_and_recovers(
     saga_watch.lease_changed(folder)
     with pytest.raises(HTTPException, match="handed over by PC-B"):  # Take over first (D320d)
         asyncio.run(saga_lease.renew("saga", target, investigation))
+
+
+# What Saga's preparation receipt holds, by kind: the helper's preview without what it adds to it
+_ADDED = {"state", "directory", "input", "limits"}
+_POINT = {"point": 1, "energy": -76.4}
+_RECEIPT = {
+    "request": "5" * 32, "attempt": "6" * 32, "geometry": "guess.xyz", "charge": 0,
+    "multiplicity": 1, "freeze": [[1, 2]], "job_file": "job.txt", "job_sha256": "a" * 64,
+    "generator_sha256": "b" * 64, "builder": "build.sh", "input_name": "guess.inp",
+    "xyz_sha256": "d" * 64, "nodes": 1, "cores": 40, "hours": 24,
+    "parent_attempt": "7" * 32, "parent_job_id": "70", "mode_index": 1,
+    "output_sha256": "e" * 64, "checkpoint_name": None, "checkpoint_sha256": "f" * 64,
+    "source_attempt": "7" * 32, "source_job_id": "70",
+    "scan": {"atoms": [1, 2], "steps": 5, "step": 0.1}, "hold": [],
+    "coordinate": {"type": "bond", "start": 1.0, "end": 1.5}, "constraints": ["B 1 2 S 5 0.1"],
+    "scan_attempt": "7" * 32, "scan_job_id": "70", "coordinate_atoms": [1, 2], "drops": [],
+    "top": _POINT, "from_point": _POINT, "direction": "continue",
+    "shape": {"points": [_POINT], "steps": []},
+    "structure": {"xyz": "ts.xyz", "sha256": "d" * 64, "source": "a scan"},
+    "exception": {"rule": "ts_from_structure", "reason": "r", "confirmation": "c", "at": "t"},
+    "snapshot": {"name": "s-1.out", "job_id": "70", "slurm_state": "RUNNING", "at": "t",
+                 "size": 1, "sha256": "e" * 64, "purpose": "scan_top"},
+    "retry_of": "8" * 32, "retry_class": "wall_time", "retry_evidence": "e",
+    "retry_job_id": "71", "retry_from": "its start",
+}  # fmt: skip
+
+
+def test_a_recovered_job_of_any_kind_is_described_and_never_verified_on_a_guess(
+    tmp_path, monkeypatch
+):
+    """D320d: whatever the kind, a record rebuilt from Saga's receipt (also one written before the
+    unknowns were stored) gives the notes, the review and the verdict its import needs; they say
+    what is not known, and a TS whose named bonds are not known is not verified."""
+    _computer(monkeypatch, tmp_path, "a")
+    text = "%chk=a\n# Opt\n\nt\n\n0 1\n\n--Link1--\n%chk=a\n# Freq\n\nt\n\n0 1\n\n"
+    output = preopt_fixture.ts_child_text([1, 2]).encode("ascii")
+    retry, unknown = saga_access.RETRY_FIELDS, "not known (recovered from Saga)"
+    kinds = {
+        "parent": ("parent", saga_access.NODE_PREVIEW_FIELDS),
+        "child": ("child", saga_access.NODE_CHILD_FIELDS),
+        "child retry": ("child", saga_access.NODE_CHILD_FIELDS | retry),
+        "top": ("child", saga_access.NODE_TOP_FIELDS | {"snapshot"}),
+        "structure": ("child", saga_access.NODE_STRUCTURE_FIELDS),
+        "scan": ("scan", saga_access.NODE_SCAN_FIELDS),
+        "next": ("scan", saga_access.NODE_NEXT_FIELDS),
+        "sp": ("sp", saga_access.NODE_SP_FIELDS),
+    }
+    for case, (kind, fields) in kinds.items():
+        receipt = {k: _RECEIPT[k] for k in (fields - _ADDED - {"kind", "revision"})}
+        receipt.update({k: _RECEIPT[k] for k in saga_access.RESOURCES}, kind=kind, revision="r")
+        found = {"node": "9" * 32, "directory": "/x/node-6", "state": "submitted", "job_id": "72"}
+        data = saga_lease._rebuilt(found, receipt, text, "1" * 64, "TS1")
+        data.update(saga={"host": HOST, "user": USER}, investigation_id="i")
+        named = saga_records.unknowns(receipt)
+        assert named and all(data["prepared"][k] is None for k in named), case
+        old = {**data, "prepared": {k: v for k, v in data["prepared"].items() if k not in named}}
+        records = [saga_records.prepared(tmp_path, d) for d in (data, old)]
+        assert records[0] == records[1], case
+        notes = hpc_jobs._provenance("6" * 32, "72", records[0])
+        assert unknown in notes and unknown in hpc_jobs._summary(records[0]), case
+        if case == "top":
+            assert f"stopped to salvage is {unknown}" in notes
+        if kind != "child":
+            continue
+        verdict = saga_verify.verify(records[0], output, records[0]["bonds"])
+        assert not verdict["verified"] and verdict["bonds_unknown"], case
+        assert [b["atoms"] for b in verdict["bonds"]] == [[1, 2]]  # what is known was checked
+        assert "naming in `bonds`" in hpc_jobs._verdict_follow_up("6" * 32, records[0], verdict)
+        assert saga_verify.verify({**records[0], "bonds": []}, output, [])["verified"], case
+        bare = {k: v for k, v in records[0].items() if k != "freeze"} | {"bonds": []}
+        if case == "child":  # nor on nothing: what its parent froze is not known either
+            assert not saga_verify.verify(bare, output, [])["verified"]
 
 
 def test_a_nodes_handover_note_has_the_apps_facts_and_the_agents_part(

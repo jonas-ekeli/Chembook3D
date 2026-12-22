@@ -300,7 +300,13 @@ def _seed(db, node: Node, seed: SeedIn) -> dict:
     }
 
 
-def _seed_text(seed: dict, lead: str = "Seed") -> str:
+# D320d: said of what a record rebuilt from Saga's receipt cannot know (`saga_records.unknowns`)
+UNKNOWN = "not known (recovered from Saga)"
+
+
+def _seed_text(seed: dict | None, lead: str = "Seed") -> str:
+    if seed is None:
+        return f"{lead} {UNKNOWN}"
     text = f"{lead}: {seed['source']}. Why: {seed['reason']}"
     if seed["calculation_id"]:
         text += f". Seed calculation {seed['calculation_id']}"
@@ -937,8 +943,8 @@ def _node_summary(record: dict) -> str:
             f"coordinates read from the scan's output by the helper. {_curve_text(record)} "
             f"Scan output SHA-256 {record['output_sha256']}. Job description "
             f"{record['job_file']} SHA-256 {record['job_sha256']}, all its steps (D277b). Node "
-            f"request {record['request_id']}: at most {record['limits']['child']} TS children "
-            f"are started. {_seed_text(record['seed'], 'Scan seed')}. {_bonds_text(record)}"
+            f"request {record['request_id']}: {_limits_text(record, 'child')}. "
+            f"{_seed_text(record['seed'], 'Scan seed')}. {_bonds_text(record)}"
             f"Directory {record['directory']}. Prepared input SHA-256 {record['revision']}"
         )
     if record.get("kind") == "child" and record.get("structure"):  # D303b
@@ -956,8 +962,8 @@ def _node_summary(record: dict) -> str:
             f"bonds, checked on the imaginary mode as frozen bonds (D302d), with nothing "
             f"constrained in the input: {_named_text(named)}. Job description "
             f"{record['job_file']} SHA-256 {record['job_sha256']}, all its steps (D303b). Node "
-            f"request {record['request_id']}: at most {record['limits']['child']} TS children "
-            f"are started. {_seed_text(record['seed'])}. {_bonds_text(record)}"
+            f"request {record['request_id']}: {_limits_text(record, 'child')}. "
+            f"{_seed_text(record['seed'])}. {_bonds_text(record)}"
             f"Directory {record['directory']}. Prepared input SHA-256 {record['revision']}"
         )
     if record.get("kind") == "child":
@@ -969,7 +975,8 @@ def _node_summary(record: dict) -> str:
             f"({username}@{host}, port {port}), {_nodes(record)}, {record['cores']} "
             f"cores, {record['hours']} h. Parent attempt {record['parent_attempt']} (Slurm job "
             f"{record['parent_job_id']}). Mode {record['mode_index']} "
-            f"({mode['frequency_cm1']:g} cm⁻¹), {_mode_text(mode)}. Parent output SHA-256 "
+            f"{_frequency_text(mode)}{', ' + _mode_text(mode) if mode else ''}. Parent output "
+            "SHA-256 "
             f"{record['output_sha256']}. "
             + (
                 f"Checkpoint {record['checkpoint_name']} SHA-256 {record['checkpoint_sha256']}. "
@@ -980,8 +987,8 @@ def _node_summary(record: dict) -> str:
                 f"input starts from its geometry, nothing staged (D279d). Job description "
                 f"{record['job_file']} SHA-256 {record['job_sha256']}, all its steps. "
             )
-            + f"Node request {record['request_id']}: at most {record['limits']['child']} TS "
-            f"children are started. {_seed_text(record['seed'], 'Parent seed')}. "
+            + f"Node request {record['request_id']}: {_limits_text(record, 'child')}. "
+            f"{_seed_text(record['seed'], 'Parent seed')}. "
             f"{_bonds_text(record)}Directory "
             f"{record['directory']}. Prepared input SHA-256 {record['revision']}"
         )
@@ -991,9 +998,8 @@ def _node_summary(record: dict) -> str:
             f"{record['node_label'] or record['node_id']} (charge {record['charge']}, "
             f"multiplicity {record['multiplicity']}) on {record['server_id']} "
             f"({username}@{host}, port {port}), {_nodes(record)}, {record['cores']} "
-            f"cores, {record['hours']} h. On the verified {record['source_kind']} of attempt "
-            f"{record['source_attempt']} (Slurm job {record['source_job_id']}): "
-            f"{record['verdict']}. "
+            f"cores, {record['hours']} h. On the verified {_source_text(record)}: "
+            f"{'its verdict ' + UNKNOWN if record['verdict'] is None else record['verdict']}. "
             f"Its output SHA-256 {record['output_sha256']}; geometry from its checkpoint SHA-256 "
             f"{record['checkpoint_sha256']}"
             + (
@@ -1027,17 +1033,31 @@ def _node_summary(record: dict) -> str:
         )
     else:
         what = f"Unconstrained project minimum from {record['geometry']}"
-    limits = record["limits"]
     return (
         f"Submit {record['input_name']} for node {record['node_label'] or record['node_id']} "
         f"(charge {record['charge']}, multiplicity {record['multiplicity']}) on "
         f"{record['server_id']} ({username}@{host}, port {port}), {_nodes(record)}, "
         f"{record['cores']} cores, {record['hours']} h. {what}. Job description "
         f"{record['job_file']} SHA-256 {record['job_sha256']}. Node request "
-        f"{record['request_id']}: at most {limits['parent']} parents and {limits['child']} TS "
-        f"children are started. {_seed_text(record['seed'])}. Directory {record['directory']}. "
+        f"{record['request_id']}: {_limits_text(record, 'parent', 'child')}. "
+        f"{_seed_text(record['seed'])}. Directory {record['directory']}. "
         f"Prepared input SHA-256 {record['revision']}"
     )
+
+
+def _limits_text(record: dict, *kinds: str) -> str:
+    """D271c: how many jobs of these kinds the node request starts."""
+    limits = record["limits"]
+    if limits is None:
+        return f"its start limits {UNKNOWN}"
+    names = {"parent": "parents", "child": "TS children"}
+    return "at most " + " and ".join(f"{limits[k]} {names[k]}" for k in kinds) + " are started"
+
+
+def _source_text(record: dict) -> str:
+    """D272f: what a single point runs on."""
+    kind = record["source_kind"] or f"TS or minimum, which of them {UNKNOWN}, that is the output"
+    return f"{kind} of attempt {record['source_attempt']} (Slurm job {record['source_job_id']})"
 
 
 def _atoms_text(atoms: list[int]) -> str:
@@ -1048,6 +1068,14 @@ def _freeze_text(freeze: list[list[int]]) -> str:
     """D302: frozen coordinates as their ModRedundant lines name them, `B(3,7), D(1,2,3,4)`."""
     return ", ".join(
         f"{saga_prepare.SCAN_LETTERS[len(atoms)]}({','.join(map(str, atoms))})" for atoms in freeze
+    )
+
+
+def _frequency_text(mode: dict | None) -> str:
+    return (
+        f"(its frequency and evidence {UNKNOWN})"
+        if mode is None
+        else f"({mode['frequency_cm1']:g} cm⁻¹)"
     )
 
 
@@ -1117,6 +1145,8 @@ def _scan_text(record: dict) -> str:
 
 def _bonds_text(record: dict) -> str:
     """D272d: the further bonds the TS child's mode is checked on, for its review."""
+    if "bonds" in record and record["bonds"] is None:
+        return f"Whether further bonds were named to check on the imaginary mode is {UNKNOWN}. "
     if not record.get("bonds"):
         return ""
     named = "; ".join(
@@ -2124,7 +2154,11 @@ def _exception_text(record: dict) -> str:
             )
         else:
             after = (  # D306: on a standing rule the scan is stopped after the top is prepared
-                "the scan was then stopped to salvage" if salvaged else "the scan kept running"
+                "the scan was then stopped to salvage"
+                if salvaged
+                else f"whether the scan was then stopped to salvage is {UNKNOWN}"
+                if "salvaged" in record
+                else "the scan kept running"
             )
             text += (
                 f"Read from snapshot {taken['name']} of the running scan (Slurm job "
@@ -3087,6 +3121,11 @@ def _verdict_follow_up(attempt: str, record: dict, verdict: dict) -> str:
         )
     if verdict["verified"]:
         return "Prepare its single point with prepare_saga_node_sp (D272f)."
+    if verdict.get("bonds_unknown"):  # D320d: only what was named for it is missing
+        return (
+            "Check it again with verify_saga_node_result, naming in `bonds` the further bonds "
+            "the step forms or breaks ([] when there are none)."
+        )
     if verdict["kind"] == "minimum" and verdict.get("displaced_xyz"):
         # D272e: one more minimum, once; a second imaginary in the request is reported
         for other_attempt, data in saga_records.attempts(record["folder"]):
@@ -3302,8 +3341,7 @@ def _origin(attempt: str, job_id: str, record: dict) -> str:
         )
         return (
             f"Saga single point (D272f). Attempt {attempt} (Slurm job {job_id}) on the verified "
-            f"{record['source_kind']} of attempt {record['source_attempt']} (Slurm job "
-            f"{record['source_job_id']}), geometry from its checkpoint. Node request "
+            f"{_source_text(record)}, geometry from its checkpoint. Node request "
             f"{record['request_id']}. Job description {record['job_file']} SHA-256 "
             f"{record['job_sha256']}. {scf}"
         )
@@ -3336,7 +3374,8 @@ def _origin(attempt: str, job_id: str, record: dict) -> str:
         what = (
             f"TS child attempt {attempt} (Slurm job {job_id}) of parent attempt "
             f"{record['parent_attempt']} (Slurm job {record['parent_job_id']}), mode "
-            f"{record['mode_index']} ({mode['frequency_cm1']:g} cm⁻¹) {_mode_brief(mode)}"
+            f"{record['mode_index']} {_frequency_text(mode)}"
+            + (f" {_mode_brief(mode)}" if mode else "")
         )
         seed = _seed_text(record["seed"], "Parent seed")
     else:
@@ -3577,7 +3616,9 @@ async def verify_saga_node_result(
     with tempfile.TemporaryDirectory(prefix="chembook3d-saga-node-") as folder:
         job_id, output = await _saga_finished_output(server_id, attempt, record, Path(folder))
         data = output.read_bytes()
-    bonds = [*record.get("bonds", []), *(b.model_dump() for b in body.bonds)]
+    bonds = [*(record.get("bonds") or []), *(b.model_dump() for b in body.bonds)]
+    if "bonds" in body.model_fields_set:  # D320d: named here, an empty list too, so known now
+        record = {**record, "bonds": bonds}
     verdict = saga_verify.verify(record, data, bonds, **_node_basis(investigation, record))
     if verdict is None:
         raise HTTPException(

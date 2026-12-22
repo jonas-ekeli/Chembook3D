@@ -206,7 +206,8 @@ async def _reviewed_input(server_id: str, found: dict, record: dict) -> str:
 
 def _rebuilt(found: dict, record: dict, text: str, key_id: str, label: str | None) -> dict:
     """The attempt file for one of Saga's receipts: what Saga knows, nothing guessed (the
-    seed, when it was prepared and submitted, and whether it went unattended stay unknown)."""
+    seed, when it was prepared and submitted, and whether it went unattended stay unknown, each an
+    explicit None: `saga_records.unknowns`)."""
     kind = record.get("kind", "parent")
     prepared = {
         **{k: v for k, v in record.items() if k not in _NOT_KEPT},
@@ -219,6 +220,7 @@ def _rebuilt(found: dict, record: dict, text: str, key_id: str, label: str | Non
         "directory": found["directory"] + "/submission",
         "input": text,
     }
+    prepared.update(saga_records.unknowns(prepared))
     data = {"recovered": "Saga", "prepared": prepared}
     if found["state"] == "submitted":
         data["watch"] = {

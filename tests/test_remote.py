@@ -3110,8 +3110,23 @@ def test_saga_node_parent_freezes_several_coordinates(at_work, saga, monkeypatch
             staged = saga.root / receipt["follow_up"]["path"].lstrip("/")
             text = preopt_fixture.ts_child_text([1, 3], rows=preopt_fixture.along([1, 3]))
             preopt_fixture.write_finished(staged, "guess-ts", "72413", text)
+            # D320d: the folder lost the child's file; Take over rebuilds it from Saga's receipt,
+            # which does not say whether further bonds were named, so its import is no verified
+            # TS until they are
+            folder = at_work.app.state.investigation.folder
+            saga_records.path(folder, child["attempt"]).unlink()
+            taken = await http.post(
+                "/api/hpc-jobs/saga/lease/take", json={"force": True}, headers=ORIGIN
+            )
+            assert taken.json()["recovered"] == [child["attempt"]], taken.text
             imported = await result("import_saga_node_result", attempt=child["attempt"])
-            verdict = imported["verification"]
+            assert not imported["verification"]["verified"]
+            assert "its frequency and evidence not known (recovered" in imported["provenance"]
+            assert "Parent seed not known (recovered from Saga)" in imported["provenance"]
+            verify = "verify_saga_node_result"
+            verdict = await result(verify, attempt=child["attempt"])
+            assert not verdict["verified"] and verdict["bonds_unknown"]
+            verdict = await result(verify, attempt=child["attempt"], bonds=[])
             assert verdict["verified"], verdict["reason"]
             assert [b["atoms"] for b in verdict["bonds"]] == [[1, 2], [1, 3]]
             assert verdict["met_by"] == [[1, 3]] and "frozen, below it" in verdict["reason"]
