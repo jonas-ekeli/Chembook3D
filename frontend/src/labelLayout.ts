@@ -12,6 +12,8 @@ export type Curve = [Point, Point, Point, Point]
 export type LabelRequest = { id: string; curve: Curve; w: number; h: number }
 /** The label's centre and size, and the point on its line it belongs to. */
 export type Placement = { x: number; y: number; w: number; h: number; anchor: Point }
+/** A placement and everything it was worked out from, to be taken again while that stays. */
+export type Kept = { inputs: number[]; place: Placement }
 
 /** Space kept around node cards and between labels. */
 const CARD_GAP = 4
@@ -67,6 +69,10 @@ function length(curve: Curve): number {
   return total
 }
 
+function same(a: number[], b: number[]): boolean {
+  return a.length === b.length && a.every((value, i) => value === b[i])
+}
+
 type Candidate = { x: number; y: number; anchor: Point; cost: number }
 
 function candidates(curve: Curve, w: number, h: number, hidden: (p: Point) => boolean): Candidate[] {
@@ -96,8 +102,12 @@ function candidates(curve: Curve, w: number, h: number, hidden: (p: Point) => bo
  * Places the labels one at a time, shortest line first (it has the least room to move): each
  * takes the free spot nearest the middle of its line, or, with none free, the one covering
  * the least. `obstacles` are the node cards.
+ *
+ * With `kept`, a label whose size, curve, nearby cards and nearby labels placed before it are
+ * those of last time takes its last placement again: dragging one card moves few labels, and
+ * trying every spot for all of them each frame stalls the drag. The result is the same.
  */
-export function placeLabels(labels: LabelRequest[], obstacles: Rect[]): Map<string, Placement> {
+export function placeLabels(labels: LabelRequest[], obstacles: Rect[], kept?: Map<string, Kept>): Map<string, Placement> {
   const order = labels
     .map((label) => ({ label, length: length(label.curve) }))
     .sort((a, b) => a.length - b.length || (a.label.id < b.label.id ? -1 : a.label.id > b.label.id ? 1 : 0))
@@ -118,6 +128,15 @@ export function placeLabels(labels: LabelRequest[], obstacles: Rect[]): Map<stri
     }
     const cards = obstacles.filter((r) => overlap(r, area, 0) > 0)
     const near = placed.filter((r) => overlap(r, area, 0) > 0)
+    // The count of cards says where they end and the labels begin.
+    const inputs = [w, h, ...curve.flatMap((p) => [p.x, p.y]), cards.length]
+    for (const r of [...cards, ...near]) inputs.push(r.x, r.y, r.w, r.h)
+    const last = kept?.get(label.id)
+    if (last && same(last.inputs, inputs)) {
+      placed.push({ x: last.place.x - w / 2, y: last.place.y - h / 2, w, h })
+      result.set(label.id, last.place)
+      continue
+    }
     const covered = (c: Point) => {
       const box = { x: c.x - w / 2, y: c.y - h / 2, w, h }
       let sum = 0
@@ -138,7 +157,9 @@ export function placeLabels(labels: LabelRequest[], obstacles: Rect[]): Map<stri
       }
     }
     placed.push({ x: best.x - w / 2, y: best.y - h / 2, w, h })
-    result.set(label.id, { x: best.x, y: best.y, w, h, anchor: best.anchor })
+    const place = { x: best.x, y: best.y, w, h, anchor: best.anchor }
+    kept?.set(label.id, { inputs, place })
+    result.set(label.id, place)
   }
   return result
 }
@@ -164,6 +185,7 @@ export class LabelPlacer {
   private requests = new Map<string, LabelRequest>()
   private placements = new Map<string, Placement>()
   private listeners = new Set<() => void>()
+  private kept = new Map<string, Kept>()
   private frame: number | null = null
   private obstacleKey = ''
   private obstacles: () => Rect[]
@@ -189,6 +211,7 @@ export class LabelPlacer {
   }
 
   remove(id: string) {
+    this.kept.delete(id)
     if (this.requests.delete(id)) this.schedule()
   }
 
@@ -214,7 +237,7 @@ export class LabelPlacer {
   private run() {
     const obstacles = this.obstacles()
     this.obstacleKey = JSON.stringify(obstacles)
-    const next = placeLabels([...this.requests.values()], obstacles)
+    const next = placeLabels([...this.requests.values()], obstacles, this.kept)
     let changed = next.size !== this.placements.size
     for (const [id, p] of next) {
       const old = this.placements.get(id)

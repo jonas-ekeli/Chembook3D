@@ -39,7 +39,7 @@ from chembook3d.services.energies import (
     same_temperature,
     temperatures_text,
 )
-from chembook3d.services.records import RecordError, get, number_value, text_value
+from chembook3d.services.records import RecordError, get, number_value, text_value, unique_name
 from chembook3d.units import K_OVER_H, R_HARTREE
 
 FIELDS = ("name", "path", "level", "energy_type", "temperature", "compare_id", "notes")
@@ -51,16 +51,6 @@ def list_all(session: Session) -> list[Turnover]:
 
 def _snapshot(turnover: Turnover) -> dict[str, Any]:
     return {field: getattr(turnover, field) for field in FIELDS}
-
-
-def _name(session: Session, value: Any, own_id: str | None = None) -> str:
-    name = text_value("name", value).strip()
-    if not name:
-        raise RecordError("a turnover needs a name")
-    clash = session.scalar(select(Turnover).where(Turnover.name == name))
-    if clash is not None and clash.id != own_id:
-        raise RecordError(f"there is already a turnover called “{name}”")
-    return name
 
 
 def _path(session: Session, value: Any) -> list[str]:
@@ -84,7 +74,7 @@ def _path(session: Session, value: Any) -> list[str]:
 
 def _field(session: Session, turnover: Turnover, field: str, value: Any) -> Any:
     if field == "name":
-        return _name(session, value, turnover.id)
+        return unique_name(session, Turnover, value, "a turnover", turnover.id)
     if field == "path":
         return _path(session, value)
     if field == "level":
@@ -116,7 +106,7 @@ def _field(session: Session, turnover: Turnover, field: str, value: Any) -> Any:
 
 
 def create(session: Session, fields: dict[str, Any]) -> Turnover:
-    turnover = Turnover(name=_name(session, fields.get("name", "")))
+    turnover = Turnover(name=unique_name(session, Turnover, fields.get("name", ""), "a turnover"))
     session.add(turnover)
     session.flush()
     for field, value in fields.items():

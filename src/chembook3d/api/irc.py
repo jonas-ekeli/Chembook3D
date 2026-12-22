@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from sqlalchemy import event
 from sqlalchemy.orm import Session
 
-from chembook3d.api.routes import DbSession, _investigation, _staging
+from chembook3d.api.routes import ChangeSession, DbSession, _investigation, _staging
 from chembook3d.services import import_undo, imports, irc
 
 router = APIRouter(prefix="/api")
@@ -135,7 +135,7 @@ class MadeNodeOut(BaseModel):
 
 
 @router.post("/nodes/{node_id}/irc/{direction}/node", response_model=MadeNodeOut)
-def make_end_point_node(node_id: str, direction: str, request: Request, session: DbSession):
+def make_end_point_node(node_id: str, direction: str, request: Request, session: ChangeSession):
     """Q38: make the optimized end point a node of its own, imported again from its files."""
     if direction not in irc.DIRECTIONS:
         raise HTTPException(422, "direction is forward or reverse")
@@ -150,7 +150,7 @@ def make_end_point_node(node_id: str, direction: str, request: Request, session:
 
 
 @router.delete("/nodes/{node_id}/irc/files/{source_file_id}", status_code=204)
-def remove_irc_file(node_id: str, source_file_id: str, request: Request, session: DbSession):
+def remove_irc_file(node_id: str, source_file_id: str, request: Request, session: ChangeSession):
     """Take a file's IRC parts off the node by undoing its import (D102)."""
     try:
         stored = irc.remove(session, node_id, source_file_id)

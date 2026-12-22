@@ -4,9 +4,14 @@
 import json
 import os
 import sys
+import threading
+import time
+import uuid
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TypeVar
 
 from platformdirs import user_config_dir
 
@@ -149,6 +154,9 @@ TIDY_ARROW_ROOM_RANGE = (40, 1000)
 IDLE_HOURS = 24
 IDLE_HOURS_RANGE = (1, 72)
 SETTINGS_FILE = "settings.json"
+# One change at a time: two requests loading, changing and saving would lose one's change.
+_lock = threading.RLock()
+_Result = TypeVar("_Result")
 
 
 @dataclass
@@ -256,10 +264,35 @@ def idle_hours(folder: Path) -> int:
     return clean_idle_hours(data.get("idle_hours") if isinstance(data, dict) else None)
 
 
-def load() -> Settings:
+def _retried(action: Callable[[], _Result]) -> _Result:
+    """Run a file operation, trying again while Windows refuses it because another thread or
+    process has the file open for a moment."""
+    for pause in (0.01, 0.02, 0.04, 0.08):
+        try:
+            return action()
+        except PermissionError:
+            time.sleep(pause)
+    return action()
+
+
+def _read() -> dict:
+    """What the settings file holds, {} when there is none. ValueError when its contents are
+    not settings; an OSError when it cannot be read."""
     try:
-        data = json.loads(_path().read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
+        data = json.loads(_retried(lambda: _path().read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError("The settings file does not hold a JSON object")
+    return data
+
+
+def load() -> Settings:
+    """The saved settings; the defaults when there are none or the file's contents are unusable
+    (the file is then left as it is until the next save)."""
+    try:
+        data = _read()
+    except ValueError:
         return Settings()
     settings = Settings()
     if data.get("energy_unit") in ENERGY_UNITS:
@@ -303,8 +336,32 @@ def load() -> Settings:
 
 
 def save(settings: Settings) -> None:
-    _path().parent.mkdir(parents=True, exist_ok=True)
-    _path().write_text(json.dumps(asdict(settings), indent=2), encoding="utf-8")
+    """Replace the settings file in one step, so a reader or a crash never finds half of it. A
+    file with unusable contents is kept as settings.json.unreadable; one that cannot be read
+    at all is not written over (the OSError is raised)."""
+    with _lock:
+        path = _path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            _read()
+        except ValueError:
+            _retried(lambda: os.replace(path, path.with_name(f"{SETTINGS_FILE}.unreadable")))
+        temporary = path.with_name(f"{SETTINGS_FILE}.{uuid.uuid4().hex}.tmp")
+        try:
+            temporary.write_text(json.dumps(asdict(settings), indent=2), encoding="utf-8")
+            _retried(lambda: os.replace(temporary, path))
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def update(change: Callable[[Settings], object]) -> Settings:
+    """Load, apply `change` and save as one step, and return the settings. A `change` that
+    returns False had nothing to change, and nothing is saved."""
+    with _lock:
+        settings = load()
+        if change(settings) is not False:
+            save(settings)
+        return settings
 
 
 def _details(name: str | None, nodes: int | None, branches: int | None) -> dict:
@@ -316,14 +373,17 @@ def remember_recent(
     folder: Path, name: str | None = None, nodes: int | None = None, branches: int | None = None
 ) -> None:
     """Put a folder that was just opened first in the recent list, with its details (D182)."""
-    settings = load()
     path = str(Path(folder).resolve())
-    settings.recent = [path] + [p for p in settings.recent if p != path]
-    settings.recent = settings.recent[:MAX_RECENT]
-    info = settings.recent_info.get(path, {}) | _details(name, nodes, branches)
-    info["opened"] = datetime.now(UTC).isoformat()
-    settings.recent_info = clean_recent_info(settings.recent_info | {path: info}, settings.recent)
-    save(settings)
+
+    def change(settings: Settings) -> None:
+        settings.recent = [path] + [p for p in settings.recent if p != path]
+        settings.recent = settings.recent[:MAX_RECENT]
+        info = settings.recent_info.get(path, {}) | _details(name, nodes, branches)
+        info["opened"] = datetime.now(UTC).isoformat()
+        merged = settings.recent_info | {path: info}
+        settings.recent_info = clean_recent_info(merged, settings.recent)
+
+    update(change)
 
 
 def refresh_recent(
@@ -331,35 +391,45 @@ def refresh_recent(
 ) -> None:
     """D182: an investigation being closed updates its name and counts in the recent list,
     keeping its place and the time it was opened; a folder no longer listed is left out."""
-    settings = load()
     path = str(Path(folder).resolve())
-    if path not in settings.recent:
-        return
-    info = settings.recent_info.get(path, {}) | _details(name, nodes, branches)
-    settings.recent_info = clean_recent_info(settings.recent_info | {path: info}, settings.recent)
-    save(settings)
+
+    def change(settings: Settings) -> bool:
+        if path not in settings.recent:
+            return False
+        info = settings.recent_info.get(path, {}) | _details(name, nodes, branches)
+        merged = settings.recent_info | {path: info}
+        settings.recent_info = clean_recent_info(merged, settings.recent)
+        return True
+
+    update(change)
 
 
 def keep_recent(folder: Path, name: str | None = None) -> None:
     """D235: a playground being opened keeps its original on the recent list, where the start
     page shows it: added first when missing, else left where it is with its details."""
-    settings = load()
     path = str(Path(folder).resolve())
-    if path in settings.recent:
-        return
-    settings.recent = ([path] + settings.recent)[:MAX_RECENT]
-    info = settings.recent_info.get(path, {}) | _details(name, None, None)
-    settings.recent_info = clean_recent_info(settings.recent_info | {path: info}, settings.recent)
-    save(settings)
+
+    def change(settings: Settings) -> bool:
+        if path in settings.recent:
+            return False
+        settings.recent = ([path] + settings.recent)[:MAX_RECENT]
+        info = settings.recent_info.get(path, {}) | _details(name, None, None)
+        merged = settings.recent_info | {path: info}
+        settings.recent_info = clean_recent_info(merged, settings.recent)
+        return True
+
+    update(change)
 
 
 def forget_recent(path: str) -> None:
     """D229: take a folder off the recent list, by its path exactly as the list holds it; the
     folder itself is never touched."""
-    settings = load()
-    settings.recent = [p for p in settings.recent if p != path]
-    settings.recent_info = clean_recent_info(settings.recent_info, settings.recent)
-    save(settings)
+
+    def change(settings: Settings) -> None:
+        settings.recent = [p for p in settings.recent if p != path]
+        settings.recent_info = clean_recent_info(settings.recent_info, settings.recent)
+
+    update(change)
 
 
 def missing_recent(recent: list[str], db_name: str) -> list[str]:
@@ -377,9 +447,7 @@ def missing_recent(recent: list[str], db_name: str) -> list[str]:
 
 
 def remember_import_folder(folder: Path) -> None:
-    settings = load()
-    settings.last_import_folder = str(folder)
-    save(settings)
+    update(lambda settings: setattr(settings, "last_import_folder", str(folder)))
 
 
 def import_folder(settings: Settings) -> str:

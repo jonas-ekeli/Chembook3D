@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from chembook3d.api.pathway import TransitionOut, _transition_out
 from chembook3d.api.playgrounds import _from_the_page
-from chembook3d.api.routes import DbSession, _investigation
+from chembook3d.api.routes import ChangeSession, DbSession, _investigation
 from chembook3d.services import direct_links, gaps, proposals
 
 router = APIRouter(prefix="/api")
@@ -229,24 +229,24 @@ def list_proposals(session: DbSession):
 
 
 @router.post("/transitions/accept-high", response_model=list[TransitionOut])
-def accept_all_high(request: Request, session: DbSession):
+def accept_all_high(request: Request, session: ChangeSession):
     _from_the_page(request, "accept proposed edges")
     return [_transition_out(session, t) for t in proposals.accept_all_high(session)]
 
 
 @router.post("/transitions/{transition_id}/accept", response_model=TransitionOut)
-def accept(transition_id: str, request: Request, session: DbSession):
+def accept(transition_id: str, request: Request, session: ChangeSession):
     _from_the_page(request, "accept a proposed edge")
     return _transition_out(session, proposals.accept(session, transition_id))
 
 
 @router.post("/transitions/{transition_id}/reject", status_code=204)
-def reject(transition_id: str, request: Request, session: DbSession):
+def reject(transition_id: str, request: Request, session: ChangeSession):
     _from_the_page(request, "reject a proposed edge")
     proposals.reject(session, transition_id)
 
 
 @router.post("/transitions/{transition_id}/fix", response_model=TransitionOut)
-def fix(transition_id: str, body: FixIn, request: Request, session: DbSession):
+def fix(transition_id: str, body: FixIn, request: Request, session: ChangeSession):
     _from_the_page(request, "fix a proposed edge")
     return _transition_out(session, proposals.fix(session, transition_id, body.end, body.node_id))

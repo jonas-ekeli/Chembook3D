@@ -5,6 +5,7 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 ## Packages and shared helpers
 
 - Layout of `src/chembook3d/` and `frontend/`: CLAUDE.md; processes and the import pipeline: `docs/architecture.md`.
+- `services/records.py` `unique_name`: the name check of selectivities, turnovers, equilibria, alignment sets and steric profiles. Energy profiles have their own rule (D190).
 - `api/` holds the HTTP routes, one module per feature (about 30). `api/routes.py` holds investigations, imports, nodes, settings, custom bases and sync.
 - Frontend helpers, used instead of local copies:
   - `src/util.ts` `errorText`: a caught error as shown text; `{ blockers: true }` shows an ApiError's `blockers` instead. `download` (a URL) and `downloadBlob` (a Blob).
@@ -31,6 +32,8 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 - `_migrate` runs every pending revision and the foreign key check in one transaction (an explicit `BEGIN`, since Python's sqlite3 module would commit each DDL statement on its own), so a failed upgrade leaves the database exactly as its backup. `tests/test_migrations.py` seeds a row in every table at every revision and upgrades it, checks that a failed upgrade changes no byte, and walks every `downgrade()` back to the base and up again. A downgrade drops a foreign key by name only when the model names it too (a database created from the models has the others unnamed); dropping the column drops its key.
 - In `api/routes.py`, create, open, clone and close each take a number when they start (`_begin_switch`). One that finishes after a later one started was overtaken: it closes its own investigation again and answers 409 `superseded` (`_set_open`, `tests/test_overtaken_switch.py`).
 - `CHEMBOOK3D_SLOW_REQUESTS` (seconds; CI sets 2) makes `app.SlowRequests` print every request that took longer, long polls left out.
+- Changes at the same time (D324): a route that checks records and then changes them takes `api/routes.py` `ChangeSession` (or `ChangeTurn` when it opens its own session) instead of `DbSession`: one at a time, on `Investigation.changing`, until the commit. Not for routes that only compute, or that wait for a server or program. `investigation._make_engine` sets how long a connection waits for a writer (`BUSY_TIMEOUT`, short on the event loop); `app.py` answers 503 `BUSY` after that. `after_commit` runs an action once a request's transaction has committed.
+- `settings.py` `update(change)` is the only way to change the app's settings: load, change and save under one lock (D324d).
 
 ## Playgrounds (D235, A165–A170, D236, A171)
 
@@ -127,7 +130,7 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 ## Batch import of a folder (D97, A44)
 
 - `services/batch_import.py` scans a folder (`scan`, staged in `Staging.batches`).
-- `run` matches each output: final geometry, a planned node's guess by the first geometry, file name against labels with suffixes taken off and a one-for-one `_` fallback, else a new node in a grid right of the canvas. It imports the files in order through `imports.plan`/`imports.commit`, matching each against the state the files before it left.
+- `run` matches each output: final geometry, a planned node's guess by the first geometry, file name against labels with suffixes taken off and a one-for-one `_` fallback, else a new node in a grid right of the canvas. It imports the files in order through `imports.plan`/`imports.commit`, matching each against the state the files before it left. `imports.continuation_candidates` picks in one query the nodes a pre-optimization could continue, before `imports.continues` loads their calculations.
 - The preview is the same run with `dry_run=True` (no copies, no settings) in a session that is always rolled back. Import runs it in the request's transaction with one `batch_import` history entry.
 - Routes `/api/batch-imports` in `api/batch_imports.py`, also Claude's `import_folder`, `preview_folder_import`, `commit_folder_import` and `cancel_folder_import` (D225). `components/BatchImportDialog.tsx`, opened from the import dialog's file browser ("Import this folder…").
 - A file that names no basis set (ChkBasis from another job's checkpoint, `imports.basis_not_named`) takes the batch's `missing_basis` or its row's `basis` (D104, `ImportOptions.missing_basis`). The calculation's `parsed_level` keeps the empty basis plus `basis_given`.
@@ -307,7 +310,8 @@ Routes for all of these are in `api/pathway.py`.
 
 - `components/Canvas.tsx` is the React Flow canvas, memoised (`CanvasPane`).
   - The app hands it handlers kept stable by `stable.ts`'s `useStable`, and the selection is added in a pass after the cards are built, so a click or an unrelated render of the app redraws no other card or arrow. Its own copy of the nodes keeps measured sizes.
-  - Edge labels are placed clear of each other and of the cards by `labelLayout.ts` (D98).
+  - Edge labels are placed clear of each other and of the cards by `labelLayout.ts` (D98); a label whose line and neighbourhood have not changed keeps its placement, so dragging stays quick.
+  - Positions saved on the page win over a canvas fetched before the save was in (`savedPositions.ts`).
   - An edge on the same side of two lined-up boxes bows out from it (`bowedOut`, D147).
   - `components/MoleculeSketch.tsx` (D43): the card's ball-and-stick picture in structure view mode, drawn as SVG.
 - Tidy (D199) measures the boxes drawn at the top of the open canvas and hands them to `tidy.ts`, which lays them out in step columns, orders the columns against crossings and keeps them apart.
@@ -339,8 +343,8 @@ Routes for all of these are in `api/pathway.py`.
 
 - `EnergyDrawer.tsx`: the pathways, profile and energy table below the canvas (the table drawn by `components/EnergyTableView.tsx`, shared with the read-only copy).
 - Its height is dragged from the top edge, its list hideable, the profile zoomed; kept in localStorage (D106).
-- D189: each pathway's "Continue with" is asked for again with `pathways.extend(..., follow=False)` after Undo step and whenever the canvas changes.
-- D190: the pathways belong to the saved energy profile the drawer has open: `services/energy_profiles.py` (`EnergyProfile`, migration 0028, not in the history), routes `api/energy_profiles.py` (quiet in `live.QUIET`), MCP tools `list_energy_profiles` and, D227, `create_`, `update_`, `duplicate_` and `delete_energy_profile`. Repair `energy_profiles` makes the old drawer pathways "Profile 1". Saved on every change. The Analyses view lists them.
+- D189: each pathway's "Continue with" is asked for again with `pathways.extend(..., follow=False)` after Undo step, when a profile is opened and whenever the canvas changes. While the drawer is closed it asks for no profile, table or ways on, except the numbers for a figure Claude asked for.
+- D190: the pathways belong to the saved energy profile the drawer has open: `services/energy_profiles.py` (`EnergyProfile`, migration 0028, not in the history), routes `api/energy_profiles.py` (quiet in `live.QUIET`), MCP tools `list_energy_profiles` and, D227, `create_`, `update_`, `duplicate_` and `delete_energy_profile`. Repair `energy_profiles` makes the old drawer pathways "Profile 1". Saved on every change. A pathway added while they load joins the one that opens, and an answer about a pathway of a profile no longer open is dropped. The Analyses view lists them.
 - Each pathway has `shown` and:
   - D194 `shifts`: a step moved whole columns later along the axis with every step after it (`ProfileChart`'s `shifts` prop).
   - D195 `colour`: picked on the pathway's swatch (`components/PathwayColour.tsx`). It wins over the branch's colour and the style's set (`profileStyle.pathwayColours(..., chosen)`, `ProfileChart`'s `chosen` prop).
@@ -640,7 +644,7 @@ Routes for all of these are in `api/pathway.py`.
 ### Jobs and the worker
 
 - `local_jobs.py` writes `local-jobs/<id>/job.json` and copies `local_worker.py` there as `worker.py`. `_spawn` starts it detached (new session on Linux; `DETACHED_PROCESS`, breakaway from uv's job object on Windows) with the environment's PATH, thread counts and `PSI_SCRATCH`.
-- `job_status` reads `progress.json` (heartbeat every 5 s, alive for `ALIVE_S`, or longer while the worker's own process runs: `_worker_process`, D241, since Psi4's long steps hold up the heartbeat thread), `result.json` and `cancel`. `cancel` kills the process while `_alive` holds.
+- `job_status` reads `progress.json` (heartbeat every 5 s, alive for `ALIVE_S`, or longer while the worker's own process runs: `_worker_process`, D241, since Psi4's long steps hold up the heartbeat thread), `result.json` and `cancel`. `cancel` writes the `cancel` file (a worker still starting stops at it) and, while `_alive` holds, kills the process and removes its `scratch/` and `gxtb-run/`.
 - `estimate` gives each method's time for a structure from `TIMING` (70 atoms, 4 cores) or this computer's own seconds per step (`calibrate` after each import, kept in `local.json` by `local_tools.save_calibration`).
 - D258: `create_job`'s `start` (`Start`, made by `start_at` for one of the node's geometries, or by `api/local._start` from `xyz` or `build_id`) runs the job from that structure, checked by `check_start` (the node's atoms in order, its charge and multiplicity) and recorded as `job.json` `start`; `RefineDialog`'s Start from.
 - D261: `create_fix_mode` (`fix_method` matches the calculation's level to a `FREQUENCY_METHODS` method) writes `job.json` `fix_mode` (the lowest imaginary mode, `FIX_SHIFTS`) with `replace`; the worker's `fix_mode` runs the tries (each an `optimize_from` with its own frames and files, then `frequencies_at`) and keeps one. Route `POST /api/local/fix-mode`, MCP `start_local_fix_mode`; `FixImaginaryMode` in `CalculationList.tsx`, `fixModeText` in `localJobs.ts` for Local jobs.

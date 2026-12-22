@@ -12,6 +12,7 @@ from urllib.parse import parse_qs
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import OperationalError
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from chembook3d import __version__, cloud_jobs, local_tools, saga_push, saga_watch
@@ -65,7 +66,7 @@ from chembook3d.api.structures import router as structures_router
 from chembook3d.api.sub_investigations import router as sub_investigation_router
 from chembook3d.api.turnover import router as turnover_router
 from chembook3d.api.view_state import router as view_state_router
-from chembook3d.investigation import InvestigationError
+from chembook3d.investigation import BUSY, InvestigationError, is_busy
 from chembook3d.services.imports import Staging
 from chembook3d.services.records import RecordError, RecordNotFound
 from chembook3d.sync import SyncStatus
@@ -218,6 +219,12 @@ def create_app(launched: bool = False, notices: list[str] | None = None) -> Fast
     async def investigation_error(_request: Request, exc: InvestigationError) -> JSONResponse:
         # A captured notebook may begin closing before its request acquires a session lease.
         return JSONResponse({"detail": str(exc)}, status_code=409)
+
+    @app.exception_handler(OperationalError)
+    async def database_busy(_request: Request, exc: OperationalError) -> JSONResponse:
+        if not is_busy(exc):
+            raise exc
+        return JSONResponse({"detail": BUSY}, status_code=503)  # D324
 
     app.include_router(router)
     app.include_router(batch_router)

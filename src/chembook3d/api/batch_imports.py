@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from chembook3d import settings as app_settings
-from chembook3d.api.routes import DbSession, _investigation, _staging
+from chembook3d.api.routes import ChangeSession, _investigation, _staging, after_commit
 from chembook3d.services import batch_import, imports
 
 router = APIRouter(prefix="/api")
@@ -63,7 +63,8 @@ def _batch(request: Request, token: str) -> batch_import.Batch:
         return batch_import.get(_staging(request), token)
     except batch_import.BatchNotFound as exc:
         raise HTTPException(
-            404, "This folder preview has expired; choose the folder again"
+            404,
+            "This folder was already imported or its preview has expired; choose it again",
         ) from exc
 
 
@@ -98,7 +99,7 @@ def preview_batch(token: str, body: BatchOptionsIn, request: Request):
 
 
 @router.post("/batch-imports/{token}/commit", response_model=BatchImportedOut)
-def commit_batch(token: str, body: BatchOptionsIn, request: Request, session: DbSession):
+def commit_batch(token: str, body: BatchOptionsIn, request: Request, session: ChangeSession):
     batch = _batch(request, token)
     options = _options(body)
     try:
@@ -110,10 +111,10 @@ def commit_batch(token: str, body: BatchOptionsIn, request: Request, session: Db
     assert result is not None
     session.flush()
     if options.suffixes is not None:
-        settings = app_settings.load()
-        settings.batch_suffixes = [s.strip() for s in options.suffixes if s.strip()]
-        app_settings.save(settings)
-    batch_import.discard(_staging(request), token)
+        suffixes = [s.strip() for s in options.suffixes if s.strip()]
+        app_settings.update(lambda settings: setattr(settings, "batch_suffixes", suffixes))
+    staging = _staging(request)
+    after_commit(session, lambda: batch_import.discard(staging, token))
     return BatchImportedOut(imported=result.imported, files=result.files)
 
 

@@ -5,6 +5,7 @@
 `chembook3d claude-prompt` its UserPromptSubmit hook (D287)."""
 
 import argparse
+import gc
 import platform
 import shutil
 import subprocess
@@ -18,6 +19,7 @@ from pathlib import Path
 
 HOST = "127.0.0.1"  # loopback only (NFR-SEC-01)
 KEEP_ALIVE = 60  # seconds an idle connection stays open
+GC_THRESHOLD = (2_000, 10, 10)  # see main()
 
 
 def running_in_wsl() -> bool:
@@ -131,6 +133,10 @@ def main(argv: list[str] | None = None) -> None:
     if not (args.no_browser or args.launched):
         threading.Timer(1.0, open_browser, args=(url,)).start()
     app = create_app(launched=args.launched, notices=args.notice)
+    # The imports and records keep hundreds of thousands of objects alive; with the default
+    # threshold of Python 3.11 and 3.12 (700), full garbage collections took about half of a
+    # canvas request. 2000 is the default from 3.13; much higher ones cost 200 MB more memory.
+    gc.set_threshold(*GC_THRESHOLD)
     # Open long polls and terminals would otherwise hold up a shut-down. An idle connection is
     # kept for a minute, not uvicorn's 5 s: a client that reuses one just as the server drops it
     # gets a reset (Playwright's request context on the Windows runners, "socket hang up").

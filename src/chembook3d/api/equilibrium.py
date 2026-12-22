@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from chembook3d.api.routes import DbSession
+from chembook3d.api.routes import ChangeSession, DbSession
 from chembook3d.models import ConformerEquilibrium
 from chembook3d.services import equilibrium as equilibrium_service
 from chembook3d.services.records import get
@@ -66,17 +66,17 @@ def list_equilibria(session: DbSession):
 
 
 @router.post("/equilibria", response_model=EquilibriumOut, status_code=201)
-def create_equilibrium(body: EquilibriumIn, session: DbSession):
+def create_equilibrium(body: EquilibriumIn, session: ChangeSession):
     return _out(equilibrium_service.create(session, _changes(body)))
 
 
 @router.patch("/equilibria/{equilibrium_id}", response_model=EquilibriumOut)
-def update_equilibrium(equilibrium_id: str, body: EquilibriumIn, session: DbSession):
+def update_equilibrium(equilibrium_id: str, body: EquilibriumIn, session: ChangeSession):
     return _out(equilibrium_service.update(session, equilibrium_id, _changes(body)))
 
 
 @router.delete("/equilibria/{equilibrium_id}", status_code=204)
-def delete_equilibrium(equilibrium_id: str, session: DbSession):
+def delete_equilibrium(equilibrium_id: str, session: ChangeSession):
     equilibrium_service.delete(session, equilibrium_id)
 
 

@@ -53,7 +53,7 @@ from chembook3d.services.energies import (
     same_temperature,
     temperatures_text,
 )
-from chembook3d.services.records import RecordError, get, number_value, text_value
+from chembook3d.services.records import RecordError, get, number_value, text_value, unique_name
 from chembook3d.units import HARTREE_IN, R_HARTREE
 
 CONFORMERS = ("boltzmann", "lowest")
@@ -95,19 +95,9 @@ def _snapshot(selectivity: Selectivity) -> dict[str, Any]:
     return found
 
 
-def _name(session: Session, value: Any, own_id: str | None = None) -> str:
-    name = text_value("name", value).strip()
-    if not name:
-        raise RecordError("a selectivity needs a name")
-    clash = session.scalar(select(Selectivity).where(Selectivity.name == name))
-    if clash is not None and clash.id != own_id:
-        raise RecordError(f"there is already a selectivity called “{name}”")
-    return name
-
-
 def _field(session: Session, selectivity: Selectivity, field: str, value: Any) -> Any:
     if field == "name":
-        return _name(session, value, selectivity.id)
+        return unique_name(session, Selectivity, value, "a selectivity", selectivity.id)
     if field == "level":
         if value is None:
             return None
@@ -191,7 +181,9 @@ def _set_outcomes(session: Session, selectivity: Selectivity, value: Any) -> Non
 
 
 def create(session: Session, fields: dict[str, Any]) -> Selectivity:
-    selectivity = Selectivity(name=_name(session, fields.get("name", "")))
+    selectivity = Selectivity(
+        name=unique_name(session, Selectivity, fields.get("name", ""), "a selectivity")
+    )
     for field, value in fields.items():
         if field == "outcomes":
             continue

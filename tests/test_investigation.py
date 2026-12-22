@@ -1,14 +1,17 @@
 """Investigation folders: FR-INV-*, T-OPS-01, T-OPS-03, T-OPS-04."""
 
+import asyncio
 import json
 import shutil
 import socket
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from sqlalchemy import text
 
 from chembook3d import autonomy
 from chembook3d import investigation as inv
+from chembook3d import settings as app_settings
 from chembook3d.models import Calculation, InvestigationInfo, Node, Transition
 from chembook3d.services import repairs
 from tests.conftest import WATER
@@ -128,6 +131,16 @@ def test_phase_1_investigation_is_migrated_with_its_calculations(tmp_path):
             # 0003 rebuilt the nodes table; the node keeps its calculation and gains no links.
             assert calculation.node.step_id is None and calculation.node.branch_id is None
             assert session.execute(text("PRAGMA foreign_keys")).scalar() == 1
+            # D324: a long wait for another writer, but not on the event loop, which the
+            # writer may need to finish; a big transaction does not stop reading.
+            assert session.execute(text("PRAGMA cache_spill")).scalar() == 0
+            assert session.execute(text("PRAGMA busy_timeout")).scalar() == 60_000
+
+        async def on_the_loop() -> int:
+            with investigation.sessions() as session:
+                return session.execute(text("PRAGMA busy_timeout")).scalar()
+
+        assert asyncio.run(on_the_loop()) == 5_000
     finally:
         investigation.close()
     assert len(list((folder / inv.BACKUP_DIR).iterdir())) == 1
@@ -397,6 +410,37 @@ def test_recent_list_from_before_its_details(config_dir, client):
     )
     opened = client.get("/api/settings").json()["recent_info"]["/x/one"]["opened"]
     assert opened.startswith("2026-10-23T08:00:00") and opened.endswith(("Z", "+00:00"))
+
+
+def test_settings_survive_overlapping_changes_and_an_unreadable_file(config_dir):
+    app_settings.save(app_settings.Settings(theme="dark"))
+
+    def count(key):
+        for _ in range(25):
+            app_settings.update(lambda s: setattr(s, key, getattr(s, key) + 1))
+
+    def read():
+        return {app_settings.load().theme for _ in range(200)}
+
+    before = app_settings.Settings()
+    keys = ("crest_count", "tidy_arrow_room")
+    with ThreadPoolExecutor(4) as pool:
+        themes = pool.submit(read)
+        for done in [pool.submit(count, k) for k in keys for _ in "ab"]:
+            done.result()
+    after = app_settings.load()
+    assert themes.result() == {"dark"}  # no load saw a half-written file, and so the defaults
+    assert after.crest_count == before.crest_count + 50
+    assert after.tidy_arrow_room == before.tidy_arrow_room + 50
+    # A file that holds no settings is left alone by a load and kept aside by the next save.
+    path = config_dir / "settings.json"
+    path.write_bytes(b'{"theme": "dark", \xff')
+    assert app_settings.load() == app_settings.Settings()
+    assert path.read_bytes().endswith(b"\xff")
+    app_settings.remember_import_folder(config_dir)
+    assert (config_dir / "settings.json.unreadable").read_bytes().endswith(b"\xff")
+    assert app_settings.load().last_import_folder == str(config_dir)
+    assert not list(config_dir.glob("*.tmp"))
 
 
 def test_energy_unit_setting(client):

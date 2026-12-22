@@ -977,6 +977,26 @@ def _same_molecule(target: Node, step: ParsedStep, rows: list[Any]) -> bool:
     )
 
 
+def continuation_candidates(session: Session, staged: StagedFile, nodes: list[Node]) -> list[Node]:
+    """Those of `nodes` that `continues` could say yes for, from one query: a step must start
+    from a geometry of the same elements in the same order, the node's own or one of its
+    calculations' (which may be another molecule's than the node's)."""
+    if isinstance(staged.parsed, crest.Ensemble):
+        return []
+    starts = {
+        tuple(a.element for a in s.geometries[0]) for s in staged.parsed.steps if s.geometries
+    }
+
+    def fits(rows: list[Any] | None) -> bool:
+        return bool(rows) and tuple(geometry.elements(rows)) in starts
+
+    held = session.execute(
+        select(Calculation.node_id, Calculation.geometry).where(Calculation.irc_part.is_(None))
+    )
+    by_calculation = {node_id for node_id, rows in held if fits(rows)}
+    return [n for n in nodes if n.id in by_calculation or fits(n.geometry)]
+
+
 def continues(
     session: Session, staged: StagedFile, target: Node, options: ImportOptions, tolerance: float
 ) -> bool:
@@ -2154,9 +2174,7 @@ def _commit_ensemble(
 
 def _remember_device(device: str) -> None:
     if device.strip():
-        settings = app_settings.load()
-        settings.last_device = device.strip()
-        app_settings.save(settings)
+        app_settings.update(lambda settings: setattr(settings, "last_device", device.strip()))
 
 
 # ---------- commit ----------

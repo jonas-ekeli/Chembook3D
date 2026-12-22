@@ -34,7 +34,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from chembook3d.models import Node, StericProfile, StericProfileAtoms, utcnow
-from chembook3d.services.records import RecordError, get, number_value, text_value
+from chembook3d.services.records import RecordError, get, number_value, unique_name
 
 RADII = {"bondi": "Bondi", "crc": "CRC"}
 RADII_TABLES = {"bondi": radii_bondi, "crc": radii_crc}
@@ -80,16 +80,6 @@ def list_profiles(session: Session) -> list[StericProfile]:
     )
 
 
-def _profile_name(session: Session, value: Any, own_id: str | None = None) -> str:
-    name = text_value("name", value).strip()
-    if not name:
-        raise RecordError("a steric profile needs a name")
-    clash = session.scalar(select(StericProfile).where(StericProfile.name == name))
-    if clash is not None and clash.id != own_id:
-        raise RecordError(f"there is already a steric profile called “{name}”")
-    return name
-
-
 def _parameter(field: str, value: Any) -> Any:
     if field == "radii":
         if value not in RADII:
@@ -118,7 +108,10 @@ def _check_points(profile: StericProfile) -> None:
 
 
 def create_profile(session: Session, fields: dict[str, Any]) -> StericProfile:
-    profile = StericProfile(name=_profile_name(session, fields.get("name", "")), **DEFAULTS)
+    profile = StericProfile(
+        name=unique_name(session, StericProfile, fields.get("name", ""), "a steric profile"),
+        **DEFAULTS,
+    )
     for field in PARAMETERS:
         if field in fields:
             setattr(profile, field, _parameter(field, fields[field]))
@@ -135,7 +128,9 @@ def update_profile(session: Session, profile_id: str, changes: dict[str, Any]) -
         if field not in ("name", "atoms", *PARAMETERS):
             raise RecordError(f"'{field}' cannot be edited")
     if "name" in changes:
-        profile.name = _profile_name(session, changes["name"], profile.id)
+        profile.name = unique_name(
+            session, StericProfile, changes["name"], "a steric profile", profile.id
+        )
     for field in PARAMETERS:
         if field in changes:
             setattr(profile, field, _parameter(field, changes[field]))
