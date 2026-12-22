@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
-import { DEMO_MISMATCH_TEMPLATE, openDemo } from './helpers.ts'
+import { DEMO_MISMATCH_TEMPLATE, deferred, openDemo, pageSettled } from './helpers.ts'
 
 // T-UI-58, D181 (UI9): the energy drawer's head is one compact row (Pathways with an icon,
 // Profile | Table, the zoom as one group, Style…, one Export menu); on screen the profile's text
@@ -347,17 +347,67 @@ test('energy drawer: saved profiles with pathways shown on the figure', async ({
   await expect(picker.locator('option:checked')).toHaveText('Profile 1')
   await expect(drawer.getByRole('group', { name: /^Pathway / })).toHaveCount(2)
 
-  // Duplicate, then delete the copy.
+  // Duplicate, then delete the copy. The copy, with the same pathways, offers the same ways on.
+  const onward = drawer.getByRole('group', { name: 'Pathway A' }).getByRole('group', { name: 'Continue with' })
+  await expect(onward.getByRole('button')).toHaveText(['A-S2', 'A-S3'])
   await drawer.getByRole('button', { name: 'Profile actions' }).click()
   await page.getByRole('menuitem', { name: 'Duplicate' }).click()
   await expect(picker.locator('option:checked')).toHaveText('Profile 1 (copy)')
   await expect(drawer.getByRole('group', { name: /^Pathway / })).toHaveCount(2)
+  await expect(onward.getByRole('button')).toHaveText(['A-S2', 'A-S3'])
   await drawer.getByRole('button', { name: 'Profile actions' }).click()
   await page.getByRole('menuitem', { name: 'Delete…' }).click()
   const dialog = page.getByRole('dialog', { name: 'Delete profile' })
   await expect(dialog).toContainText('“Profile 1 (copy)”')
   await dialog.getByRole('button', { name: 'Delete' }).click()
   await expect(picker.locator('option')).toHaveText(['Profile 1', 'Only B'])
+
+  // A way on answered after another profile was opened is dropped, not written over it.
+  type Saved = { name: string; paths: { ids: string[] }[] }
+  const saved = async () => (await (await page.request.get('/api/energy-profiles')).json()) as Saved[]
+  const onlyBPaths = async () => (await saved()).find((profile) => profile.name === 'Only B')!.paths
+  const asBefore = await onlyBPaths()
+  const answer = deferred()
+  const extending = '**/api/pathways/extend'
+  await page.route(extending, async (route) => {
+    if (route.request().postDataJSON().follow) await answer.promise
+    await route.continue()
+  })
+  await expect(picker.locator('option:checked')).toHaveText('Profile 1')
+  const extended = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === '/api/pathways/extend' && r.request().postDataJSON().follow,
+  )
+  await onward.getByRole('button', { name: 'A-S2' }).click()
+  await picker.selectOption({ label: 'Only B' })
+  await expect(drawer.getByRole('group', { name: 'Pathway B' })).toBeVisible()
+  answer.resolve()
+  await (await extended).finished()
+  await pageSettled(page)
+  await expect(drawer.getByRole('group', { name: /^Pathway / })).toHaveCount(1)
+  await expect(drawer.getByRole('group', { name: 'Pathway B' })).toContainText('T-S0 → B-S1 → B-S2 → B-S3')
+  expect(await onlyBPaths()).toEqual(asBefore)
+  await page.unroute(extending)
+
+  // A pathway started before the saved profiles are in joins the one about to open.
+  await expect
+    .poll(async () => (await (await page.request.get('/api/view-state')).json()).drawer?.profile_id)
+    .toBe(onlyB)
+  const listed = deferred()
+  await page.route('**/api/energy-profiles', async (route) => {
+    if (route.request().method() === 'GET') await listed.promise
+    await route.continue()
+  })
+  await page.reload()
+  await page.getByRole('group', { name: 'Node A-S1', exact: true }).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Add to energy profile' }).click()
+  const laidOut = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/pathways/extend')
+  await page.getByRole('menuitem', { name: 'Start a new pathway here' }).click()
+  await (await laidOut).finished()
+  await pageSettled(page)
+  listed.resolve()
+  await expect(drawer.getByRole('group', { name: /^Pathway / })).toHaveCount(2)
+  await expect.poll(async () => (await onlyBPaths()).length).toBe(2)
+  expect((await saved()).map((profile) => profile.name)).toEqual(['Profile 1', 'Only B'])
 })
 
 // T-UI-70, D194: a pathway's step moved along the axis takes the steps after it along, the steps

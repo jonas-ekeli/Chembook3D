@@ -64,6 +64,37 @@ test('a label moves off a card covering the middle of its line, and keeps its an
   assert.deepEqual(placeLabels(others, [card]), placeLabels([...others].reverse(), [card]))
 })
 
+test('placements kept while one card is dragged are those worked out afresh', () => {
+  // A grid of cards with arrows to the right and down, some diagonals crossing, and one far off.
+  const at = (i, j) => ({ x: i * 320, y: j * 200, w: 220, h: 90 })
+  const cards = []
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) cards.push(at(i, j))
+  cards.push({ x: 6000, y: 0, w: 220, h: 90 }, { x: 6600, y: 0, w: 220, h: 90 })
+  const dragged = 4
+  const link = (id, a, b) => ({ id, ends: [a, b], w: 90, h: 24 })
+  const edges = [link('far', 12, 13), link('cross-a', 0, 4), link('cross-b', 1, 3), link('cross-c', 4, 8)]
+  for (let k = 0; k < 12; k++) {
+    if (k + 3 < 12) edges.push(link(`right-${k}`, k, k + 3))
+    if (k % 3 < 2) edges.push(link(`down-${k}`, k, k + 1))
+  }
+  const centre = (r) => [r.x + r.w / 2, r.y + r.h / 2]
+  const kept = new Map()
+  let far
+  for (let frame = 0; frame < 20; frame++) {
+    cards[dragged] = { ...at(1, 1), x: 320 + 17 * frame, y: 200 + 9 * frame }
+    const labels = edges.map(({ id, ends: [a, b], w, h }) => ({
+      id,
+      curve: straight(...centre(cards[a]), ...centre(cards[b])),
+      w: id === 'right-0' && frame >= 10 ? 150 : w,
+      h,
+    }))
+    const placed = placeLabels(labels, cards, kept)
+    assert.deepEqual(placed, placeLabels(labels, cards), `frame ${frame}`)
+    far ??= placed.get('far')
+    assert.equal(placed.get('far'), far, `the far label is taken again in frame ${frame}`)
+  }
+})
+
 test('leaderEnd is null inside the label and on its edge otherwise', () => {
   assert.equal(leaderEnd({ x: 5, y: 5 }, { x: 0, y: 0 }, 40, 20), null)
   assert.deepEqual(leaderEnd({ x: 100, y: 0 }, { x: 0, y: 0 }, 40, 20), { x: 20, y: 0 })
