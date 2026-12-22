@@ -237,12 +237,17 @@ def mark_stopped(folder: Path | str, attempt: str, job_id: str) -> None:
         update(entry, stopped=_stamp(_now()))
 
 
-def mark_salvaged(folder: Path | str, attempt: str, job_id: str, exception: dict) -> None:
+def mark_salvaged(
+    folder: Path | str, attempt: str, job_id: str, exception: dict, unconfirmed: str | None = None
+) -> None:
     """D303e: the job was stopped to salvage at the person's approval; the watcher still sees
-    it end, and says the node goes on."""
+    it end, and says the node goes on. `unconfirmed`: why the job may still be running."""
     entry = _read(folder, attempt)
     if entry and entry.get("job_id") == job_id:
-        update(entry, salvaged={"at": _stamp(_now()), "reason": exception["reason"]})
+        salvaged = {"at": _stamp(_now()), "reason": exception["reason"]}
+        if unconfirmed:
+            salvaged["stop_unconfirmed"] = unconfirmed
+        update(entry, salvaged=salvaged)
 
 
 def mark_imported(folder: Path | str, attempt: str, result: dict, *, told: bool = False) -> None:

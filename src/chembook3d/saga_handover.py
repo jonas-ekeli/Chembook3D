@@ -9,7 +9,8 @@ The note has two parts with a marker line each, so each side rewrites only its o
   `saga_records` after each write, so the preparation, submission, watcher, import, stop and
   salvage all reach it) and at Take over and Hand over (`refresh`).
 - `## Agent's notes`: Claude's, from the MCP tool `write_node_handover` (`write_agent`): the
-  goal, what it tried, what it waits for and the next step.
+  goal, what it tried, what it waits for and the next step. At a sync conflict the other copy's
+  come back too (`merge_agent`); the agent's next write replaces both.
 
 One lock covers both (the attempt files' own, `saga_records.LOCK`); a file is replaced whole
 (`saga_records._replace`), so a reader sees the old or the new note. The names are DB node IDs
@@ -41,6 +42,9 @@ SECTIONS = (
     ("waiting_for", "Waiting for"),
     ("next_step", "Next step"),
 )
+NOT_WRITTEN = "Not written yet."
+# D320a: starts the other copy's notes that `merge_agent` appends at a sync conflict
+OTHER_COPY = "### From the other copy at a sync conflict"
 LOCAL_JOBS_SHOWN = 10
 HEX32 = re.compile(r"[a-f0-9]{32}")
 # The very lock of `saga_records`, not one of its own: an attempt write holds that lock and then
@@ -95,6 +99,10 @@ def read(folder: Path | str, node_id: str) -> tuple[str, str] | None:
             text = file.read_text("utf-8")
         except OSError:
             return None
+    return _parts(text)
+
+
+def _parts(text: str) -> tuple[str, str]:
     facts: list[str] = []
     agent: list[str] = []
     into = None
@@ -111,7 +119,7 @@ def read(folder: Path | str, node_id: str) -> tuple[str, str] | None:
 def _compose(node_id: str, facts: str, agent: str) -> str:
     return (
         f"# Handover note for node {node_id}\n\n{FACTS}\n\n{facts.strip()}\n\n"
-        f"{AGENT}\n\n{agent.strip() or 'Not written yet.'}\n"
+        f"{AGENT}\n\n{agent.strip() or NOT_WRITTEN}\n"
     )
 
 
@@ -150,8 +158,12 @@ def _state(data: dict) -> str:
         state = f"ended ({watch['ending']}), not imported"
     else:
         state = str(watch.get("state") or "submitted")
-    if watch.get("salvaged"):
-        state += ", stopped to salvage"
+    if salvaged := watch.get("salvaged"):
+        unconfirmed = salvaged.get("stop_unconfirmed") and not watch.get("ending")
+        if unconfirmed and not watch.get("stopped"):
+            state += ", salvaged, but its stop was not confirmed: it may still be running"
+        else:
+            state += ", stopped to salvage"
     elif watch.get("stopped"):
         state += ", stopped by the person"
     return state
@@ -286,6 +298,63 @@ def write_agent(
         _publish(path(folder, node_id), note)
     _push(folder)
     return note
+
+
+# ---------- a sync conflict ----------
+
+
+def _blocks(agent: str) -> list[tuple[str | None, str]]:
+    """An agent's part as (heading, text): its own notes (heading None), then each part an
+    earlier conflict appended."""
+    found: list[tuple[str | None, list[str]]] = [(None, [])]
+    for line in agent.splitlines():
+        if line.startswith(OTHER_COPY):
+            found.append((line.rstrip(), []))
+        else:
+            found[-1][1].append(line)
+    blocks = [(heading, "\n".join(lines).strip("\n").rstrip()) for heading, lines in found]
+    return [(h, text) for h, text in blocks if text.strip() and text.strip() != NOT_WRITTEN]
+
+
+def merge_agent(folder: Path | str, node_id: str, other: str) -> bool:
+    """D320a: at a sync conflict, give the kept copy's note the agent's notes of the same note
+    in the other copy (`other`, its whole text). Where the kept note has none it takes them;
+    else the kept ones stay first and each part it lacks is appended under a dated heading.
+    The other copy's facts are never taken. Returns whether the file was written."""
+    file = path(folder, node_id)
+    with LOCK:
+        current = read(folder, node_id)
+        kept = _blocks(current[1]) if current else []
+        have = {text for _, text in kept}
+        lacking = [(h, text) for h, text in _blocks(_parts(other)[1]) if text not in have]
+        if not lacking:
+            return False
+        if kept:
+            lacking = [(h or _dated(text), text) for h, text in lacking]
+        agent = "\n\n".join(
+            text if heading is None else f"{heading}\n\n{text}" for heading, text in kept + lacking
+        )
+        _publish(file, _compose(node_id, facts_text(folder, node_id), agent))
+    return True
+
+
+def _dated(text: str) -> str:
+    """The heading of the other copy's notes, with the time the agent wrote them if they say."""
+    written = re.match(r"Updated (\S+)\.\s", text)
+    if written and _time(written[1]):
+        return f"{OTHER_COPY} (written {written[1]})"
+    return f"{OTHER_COPY} (added {_stamp()})"
+
+
+def merge_notes(folder: Path | str, others: dict[str, bytes]) -> int:
+    """`merge_agent` for the other copy's notes, by file name relative to `handover/`; anything
+    but `<node ID>.md` is left alone. Returns how many notes were written."""
+    written = 0
+    for name, raw in sorted(others.items()):
+        node_id = name.removesuffix(".md")
+        if name.endswith(".md") and HEX32.fullmatch(node_id):
+            written += merge_agent(folder, node_id, raw.decode("utf-8", errors="replace"))
+    return written
 
 
 # ---------- when a note changes ----------

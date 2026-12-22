@@ -282,6 +282,35 @@ def test_an_unanswered_delete_changes_nothing(tmp_path, monkeypatch):
     anyio.run(run)
 
 
+def test_what_claude_is_told_of_a_request_that_did_not_end_well():
+    """An approved request still under way, or ended by a crash, is not told as unanswered or
+    refused, whoever approved it."""
+    rule = {"id": "r1", "use": 1, "uses_allowed": 2, "choice": "stop"}
+    by_rule = "Approved on the person's standing rule r1, without the dialog, "
+
+    def told(**state) -> str:
+        reply = {"id": "c", "action": "delete_node", "summary": "Delete node A", **state}
+        transport = httpx.MockTransport(lambda _request: httpx.Response(201, json=reply))
+        http = httpx.AsyncClient(transport=transport, base_url=ORIGIN["Origin"])
+        bridge = Bridge(ORIGIN["Origin"], http=http, confirm_timeout=-60)  # past its deadline
+        result = anyio.run(bridge.call, "delete_node", {"node_id": "n"})
+        assert result.is_error
+        return result.content[0].text
+
+    for approved, how in (
+        ({}, "The user confirmed, "),
+        ({"unasked": True}, "Not asked, "),
+        ({"standing_rule": rule}, by_rule),
+    ):
+        text = told(status="running", **approved)
+        assert text.startswith(how + "and it is still being done: Delete node A.")
+        assert "check before asking again" in text and "No answer" not in text
+        text = told(status="failed", crashed=True, error="Something went wrong", **approved)
+        assert text.startswith(how) and text.endswith("it did not finish: Something went wrong")
+    assert told(status="failed", error="no") == "The user confirmed, but the app refused: no"
+    assert "No answer in the app, so nothing was changed" in told(status="expired")
+
+
 def test_the_app_not_running_is_said_plainly():
     async def run():
         with socket.socket() as s:

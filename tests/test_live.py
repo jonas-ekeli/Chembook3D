@@ -1,6 +1,7 @@
 """D91: the change counter open tabs wait on, the reported selection, and the confirmations
 Claude needs from the user before anything is deleted (T-MCP-01…05)."""
 
+import asyncio
 import json
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -9,6 +10,7 @@ import pytest
 from fastapi import HTTPException, Request
 from starlette.middleware.exceptions import ExceptionMiddleware
 
+from chembook3d.api import live as live_api
 from chembook3d.api.identity import check_investigation_identity
 from chembook3d.api.live import ChangeTracker, LiveState, SelectionIn, report_selection
 from chembook3d.api.live import live as poll_live
@@ -318,6 +320,39 @@ def test_a_delete_waits_for_the_users_confirm(open_client):
     deleted = [e for e in open_client.get("/api/history").json() if e["action"] == "delete"]
     assert deleted[0]["source"] == "claude"
     assert live(open_client)["confirmations"] == []
+
+
+def test_an_unexpected_error_ends_a_confirmed_request_as_failed(open_client, monkeypatch, capsys):
+    """A crash in a confirmed action is answered and told, not left running; so is a
+    cancellation, which still cancels."""
+    a = node(open_client, label="A")
+    request = ask(open_client, "delete_node", node_id=a["id"]).json()
+
+    def in_use(*_args, **_kwargs):
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr("chembook3d.services.nodes.delete", in_use)
+    url = f"/api/confirmations/{request['id']}/answer"
+    done = open_client.post(url, json={"confirm": True}, headers=ORIGIN)
+    assert done.status_code == 200, done.text
+    assert done.json()["status"] == "failed" and done.json()["crashed"]
+    error = done.json()["error"]
+    assert "Something went wrong in the app (PermissionError" in error
+    assert "Part of it may have been done, so check before asking again" in error
+    assert "in use" in capsys.readouterr().err
+    assert open_client.get(f"/api/confirmations/{request['id']}").json()["status"] == "failed"
+
+    async def cancelled(_app, _found):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(live_api, "_request", cancelled)
+    request = ask(open_client, "delete_node", node_id=a["id"]).json()
+    state = open_client.app.state.live
+    found = state.confirmations[request["id"]]
+    found.status = "running"
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(live_api._run(open_client.app, state, found))
+    assert found.status == "failed" and "may have been done" in found.error
 
 
 def test_refused_and_expired_requests_change_nothing(open_client):

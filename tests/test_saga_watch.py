@@ -961,11 +961,12 @@ def test_a_nodes_handover_note_has_the_apps_facts_and_the_agents_part(
     assert list((folder / "handover").glob(".handover-*")) == []  # atomic: no temporary left
 
 
-def test_a_push_follows_saga_changes_once_a_minute(local, tmp_path, monkeypatch):  # noqa: F811
+def test_a_push_follows_saga_changes_once_a_minute(local, tmp_path, monkeypatch, capsys):  # noqa: F811
     """T-SYNC-10, FR-SYNC-12, D320e, A234: several Saga changes (an attempt, a note) share one
     push, due DELAY after the first and not before; nothing is due again until a later change,
     and never within GAP of the last push; an investigation that is not linked, or not open,
-    is never pushed."""
+    is never pushed. A push that failed is tried again, later and later, and a repeated error
+    is printed once."""
     _computer(monkeypatch, tmp_path, "a")
     investigation = local.app.state.investigation
     folder, uuid = investigation.folder, investigation.info().uuid
@@ -1016,5 +1017,29 @@ def test_a_push_follows_saga_changes_once_a_minute(local, tmp_path, monkeypatch)
         raise saga_push.sync.SyncError("no network")
 
     monkeypatch.setattr(saga_push.sync, "push", failing)  # logged, never raised
+    key = saga_push._key(folder)
     saga_push.schedule(folder, now=0)
-    assert tick(1e9) is None
+    capsys.readouterr()
+    at, waits = saga_push._due[key], []
+    for _ in range(7):
+        assert tick(at) is None
+        waits.append(round(saga_push._due[key] - at, -1))
+        at = saga_push._due[key]
+    assert waits == [60, 120, 240, 480, 960, 1800, 1800]
+    assert capsys.readouterr().err.count("no network") == 1
+    saga_push.schedule(folder, now=at - 1000)  # a new change does not wait for the retry
+    assert saga_push._due[key] == at - 1000 + saga_push.DELAY
+
+    def answers(state, message=""):
+        monkeypatch.setattr(saga_push.sync, "push", lambda *a, **k: SyncStatus(state, message))
+        tick(saga_push._due[key])
+        return saga_push.pending(folder)
+
+    assert not answers("up_to_date")  # it went through: the next failure starts over
+    saga_push.schedule(folder, now=at)
+    assert answers("unreachable", "offline")  # what sync.push answers without a network
+    assert saga_push._due[key] - saga_push._last[key] == pytest.approx(60, abs=5)
+    for state, message in (("diverged", ""), ("behind", ""), ("error", saga_push.sync.SIGN_IN),
+                           ("error", "git push failed: ! [remote rejected] main")):  # fmt: skip
+        saga_push.schedule(folder, now=saga_push._last[key])
+        assert not answers(state, message), message  # the person's to clear
