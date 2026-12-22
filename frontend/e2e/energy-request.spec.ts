@@ -136,7 +136,7 @@ test('a CSV failure keeps the matching scientific result and figure exports avai
     await page.route('**/api/energies/table.csv', (route) => route.fulfill({ status: 500, json: { detail: 'CSV failed' } }))
     await drawer.getByRole('button', { name: 'Export ▾' }).click()
     await page.getByRole('menuitem', { name: 'Table as CSV' }).click()
-    await expect(drawer.getByRole('alert')).toContainText('Request failed (HTTP 500)')
+    await expect(drawer.getByRole('alert')).toContainText('Something went wrong inside Chembook3D (HTTP 500)')
     await expect(drawer.getByRole('img', { name: 'Energy profile' })).toBeVisible()
     await drawer.getByRole('button', { name: 'Table', exact: true }).click()
     await expect(drawer.getByRole('table', { name: 'Energy table' })).toBeVisible()

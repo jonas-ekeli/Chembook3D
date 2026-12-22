@@ -6,6 +6,7 @@ importing jobs are offered.
 Every write is refused from a web page of another origin, as for cloud jobs (`api/jobs.py`).
 """
 
+import math
 import time
 from dataclasses import asdict
 from typing import Any, Literal
@@ -119,10 +120,7 @@ def tools_status(
 def install_tools(request: Request) -> dict[str, Any]:
     """Install the tools, or update them to the package list of this version of the app."""
     _local_page_only(request)
-    try:
-        installer(request).start(busy=local_jobs.busy(_open_folder(request)))
-    except local_tools.ToolsError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    installer(request).start(busy=local_jobs.busy(_open_folder(request)))
     return _status(request)
 
 
@@ -132,10 +130,7 @@ def install_gxtb(request: Request) -> dict[str, Any]:
     _local_page_only(request)
     if not local_tools.status()["installed"]:
         raise HTTPException(422, "Install the local tools first")
-    try:
-        gxtb_installer(request).start(busy=local_jobs.busy(_open_folder(request)))
-    except local_tools.ToolsError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    gxtb_installer(request).start(busy=local_jobs.busy(_open_folder(request)))
     return _status(request)
 
 
@@ -150,12 +145,9 @@ def install_mace(body: MaceIn, request: Request) -> dict[str, Any]:
     """D237: install MACE-OMOL-0 (its environment and the model), optional; the user accepts
     the model's licence first."""
     _local_page_only(request)
-    try:
-        mace_installer(request).start(
-            busy=local_jobs.busy(_open_folder(request)), accept=body.accept_licence
-        )
-    except local_tools.ToolsError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    mace_installer(request).start(
+        busy=local_jobs.busy(_open_folder(request)), accept=body.accept_licence
+    )
     return _status(request)
 
 
@@ -296,6 +288,8 @@ def _check_atoms(constraints: ConstraintsIn | None, count: int) -> dict[str, Any
         for item in getattr(constraints, key):
             if len(item.atoms) != size or len(set(item.atoms)) != size:
                 raise HTTPException(422, f"Each of the {key} needs {size} different atoms")
+            if item.value is not None and not math.isfinite(item.value):  # D329
+                raise HTTPException(422, f"Each of the {key} needs an ordinary number")
             out[key].append({"atoms": item.atoms, "value": item.value})
     atoms = out["frozen"] + [a for key in sizes for item in out[key] for a in item["atoms"]]
     if any(a < 0 or a >= count for a in atoms):

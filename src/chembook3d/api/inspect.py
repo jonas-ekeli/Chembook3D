@@ -231,10 +231,7 @@ async def _read(item: _Open) -> InspectionOut:
     if item.server_id is not None:
         await _fetch(item)
     local = item.local
-    try:
-        found = await asyncio.to_thread(inspection.read_path, local, posixpath.basename(item.path))
-    except inspection.InspectFailed as exc:
-        raise HTTPException(422, str(exc)) from exc
+    found = await asyncio.to_thread(inspection.read_path, local, posixpath.basename(item.path))
     server = servers.find(item.server_id) if item.server_id else None
     return InspectionOut(
         id=item.id,
@@ -313,22 +310,19 @@ async def import_inspected(inspection_id: str, body: ImportIn, request: Request)
             data = local.read_bytes()
         except OSError as exc:
             raise HTTPException(422, f"Cannot read {local}") from exc
-        try:
-            if server is not None:
-                staged = _staging(request).add(
-                    data,
-                    local.name,
-                    servers.origin_path(server, item.path),
-                    beside=item.copy,
-                    device=server.name,
-                )
-            else:
-                staged = _staging(request).add(data, local.name, str(local))
-                app_settings.remember_import_folder(local.parent)  # D78
-            options = imports.ImportOptions(target_node_id=body.node_id)
-            with investigation.sessions.begin() as session:
-                return irc_ends.plan(session, investigation.folder, staged, options)  # D268
-        except imports.ImportFailed as exc:
-            raise HTTPException(422, str(exc)) from exc
+        if server is not None:
+            staged = _staging(request).add(
+                data,
+                local.name,
+                servers.origin_path(server, item.path),
+                beside=item.copy,
+                device=server.name,
+            )
+        else:
+            staged = _staging(request).add(data, local.name, str(local))
+            app_settings.remember_import_folder(local.parent)  # D78
+        options = imports.ImportOptions(target_node_id=body.node_id)
+        with investigation.sessions.begin() as session:
+            return irc_ends.plan(session, investigation.folder, staged, options)  # D268
 
     return await asyncio.to_thread(stage_and_plan)

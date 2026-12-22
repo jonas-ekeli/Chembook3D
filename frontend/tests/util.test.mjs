@@ -88,6 +88,25 @@ test('withDisplacements adds one vector per atom line and keeps the header', () 
   assert.equal(withDisplacements('1\n\nC 0 0 0', []), '1\n\nC 0 0 0')
 })
 
+test('ApiError says what a refusal without its own message was about', () => {
+  const invalid = [
+    { loc: ['body', 'charge'], msg: 'Input should be a valid integer' },
+    { loc: ['query', 'wait'], msg: 'too large' },
+    { loc: ['body', 'pairs', 0], msg: 'bad pair' },
+    { loc: ['body'], msg: 'Field required' },
+    { loc: ['path', 'id'], msg: 'bad id' },
+  ]
+  assert.equal(
+    new ApiError(422, invalid).message,
+    'charge: Input should be a valid integer; wait: too large; pairs: bad pair; and 2 more',
+  )
+  assert.equal(new ApiError(422, invalid.slice(3, 4)).message, 'Field required')
+  assert.equal(new ApiError(422, { xyz_errors: [{ line: 3, message: 'no atom' }] }).message, 'line 3: no atom')
+  assert.match(new ApiError(500, null).message, /^Something went wrong inside Chembook3D \(HTTP 500\)\./)
+  assert.equal(new ApiError(503, 'busy').message, 'busy')
+  assert.equal(new ApiError(404, null).message, 'Request failed (HTTP 404)')
+})
+
 test('errorText shows the blockers only when asked and when the backend sent some', () => {
   const error = new ApiError(409, { message: 'Refused', blockers: ['used by TS1', 'used by int2'] })
   assert.equal(errorText(error), 'Refused')

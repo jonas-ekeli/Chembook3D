@@ -20,6 +20,7 @@ import httpx
 import numpy as np
 
 from chembook3d import xyz
+from chembook3d.services.records import RecordError
 
 TOLERANCE = 0.45  # Å over the covalent radii sum for a bond, as most structure viewers use
 TOO_CLOSE = 0.1  # Å: the same site reached twice through symmetry
@@ -33,7 +34,7 @@ TIMEOUT = 30.0
 USER_AGENT = "Chembook3D (crystal structure lookup)"
 
 
-class CrystalFailed(Exception):
+class CrystalFailed(RecordError):
     """The CIF or the COD cannot give what was asked; the message says why."""
 
 
@@ -291,8 +292,9 @@ def search(
             "entries": [],
             "note": "Too many to list: search with more words, a DOI or more elements.",
         }
+    response = _get("result", {**params, "format": "json"})
     try:
-        rows = _get("result", {**params, "format": "json"}).json()
+        rows = response.json()
     except ValueError as exc:
         raise CrystalFailed("The COD's answer could not be read.") from exc
     entries = [_entry(row) for row in rows if isinstance(row, dict)]

@@ -185,7 +185,7 @@ def test_claude_deletes_only_what_it_made_without_asking(tmp_path, monkeypatch):
         assert "Done without asking" in answer.content[0].text
         _json(await bridge.call("create_transition", {"source_id": own_a, "target_id": own_b}))
         assert "Done without asking" in await delete(own_a)  # with its own edge
-        note = _json(await bridge.call("create_note", {"node_id": own_b, "text": "x"}))
+        note = _json(await bridge.call("create_note", {"node_id": own_b, "body": "x"}))
         assert (
             "Done without asking"
             in (await bridge.call("delete_note", {"note_id": note["id"]})).content[0].text

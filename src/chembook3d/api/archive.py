@@ -81,10 +81,6 @@ async def _ready(server: servers.Server) -> None:
         )
 
 
-def _refused(exc: archive.ArchiveError) -> HTTPException:
-    return HTTPException(422, str(exc))
-
-
 # ---------- listing the outputs' folders ----------
 
 
@@ -178,10 +174,7 @@ async def _plan(request: Request, body: PlanIn, agent: bool) -> tuple[archive.Pl
             archive.narrow(session, found, body.levels)  # D316
             return found
 
-    try:
-        collected = await asyncio.to_thread(gather)
-    except archive.ArchiveError as exc:
-        raise _refused(exc) from exc
+    collected = await asyncio.to_thread(gather)
     if collected.remote:
         await _ready(server)
     listings = await _listings(server, collected)
@@ -496,10 +489,7 @@ async def read_archive_report(run_id: int, request: Request) -> dict[str, Any]:
     investigation, _, path, text = await _checked(request, run_id)
     with investigation.sessions() as session:
         run = _run(session, run_id)
-        try:
-            lines = archive.parse_report(text, run)
-        except archive.ArchiveError as exc:
-            raise _refused(exc) from exc
+        lines = archive.parse_report(text, run)
         checked = archive.check(session, run, lines)
     statuses: dict[str, int] = {}
     for line in lines:
@@ -522,10 +512,7 @@ async def apply_archive_report(run_id: int, request: Request) -> dict[str, Any]:
     investigation, server, path, text = await _checked(request, run_id)
     with investigation.sessions.begin() as session:
         run = _run(session, run_id)
-        try:
-            checked = archive.check(session, run, archive.parse_report(text, run))
-        except archive.ArchiveError as exc:
-            raise _refused(exc) from exc
+        checked = archive.check(session, run, archive.parse_report(text, run))
         entry = archive.apply(session, run, server, checked)
         run.report_path = path
     return {
@@ -579,10 +566,7 @@ def preview_archive_undo(entry_id: int, request: Request) -> dict[str, Any]:
     """What undoing an apply would put back, and what blocks it (the page's, as Undo merge)."""
     _reader(request)
     with _investigation(request).sessions() as session:
-        try:
-            return archive.undo_plan(session, entry_id).as_dict()
-        except archive.ArchiveError as exc:
-            raise _refused(exc) from exc
+        return archive.undo_plan(session, entry_id).as_dict()
 
 
 @router.post("/applies/{entry_id}/undo")
@@ -593,11 +577,8 @@ def undo_archive(entry_id: int, request: Request) -> dict[str, Any]:
     origin changed since."""
     _check(request)
     with _investigation(request).sessions.begin() as session:
-        try:
-            archive.refuse_playground(session)
-            found = archive.undo_plan(session, entry_id)
-        except archive.ArchiveError as exc:
-            raise _refused(exc) from exc
+        archive.refuse_playground(session)
+        found = archive.undo_plan(session, entry_id)
         if found.blockers:
             message = " ".join(found.blockers)
             raise HTTPException(409, {"blockers": found.blockers, "message": message})

@@ -3045,7 +3045,7 @@ def input_schema(spec: ToolSpec) -> dict[str, Any]:
             "type": "string",
             "description": "One sentence for the user on why, shown in the app's dialog.",
         }
-        return {"type": "object", "properties": properties, "required": required}
+        return _closed(properties, required)
 
     document = openapi()
     components = document.get("components", {}).get("schemas", {})
@@ -3067,7 +3067,75 @@ def input_schema(spec: ToolSpec) -> dict[str, Any]:
                 raise ValueError(f"{spec.name}: body field '{name}' clashes with a parameter")
             properties[name] = _describe(prop, name, spec)
         required += [n for n in body.get("required", []) if n not in spec.exclude]
-    return {"type": "object", "properties": properties, "required": required}
+    return _closed(properties, required)
+
+
+def _closed(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    """A tool's arguments: these and no others (D329)."""
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": False,
+    }
+
+
+def unknown_keys(
+    schema: dict[str, Any], value: Any, path: str = ""
+) -> list[tuple[str, str, list[str]]]:
+    """D329: the keys in `value` that `schema` does not list, each as (path of its object, key,
+    the keys that object takes). Types and required fields are the app's to check."""
+    choices = schema.get("anyOf") or schema.get("oneOf")
+    if choices:
+        found = [unknown_keys(c, value, path) for c in choices if _fits(c, value)]
+        return min(found, key=len, default=[])
+    if isinstance(value, list):
+        items = schema.get("items")
+        if not isinstance(items, dict):
+            return []
+        return [
+            found
+            for index, item in enumerate(value)
+            for found in unknown_keys(items, item, f"{path}[{index}]")
+        ]
+    if not isinstance(value, dict):
+        return []
+    properties = schema.get("properties")
+    # An object that lists its fields takes no others unless it says so; one that does not
+    # list any takes what it is given.
+    others = schema.get("additionalProperties", properties is None)
+    out = []
+    for key, item in value.items():
+        inner = f"{path}.{key}" if path else key
+        if properties is not None and key in properties:
+            out += unknown_keys(properties[key], item, inner)
+        elif isinstance(others, dict):
+            out += unknown_keys(others, item, inner)
+        elif not others:
+            out.append((path, key, list(properties or {})))
+    return out
+
+
+_JSON_TYPES: dict[str, type | tuple[type, ...]] = {
+    "object": dict,
+    "array": list,
+    "string": str,
+    "integer": int,
+    "number": (int, float),
+    "boolean": bool,
+    "null": type(None),
+}
+
+
+def _fits(schema: dict[str, Any], value: Any) -> bool:
+    """Whether an anyOf branch is for a value of this JSON type (a list: of these item types)."""
+    wanted = _JSON_TYPES.get(schema.get("type", ""))
+    if wanted is not None and not isinstance(value, wanted):
+        return False
+    items = schema.get("items")
+    if isinstance(value, list) and isinstance(items, dict):
+        return all(_fits(items, item) for item in value)
+    return True
 
 
 def exception_properties() -> dict[str, Any]:

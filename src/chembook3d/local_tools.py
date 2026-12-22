@@ -44,6 +44,7 @@ from typing import Any
 from platformdirs import user_data_dir
 
 from chembook3d import settings as app_settings
+from chembook3d.services.records import RecordError
 
 MICROMAMBA_VERSION = "2.10.0-0"
 MICROMAMBA_URL = (
@@ -136,7 +137,7 @@ CHECK = (
 DOWNLOAD_TIMEOUT = 120
 
 
-class ToolsError(RuntimeError):
+class ToolsError(RecordError):
     pass
 
 

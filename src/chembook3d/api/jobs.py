@@ -36,12 +36,6 @@ def _local_page_only(request: Request) -> None:
         raise HTTPException(403, "Only the app itself or Claude on this computer can do that")
 
 
-def _refused(exc: cloud_jobs.CloudJobError) -> HTTPException:
-    if isinstance(exc, cloud_jobs.JobNotFound):
-        return HTTPException(404, str(exc))
-    return HTTPException(422, str(exc))
-
-
 class NodeInput(BaseModel):
     node_id: str
     file: str | None = Field(
@@ -108,30 +102,21 @@ def job_status(
     wait: Annotated[float, Query(ge=0, le=cloud_jobs.MAX_WAIT)] = 0,
 ) -> dict[str, Any]:
     folder = _investigation(request).folder
-    try:
-        return cloud_jobs.job_status(folder, job_id, launcher(request), fetch=refresh, wait=wait)
-    except cloud_jobs.CloudJobError as exc:
-        raise _refused(exc) from exc
+    return cloud_jobs.job_status(folder, job_id, launcher(request), fetch=refresh, wait=wait)
 
 
 @router.post("/{job_id}/start")
 def start_job(job_id: str, request: Request) -> dict[str, Any]:
     _local_page_only(request)
     folder = _investigation(request).folder
-    try:
-        return cloud_jobs.start_job(folder, job_id, launcher(request), started_by=started_by())
-    except cloud_jobs.CloudJobError as exc:
-        raise _refused(exc) from exc
+    return cloud_jobs.start_job(folder, job_id, launcher(request), started_by=started_by())
 
 
 @router.post("/{job_id}/fetch")
 def fetch_results(job_id: str, request: Request) -> dict[str, Any]:
     _local_page_only(request)
     folder = _investigation(request).folder
-    try:
-        return cloud_jobs.fetch_results(folder, job_id)
-    except cloud_jobs.CloudJobError as exc:
-        raise _refused(exc) from exc
+    return cloud_jobs.fetch_results(folder, job_id)
 
 
 class MessageIn(BaseModel):
@@ -142,10 +127,7 @@ class MessageIn(BaseModel):
 def message_session(job_id: str, body: MessageIn, request: Request) -> dict[str, Any]:
     _local_page_only(request)
     folder = _investigation(request).folder
-    try:
-        return cloud_jobs.send_message(folder, job_id, body.text)
-    except cloud_jobs.CloudJobError as exc:
-        raise _refused(exc) from exc
+    return cloud_jobs.send_message(folder, job_id, body.text)
 
 
 @router.get("/{job_id}/ensemble")
@@ -153,10 +135,7 @@ def conformer_ensemble(job_id: str, request: Request) -> Response:
     """D318: a fetched conformer search's `crest_conformers.xyz`, which the page opens in the
     CREST import preview (Claude imports the fetched file with import_file instead)."""
     folder = _investigation(request).folder
-    try:
-        record = cloud_jobs.read_job(folder, job_id)
-    except cloud_jobs.CloudJobError as exc:
-        raise _refused(exc) from exc
+    record = cloud_jobs.read_job(folder, job_id)
     if record.get("kind") != "conformer_search":
         raise HTTPException(422, "This job is not a conformer search")
     found = sorted(
@@ -177,7 +156,4 @@ def import_path(
     more after its node was removed."""
     _local_page_only(request)
     folder = _investigation(request).folder
-    try:
-        return scan_path.import_result(session, folder, job_id, again=again)
-    except cloud_jobs.CloudJobError as exc:
-        raise _refused(exc) from exc
+    return scan_path.import_result(session, folder, job_id, again=again)

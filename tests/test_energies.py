@@ -595,6 +595,16 @@ def test_unit_switch_changes_display_not_stored_values(open_client):
 def test_quasi_harmonic_settings_are_checked(open_client):
     assert open_client.put("/api/settings", json={"qh_temperature": 0}).status_code == 422
     assert open_client.put("/api/settings", json={"qh_cutoff": -1}).status_code == 422
+    for body in (  # D329: not an ordinary number, or far beyond any use
+        '{"qh_temperature": 1e999}',
+        '{"qh_temperature": 10001}',
+        '{"qh_cutoff": 10001}',
+        '{"geometry_tolerance": 11}',
+        '{"duplicate_tolerance": NaN}',
+    ):
+        headers = {"content-type": "application/json"}
+        refused = open_client.put("/api/settings", content=body, headers=headers)
+        assert refused.status_code == 422, body
     assert settings(open_client, qh_cutoff=0)["qh_cutoff"] == 0
 
 

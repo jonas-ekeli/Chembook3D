@@ -794,10 +794,7 @@ def calculation_steps(
     calculation = session.get(Calculation, calculation_id)
     if calculation is None:
         raise HTTPException(404, "Calculation not found")
-    try:
-        steps = trajectory.read_steps(_investigation(request).folder, calculation)
-    except trajectory.StepsUnavailable as exc:
-        raise HTTPException(422, str(exc)) from exc
+    steps = trajectory.read_steps(_investigation(request).folder, calculation)
     return _steps_out(calculation, steps, geometry)
 
 
@@ -842,10 +839,7 @@ def calculation_step(calculation_id: str, frame: int, request: Request, session:
     calculation = session.get(Calculation, calculation_id)
     if calculation is None:
         raise HTTPException(404, "Calculation not found")
-    try:
-        steps = trajectory.read_steps(_investigation(request).folder, calculation)
-    except trajectory.StepsUnavailable as exc:
-        raise HTTPException(422, str(exc)) from exc
+    steps = trajectory.read_steps(_investigation(request).folder, calculation)
     return step_structure(steps.frames, frame, calculation.node.label)
 
 
@@ -894,10 +888,7 @@ def trim_steps(
     if calculation is None:
         raise HTTPException(404, "Calculation not found")
     folder = _investigation(request).folder
-    try:
-        result = trajectory.trim(session, folder, calculation, body.remove, body.restore)
-    except trajectory.StepsUnavailable as exc:
-        raise HTTPException(422, str(exc)) from exc
+    result = trajectory.trim(session, folder, calculation, body.remove, body.restore)
     return TrimResultOut(
         steps=_steps_out(calculation, result.steps, geometry),
         node=_node_out(session, calculation.node),
@@ -912,10 +903,7 @@ def preview_trim_steps(calculation_id: str, body: TrimIn, request: Request, sess
     if calculation is None:
         raise HTTPException(404, "Calculation not found")
     folder = _investigation(request).folder
-    try:
-        return _trim_out(trajectory.preview_trim(folder, calculation, body.remove, body.restore))
-    except trajectory.StepsUnavailable as exc:
-        raise HTTPException(422, str(exc)) from exc
+    return _trim_out(trajectory.preview_trim(folder, calculation, body.remove, body.restore))
 
 
 @router.post("/calculations/{calculation_id}/steps/{frame}/use", response_model=GeometryOut)
@@ -925,10 +913,7 @@ def use_step(calculation_id: str, frame: int, request: Request, session: ChangeS
     calculation = session.get(Calculation, calculation_id)
     if calculation is None:
         raise HTTPException(404, "Calculation not found")
-    try:
-        result = trajectory.use_frame(session, _investigation(request).folder, calculation, frame)
-    except trajectory.StepsUnavailable as exc:
-        raise HTTPException(422, str(exc)) from exc
+    result = trajectory.use_frame(session, _investigation(request).folder, calculation, frame)
     return GeometryOut(node=_node_out(session, result.node), derived=result.derived)
 
 

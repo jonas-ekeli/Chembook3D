@@ -459,34 +459,29 @@ def joined_path(editor_id: str, body: PathIn, request: Request) -> JoinedOut:
     item = _found(request, editor_id)
     pieces = [editor.Piece(p.scan, p.first, p.last) for p in body.pieces]
     notes: list[str] = []
-    try:
-        editor.check_pieces(item.scans, pieces)
-        if body.add is not None:
-            if body.add not in item.scans:
-                raise editor.ScanEditorError("That scan is no longer in the editor.")
-            pieces, note = editor.place(item.scans, pieces, body.add)
-            notes.append(note)
-        if body.chain:
-            keys = [k for k in body.chain if k in item.scans]
-            pieces, chained = editor.chain(item.scans, keys, pieces)
-            notes += chained
-        if body.replace is not None:
-            if body.replace not in item.scans:
-                raise editor.ScanEditorError("That scan is no longer in the editor.")
-            between = tuple(body.between) if body.between and len(body.between) == 2 else None
-            pieces, note = editor.replace(item.scans, pieces, body.replace, between)
-            notes.append(note)
-        if body.crossing is not None:
-            if body.crossing.a not in item.scans or body.crossing.b not in item.scans:
-                raise editor.ScanEditorError(
-                    "A branch of that crossing is no longer in the editor."
-                )
-            crossing = editor.Crossing(**body.crossing.model_dump())
-            pieces, note = editor.cut_at_crossing(item.scans, pieces, crossing)
-            notes.append(note)
-        joined = editor.join(item.scans, pieces)
-    except editor.ScanEditorError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    editor.check_pieces(item.scans, pieces)
+    if body.add is not None:
+        if body.add not in item.scans:
+            raise editor.ScanEditorError("That scan is no longer in the editor.")
+        pieces, note = editor.place(item.scans, pieces, body.add)
+        notes.append(note)
+    if body.chain:
+        keys = [k for k in body.chain if k in item.scans]
+        pieces, chained = editor.chain(item.scans, keys, pieces)
+        notes += chained
+    if body.replace is not None:
+        if body.replace not in item.scans:
+            raise editor.ScanEditorError("That scan is no longer in the editor.")
+        between = tuple(body.between) if body.between and len(body.between) == 2 else None
+        pieces, note = editor.replace(item.scans, pieces, body.replace, between)
+        notes.append(note)
+    if body.crossing is not None:
+        if body.crossing.a not in item.scans or body.crossing.b not in item.scans:
+            raise editor.ScanEditorError("A branch of that crossing is no longer in the editor.")
+        crossing = editor.Crossing(**body.crossing.model_dump())
+        pieces, note = editor.cut_at_crossing(item.scans, pieces, crossing)
+        notes.append(note)
+    joined = editor.join(item.scans, pieces)
     return JoinedOut(
         pieces=[PieceIO(scan=p.scan, first=p.first, last=p.last) for p in pieces],
         notes=notes,
@@ -526,10 +521,7 @@ def compare_points(editor_id: str, body: CompareIn, request: Request) -> list[Co
     """Points of several scans fitted onto the first, to see how alike they are."""
     _check(request)
     item = _found(request, editor_id)
-    try:
-        found = editor.compare(item.scans, [(p.scan, p.index) for p in body.points])
-    except editor.ScanEditorError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    found = editor.compare(item.scans, [(p.scan, p.index) for p in body.points])
     return [ComparedOut(**{**c, "geometry": _round(c["geometry"])}) for c in found]
 
 
@@ -540,10 +532,7 @@ def match_scan(editor_id: str, scan_key: str, body: MatchIn, request: Request) -
     item = _found(request, editor_id)
     if scan_key not in item.scans or body.to not in item.scans:
         raise HTTPException(404, "That scan is no longer in the editor.")
-    try:
-        note = editor.match_atoms(item.scans, scan_key, body.to)
-    except editor.ScanEditorError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    note = editor.match_atoms(item.scans, scan_key, body.to)
     return _editor_out(item, [], [], note)
 
 

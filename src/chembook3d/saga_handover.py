@@ -31,6 +31,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from chembook3d import saga_lease, saga_records
+from chembook3d.services.records import RecordError
 
 DIR = "handover"
 FACTS = "## Facts (written by Chembook)"
@@ -54,7 +55,7 @@ HEX32 = re.compile(r"[a-f0-9]{32}")
 LOCK = saga_records.LOCK
 
 
-class NoteError(ValueError):
+class NoteError(RecordError):
     """The note cannot be written as asked (an unusable node ID, a local path in the text)."""
 
 

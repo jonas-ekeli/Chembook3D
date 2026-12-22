@@ -754,10 +754,7 @@ def _describe_undo(session: Session, params: dict[str, Any]) -> str:
         entry_id = int(params["entry_id"])
     except ValueError as exc:
         raise RecordError("entry_id must be the id of a history entry") from exc
-    try:
-        found = import_undo.preview_import(session, entry_id)
-    except import_undo.UndoNotPossible as exc:
-        raise RecordError(str(exc)) from exc
+    found = import_undo.preview_import(session, entry_id)
     if found.blockers:
         raise RecordError("This import cannot be undone: " + "; ".join(found.blockers))
     summary = found.as_dict()

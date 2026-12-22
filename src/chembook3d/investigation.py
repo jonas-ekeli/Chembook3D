@@ -19,7 +19,7 @@ import shutil
 import socket
 import sqlite3
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import cache
@@ -81,6 +81,40 @@ class InvestigationTooNew(InvestigationError):
             f"{revision}; this app knows up to {head}). Update the app on this computer, then "
             f"open it again. In the Chembook3D folder: {UPDATE_COMMANDS}."
         )
+
+
+class InvestigationDamaged(InvestigationError):
+    """SQLite cannot read the database (D329): the newest backup and how to put it back."""
+
+    def __init__(self, folder: Path):
+        backups = sorted(
+            (folder / BACKUP_DIR).glob(f"{DB_NAME}.*.bak"), key=lambda p: p.stat().st_mtime
+        )
+        message = (
+            f"The investigation's database ({DB_NAME} in {folder}) is damaged and cannot be "
+            "read. Nothing was changed. "
+        )
+        if backups:
+            message += (
+                f"The newest backup is {BACKUP_DIR}/{backups[-1].name}. To restore it, close "
+                f"Chembook3D, keep the damaged {DB_NAME} under another name, and copy the "
+                f"backup into its place under the name {DB_NAME}."
+            )
+        else:
+            message += f"There is no backup of it in {BACKUP_DIR}/."
+        super().__init__(message)
+
+
+_UNREADABLE = (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT)
+
+
+def damaged_database(folder: Path, exc: BaseException) -> InvestigationDamaged | None:
+    """InvestigationDamaged when `exc` is SQLite, or SQLAlchemy around it, saying the file is
+    no database or a malformed one; else None."""
+    code = getattr(getattr(exc, "orig", exc), "sqlite_errorcode", None)
+    if code is None or code & 0xFF not in _UNREADABLE:
+        return None
+    return InvestigationDamaged(folder)
 
 
 class NeedsUpgrade(InvestigationError):
@@ -576,8 +610,15 @@ def create_investigation(folder: Path, name: str) -> Investigation:
         raise InvestigationError(f"{folder} already contains an investigation")
     if folder.exists() and any(folder.iterdir()):
         raise InvestigationError(f"{folder} is not empty")
+    new = not folder.exists()
     folder.mkdir(parents=True, exist_ok=True)
-    ownership = acquire_ownership(folder, existing=False)
+    try:
+        ownership = acquire_ownership(folder, existing=False)
+    except BaseException:
+        if new:  # D329: no empty folder of ours is left behind; rmdir takes no other
+            with suppress(OSError):
+                folder.rmdir()
+        raise
     engine = None
     try:
         # Another creator may have finished after our initial empty-folder check.
@@ -647,10 +688,13 @@ def open_investigation(
             _query_only(engine)
         ownership.database_open = True
         return Investigation(folder, engine, sessions, ownership, read_only)
-    except BaseException:
+    except BaseException as exc:
         if engine is not None:
             engine.dispose()  # Windows keeps a file open until its connections are closed
         ownership.release()
+        damaged = damaged_database(folder, exc)
+        if damaged is not None:
+            raise damaged from exc
         raise
 
 

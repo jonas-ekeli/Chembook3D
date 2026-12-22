@@ -62,12 +62,13 @@ from chembook3d.services import (
 )
 from chembook3d.services import groups as group_service
 from chembook3d.services import nodes as node_service
+from chembook3d.services.records import RecordError, finite
 from chembook3d.services.warnings import OPTIMIZATION_INCOMPLETE
 
 OPTIMIZATION_TYPES = levels.OPTIMIZATION_TYPES
 
 
-class ImportFailed(ValueError):
+class ImportFailed(RecordError):
     pass
 
 
@@ -2088,8 +2089,8 @@ def _commit_ensemble(
         group = GroupNode(
             label=label,
             canvas_id=canvas_id,
-            pos_x=options.pos_x or 0.0,
-            pos_y=options.pos_y or 0.0,
+            pos_x=_place(options.pos_x) or 0.0,
+            pos_y=_place(options.pos_y) or 0.0,
         )
         session.add(group)
         session.flush()
@@ -2298,12 +2299,17 @@ def _node_fields(session: Session, plan_: Plan, options: ImportOptions) -> dict[
         if options.kind not in {k.value for k in NodeKind}:
             raise ImportFailed(f"unknown kind '{options.kind}'")
         fields["kind"] = options.kind
-    fields["pos_x"], fields["pos_y"] = options.pos_x, options.pos_y
+    fields["pos_x"], fields["pos_y"] = _place(options.pos_x), _place(options.pos_y)
     fields["step_id"], fields["branch_id"] = options.step_id, options.branch_id
     fields["notes"] = options.notes
     fields["path_edge_id"], fields["on_edge_only"] = options.path_edge_id, options.on_edge_only
     fields["canvas_id"] = _canvas(session, options.canvas_id)
     return fields
+
+
+def _place(value: float | None) -> float | None:
+    """A canvas position as given, or None (the usual place) for one that is no number (D329)."""
+    return value if finite(value) else None
 
 
 def _canvas(session: Session, canvas_id: str | None) -> str | None:

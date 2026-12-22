@@ -6,10 +6,12 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 
 - Layout of `src/chembook3d/` and `frontend/`: CLAUDE.md; processes and the import pipeline: `docs/architecture.md`.
 - `services/records.py` `unique_name`: the name check of selectivities, turnovers, equilibria, alignment sets and steric profiles. Energy profiles have their own rule (D190).
+- Refusals (D329): a rule broken raises a subclass of `services/records.py` `RecordError`, which `app.py` answers with 422 and its text (`RecordNotFound`: 404), so a route needs no `try` for it. Catch it in a route only to give another status or a structured `detail`, or where the route's function is also called directly by code that catches `HTTPException` (`import_node_result` in `api/hpc_jobs.py`, `_inspected` in `api/server_files.py`). `local_jobs.JobNotFound` is a 404 only through `api/local.py` `_refused`. `records.finite` is the check for a usable number.
 - `api/` holds the HTTP routes, one module per feature (about 30). `api/routes.py` holds investigations, imports, nodes, settings, custom bases and sync.
 - Frontend helpers, used instead of local copies:
   - `src/util.ts` `errorText`: a caught error as shown text; `{ blockers: true }` shows an ApiError's `blockers` instead. `download` (a URL) and `downloadBlob` (a Blob).
   - `src/names.ts` `nodeName`: a label, else "Untitled node".
+  - `src/api.ts` `ApiError`: the message shown for a refusal (`errorMessage`: the backend's text, else the fields a validation error names, else a plain sentence for a crash).
   - `src/api.ts` `request` for JSON and `requestBlob` for a file fetched as a blob.
   - `src/api.ts` `displayUnit(settings)`: the display unit and its hartree factor (P17), kcal/mol before the settings load. Use it (or `energyFactor`, `convertEnergy`) rather than reading `energy_factors` directly: an unknown unit throws instead of showing hartree under another unit's label.
 
@@ -25,6 +27,7 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 - `src/chembook3d/investigation.py`: the investigation folder: database, `files/`, lock file, migrations with backup, clean-up of copies left by an interrupted import.
 - One-off repairs of records an earlier version got wrong: `services/repairs.py`, run once per investigation when it is opened and remembered in `InvestigationInfo.repairs`. Before they run, `investigation._run_repairs` backs the database up (`_back_up_for_repairs`, one `repair-<set>` copy per set of pending repairs, D248) unless the migration just did.
 - `investigation.py` refuses a database from a newer app (`InvestigationTooNew`) and, on request, asks before upgrading (`NeedsUpgrade`).
+- A folder named in a request goes through `api/routes.py` `folder_path` (whole paths only); `_not_possible` words what the system refused, and `investigation.InvestigationDamaged` (raised by `open_investigation`) a database SQLite cannot read, with the newest backup (D329).
 - Records in `models.py`, Alembic revisions in `migrations/`, rules in `services/`.
 - Normal modes (D247): `models.NormalModes`, one row per frequency job, zlib-compressed JSON (`pack_modes`, `unpack_modes`); `CalculationResult.normal_modes` reads and writes it, in the frame of the calculation's geometry (D325; the repair `mode_frames` turned those stored before). `_migrate` ends with `_give_back_space` (VACUUM when a quarter of the file is free).
 - Who owns the open folder (lock, `_OwnedSession`): see "Notebook identity and ownership".
@@ -1194,6 +1197,7 @@ The cloud brief these once fed ended with D318c; the local recipe uses the same 
 
 - `mcp_server.py` is `chembook3d mcp` (stdio, the official `mcp` SDK's low-level server). It turns tool calls into requests to the running app at 127.0.0.1 with the header `X-Chembook-Client: claude`.
 - `mcp_tools.py` lists the tools (read, write, confirm) and builds their input schemas from the app's own OpenAPI description, so a new route needs a tool or an entry in `tests/test_mcp.py`'s NOT_OFFERED.
+- `mcp_server._refused_arguments` refuses arguments the schema does not list, nested ones too (`mcp_tools.unknown_keys`), before anything is sent (D329a). An argument Claude should be able to give must therefore be in `input_schema`.
 - The full list of MCP tools is `mcp_tools.TOOLS`, and of confirm actions `mcp_tools.CONFIRM_DESCRIPTIONS` (run by `api/live.py`'s `ACTIONS`).
 - Steps of calculations for Claude (D224): `get_calculation_steps` and `trim_scan` call the page's routes in `api/pathway.py` with `geometry=false`; `GET /api/calculations/{id}/steps/{frame}` (`pathway.step_structure`) gives one structure as XYZ; `GET /api/local/jobs/{id}/steps` and `/steps/{frame}` in `api/local.py` read a job through `api/inspect.job_inspection`, as the Inspect window does (D220). A frame number is the one integer path parameter the MCP bridge passes (`mcp_server.Bridge.call`).
 - Claude's imports (D225): `import_folder` and the `*_folder_import` tools call the page's `/api/batch-imports` routes; `POST /api/server-files/{id}/import` in `api/server_files.py` gathers files through the checked copies (`Copies`, `_gathered`) and stages them as `api/remote.py` does for the page; `api/local_files.py` reads a local output as Inspect does (`summarize_file`, `get_file_structure`, sharing `server_files._step_summary` and `structure_text`); `list_folder` is `GET /api/folders`, the one read tool with `ToolSpec.asked`, which keeps it out of `PANEL_ALLOWED`.

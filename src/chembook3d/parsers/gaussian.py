@@ -12,7 +12,6 @@ hartree exactly as printed.
 
 import contextlib
 import hashlib
-import json
 import re
 from typing import Any
 
@@ -1104,7 +1103,3 @@ def _missing_fields(step: ParsedStep) -> list[str]:
             if key not in step.thermo:
                 missing.append(label)
     return missing
-
-
-def canonical_json(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"))

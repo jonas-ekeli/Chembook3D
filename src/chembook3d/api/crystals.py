@@ -31,10 +31,7 @@ async def find_crystal_structures(
 ) -> dict:
     """COD entries by a paper's DOI, words, a formula or elements (D234)."""
     _local_page_only(request)
-    try:
-        return await asyncio.to_thread(crystals.search, doi, text, formula, elements, year)
-    except crystals.CrystalFailed as exc:
-        raise HTTPException(422, str(exc)) from exc
+    return await asyncio.to_thread(crystals.search, doi, text, formula, elements, year)
 
 
 class CrystalIn(BaseModel):
@@ -59,11 +56,8 @@ def _text_of(body: CrystalIn) -> tuple[str, str]:
 async def get_crystal_structure(body: CrystalIn, request: Request) -> dict:
     """A crystal structure as its molecules (D234), each kept as a build by its build_id."""
     _local_page_only(request)
-    try:
-        text, source = await asyncio.to_thread(_text_of, body)
-        found = await asyncio.to_thread(crystals.read_cif, text, source)
-    except crystals.CrystalFailed as exc:
-        raise HTTPException(422, str(exc)) from exc
+    text, source = await asyncio.to_thread(_text_of, body)
+    found = await asyncio.to_thread(crystals.read_cif, text, source)
     answers = []
     for crystal in found:
         answer = crystals.summary(crystal)

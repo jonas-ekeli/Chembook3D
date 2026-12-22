@@ -16,7 +16,7 @@ from chembook3d.api.routes import DbSession, _investigation
 from chembook3d.models import Node
 from chembook3d.services import conformer_search
 from chembook3d.services import nodes as node_service
-from chembook3d.services.records import RecordError, get
+from chembook3d.services.records import get
 
 router = APIRouter(prefix="/api/conformer-search")
 
@@ -75,10 +75,7 @@ def plan(request: Request, session: DbSession, node_id: str) -> PlanOut:
     node, the default energy window, and for each place whether it is available and why not.
     Changes nothing; start_conformer_search starts it."""
     node = get(session, Node, node_id, "Node")
-    try:
-        choices = {level: conformer_search.check(node, level) for level in conformer_search.LEVELS}
-    except RecordError as exc:
-        raise _refused(local_jobs.LocalJobError(str(exc))) from exc
+    choices = {level: conformer_search.check(node, level) for level in conformer_search.LEVELS}
     status = local_tools.crest_status()
     here = {item["value"]: item for item in status["levels"]}
     needs = _cloud_needs(request)
@@ -175,11 +172,8 @@ def start(body: StartIn, request: Request, session: DbSession) -> StartOut:
         except local_jobs.LocalJobError as exc:
             raise _refused(exc) from exc
         return StartOut(where="local", job=job)
-    try:
-        choices = conformer_search.check(node, body.level, body.window)
-        record = conformer_search.create_cloud_job(folder, investigation.name, choices)
-    except (RecordError, cloud_jobs.CloudJobError) as exc:
-        raise _refused(local_jobs.LocalJobError(str(exc))) from exc
+    choices = conformer_search.check(node, body.level, body.window)
+    record = conformer_search.create_cloud_job(folder, investigation.name, choices)
     start_error = None
     if body.start:
         try:

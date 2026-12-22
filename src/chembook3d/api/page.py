@@ -230,10 +230,7 @@ async def save_file(command_id: str, name: str, request: Request) -> dict[str, s
         if found.status != "running" or found.action not in IMAGES:
             raise HTTPException(409, "This request takes no file")
     data = await request.body()
-    try:
-        path = await run_in_threadpool(exports.save, investigation.folder, name, data)
-    except exports.ExportError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    path = await run_in_threadpool(exports.save, investigation.folder, name, data)
     return {"file": path}
 
 

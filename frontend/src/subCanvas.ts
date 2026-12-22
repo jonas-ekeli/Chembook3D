@@ -4,9 +4,6 @@
  * canvas and the read-only copy. */
 import type { Canvas, Node, SubInvestigation } from './api'
 
-/** The main canvas. */
-export const MAIN = null
-
 export function subsOf(canvas: Pick<Canvas, 'sub_investigations'>): SubInvestigation[] {
   return canvas.sub_investigations ?? []
 }
