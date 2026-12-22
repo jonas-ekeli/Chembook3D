@@ -14,9 +14,11 @@ import {
   type Settings,
   displayUnit,
 } from '../api'
+import { useFramePlayer } from '../framePlayer'
 import { downloadBlob, errorText, fileName, hartree } from '../util'
 import { FileBrowser } from './ImportDialog'
 import { RemoteFilesDialog } from './RemoteFilesDialog'
+import { FramePlayer } from './FramePlayer'
 import { Modal } from './Modal'
 import { EnergyChart } from './StepMovie'
 import { Viewer3D } from './Viewer3D'
@@ -48,7 +50,6 @@ const COLOURS = [
   '#7f7f7f',
   '#bcbd22',
 ]
-const SPEEDS = [1, 2, 5, 10, 20, 30]
 
 function scanName(scan: EditorScan): string {
   return scan.steps > 1 ? `${scan.file} (step ${scan.step})` : scan.file
@@ -133,9 +134,8 @@ export function ScanEditor({
   const [undo, setUndo] = useState<ScanPiece[][]>([])
   const [redo, setRedo] = useState<ScanPiece[][]>([])
   const [adding, setAdding] = useState(false)
-  const [index, setIndex] = useState(0)
-  const [playing, setPlaying] = useState(false)
-  const [speed, setSpeed] = useState(5)
+  const player = useFramePlayer(path?.frames.length ?? 0)
+  const { at, setIndex, setPlaying } = player
   const [zero, setZero] = useState(0)
   const [preview, setPreview] = useState<Preview | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
@@ -178,7 +178,7 @@ export function ScanEditor({
         setBusy(false)
       }
     },
-    [],
+    [setIndex],
   )
 
   useEffect(() => {
@@ -304,22 +304,17 @@ export function ScanEditor({
 
   const frames = useMemo(() => path?.frames ?? [], [path])
   const count = frames.length
-  const at = Math.min(index, Math.max(count - 1, 0))
   const xyzFrames = useMemo(() => frames.map((f, n) => geometryToXyz(f.geometry, `frame ${n + 1}`)), [frames])
 
-  useEffect(() => {
-    if (!playing || count < 2) return
-    const timer = setInterval(() => setIndex((i) => (Math.min(i, count - 1) + 1) % count), 1000 / speed)
-    return () => clearInterval(timer)
-  }, [playing, speed, count])
-
-  const show = (i: number) => {
-    setPlaying(false)
+  /** Back to the path's frames, from a scan's point or a comparison. */
+  const toPath = () => {
     setPreview(null)
     setCompared(null)
-    setIndex(i)
   }
-  const move = (by: number) => show((at + by + count) % count)
+  const show = (i: number) => {
+    toPath()
+    player.show(i)
+  }
 
   const frame = frames[at] ?? null
   const zeroEnergy = frames[zero]?.energy ?? null
@@ -854,39 +849,7 @@ export function ScanEditor({
                 />
                 <div className="inspect-side step-movie">
                   {count > 1 && (
-                    <div className="step-controls">
-                      <button className="small" aria-label="Previous frame" onClick={() => move(-1)}>
-                        ◀
-                      </button>
-                      <button
-                        className="small"
-                        aria-label={playing ? 'Pause' : 'Play'}
-                        onClick={() => {
-                          setPreview(null)
-                          setPlaying(!playing)
-                        }}
-                      >
-                        {playing ? '❚❚' : '▶'}
-                      </button>
-                      <button className="small" aria-label="Next frame" onClick={() => move(1)}>
-                        ▶|
-                      </button>
-                      <input
-                        type="range"
-                        aria-label="Frame"
-                        min={0}
-                        max={count - 1}
-                        value={at}
-                        onChange={(event) => show(Number(event.target.value))}
-                      />
-                      <select aria-label="Speed" value={speed} onChange={(event) => setSpeed(Number(event.target.value))}>
-                        {SPEEDS.map((s) => (
-                          <option key={s} value={s}>
-                            {s}/s
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                    <FramePlayer player={player} label="Frame" noun="frame" onUse={toPath} />
                   )}
                   {previewScan && previewPoint ? (
                     <p className="step-info small" aria-label="Structure shown">

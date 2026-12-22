@@ -6,6 +6,11 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Dialogs work with the keyboard and say what went wrong (D330). A dialog takes the focus when it
+  opens, Tab stays in it, and closing it brings you back to where you were; a question that
+  deletes something starts on Cancel. When a deletion is refused, the reason stands in that
+  dialog instead of behind it, and a double click no longer sends it twice. Pull, rebuild and
+  restart.
 - Importing an output is easier (D326). A new node goes to a free spot and the canvas moves to it,
   instead of onto the last imported one. The preview has "Import onto", to attach the file to a
   node you already have, such as an xTB frequency job that prints no coordinates. When Import is

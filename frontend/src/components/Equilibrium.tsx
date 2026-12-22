@@ -19,7 +19,7 @@ import { errorText, scientific } from '../util'
 import { NumberInput } from './AnalysisParts'
 import { Notes, TextField } from './Fields'
 import { useSent } from '../drafts'
-import { Modal } from './Modal'
+import { ConfirmDialog } from './ConfirmDialog'
 import { nodeName } from '../names'
 
 // D171: a conformer equilibrium: the populations of conformers the user chose, the Eyring
@@ -757,37 +757,20 @@ export function EquilibriumEditor({
       {result && <EquilibriumResultView result={result} settings={settings} onSelectNode={onSelectNode} />}
       <Notes key={equilibrium.id} record={equilibrium.id} notes={equilibrium.notes} onSave={(notes) => save({ notes })} />
       {deleting && (
-        <Modal
+        <ConfirmDialog
           title="Delete conformer equilibrium"
+          action={() => api.deleteEquilibrium(equilibrium.id)}
+          onDone={() => {
+            setDeleting(false)
+            onDeleted()
+          }}
           onClose={() => setDeleting(false)}
-          actions={
-            <>
-              <button onClick={() => setDeleting(false)}>Cancel</button>
-              <button
-                className="danger"
-                onClick={() =>
-                  api.deleteEquilibrium(equilibrium.id).then(
-                    () => {
-                      setDeleting(false)
-                      onDeleted()
-                    },
-                    (err: unknown) => {
-                      setDeleting(false)
-                      setError(errorText(err))
-                    },
-                  )
-                }
-              >
-                Delete
-              </button>
-            </>
-          }
         >
           <p>
             Delete “{equilibrium.name}”? The nodes and their calculations are kept; the deletion is recorded in the
             history.
           </p>
-        </Modal>
+        </ConfirmDialog>
       )}
     </div>
   )

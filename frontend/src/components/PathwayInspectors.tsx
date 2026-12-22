@@ -20,6 +20,7 @@ import {
   type Transition,
 } from '../api'
 import { Modal } from './Modal'
+import { ConfirmDialog } from './ConfirmDialog'
 import { Notes, TextField } from './Fields'
 import { useSent } from '../drafts'
 import { AtomMatchDialog } from './AtomMatchDialog'
@@ -435,20 +436,11 @@ export function TransitionInspector({
       <Notes key={transition.id} record={transition.id} notes={transition.notes} onSave={(notes) => update({ notes })} />
       {error && <p role="alert">{error}</p>}
       {confirm && (
-        <Modal
+        <ConfirmDialog
           title="Delete transition?"
+          action={() => api.deleteTransition(transition.id)}
+          onDone={onDeleted}
           onClose={() => setConfirm(false)}
-          actions={
-            <>
-              <button onClick={() => setConfirm(false)}>Cancel</button>
-              <button
-                className="danger"
-                onClick={() => api.deleteTransition(transition.id).then(onDeleted, (err: unknown) => setError(errorText(err)))}
-              >
-                Delete
-              </button>
-            </>
-          }
         >
           <p>Only this transition is removed; both nodes stay.</p>
           {paths.length > 0 && (
@@ -461,7 +453,7 @@ export function TransitionInspector({
               </ul>
             </>
           )}
-        </Modal>
+        </ConfirmDialog>
       )}
     </div>
   )
@@ -618,31 +610,18 @@ export function BranchInspector({
         />
       )}
       {confirm && (
-        <Modal
+        <ConfirmDialog
           title="Delete branch?"
+          confirm="Delete branch"
+          action={() => api.deleteBranch(branch.id)}
+          onDone={onDeleted}
           onClose={() => setConfirm(false)}
-          actions={
-            <>
-              <button onClick={() => setConfirm(false)}>Cancel</button>
-              <button
-                className="danger"
-                onClick={() =>
-                  api.deleteBranch(branch.id).then(onDeleted, (err: unknown) => {
-                    setConfirm(false)
-                    setError(errorText(err))
-                  })
-                }
-              >
-                Delete branch
-              </button>
-            </>
-          }
         >
           <p>
             “{branchName(branch)}” is deleted. Its {members.length} node{members.length === 1 ? ' is' : 's are'} kept, with
             no branch.
           </p>
-        </Modal>
+        </ConfirmDialog>
       )}
     </div>
   )
@@ -665,22 +644,14 @@ function RemoveGroupDialog({
   useEffect(() => {
     api.groupDeletePreview(group.id).then(setPreview, (err: unknown) => setError(errorText(err)))
   }, [group.id])
-  const go = () =>
-    (choice === 'dissolve' ? api.dissolveGroup(group.id, restore) : api.deleteGroup(group.id)).then(onDone, (err: unknown) =>
-      setError(errorText(err)),
-    )
   return (
-    <Modal
+    <ConfirmDialog
       title="Remove group?"
+      confirm={choice === 'dissolve' ? 'Dissolve group' : 'Delete group with contents'}
+      ready={!!preview}
+      action={() => (choice === 'dissolve' ? api.dissolveGroup(group.id, restore) : api.deleteGroup(group.id))}
+      onDone={onDone}
       onClose={onClose}
-      actions={
-        <>
-          <button onClick={onClose}>Cancel</button>
-          <button className="danger" disabled={!preview} onClick={go}>
-            {choice === 'dissolve' ? 'Dissolve group' : 'Delete group with contents'}
-          </button>
-        </>
-      }
     >
       {preview && (
         <div className="remove-group">
@@ -721,7 +692,7 @@ function RemoveGroupDialog({
         </div>
       )}
       {error && <p role="alert">{error}</p>}
-    </Modal>
+    </ConfirmDialog>
   )
 }
 
@@ -742,12 +713,21 @@ function RemoveMemberDialog({
 }) {
   const [preview, setPreview] = useState<NodeDeletePreview | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
   useEffect(() => {
     api.deletePreview(member.id).then(setPreview, (err: unknown) => setError(errorText(err)))
   }, [member.id])
   const endName = (id: string) => {
     const group = canvas.groups.find((g) => g.id === id)
     return group ? group.label || 'Group' : nodeName(canvas.nodes.find((n) => n.id === id))
+  }
+  const act = (request: () => Promise<unknown>) => {
+    setBusy(true)
+    setError(null)
+    request().then(onDone, (err: unknown) => {
+      setBusy(false)
+      setError(errorText(err))
+    })
   }
   const last = group.member_ids.length < 2
   const representative = group.representative_id === member.id
@@ -760,17 +740,15 @@ function RemoveMemberDialog({
           <button onClick={onClose}>Cancel</button>
           <button
             className="danger"
-            disabled={!preview}
-            onClick={() => api.deleteNode(member.id).then(onDone, (err: unknown) => setError(errorText(err)))}
+            disabled={!preview || busy}
+            onClick={() => act(() => api.deleteNode(member.id))}
           >
             Remove and delete
           </button>
           <button
             className="primary"
-            disabled={last}
-            onClick={() =>
-              api.removeFromGroup(group.id, member.id).then(onDone, (err: unknown) => setError(errorText(err)))
-            }
+            disabled={last || busy}
+            onClick={() => act(() => api.removeFromGroup(group.id, member.id))}
           >
             Keep as a node
           </button>

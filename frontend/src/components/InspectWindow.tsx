@@ -9,8 +9,10 @@ import {
   type InspectTarget,
   type Settings,
 } from '../api'
+import { useFramePlayer } from '../framePlayer'
 import { localStatusText, progressText } from '../localJobs'
-import { errorText, hartree, withDisplacements } from '../util'
+import { errorText, hartree, scanGridPoints, withDisplacements } from '../util'
+import { FramePlayer } from './FramePlayer'
 import { Modal } from './Modal'
 import { Convergence, EnergyChart } from './StepMovie'
 import { SurfaceMap } from './SurfaceMap'
@@ -30,7 +32,6 @@ import { Viewer3D } from './Viewer3D'
 // far with the job's status, read again every 5 s while it runs (A150); its result is imported
 // from Local jobs, so the window offers no import.
 
-const SPEEDS = [1, 2, 5, 10, 20, 30]
 const AUTO_REFRESH = 30_000 // ms (A70)
 const JOB_REFRESH = 5_000 // ms: a local job writes each step at once (A150)
 // A step opens on its last structure, the latest of a job still running, and stays on the last
@@ -105,9 +106,6 @@ export function InspectWindow({
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(true)
   const [stepIndex, setStepIndex] = useState<number | null>(null)
-  const [index, setIndex] = useState(0)
-  const [playing, setPlaying] = useState(false)
-  const [speed, setSpeed] = useState(5)
   const [mode, setMode] = useState('')
   const [convergedOnly, setConvergedOnly] = useState(true)
   const isJob = Boolean(target.job)
@@ -117,6 +115,26 @@ export function InspectWindow({
   // The window's inspection, to close it on the server when the window goes.
   const opened = useRef<string | null>(null)
   const closing = useRef(false)
+
+  const step = useMemo(() => inspection?.steps.find((s) => s.index === stepIndex) ?? null, [inspection, stepIndex])
+  const frames = useMemo(() => step?.frames ?? [], [step])
+  // D125: a scan whose points have converged can be shown one structure per point; until the
+  // first point of a running scan converges, every structure is shown.
+  const filterable =
+    step?.scan !== null && step?.scan !== undefined && frames.some((f) => f.converged) && frames.some((f) => !f.converged)
+  const shown = useMemo(() => {
+    const all = frames.map((frame, n) => ({ frame, n }))
+    return filterable && convergedOnly ? all.filter(({ frame }) => frame.converged) : all
+  }, [frames, filterable, convergedOnly])
+  const count = shown.length
+  const modes = step?.modes ?? null
+  const vibration = useMemo(() => {
+    const chosen = mode === '' ? -1 : Number(mode)
+    return modes && chosen >= 0 ? { xyz: withDisplacements(modes.xyz, modes.modes[chosen]) } : null
+  }, [modes, mode])
+
+  const player = useFramePlayer(count, { paused: Boolean(vibration) })
+  const { at, index, setIndex, setPlaying } = player
 
   useEffect(() => {
     let cancelled = false
@@ -144,7 +162,7 @@ export function InspectWindow({
       if (opened.current && !closing.current) void api.closeInspection(opened.current)
       opened.current = null
     }
-  }, [target])
+  }, [target, setIndex])
 
   const refresh = useCallback(() => {
     const id = opened.current
@@ -176,30 +194,12 @@ export function InspectWindow({
     return () => clearInterval(timer)
   }, [auto, refresh, isJob])
 
-  const step = useMemo(() => inspection?.steps.find((s) => s.index === stepIndex) ?? null, [inspection, stepIndex])
-  const frames = useMemo(() => step?.frames ?? [], [step])
-  // D125: a scan whose points have converged can be shown one structure per point; until the
-  // first point of a running scan converges, every structure is shown.
-  const filterable =
-    step?.scan !== null && step?.scan !== undefined && frames.some((f) => f.converged) && frames.some((f) => !f.converged)
-  const shown = useMemo(() => {
-    const all = frames.map((frame, n) => ({ frame, n }))
-    return filterable && convergedOnly ? all.filter(({ frame }) => frame.converged) : all
-  }, [frames, filterable, convergedOnly])
-  const count = shown.length
-  const at = Math.min(index, Math.max(count - 1, 0))
-  // D219, D220: a 2D grid's points, as the step movie shows them: the structure that stands for
-  // each (its converged one, else its last so far) and its energy once converged.
-  const gridPoints = useMemo(() => {
-    const grid = step?.grid
-    if (!grid) return null
-    return grid.cells.map((_, k) => {
-      const mine = frames.map((frame, n) => ({ frame, n })).filter(({ frame }) => frame.point === k + 1)
-      const done = mine.filter(({ frame }) => frame.converged).at(-1)
-      const chosen = done ?? mine.at(-1)
-      return { n: chosen?.n ?? null, converged: Boolean(done), energy: done ? done.frame.energy : null }
-    })
-  }, [step, frames])
+  // D219, D220: a 2D grid's points, as the step movie shows them
+  const gridPoints = useMemo(() => (step?.grid ? scanGridPoints(frames, step.grid) : null), [step, frames])
+  const xyzFrames = useMemo(
+    () => shown.map(({ frame, n }) => geometryToXyz(frame.geometry, `structure ${n + 1}`)),
+    [shown],
+  )
   const pickPoint = (point: number) => {
     const frame = gridPoints?.[point - 1]?.n
     if (frame === null || frame === undefined) return
@@ -209,31 +209,11 @@ export function InspectWindow({
     setConvergedOnly(false)
     setIndex(frame)
   }
-  const xyzFrames = useMemo(
-    () => shown.map(({ frame, n }) => geometryToXyz(frame.geometry, `structure ${n + 1}`)),
-    [shown],
-  )
-  const modes = step?.modes ?? null
-  const vibration = useMemo(() => {
-    const chosen = mode === '' ? -1 : Number(mode)
-    return modes && chosen >= 0 ? { xyz: withDisplacements(modes.xyz, modes.modes[chosen]) } : null
-  }, [modes, mode])
-
-  useEffect(() => {
-    if (!playing || count < 2 || vibration) return
-    const timer = setInterval(() => setIndex((i) => (Math.min(i, count - 1) + 1) % count), 1000 / speed)
-    return () => clearInterval(timer)
-  }, [playing, speed, count, vibration])
-
   const choose = (next: number) => {
     setStepIndex(next)
     setIndex(LAST)
     setPlaying(false)
     setMode('')
-  }
-  const move = (by: number) => {
-    setPlaying(false)
-    setIndex((at + by + count) % count)
   }
   /** Shows the scan's converged points only, or every structure, keeping the structure shown
    * (its point's converged structure), or the last while the last is shown. */
@@ -467,39 +447,7 @@ export function InspectWindow({
                     </select>
                   )}
                   {count > 1 && !vibration && (
-                    <div className="step-controls">
-                      <button className="small" aria-label="Previous structure" onClick={() => move(-1)}>
-                        ◀
-                      </button>
-                      <button
-                        className="small"
-                        aria-label={playing ? 'Pause' : 'Play'}
-                        onClick={() => setPlaying(!playing)}
-                      >
-                        {playing ? '❚❚' : '▶'}
-                      </button>
-                      <button className="small" aria-label="Next structure" onClick={() => move(1)}>
-                        ▶|
-                      </button>
-                      <input
-                        type="range"
-                        aria-label="Structure"
-                        min={0}
-                        max={count - 1}
-                        value={at}
-                        onChange={(event) => {
-                          setPlaying(false)
-                          setIndex(Number(event.target.value))
-                        }}
-                      />
-                      <select aria-label="Speed" value={speed} onChange={(event) => setSpeed(Number(event.target.value))}>
-                        {SPEEDS.map((s) => (
-                          <option key={s} value={s}>
-                            {s}/s
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                    <FramePlayer player={player} label="Structure" noun="structure" />
                   )}
                   <div className="inspect-copy">
                     <button
@@ -577,18 +525,12 @@ export function InspectWindow({
                         unit={unit}
                         settings={settings}
                         selected={null}
-                        onPick={(i) => {
-                          setPlaying(false)
-                          setIndex(i)
-                        }}
+                        onPick={player.show}
                       />
                       <Convergence
                         items={shown.map(({ frame, n }) => ({ n, criteria: frame.criteria }))}
                         at={at}
-                        onPick={(i) => {
-                          setPlaying(false)
-                          setIndex(i)
-                        }}
+                        onPick={player.show}
                       />
                     </>
                   )}

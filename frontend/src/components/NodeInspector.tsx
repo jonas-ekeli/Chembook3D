@@ -26,7 +26,7 @@ import { usePopOut } from '../popOut'
 import { HistoryList } from './HistoryList'
 import { UndoImportDialog } from './UndoImportDialog'
 import { UndoNodeMergeDialog } from './MergeNodesDialog'
-import { Modal } from './Modal'
+import { ConfirmDialog } from './ConfirmDialog'
 import { PinnedNotesSection } from './NoteContent'
 import { NodeHandover } from './NodeHandover'
 import { SplitDialog } from './PathwayInspectors'
@@ -919,28 +919,14 @@ export function NodeInspector({
       )}
 
       {confirmDelete && (
-        <Modal
+        <ConfirmDialog
           title={isSpecies ? 'Delete species?' : 'Delete node?'}
+          action={() => api.deleteNode(node.id)}
+          onDone={() => {
+            setConfirmDelete(null)
+            onDeleted()
+          }}
           onClose={() => setConfirmDelete(null)}
-          actions={
-            <>
-              <button onClick={() => setConfirmDelete(null)}>Cancel</button>
-              <button
-                className="danger"
-                onClick={() =>
-                  api.deleteNode(node.id).then(
-                    () => {
-                      setConfirmDelete(null)
-                      onDeleted()
-                    },
-                    (err: unknown) => setError(String(err)),
-                  )
-                }
-              >
-                Delete
-              </button>
-            </>
-          }
         >
           <p>This deletes:</p>
           <ul>
@@ -979,7 +965,7 @@ export function NodeInspector({
           )}
           <p className="muted">No other transition is changed (INV-7).</p>
           <p className="muted">The deletion is recorded in the investigation history.</p>
-        </Modal>
+        </ConfirmDialog>
       )}
       {splitting && branch && (
         <SplitDialog

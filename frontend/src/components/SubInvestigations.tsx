@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, type Canvas, type SubDeletePreview, type SubInvestigation, type TransitionSides } from '../api'
 import { Modal } from './Modal'
+import { ConfirmDialog } from './ConfirmDialog'
 import { Notes, TextField } from './Fields'
 import { Icon } from '../icons'
 import { useRequest, type Request } from '../commands'
@@ -297,25 +298,18 @@ function RemoveSubDialog({
     api.subDeletePreview(sub.id).then(setPreview, (err: unknown) => setError(errorText(err)))
   }, [sub.id])
   const empty = preview !== null && preview.nodes + preview.groups + preview.sub_investigations === 0
-  const go = () =>
-    (choice === 'dissolve' && !empty ? api.dissolveSubInvestigation(sub.id) : api.deleteSubInvestigation(sub.id)).then(
-      onDone,
-      (err: unknown) => setError(errorText(err)),
-    )
   const parent = canvasName(subsOf(canvas), sub.parent_id)
   const many = (n: number, one: string, more = `${one}s`) => `${n} ${n === 1 ? one : more}`
   return (
-    <Modal
+    <ConfirmDialog
       title="Remove sub-investigation?"
-      onClose={onClose}
-      actions={
-        <>
-          <button onClick={onClose}>Cancel</button>
-          <button className="danger" disabled={!preview} onClick={go}>
-            {empty ? 'Delete sub-investigation' : choice === 'dissolve' ? 'Dissolve' : 'Delete with contents'}
-          </button>
-        </>
+      confirm={empty ? 'Delete sub-investigation' : choice === 'dissolve' ? 'Dissolve' : 'Delete with contents'}
+      ready={!!preview}
+      action={() =>
+        choice === 'dissolve' && !empty ? api.dissolveSubInvestigation(sub.id) : api.deleteSubInvestigation(sub.id)
       }
+      onDone={onDone}
+      onClose={onClose}
     >
       {preview && empty && <p>“{subName(sub)}” is empty; it is deleted.</p>}
       {preview && !empty && (
@@ -349,7 +343,7 @@ function RemoveSubDialog({
         </div>
       )}
       {error && <p role="alert">{error}</p>}
-    </Modal>
+    </ConfirmDialog>
   )
 }
 

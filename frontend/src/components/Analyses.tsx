@@ -23,7 +23,7 @@ import {
 import { closesCycle, download, errorText, scientific } from '../util'
 import { ProfileChart } from './ProfileChart'
 import { Notes, TextField } from './Fields'
-import { Modal } from './Modal'
+import { ConfirmDialog } from './ConfirmDialog'
 import { NumberInput } from './AnalysisParts'
 import { EquilibriumEditor } from './Equilibrium'
 import { EmptyState } from './EmptyState'
@@ -529,37 +529,20 @@ function SelectivityEditor({
       {result && <ResultView result={result} settings={settings} onSelectNode={onSelectNode} />}
       <Notes key={selectivity.id} record={selectivity.id} notes={selectivity.notes} onSave={(notes) => save({ notes })} />
       {deleting && (
-        <Modal
+        <ConfirmDialog
           title="Delete selectivity"
+          action={() => api.deleteSelectivity(selectivity.id)}
+          onDone={() => {
+            setDeleting(false)
+            onDeleted()
+          }}
           onClose={() => setDeleting(false)}
-          actions={
-            <>
-              <button onClick={() => setDeleting(false)}>Cancel</button>
-              <button
-                className="danger"
-                onClick={() =>
-                  api.deleteSelectivity(selectivity.id).then(
-                    () => {
-                      setDeleting(false)
-                      onDeleted()
-                    },
-                    (err: unknown) => {
-                      setDeleting(false)
-                      setError(errorText(err))
-                    },
-                  )
-                }
-              >
-                Delete
-              </button>
-            </>
-          }
         >
           <p>
             Delete “{selectivity.name}”? The transition states and their calculations are kept; the deletion is
             recorded in the history.
           </p>
-        </Modal>
+        </ConfirmDialog>
       )}
     </div>
   )
@@ -900,37 +883,20 @@ function TurnoverEditor({
       )}
       <Notes key={turnover.id} record={turnover.id} notes={turnover.notes} onSave={(notes) => save({ notes })} />
       {deleting && (
-        <Modal
+        <ConfirmDialog
           title="Delete turnover"
+          action={() => api.deleteTurnover(turnover.id)}
+          onDone={() => {
+            setDeleting(false)
+            onDeleted()
+          }}
           onClose={() => setDeleting(false)}
-          actions={
-            <>
-              <button onClick={() => setDeleting(false)}>Cancel</button>
-              <button
-                className="danger"
-                onClick={() =>
-                  api.deleteTurnover(turnover.id).then(
-                    () => {
-                      setDeleting(false)
-                      onDeleted()
-                    },
-                    (err: unknown) => {
-                      setDeleting(false)
-                      setError(errorText(err))
-                    },
-                  )
-                }
-              >
-                Delete
-              </button>
-            </>
-          }
         >
           <p>
             Delete “{turnover.name}”? The nodes and their calculations are kept; the deletion is recorded in the
             history.
           </p>
-        </Modal>
+        </ConfirmDialog>
       )}
     </div>
   )

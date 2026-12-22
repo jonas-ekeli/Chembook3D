@@ -12,13 +12,13 @@ import {
   type Steps,
   type Trim,
 } from '../api'
+import { useFramePlayer } from '../framePlayer'
 import { OpenScanEditor } from '../scanEditor'
+import { FramePlayer } from './FramePlayer'
 import { SurfaceMap } from './SurfaceMap'
-import { errorText, hartree, ranges } from '../util'
+import { errorText, hartree, ranges, scanGridPoints } from '../util'
 
 export type Movie = { frames: string[]; index: number }
-
-const SPEEDS = [1, 2, 5, 10, 20, 30]
 
 /** D112: an xTB relaxed scan read from `xtbscan.log` or `path.xyz` (`xtb.SCAN_ROUTE`). */
 const isScanPath = (c: Calculation) => c.program === 'xTB' && c.route.startsWith('relaxed scan')
@@ -71,15 +71,16 @@ export function StepMovie({
   const [steps, setSteps] = useState<Steps | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [convergedOnly, setConvergedOnly] = useState(true)
-  const [index, setIndex] = useState(0)
-  const [playing, setPlaying] = useState(false)
-  const [speed, setSpeed] = useState(5)
   const [using, setUsing] = useState(false)
   // D117: the removed points shown faded, a range of frames chosen on the chart (inclusive frame
   // indices) and what removing it would leave.
   const [showRemoved, setShowRemoved] = useState(false)
   const [selection, setSelection] = useState<{ from: number; to: number } | null>(null)
   const [preview, setPreview] = useState<Trim | string | null>(null)
+  const shown = useMemo(() => visible(steps, convergedOnly, showRemoved), [steps, convergedOnly, showRemoved])
+  const count = shown.length
+  const player = useFramePlayer(count)
+  const { at, setIndex, setPlaying } = player
 
   useEffect(() => {
     api.calculations(nodeId).then(
@@ -122,21 +123,10 @@ export function StepMovie({
     return () => {
       cancelled = true
     }
-  }, [calcId])
+  }, [calcId, setIndex, setPlaying])
 
-  const shown = useMemo(() => visible(steps, convergedOnly, showRemoved), [steps, convergedOnly, showRemoved])
-  // D219: a 2D grid scan's points: the frame that stands for each (its converged structure,
-  // else its last), whether it converged, and its energy.
-  const gridPoints = useMemo(() => {
-    const grid = steps?.grid
-    if (!steps || !grid) return null
-    return grid.cells.map((_, k) => {
-      const frames = steps.frames.map((frame, n) => ({ frame, n })).filter(({ frame }) => frame.point === k + 1)
-      const done = frames.filter(({ frame }) => frame.converged).at(-1)
-      const chosen = done ?? frames.at(-1)
-      return { n: chosen?.n ?? null, converged: Boolean(done), energy: done ? done.frame.energy : null }
-    })
-  }, [steps])
+  // D219: a 2D grid scan's points
+  const gridPoints = useMemo(() => (steps?.grid ? scanGridPoints(steps.frames, steps.grid) : null), [steps])
   // Every structure of an xTB scan is a converged point: nothing to filter (A58).
   const filterable = steps !== null && steps.scan !== null && steps.frames.some((frame) => !frame.converged)
   const stages = steps ? new Set(steps.frames.map((frame) => frame.stage).filter((s) => s !== null)).size : 0
@@ -144,8 +134,6 @@ export function StepMovie({
     () => shown.map(({ frame, n }) => geometryToXyz(frame.geometry, `structure ${n + 1}`)),
     [shown],
   )
-  const count = shown.length
-  const at = Math.min(index, Math.max(count - 1, 0))
   const trim = steps?.trim ?? null
 
   // The points a selection would remove, and those it would put back.
@@ -176,12 +164,6 @@ export function StepMovie({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [xyzFrames, at, count])
 
-  useEffect(() => {
-    if (!playing || count < 2) return
-    const timer = setInterval(() => setIndex((i) => (Math.min(i, count - 1) + 1) % count), 1000 / speed)
-    return () => clearInterval(timer)
-  }, [playing, speed, count])
-
   if (calcs.length === 0) return null
 
   const current = shown[at]?.frame
@@ -199,10 +181,6 @@ export function StepMovie({
     }
     setConvergedOnly(false)
     setIndex(Math.max(0, visible(steps, false, showRemoved).findIndex(({ n }) => n === frame)))
-  }
-  const step = (by: number) => {
-    setPlaying(false)
-    setIndex((at + by + count) % count)
   }
   const choose = (id: string) => {
     setCalcId(id)
@@ -271,40 +249,7 @@ export function StepMovie({
       {error && <p role="alert">{error}</p>}
       {steps && count > 0 && (
         <>
-          <div className="step-controls">
-            <button className="small" aria-label="Previous structure" title="Previous structure" onClick={() => step(-1)}>
-              ◀
-            </button>
-            <button
-              className="small"
-              aria-label={playing ? 'Pause' : 'Play'}
-              title={playing ? 'Pause' : 'Play'}
-              onClick={() => setPlaying(!playing)}
-              disabled={count < 2}
-            >
-              {playing ? '❚❚' : '▶'}
-            </button>
-            <button className="small" aria-label="Next structure" title="Next structure" onClick={() => step(1)}>
-              ▶|
-            </button>
-            <input
-              type="range"
-              aria-label="Structure"
-              min={0}
-              max={count - 1}
-              value={at}
-              onChange={(event) => {
-                setPlaying(false)
-                setIndex(Number(event.target.value))
-              }}
-            />
-            <select aria-label="Speed" value={speed} onChange={(event) => setSpeed(Number(event.target.value))}>
-              {SPEEDS.map((s) => (
-                <option key={s} value={s}>
-                  {s}/s
-                </option>
-              ))}
-            </select>
+          <FramePlayer player={player} label="Structure" noun="structure">
             {filterable && (
               <label className="check" title="One structure per scan point: the one its optimization converged on">
                 <input
@@ -333,7 +278,7 @@ export function StepMovie({
                 Show removed
               </label>
             )}
-          </div>
+          </FramePlayer>
           <p className="step-info small" aria-label="Structure shown">
             Structure {shown[at].n + 1} of {steps.frames.length}
             {current?.point !== null && current?.point !== undefined && (
@@ -451,10 +396,7 @@ export function StepMovie({
             unit={unit}
             settings={settings}
             selected={selectedAt}
-            onPick={(i) => {
-              setPlaying(false)
-              setIndex(i)
-            }}
+            onPick={player.show}
             onSelect={trim ? select : undefined}
           />
           {trim && (
@@ -465,10 +407,7 @@ export function StepMovie({
           <Convergence
             items={shown.map(({ frame, n }) => ({ n, criteria: frame.criteria ?? [] }))}
             at={at}
-            onPick={(i) => {
-              setPlaying(false)
-              setIndex(i)
-            }}
+            onPick={player.show}
           />
         </>
       )}

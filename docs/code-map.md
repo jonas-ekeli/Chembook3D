@@ -339,7 +339,7 @@ Routes for all of these are in `api/pathway.py`.
 
 - `drafts.ts`: `useDraft` keeps a text not saved yet per investigation folder and record (memory and the tab's sessionStorage) and tells when the stored text changed meanwhile. Used by `Fields.tsx`'s `Notes` and `XyzEditor.tsx`; `NoteEditor.tsx` keeps its fields with `keepDraft` when it is closed from outside. These editors' React key is the record's id, never the stored text, which would remount them on a change made elsewhere.
 - `drafts.ts` `useSent`: a stored value as it will be once what was sent has arrived. A list saved whole (tags, parent branches, equilibrium members) is built from its `current`, not from the loaded record. `useField` (behind `TextField` and `IntField`) is on it. A save answers `Saved`: false when it was refused.
-- `components/Modal.tsx` keeps the stack of open windows: Escape goes to the top one. `above` puts a window over all others (Claude's question).
+- `components/Modal.tsx` keeps the stack of open windows: Escape and Tab go to the top one. It also moves the focus in and back (`firstStop`, D330a). `components/ConfirmDialog.tsx` is the one delete or remove question, with its busy state and its error (D330b). `above` puts a window over all others (Claude's question).
 - A new window that acts on records must be closed in `App.tsx`'s `resetInvestigation`.
 
 ### 3D view and structures
@@ -489,6 +489,7 @@ Routes for all of these are in `api/pathway.py`.
 - The parsers keep each structure's SCF energy, its scan point and which structures an optimization converged on (`ParsedStep.geometry_energies`, `geometry_points`, `converged_geometries`, `scan`).
 - Nothing is stored: `services/trajectory.py` reads the copied file again (`GET /api/calculations/{id}/steps`, not an MCP tool), merges a structure printed twice and turns each onto the calculation's final geometry.
 - `components/StepMovie.tsx` is the player under the 3D view (passed as `Viewer3D`'s `below`, so it goes into the pop-out). `Viewer3D`'s `trajectory` shows one structure of a 3Dmol multi-frame model.
+- The player's controls are `components/FramePlayer.tsx` with `useFramePlayer` (`src/framePlayer.ts`), shared with Inspect, the Scan editor and the IRC window.
 
 ### Convergence criteria (D123b)
 
@@ -515,7 +516,7 @@ Routes for all of these are in `api/pathway.py`.
 - `services/inspection.py` reads a file without importing it (`read`, `read_path`): `imports.read_file` plus `xtb.parse_optimization_log` for `xtbopt.log` (the xTB output beside it found by `imports.scan_outputs(folder, xtb.wrote_optimization_log)`) and its own reader for other xyz files. Each step's structures go through `trajectory.frames_of` (shared with the step movie). A parser failing on a cut-off end is retried without the last `CUT_BACK` lines.
 - Routes `/api/inspections` in `api/inspect.py`: open (also a local job with `job`, D220, `_read_job`, the job's status in `job`, no import); `/refresh`; close; `/import` staging the copy as `/imports/from-path` or the remote import does. Page only, quiet in `live.QUIET`, not MCP tools.
 - `Inspections` in `app.state` keeps each window's path and, for a server file, its temporary copy (`_copy_down`), closed on shutdown.
-- Frontend `components/InspectWindow.tsx` uses `StepMovie`'s exported `EnergyChart` and `Convergence`; a scan's "Converged points only" as in the step movie (D125). Opened from:
+- Frontend `components/InspectWindow.tsx` uses `StepMovie`'s exported `EnergyChart` and `Convergence`; a scan's "Converged points only" as in the step movie (D125). Its player is `FramePlayer`. Opened from:
   - `LocalJobsDialog`'s Inspect (D220: `InspectTarget.job`, status line, every 5 s while the job runs, no Import);
   - `ImportDialog`'s file browser (`onInspect`; "Inspect the N matching files" under a name filter);
   - `RemoteFilesDialog`;
@@ -531,7 +532,7 @@ Routes for all of these are in `api/pathway.py`.
   - `join`s pieces (`Piece(scan, first, last)`, reversed when last < first) into frames fitted onto the one before, with the checks (`Mark`s) and the saved text (`file_text`, header `HEADER`; `read_joined` reads it back as one scan).
 - `inspection.parse_text` and `read_text_of` are shared with Inspect.
 - Routes `/api/scan-editor` in `api/scan_editor.py` (`ScanEditors` in `app.state`, closed on shutdown). Targets on this computer, on a server (copied as Inspect does) or an imported calculation's stored copy. Page only, quiet in `live.QUIET`, not MCP tools.
-- Frontend `components/ScanEditor.tsx` (list, `ScanChart`, strip, player; undo and redo of the pieces), opened from App's `openScanEditor`: header and start page buttons, `ImportDialog`'s `onScanEditor` through `FileBrowser`'s `matching`, `InspectWindow`'s `onScanEditor`, and the `OpenScanEditor` context that `Displays` provides for the step movie.
+- Frontend `components/ScanEditor.tsx` (list, `ScanChart`, strip, player; undo and redo of the pieces), opened from App's `openScanEditor`: header and start page buttons, `ImportDialog`'s `onScanEditor` through `FileBrowser`'s `matching`, `InspectWindow`'s `onScanEditor`, and the `OpenScanEditor` context that `Displays` provides for the step movie. Its player is `FramePlayer`.
 
 ### Finer scans, crossings and comparing (D136)
 
@@ -565,7 +566,7 @@ Routes for all of these are in `api/pathway.py`.
 - Routes `/api/nodes/{id}/irc`, `/irc/summary` and `DELETE /irc/files/{source_file_id}` in `api/irc.py`. `get_irc` is the MCP read tool (`structures=true` adds each point's coordinates).
 - Connection check (D132, A77): `irc.read` judges each end (its optimization, else the last point) against `_neighbours` (nodes on edges touching the TS or its group) by the bonds among `pathtools.active_atoms`, and sets `Side.connection` and `Side.same_as` (`imports._duplicates`). `_left_side` puts the end reaching an incoming edge's node on the left (points reversed and negated).
 - `irc.make_node` (POST `/irc/{direction}/node`) re-imports the end point's files as a new node.
-- `components/IrcWindow.tsx` is the window (slots, `IrcChart`, player, energies table; imports through `ImportDialog`'s `irc` prop), opened by IRC… in `NodeInspector`.
+- `components/IrcWindow.tsx` is the window (slots, `IrcChart`, `FramePlayer`, energies table; imports through `ImportDialog`'s `irc` prop), opened by IRC… in `NodeInspector`.
 
 ### ORCA (D133, A78)
 

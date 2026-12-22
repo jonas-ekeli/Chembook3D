@@ -121,7 +121,7 @@ export function Menu({
             </div>
           )}
           {items.map((item) => (
-            <MenuEntry key={item.label} item={item} onChosen={() => setOpen(false)} />
+            <MenuEntry key={item.label} item={item} onChosen={close} />
           ))}
         </div>
       )}

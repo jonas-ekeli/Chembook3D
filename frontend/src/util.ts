@@ -1,6 +1,6 @@
 // Small helpers shared by the app and its read-only copy (D79).
 
-import { ApiError } from './api'
+import { ApiError, type StepFrame, type StepGrid } from './api'
 
 // A13: a pathway may end at a node it visited earlier, closing a catalytic cycle once.
 export function closesCycle(ids: string[]): boolean {
@@ -47,6 +47,17 @@ export function withDisplacements(xyz: string, mode: number[][]): string {
       return d ? `${line} ${d[0].toFixed(5)} ${d[1].toFixed(5)} ${d[2].toFixed(5)}` : line
     })
     .join('\n')
+}
+
+/** D219: what stands for each point of a 2D grid scan: the frame shown (its converged
+ * structure, else its last so far), whether it converged, and its energy once it has. */
+export function scanGridPoints(frames: StepFrame[], grid: StepGrid) {
+  return grid.cells.map((_, k) => {
+    const mine = frames.map((frame, n) => ({ frame, n })).filter(({ frame }) => frame.point === k + 1)
+    const done = mine.filter(({ frame }) => frame.converged).at(-1)
+    const chosen = done ?? mine.at(-1)
+    return { n: chosen?.n ?? null, converged: Boolean(done), energy: done ? done.frame.energy : null }
+  })
 }
 
 export function hartree(value: number | null | undefined, digits = 6): string {

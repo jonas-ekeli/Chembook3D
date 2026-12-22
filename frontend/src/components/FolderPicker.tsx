@@ -155,6 +155,7 @@ export function FolderPicker({
           <span>{nameLabel ?? 'Name of the new investigation folder'}</span>
           <input
             aria-label="Investigation name"
+            autoFocus
             value={name}
             onChange={(event) => {
               if (!busy) onEdit?.()
