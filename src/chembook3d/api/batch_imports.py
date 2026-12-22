@@ -83,12 +83,9 @@ def _preview(request: Request, batch: batch_import.Batch, options: batch_import.
 def scan_folder(body: BatchScanIn, request: Request):
     """Read every output in a folder and return the proposed import. Nothing is written."""
     investigation = _investigation(request)
-    try:
-        batch = batch_import.scan(
-            _staging(request), Path(body.folder), body.recursive, investigation.folder
-        )
-    except batch_import.BatchFailed as exc:
-        raise HTTPException(422, str(exc)) from exc
+    batch = batch_import.scan(
+        _staging(request), Path(body.folder), body.recursive, investigation.folder
+    )
     app_settings.remember_import_folder(batch.folder)  # D78
     return _preview(request, batch, batch_import.BatchOptions())
 

@@ -141,6 +141,7 @@ def test_species_join_and_leave_on_transitions_with_history(open_client, cycle):
 
     cycle.attach(("A", "B"), "propene", "sideways", status=422)
     cycle.attach(("A", "B"), "propene", "joins", count=0, status=422)
+    cycle.attach(("A", "B"), "propene", "joins", count=1001, status=422)  # D329
     body = {"species_id": cycle.ids["B"], "direction": "joins"}
     put(open_client, f"/transitions/{cycle.edges[('A', 'B')]}/species", body, status=422)
 

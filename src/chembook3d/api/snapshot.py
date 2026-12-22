@@ -373,7 +373,4 @@ def save_snapshot(body: SavedCopyIn, request: Request, session: DbSession) -> di
         )
     html, filename = _copy(asked, request, session)
     folder = _investigation(request).folder
-    try:
-        return {"file": exports.save(folder, filename, html.encode("utf-8"))}
-    except exports.ExportError as exc:
-        raise HTTPException(422, str(exc)) from exc
+    return {"file": exports.save(folder, filename, html.encode("utf-8"))}

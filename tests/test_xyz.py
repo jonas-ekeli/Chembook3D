@@ -23,11 +23,15 @@ def test_comment_line_is_skipped_even_if_it_looks_like_an_atom():
 def test_invalid_line_is_reported_with_its_line_number():
     # T-ID-07
     with pytest.raises(XyzParseError) as exc:
-        parse_xyz("O 0 0 0\nRu 0.0 abc 1.0\nXx 0 0 0\nH 1 2\n")
+        parse_xyz("O 0 0 0\nRu 0.0 abc 1.0\nXx 0 0 0\nH 1 2\nH nan 0 0\nH 0 1e999 0\nH 0 0 -1e6\n")
     assert [(e.line, e.message) for e in exc.value.errors] == [
         (2, "coordinates must be numbers"),
         (3, "unknown element 'Xx'"),
         (4, "expected 4 fields (element x y z), found 3"),
+        *(
+            (line, "coordinates must be ordinary numbers, at most 100000 Å from zero")
+            for line in (5, 6, 7)
+        ),  # D329
     ]
 
 

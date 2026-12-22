@@ -34,6 +34,7 @@ from chembook3d.investigation import (
     acquire_ownership,
     active_ownership,
 )
+from chembook3d.services.records import RecordError
 
 # The lock file and journal belong to one running app, and backups/ holds local copies
 # (NFR-DATA-03), so none of them is shared. Every file is stored byte for byte: Git for
@@ -75,7 +76,7 @@ SIGN_IN = (
 NOT_REACHED = "Could not reach the repository"
 
 
-class SyncError(Exception):
+class SyncError(RecordError):
     pass
 
 

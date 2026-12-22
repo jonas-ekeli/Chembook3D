@@ -26,6 +26,7 @@ from chembook3d.models import (
     TransitionSpecies,
 )
 from chembook3d.services import concentrations, history, sterics, transitions
+from chembook3d.services.records import RecordError, finite
 
 EDITABLE_FIELDS = (
     "label",
@@ -42,12 +43,14 @@ EDITABLE_FIELDS = (
 # Canvas positions and the saved 3D orientation: how a node is shown, not recorded in history.
 LAYOUT_FIELDS = ("pos_x", "pos_y", "view_rotation")
 DERIVED_NODE_OFFSET = 60.0
+MAX_CHARGE = 1000  # D329, either sign
+MAX_MULTIPLICITY = 1000
 # D243: how far apart two coordinates may be and still be the same atom moved to another line
 # (the xyz text keeps 8 decimals).
 SAME_ATOM = 1e-5
 
 
-class NodeError(ValueError):
+class NodeError(RecordError):
     pass
 
 
@@ -156,12 +159,16 @@ def _validate(field: str, value: Any) -> Any:
     if field == "charge":
         if value is not None and (not isinstance(value, int) or isinstance(value, bool)):
             raise NodeError("charge must be a whole number")
+        if value is not None and abs(value) > MAX_CHARGE:
+            raise NodeError(f"charge must be from -{MAX_CHARGE} to {MAX_CHARGE}")
         return value
     if field == "multiplicity":
         if value is not None and (
             not isinstance(value, int) or isinstance(value, bool) or value < 1
         ):
             raise NodeError("multiplicity must be a whole number of at least 1")
+        if value is not None and value > MAX_MULTIPLICITY:
+            raise NodeError(f"multiplicity must be at most {MAX_MULTIPLICITY}")
         return value
     if field == "tags":
         if not isinstance(value, list) or not all(isinstance(t, str) and t for t in value):
@@ -170,7 +177,7 @@ def _validate(field: str, value: Any) -> Any:
     if field == "view_rotation":
         return _rotation(value)
     if field in LAYOUT_FIELDS:
-        if not isinstance(value, int | float) or isinstance(value, bool):
+        if not finite(value):
             raise NodeError(f"{field} must be a number")
         return float(value)
     raise NodeError(f"'{field}' cannot be edited")
@@ -180,14 +187,9 @@ def _rotation(value: Any) -> list[float] | None:
     """A unit quaternion [x, y, z, w], normalised here, or None for the default orientation."""
     if value is None:
         return None
-    if (
-        not isinstance(value, list)
-        or len(value) != 4
-        or not all(isinstance(v, int | float) and not isinstance(v, bool) for v in value)
-        or not all(math.isfinite(v) for v in value)
-    ):
+    if not isinstance(value, list) or len(value) != 4 or not all(finite(v) for v in value):
         raise NodeError("view_rotation must be a quaternion [x, y, z, w]")
-    length = math.sqrt(sum(v * v for v in value))
+    length = math.hypot(*value)  # no overflow for huge parts
     if length < 1e-9:
         raise NodeError("view_rotation must not be zero")
     return [float(v) / length for v in value]

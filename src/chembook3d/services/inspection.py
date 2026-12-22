@@ -22,6 +22,7 @@ from chembook3d import xyz
 from chembook3d.parsers import crest, xtb
 from chembook3d.parsers.common import ParsedFile, ParsedStep
 from chembook3d.services import crystals, imports, trajectory
+from chembook3d.services.records import RecordError
 
 # The largest file read (bytes): a long Gaussian optimization is tens of MB.
 MAX_SIZE = 200_000_000
@@ -29,7 +30,7 @@ MAX_SIZE = 200_000_000
 CUT_BACK = (1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000)
 
 
-class InspectFailed(ValueError):
+class InspectFailed(RecordError):
     """The file cannot be shown; the message says why."""
 
 

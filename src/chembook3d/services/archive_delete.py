@@ -31,12 +31,13 @@ from sqlalchemy.orm import Session
 
 from chembook3d.models import ArchiveFile, ArchiveRecord, ArchiveRun, InvestigationInfo, SourceFile
 from chembook3d.services.archive_script import HOST, PC, SHA256, _plain, _quoted, _relative
+from chembook3d.services.records import RecordError
 
 SERVER_ORIGIN = re.compile(r"^([^\s:/\\]+):(/.*)$")  # as services/archive.py reads origins
 CONFIRM_WORD = "delete"
 
 
-class DeleteError(ValueError):
+class DeleteError(RecordError):
     """No delete script can be made; the message says why."""
 
 

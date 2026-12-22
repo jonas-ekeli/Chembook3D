@@ -19,6 +19,7 @@ import math
 from typing import Any
 
 from chembook3d import thermochem
+from chembook3d.services.records import finite
 from chembook3d.units import GAS_CONSTANT, J_PER_MOL_HARTREE
 
 KINDS = ("1 M", "neat", "molar")
@@ -58,7 +59,7 @@ def solvent(name: str | None) -> dict[str, Any] | None:
 
 
 def _number(value: Any, what: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+    if not finite(value):  # D329
         raise Invalid(f"{what} must be a number")
     if value <= 0:
         raise Invalid(f"{what} must be above zero")

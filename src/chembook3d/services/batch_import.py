@@ -43,6 +43,7 @@ from chembook3d.parsers import cml, crest, gaussian, orca, xtb
 from chembook3d.services import geometry, history, imports, irc_ends, thermo_settings
 from chembook3d.services import nodes as node_service
 from chembook3d.services.layout import COLUMN_WIDTH, ROW_HEIGHT
+from chembook3d.services.records import RecordError
 
 HEAD = 65536  # bytes read to tell an output from anything else
 MAX_FILES = 5000  # files looked at in one scan
@@ -53,7 +54,7 @@ class BatchNotFound(LookupError):
     pass
 
 
-class BatchFailed(ValueError):
+class BatchFailed(RecordError):
     pass
 
 

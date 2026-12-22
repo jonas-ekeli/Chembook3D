@@ -248,10 +248,7 @@ def set_thermochemistry(body: ThermochemistryIn, session: DbSession):
     changes = body.model_dump(exclude_none=True)
     if not changes:
         raise HTTPException(422, "Give at least one value to change")
-    try:
-        return ThermochemistryOut(**thermo_settings.update(session, changes))
-    except thermo_settings.Invalid as exc:
-        raise HTTPException(422, str(exc)) from exc
+    return ThermochemistryOut(**thermo_settings.update(session, changes))
 
 
 def _species_check(session, energies: Energies, balance, key: LevelKey, type: str) -> str | None:

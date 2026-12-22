@@ -108,7 +108,7 @@ def test_every_tool_has_a_schema_and_matches_the_api():
     assert len(names) == len(set(names))
     for spec in TOOLS:
         schema = input_schema(spec)
-        assert schema["type"] == "object"
+        assert schema["type"] == "object" and schema["additionalProperties"] is False, spec.name
         assert "$ref" not in str(schema), spec.name
         assert spec.description, spec.name
         if spec.kind == "read":
@@ -175,6 +175,25 @@ def test_tools_work_through_the_app(tmp_path):
         assert made["formula"] == "H2O"
         renamed = _json(await bridge.call("update_node", {"node_id": made["id"], "label": "A"}))
         assert renamed["label"] == "A"
+        # D329: a misspelt or unknown argument is refused before anything is sent
+        typo = await bridge.call("update_node", {"node_id": made["id"], "lable": "B"})
+        assert typo.is_error and typo.content[0].text.startswith(
+            "update_node has no argument 'lable' (did you mean 'label'?), so nothing was done. "
+            "It takes: "
+        )
+        nested = await bridge.call(
+            "build_structure", {"steps": [{"tool": "hydrogens"}, {"tool": "bond", "atom": [1]}]}
+        )
+        assert nested.is_error and (
+            "'steps[1].atom' (did you mean 'atoms'?), so nothing was done. steps[1] takes: "
+            in nested.content[0].text
+        )
+        for name, arguments in (  # a delete, and the request a running scan's top becomes
+            ("delete_node", {"node_id": made["id"], "force": True}),
+            ("prepare_saga_scan_top", {"while_running": True, "scan_atempt": "a"}),
+        ):
+            answer = await bridge.call(name, arguments)
+            assert answer.is_error and "so nothing was done" in answer.content[0].text
         xyz = await bridge.call("get_node_xyz", {"node_id": made["id"]})
         assert xyz.content[0].text.startswith("3\n")
         empty = await bridge.call("set_coordinates", {"node_id": made["id"], "xyz": " "})

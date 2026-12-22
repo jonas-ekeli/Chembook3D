@@ -145,6 +145,17 @@ def test_field_updates_are_validated_and_recorded(open_client):
     assert (
         open_client.patch(f"/api/nodes/{node['id']}", json={"multiplicity": 0}).status_code == 422
     )
+    for body in (  # D329: huge and non-finite numbers
+        '{"charge": -1001}',
+        '{"multiplicity": 1001}',
+        '{"pos_x": 1' + "0" * 400 + "}",
+    ):
+        refused = open_client.patch(
+            f"/api/nodes/{node['id']}",
+            content=body,
+            headers={"content-type": "application/json"},
+        )
+        assert refused.status_code == 422, body
 
 
 def test_layout_moves_are_not_recorded_in_history(open_client):

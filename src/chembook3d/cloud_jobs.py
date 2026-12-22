@@ -28,6 +28,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from chembook3d import claude_panel, cloud_templates, sync
+from chembook3d.services.records import RecordError, RecordNotFound
 
 JOBS_DIR = "jobs"
 JOB_MD = "job.md"
@@ -92,11 +93,11 @@ OLD_JOB_NOT_STARTED = (
 )
 
 
-class CloudJobError(Exception):
+class CloudJobError(RecordError):
     pass
 
 
-class JobNotFound(CloudJobError):
+class JobNotFound(RecordNotFound, CloudJobError):
     pass
 
 

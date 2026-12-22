@@ -48,7 +48,7 @@ KCAL = units.HARTREE_IN["kcal/mol"]
 UNITS = {2: "Å", 3: "°", 4: "°"}
 
 
-class ScanEditorError(ValueError):
+class ScanEditorError(RecordError):
     """The files or pieces cannot be used; the message says why."""
 
 

@@ -55,6 +55,44 @@ def test_moved_folder_opens_with_everything_intact(tmp_path, client):
     assert len(client.get("/api/history").json()) == 1
 
 
+def test_folders_and_damaged_databases_are_refused_with_the_reason(tmp_path, client, monkeypatch):
+    # D329
+    def refusal(route: str, **body) -> str:
+        response = client.post(route, json=body)
+        assert response.status_code == 422, response.text
+        return response.json()["detail"]
+
+    for url, extra in (("", {"name": "x"}), ("/open", {}), ("/clone", {"url": "u"})):
+        for folder in ("   ", "../../etc"):
+            said = refusal("/api/investigations" + url, folder=folder, **extra)
+            assert said.startswith("Give the whole path of the folder")
+        said = refusal("/api/investigations" + url, folder=str(tmp_path / "a\0b"), **extra)
+        assert said == "The path contains a character that folder names cannot have"
+    assert client.get("/api/folders", params={"path": "relative"}).status_code == 422
+
+    def denied(*_args, **_kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    new = tmp_path / "new"
+    with monkeypatch.context() as patched:
+        patched.setattr(inv, "acquire_ownership", denied)
+        said = refusal("/api/investigations", folder=str(new), name="x")
+    assert said == f"The investigation could not be created in {new}: Permission denied"
+    assert not new.exists()
+
+    folder = tmp_path / "damaged"
+    inv.create_investigation(folder, "D").close()
+    (folder / inv.DB_NAME).write_bytes(b"junk" * 1000)
+    said = refusal("/api/investigations/open", folder=str(folder))
+    assert "is damaged and cannot be read. Nothing was changed." in said
+    assert "There is no backup of it in backups/." in said
+    (folder / inv.BACKUP_DIR).mkdir()
+    (folder / inv.BACKUP_DIR / f"{inv.DB_NAME}.claude-1.bak").write_bytes(b"")
+    said = refusal("/api/investigations/open", folder=str(folder))
+    assert f"The newest backup is backups/{inv.DB_NAME}.claude-1.bak." in said
+    assert not (folder / inv.LOCK_NAME).exists()  # released
+
+
 def _foreign_lock(folder, host="other-machine", pid=4242):
     (folder / inv.LOCK_NAME).write_text(
         json.dumps({"host": host, "pid": pid, "opened_at": "2026-09-29T10:00:00"})

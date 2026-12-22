@@ -1,5 +1,6 @@
 """Parsing and formatting of xyz coordinate text (FR-NODE-03) and formula derivation (P12)."""
 
+import math
 from collections import Counter
 from dataclasses import dataclass
 
@@ -15,6 +16,8 @@ ELEMENTS = (
     "Fl", "Mc", "Lv", "Ts", "Og",
 )
 # fmt: on
+MAX_COORDINATE = 100_000  # D329: Å from zero
+
 _BY_UPPER = {symbol.upper(): symbol for symbol in ELEMENTS}
 _BY_NUMBER = {number: symbol for number, symbol in enumerate(ELEMENTS, start=1)}
 
@@ -84,6 +87,14 @@ def parse_xyz(text: str) -> list[Atom]:
             x, y, z = (float(value) for value in parts[1:])
         except ValueError:
             errors.append(XyzError(number, "coordinates must be numbers"))
+            continue
+        if not all(math.isfinite(v) and abs(v) <= MAX_COORDINATE for v in (x, y, z)):  # D329
+            errors.append(
+                XyzError(
+                    number,
+                    f"coordinates must be ordinary numbers, at most {MAX_COORDINATE} Å from zero",
+                )
+            )
             continue
         atoms.append(Atom(element, x, y, z))
 

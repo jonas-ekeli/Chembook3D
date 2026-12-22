@@ -885,8 +885,6 @@ async def import_server_files(server_id: str, body: ServerImportIn, request: Req
             finally:
                 session.rollback()
                 session.close()
-        except (imports.ImportFailed, batch_import.BatchFailed) as exc:
-            raise HTTPException(422, str(exc)) from exc
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 
