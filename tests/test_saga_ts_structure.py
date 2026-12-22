@@ -368,6 +368,41 @@ def test_the_dialog_refuses(changes, message):
         hpc_jobs._structure_summary("saga", NODE, body)
 
 
+def test_a_request_saga_counts_full_is_replaced_once(monkeypatch):
+    """D271c, D289: a job sent into a continued request that Saga counts full goes once more
+    into a new request; into a request the caller named, or for any other error, it does not."""
+    opened, sent, full = {"target": ["host", 22, "me"]}, [], "holds its 2 parents (D271c)."
+
+    async def call(op, *, request, **rest):
+        sent.append((op, dict(request), rest))
+        if len(sent) == 1:
+            raise hpc_jobs.client.KeeperError(error)
+        return {"result": {}}
+
+    monkeypatch.setattr(hpc_jobs.client, "call", call)
+    monkeypatch.setattr(hpc_jobs.saga_lease, "acting", lambda record: {"computer": "c"})
+
+    def prepare_in(continued):
+        sent.clear()
+        wire = {"request": "a" * 32, "attempt": "b" * 32}
+        return wire, asyncio.run(hpc_jobs._prepare_in_request("saga", opened, wire, continued))
+
+    error = full
+    wire, (_reply, continued) = prepare_in(True)
+    assert not continued and wire["request"] != "a" * 32 and wire["attempt"] == "b" * 32
+    first, second = sent
+    assert first[1]["request"] == "a" * 32 and second[1] == wire
+    assert first[0] == second[0] == "saga_prepare_node" and first[2] == second[2]
+    for error, continued, message in (
+        (full, False, "D271c"),
+        ("Saga did not answer.", True, "did not answer"),
+        ("Unknown operation saga_prepare_node", True, "older keeper"),
+    ):
+        with pytest.raises(HTTPException, match=message):
+            prepare_in(continued)
+        assert len(sent) == 1
+
+
 def test_the_dialog_needs_a_transition_state_with_its_state():
     body, _ = hpc_jobs._exception_params(_body())
     for node, message in (

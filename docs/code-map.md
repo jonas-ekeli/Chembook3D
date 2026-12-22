@@ -942,10 +942,15 @@ The cloud brief these once fed ended with D318c; the local recipe uses the same 
   node job, moves `WORKSPACE_FILES` and `.submit-node.json` to `retired-<attempt>` and keeps the
   builder. `saga_access.WORKSPACE` is the same pattern for the keeper's enrollment check and the
   app's preview checks in `api/hpc_jobs.py`. Tests: `tests/test_saga_workspace.py`.
+  Shared by every Saga node job in `api/hpc_jobs.py`: `_node_status`, `_node_answer` and
+  `_node_call` ask the helper about a recorded attempt, `_prepare_call` has a job prepared from
+  another one, `_node_request` and `_prepare_in_request` prepare one in the node's request (and
+  once more in a new one when Saga counts it full), `_attempt_files` copies an attempt's files
+  home, and `_NODE_KEPT` lists what a job keeps of the record it was prepared from.
 - The TS child of a Saga node parent (D271b, FR-SSH-25) reuses `inspect_preoptimization_modes`
   and `prepare_ts_from_preoptimization`: for a `saga_node` parent, `_saga_parent_evidence` in
-  `api/hpc_jobs.py` copies the parent's log, output and `.fchk.gz` with the keeper's scoped
-  `download`, keeps the remote modification times and runs `preopt_modes.inspect_node_parent`
+  `api/hpc_jobs.py` copies the parent's log, output and `.fchk.gz` with `_attempt_files` (the
+  keeper's scoped `download`, keeping the remote modification times) and runs `preopt_modes.inspect_node_parent`
   (D302c: `node_parent_modes` gives each imaginary mode the D269 evidence of every frozen
   bond; a mode is eligible on at least one; with no frozen bond `coordinate_change` decides
   for a frozen angle or dihedral, A202; a record with `freeze_distance` is one frozen bond);

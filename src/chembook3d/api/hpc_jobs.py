@@ -50,6 +50,21 @@ _SAGA_TS = "saga_ts"
 _SAGA_NODE = "saga_node"
 _SAGA_PILOTS = {"saga_minimum", _SAGA_TS, _SAGA_NODE}
 _HEX32 = r"^[a-f0-9]{32}$"
+# What a job prepared from another one keeps of that one's record
+_NODE_KEPT = (
+    "server_id",
+    "target",
+    "investigation_id",
+    "folder",
+    "node_id",
+    "node_label",
+    "charge",
+    "multiplicity",
+    "key_id",
+    "request_id",
+    "limits",
+    "seed",
+)
 
 
 async def _no_arguments(request: Request, detail: str):
@@ -410,6 +425,49 @@ async def prepare_saga_node_scan(server_id: str, body: PrepareScanIn, request: R
     )
 
 
+_CONTINUED_NOTE = (
+    "Continued this node's request, which had room for this job (D289); pass "
+    "request_id to name another."
+)
+
+
+def _node_request(body: PrepareNodeIn, opened: dict, kind: str) -> tuple[str, bool]:
+    """The node request a preparation goes into, and whether it is a continued one. D289:
+    without request_id, the node's request with room for this job is continued, so its starts
+    stay counted together (D271c); a new one opens only when none has room."""
+    request_id = _open_node_request(body, opened)
+    if body.request_id is None:
+        found = _request_with_room(opened, kind)
+        if found is not None:
+            return found, True
+    return request_id, False
+
+
+async def _prepare_in_request(
+    server_id: str, opened: dict, wire: dict, continued: bool
+) -> tuple[dict, bool]:
+    """Have the helper prepare `wire`; give its reply and whether the job still went into the
+    continued request. When the helper finds that one full (D271c), it is asked once more
+    under a new request, whose ID is put in wire["request"]."""
+    try:
+        try:
+            reply = await _saga_prepare_node(server_id, opened, wire)
+        except client.KeeperError as exc:
+            if not continued or "(D271c)" not in str(exc):
+                raise
+            # Saga counted a start this computer has no record of: open a new request.
+            wire["request"] = secrets.token_hex(16)
+            continued = False
+            reply = await _saga_prepare_node(server_id, opened, wire)
+    except client.KeeperError as exc:
+        if "Unknown operation" in str(exc):
+            raise HTTPException(
+                409, "The open HPC login uses an older keeper. See the Saga test procedure."
+            ) from exc
+        raise HTTPException(409, str(exc)) from exc
+    return reply, continued
+
+
 async def _prepare_node_job(
     server_id: str,
     request: Request,
@@ -446,14 +504,7 @@ async def _prepare_node_job(
             multiplicity=node.multiplicity,
         )
         seed = _seed(db, node, body.seed)
-    request_id = _open_node_request(body, opened)
-    # D289: without request_id, the node's request with room for this job is continued, so
-    # its starts stay counted together (D271c); a new one opens only when none has room
-    continued = None
-    if body.request_id is None:
-        continued = _request_with_room(opened, kept.get("kind") or "parent")
-        if continued is not None:
-            request_id = continued
+    request_id, continued = _node_request(body, opened, kept.get("kind") or "parent")
     attempt = secrets.token_hex(16)
     wire = {
         "request": request_id,
@@ -463,36 +514,8 @@ async def _prepare_node_job(
         "multiplicity": opened["multiplicity"],
         **extra,
     }
-    try:
-        try:
-            reply = await client.call(
-                "saga_prepare_node",
-                server=server_id,
-                target=target,
-                request=wire,
-                lease=saga_lease.acting(opened),  # D320c
-                timeout=115,
-            )
-        except client.KeeperError as exc:
-            if continued is None or "(D271c)" not in str(exc):
-                raise
-            # Saga counted a start this computer has no record of: open a new request.
-            request_id = wire["request"] = secrets.token_hex(16)
-            continued = None
-            reply = await client.call(
-                "saga_prepare_node",
-                server=server_id,
-                target=target,
-                request=wire,
-                lease=saga_lease.acting(opened),  # D320c
-                timeout=115,
-            )
-    except client.KeeperError as exc:
-        if "Unknown operation" in str(exc):
-            raise HTTPException(
-                409, "The open HPC login uses an older keeper. See the Saga test procedure."
-            ) from exc
-        raise HTTPException(409, str(exc)) from exc
+    reply, continued = await _prepare_in_request(server_id, opened, wire, continued)
+    request_id = wire["request"]
     try:
         result = dict(reply["result"])
         key_id = result.pop("key_id")
@@ -546,11 +569,8 @@ async def _prepare_node_job(
     }
     _store_record(attempt, record)
     answer = {**result, "node_id": opened["node_id"]}
-    if continued is not None:
-        answer["request_note"] = (
-            "Continued this node's request, which had room for this job (D289); pass "
-            "request_id to name another."
-        )
+    if continued:
+        answer["request_note"] = _CONTINUED_NOTE
     if freeze := extra.get("freeze"):
         frozen = _frozen_values(contents, freeze)
         if frozen is not None:
@@ -1289,6 +1309,65 @@ async def _call(
     return result
 
 
+async def _node_call(server_id: str, record: dict, request: dict):
+    """One `saga_node_job` request about a recorded node attempt; gives the helper's result."""
+    try:
+        response = await client.call(
+            "saga_node_job",
+            server=server_id,
+            target=record["target"],
+            key_id=record["key_id"],
+            request=request,
+            directory=record["directory"],
+            lease=saga_lease.acting(record),  # D320c
+            timeout=115,
+        )
+    except client.KeeperError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return response.get("result")
+
+
+async def _node_answer(server_id: str, attempt: str, record: dict, request: dict) -> dict:
+    """`_node_call` for a result that must name the attempt asked about."""
+    result = await _node_call(server_id, record, request)
+    if not isinstance(result, dict) or result.get("attempt") != attempt:
+        raise HTTPException(409, "The helper returned a different attempt.")
+    return result
+
+
+async def _node_status(server_id: str, attempt: str, record: dict) -> dict:
+    """The helper's status of a recorded node attempt, with its Slurm receipt."""
+    return await _call(
+        server_id,
+        {"operation": "node_status", "attempt": attempt, "revision": record["revision"]},
+        record["target"],
+        None,
+        record["key_id"],
+        record["directory"],
+        saga_lease.acting(record),  # D320c
+    )
+
+
+def _saga_prepare_node(server_id: str, record: dict, wire: dict):
+    """The keeper call of one node preparation, to await; raises `client.KeeperError`."""
+    return client.call(
+        "saga_prepare_node",
+        server=server_id,
+        target=record["target"],
+        request=wire,
+        lease=saga_lease.acting(record),  # D320c
+        timeout=115,
+    )
+
+
+async def _prepare_call(server_id: str, record: dict, wire: dict) -> dict:
+    """`_saga_prepare_node`, a keeper error refused (409); gives the reply."""
+    try:
+        return await _saga_prepare_node(server_id, record, wire)
+    except client.KeeperError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @router.post("/{server_id}/prepare")
 async def prepare(server_id: str, body: PrepareIn, request: Request):
     _check(request, page_only=False)
@@ -1350,50 +1429,17 @@ async def _saga_parent_evidence(
     server_id: str, attempt: str, parent: dict, folder: Path
 ) -> tuple[dict, str]:
     """D271b: copy the Saga parent's results through the scoped helper reads and inspect them
-    as the local pilot does. The copies keep the remote modification times, which tie the
-    output and checkpoint to the wrapper log of the recorded Slurm job."""
-    status = await _call(
-        server_id,
-        {"operation": "node_status", "attempt": attempt, "revision": parent["revision"]},
-        parent["target"],
-        None,
-        parent["key_id"],
-        parent["directory"],
-        saga_lease.acting(parent),  # D320c
-    )
+    as the local pilot does."""
+    status = await _node_status(server_id, attempt, parent)
     job_id = status.get("job_id")
     if status.get("state") != "submitted" or not job_id:
         raise HTTPException(409, "Choose a submitted Saga parent with a recorded Slurm receipt.")
     stem = parent["input_name"][:-4]
-    submission = folder / "submission"
-    submission.mkdir()
-    names = [stem + suffix for suffix in (".log", ".out", ".fchk.gz")]
-    try:
-        reply = await client.call(
-            "download",
-            server=server_id,
-            paths=[f"{parent['directory']}/{name}" for name in names],
-            folder=str(submission),
-            within=True,
-            timeout=600,
-        )
-    except client.KeeperError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    if reply.get("failed"):
-        failure = reply["failed"][0]
-        raise HTTPException(409, f"Could not copy {failure['path']}: {failure['reason']}")
-    copied = {Path(item["local"]).name: item for item in reply.get("files", [])}
-    if set(copied) != set(names):
-        raise HTTPException(409, "The parent's log, output and checkpoint were not all copied.")
-    for item in copied.values():
-        local = Path(item["local"])
-        if local.parent != submission or type(item.get("modified")) is not int:
-            raise HTTPException(409, "The keeper returned an invalid copy of the parent files.")
-        os.utime(local, (item["modified"], item["modified"]))
+    await _attempt_files(server_id, parent, folder, (".log", ".out", ".fchk.gz"))
     try:
         # D279d: a node parent laid out by the layout rule; D302c: every frozen coordinate
         inspection = preopt_modes.inspect_node_parent(
-            submission,
+            folder / "submission",
             stem,
             job_id,
             saga_prepare.frozen_coordinates(parent),
@@ -1632,17 +1678,7 @@ async def _prepare_saga_child(server_id: str, parent_attempt: str, parent: dict,
         "output_sha256": body.output_sha256,
         "checkpoint_sha256": hashlib.sha256(checkpoint).hexdigest(),
     }
-    try:
-        reply = await client.call(
-            "saga_prepare_node",
-            server=server_id,
-            target=parent["target"],
-            request=wire,
-            lease=saga_lease.acting(parent),
-            timeout=115,
-        )
-    except client.KeeperError as exc:
-        raise HTTPException(409, str(exc)) from exc
+    reply = await _prepare_call(server_id, parent, wire)
     child_stem = stem[:77] + "-ts"
     try:
         result = dict(reply["result"])
@@ -1675,23 +1711,7 @@ async def _prepare_saga_child(server_id: str, parent_attempt: str, parent: dict,
     except (AttributeError, KeyError, TypeError) as exc:
         raise HTTPException(409, "The keeper returned an invalid Saga TS child.") from exc
     record = {
-        **{
-            k: parent[k]
-            for k in (
-                "server_id",
-                "target",
-                "investigation_id",
-                "folder",
-                "node_id",
-                "node_label",
-                "charge",
-                "multiplicity",
-                "key_id",
-                "request_id",
-                "limits",
-                "seed",
-            )
-        },
+        **{k: parent[k] for k in _NODE_KEPT},
         "pilot": _SAGA_NODE,
         "kind": "child",
         "directory": result["directory"] + "/submission",
@@ -1840,17 +1860,7 @@ async def _prepare_top(
     if exception is not None:
         wire["exception"] = wire_exception(exception)
         fields = fields | {"exception"}
-    try:
-        reply = await client.call(
-            "saga_prepare_node",
-            server=server_id,
-            target=scan["target"],
-            request=wire,
-            lease=saga_lease.acting(scan),
-            timeout=115,
-        )
-    except client.KeeperError as exc:
-        raise HTTPException(409, str(exc)) from exc
+    reply = await _prepare_call(server_id, scan, wire)
     try:
         result = dict(reply["result"])
         key_id = result.pop("key_id")
@@ -2271,20 +2281,7 @@ async def _snapshot(server_id: str, attempt: str, record: dict, purpose: str) ->
     """D303d: the helper's signed copy of a running node job's output into a new file."""
     wire = {"operation": "snapshot_node_output", "attempt": attempt,
             "revision": record["revision"], "purpose": purpose}  # fmt: skip
-    try:
-        response = await client.call(
-            "saga_node_job",
-            server=server_id,
-            target=record["target"],
-            key_id=record["key_id"],
-            request=wire,
-            directory=record["directory"],
-            lease=saga_lease.acting(record),
-            timeout=115,
-        )
-    except client.KeeperError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    result = response.get("result")
+    result = await _node_call(server_id, record, wire)
     try:
         saga_access.check_snapshot(result, attempt, purpose, record["input_name"][:-4])
     except ValueError as exc:
@@ -2330,20 +2327,7 @@ async def _salvage(server_id: str, attempt: str, record: dict, exception: dict) 
 
     wire = {"operation": "salvage_node", "attempt": attempt, "revision": record["revision"],
             "exception": wire_exception(exception)}  # fmt: skip
-    try:
-        response = await client.call(
-            "saga_node_job",
-            server=server_id,
-            target=record["target"],
-            key_id=record["key_id"],
-            request=wire,
-            directory=record["directory"],
-            lease=saga_lease.acting(record),
-            timeout=115,
-        )
-    except client.KeeperError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    result = response.get("result")
+    result = await _node_call(server_id, record, wire)
     try:
         saga_access.check_salvage(result, wire)
         for taken in result["snapshots"]:
@@ -2797,12 +2781,7 @@ async def _prepare_structure(
     with room for a TS child (D289, as a parent), and store its review."""
     target = opened["target"]
     named = _named_bonds(body)
-    request_id = _open_node_request(body, opened)
-    continued = None
-    if body.request_id is None:
-        continued = _request_with_room(opened, "child")
-        if continued is not None:
-            request_id = continued
+    request_id, continued = _node_request(body, opened, "child")
     attempt = secrets.token_hex(16)
     wire = {
         "request": request_id,
@@ -2815,36 +2794,8 @@ async def _prepare_structure(
         "xyz_sha256": hashlib.sha256(_structure_bytes(body)).hexdigest(),
         "exception": exception,
     }
-    try:
-        try:
-            reply = await client.call(
-                "saga_prepare_node",
-                server=server_id,
-                target=target,
-                request=wire,
-                lease=saga_lease.acting(opened),  # D320c
-                timeout=115,
-            )
-        except client.KeeperError as exc:
-            if continued is None or "(D271c)" not in str(exc):
-                raise
-            # Saga counted a start this computer has no record of: open a new request.
-            request_id = wire["request"] = secrets.token_hex(16)
-            continued = None
-            reply = await client.call(
-                "saga_prepare_node",
-                server=server_id,
-                target=target,
-                request=wire,
-                lease=saga_lease.acting(opened),  # D320c
-                timeout=115,
-            )
-    except client.KeeperError as exc:
-        if "Unknown operation" in str(exc):
-            raise HTTPException(
-                409, "The open HPC login uses an older keeper. See the Saga test procedure."
-            ) from exc
-        raise HTTPException(409, str(exc)) from exc
+    reply, continued = await _prepare_in_request(server_id, opened, wire, continued)
+    request_id = wire["request"]
     structure = {"xyz": body.xyz, "sha256": wire["xyz_sha256"], "source": body.source}
     try:
         result = dict(reply["result"])
@@ -2913,11 +2864,8 @@ async def _prepare_structure(
     }
     _store_record(attempt, record)
     answer = {**result, "node_id": opened["node_id"], "named_bonds": named}
-    if continued is not None:
-        answer["request_note"] = (
-            "Continued this node's request, which had room for this job (D289); pass "
-            "request_id to name another."
-        )
+    if continued:
+        answer["request_note"] = _CONTINUED_NOTE
     return answer
 
 
@@ -2971,17 +2919,7 @@ async def prepare_saga_scan_next(
     if taken is not None:
         wire["snapshot"] = taken["name"]
         fields = fields | {"snapshot"}
-    try:
-        reply = await client.call(
-            "saga_prepare_node",
-            server=server_id,
-            target=scan["target"],
-            request=wire,
-            lease=saga_lease.acting(scan),
-            timeout=115,
-        )
-    except client.KeeperError as exc:
-        raise HTTPException(409, str(exc)) from exc
+    reply = await _prepare_call(server_id, scan, wire)
     step = scan["scan"]["step"] if body.direction == "continue" else -scan["scan"]["step"]
     try:
         result = dict(reply["result"])
@@ -3049,36 +2987,12 @@ async def prepare_saga_scan_next(
 async def _scan_output_digest(server_id: str, scan_attempt: str, scan: dict) -> tuple[str, str]:
     """A submitted scan's Slurm job ID and the digest of its copied-back output, which the
     helper checks it reads the same."""
-    status = await _call(
-        server_id,
-        {"operation": "node_status", "attempt": scan_attempt, "revision": scan["revision"]},
-        scan["target"],
-        None,
-        scan["key_id"],
-        scan["directory"],
-        saga_lease.acting(scan),  # D320c
-    )
+    status = await _node_status(server_id, scan_attempt, scan)
     if status.get("state") != "submitted" or not status.get("job_id"):
         raise HTTPException(409, "Choose a submitted scan with a recorded Slurm receipt.")
     with tempfile.TemporaryDirectory(prefix="chembook3d-scan-") as folder:
         files = await _attempt_files(server_id, scan, Path(folder), (".out",))
         return status["job_id"], hashlib.sha256(files[".out"].read_bytes()).hexdigest()
-
-
-_NODE_KEPT = (
-    "server_id",
-    "target",
-    "investigation_id",
-    "folder",
-    "node_id",
-    "node_label",
-    "charge",
-    "multiplicity",
-    "key_id",
-    "request_id",
-    "limits",
-    "seed",
-)
 
 
 def _curve_text(record: dict) -> str:
@@ -3298,7 +3212,9 @@ def _imported(db, attempt: str) -> list[str]:
 
 
 async def _attempt_files(server_id: str, record: dict, folder: Path, suffixes) -> dict[str, Path]:
-    """Copy an attempt's files home through the scoped helper reads, keeping their times."""
+    """Copy an attempt's files home through the scoped helper reads. The copies keep the remote
+    modification times, which tie the output and checkpoint to the wrapper log of the recorded
+    Slurm job."""
     stem = record["input_name"][:-4]
     submission = folder / "submission"
     submission.mkdir()
@@ -3334,15 +3250,7 @@ async def _saga_finished_output(
     """D271e: copy a finished attempt's wrapper log and output through the scoped helper
     reads. The log must name this Slurm job, report it completed with a normally terminated
     output copied home, and the output must date from the run."""
-    status = await _call(
-        server_id,
-        {"operation": "node_status", "attempt": attempt, "revision": record["revision"]},
-        record["target"],
-        None,
-        record["key_id"],
-        record["directory"],
-        saga_lease.acting(record),  # D320c
-    )
+    status = await _node_status(server_id, attempt, record)
     job_id = status.get("job_id")
     if (
         status.get("state") != "submitted"
@@ -3735,15 +3643,7 @@ async def prepare_saga_node_sp(server_id: str, attempt: str, request: Request):
             "Import this attempt first; its single point follows a verified TS or minimum "
             "(D272f). Check it with verify_saga_node_result.",
         )
-    status = await _call(
-        server_id,
-        {"operation": "node_status", "attempt": attempt, "revision": source["revision"]},
-        source["target"],
-        None,
-        source["key_id"],
-        source["directory"],
-        saga_lease.acting(source),  # D320c
-    )
+    status = await _node_status(server_id, attempt, source)
     job_id = status.get("job_id")
     if status.get("state") != "submitted" or not job_id:
         raise HTTPException(409, "Choose a submitted attempt with a recorded Slurm receipt.")
@@ -3782,17 +3682,7 @@ async def prepare_saga_node_sp(server_id: str, attempt: str, request: Request):
         "output_sha256": verdict["output_sha256"],
         "checkpoint_sha256": hashlib.sha256(checkpoint).hexdigest(),
     }
-    try:
-        reply = await client.call(
-            "saga_prepare_node",
-            server=server_id,
-            target=source["target"],
-            request=wire,
-            lease=saga_lease.acting(source),
-            timeout=115,
-        )
-    except client.KeeperError as exc:
-        raise HTTPException(409, str(exc)) from exc
+    reply = await _prepare_call(server_id, source, wire)
     try:
         result = dict(reply["result"])
         key_id = result.pop("key_id")
@@ -3817,23 +3707,7 @@ async def prepare_saga_node_sp(server_id: str, attempt: str, request: Request):
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         raise HTTPException(409, "The keeper returned an invalid Saga single point.") from exc
     record = {
-        **{
-            k: source[k]
-            for k in (
-                "server_id",
-                "target",
-                "investigation_id",
-                "folder",
-                "node_id",
-                "node_label",
-                "charge",
-                "multiplicity",
-                "key_id",
-                "request_id",
-                "limits",
-                "seed",
-            )
-        },
+        **{k: source[k] for k in _NODE_KEPT},
         "pilot": _SAGA_NODE,
         "kind": "sp",
         "directory": result["directory"] + "/submission",
@@ -3873,22 +3747,7 @@ _RETRY_CLASSES = {"wall_time": "a wall-time stop", "unconverged": "an unconverge
 async def _node_failure(server_id: str, attempt: str, record: dict) -> dict:
     """The helper's class of an ended node job, read from its wrapper log and output on Saga."""
     request = {"operation": "node_failure", "attempt": attempt, "revision": record["revision"]}
-    try:
-        response = await client.call(
-            "saga_node_job",
-            server=server_id,
-            target=record["target"],
-            key_id=record["key_id"],
-            request=request,
-            directory=record["directory"],
-            lease=saga_lease.acting(record),
-            timeout=115,
-        )
-    except client.KeeperError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    result = response.get("result")
-    if not isinstance(result, dict) or result.get("attempt") != attempt:
-        raise HTTPException(409, "The helper returned a different attempt.")
+    result = await _node_answer(server_id, attempt, record, request)
     # A220: `copy`, the time-limit copy of a wall-time stop, and `top`, a scan's top in it
     kept = ("class", "evidence", "retry", "job_id", "copy", "top")
     return {k: result[k] for k in kept if k in result}
@@ -3930,22 +3789,7 @@ async def node_progress(
     """One helper read of a running node job's `.out` (D303c): at most 1 MiB."""
     wire = {"operation": "node_progress", "attempt": attempt, "offset": offset,
             "length": length}  # fmt: skip
-    try:
-        response = await client.call(
-            "saga_node_job",
-            server=server_id,
-            target=record["target"],
-            key_id=record["key_id"],
-            request=wire,
-            directory=record["directory"],
-            lease=saga_lease.acting(record),
-            timeout=115,
-        )
-    except client.KeeperError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    result = response.get("result")
-    if not isinstance(result, dict) or result.get("attempt") != attempt:
-        raise HTTPException(409, "The helper returned a different attempt.")
+    result = await _node_answer(server_id, attempt, record, wire)
     if result.get("name") != record["input_name"][:-4] + ".out":
         raise HTTPException(409, "The helper read another file than the job's output.")
     return {**result, "data": base64.b64decode(result["data"])}
@@ -4093,17 +3937,7 @@ async def retry_saga_node_job(server_id: str, attempt: str, request: Request):
         raise HTTPException(409, "This attempt is the retry already; it is not retried again.")
     new = secrets.token_hex(16)
     wire = {"request": source["request_id"], "attempt": new, "retry_of": attempt}
-    try:
-        reply = await client.call(
-            "saga_prepare_node",
-            server=server_id,
-            target=source["target"],
-            request=wire,
-            lease=saga_lease.acting(source),
-            timeout=115,
-        )
-    except client.KeeperError as exc:
-        raise HTTPException(409, str(exc)) from exc
+    reply = await _prepare_call(server_id, source, wire)
     kind = source.get("kind", "parent")
     try:
         result = dict(reply["result"])
@@ -4432,22 +4266,7 @@ async def _cancel(server_id: str, attempt: str, record: dict) -> dict:
     from chembook3d import saga_watch
 
     wire = {"operation": "cancel_node", "attempt": attempt, "revision": record["revision"]}
-    try:
-        response = await client.call(
-            "saga_node_job",
-            server=server_id,
-            target=record["target"],
-            key_id=record["key_id"],
-            request=wire,
-            directory=record["directory"],
-            lease=saga_lease.acting(record),
-            timeout=115,
-        )
-    except client.KeeperError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    result = response.get("result")
-    if not isinstance(result, dict) or result.get("attempt") != attempt:
-        raise HTTPException(409, "The helper returned a different attempt.")
+    result = await _node_answer(server_id, attempt, record, wire)
     if not _stop_confirmed(result.get("detail")):  # not marked stopped, so Stop stays offered
         raise HTTPException(
             409, _not_stopped(result["job_id"], result.get("detail")) + " Press Stop again."
