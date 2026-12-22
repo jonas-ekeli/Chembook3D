@@ -87,7 +87,7 @@ def test_replace_a_geometry_beside_the_node_s(open_client):
     entries = open_client.get("/api/history", params={"record_id": species}).json()
     assert "remove_calculations" in [e["action"] for e in entries]
 
-    # T-IMP-89: another molecule's file at a level the node has replaces nothing (D326).
+    # T-IMP-93: another molecule's file at a level the node has replaces nothing (D326).
     held = types(open_client, species)
     plan = upload(open_client, "H2S.log", g.opt_freq(SULFIDE, SULFIDE), species)
     assert plan["replace"] is None and plan["derived_offered"]

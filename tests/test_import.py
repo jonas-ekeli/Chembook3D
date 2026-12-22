@@ -287,7 +287,7 @@ def test_cancel_writes_nothing(open_client):
 
 
 def test_failure_during_import_leaves_no_records_or_files(open_client, monkeypatch):
-    # T-IMP-08, NFR-DATA-04: an import that stops while (T-IMP-89) or after copying the file
+    # T-IMP-08, NFR-DATA-04: an import that stops while (T-IMP-93) or after copying the file
     plan = upload(open_client, TS, fixture(TS))
 
     def full(*args):
@@ -385,7 +385,7 @@ def test_possible_duplicate_asks_before_anything_is_merged(open_client):
 
 
 def test_same_file_twice_shows_a_notice(open_client):
-    # T-ID-06, T-IMP-89: imported again as a new node, it lies beside the first, not on it, and
+    # T-ID-06, T-IMP-93: imported again as a new node, it lies beside the first, not on it, and
     # its long name is shortened for the stored copy only (D326).
     import_ts(open_client)
     long = "é" * 125 + ".out"
