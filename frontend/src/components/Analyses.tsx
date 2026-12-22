@@ -539,8 +539,7 @@ function SelectivityEditor({
           onClose={() => setDeleting(false)}
         >
           <p>
-            Delete “{selectivity.name}”? The transition states and their calculations are kept; the deletion is
-            recorded in the history.
+            Delete “{selectivity.name}”? The transition states and their calculations are kept. This cannot be undone.
           </p>
         </ConfirmDialog>
       )}
@@ -893,8 +892,7 @@ function TurnoverEditor({
           onClose={() => setDeleting(false)}
         >
           <p>
-            Delete “{turnover.name}”? The nodes and their calculations are kept; the deletion is recorded in the
-            history.
+            Delete “{turnover.name}”? The nodes and their calculations are kept. This cannot be undone.
           </p>
         </ConfirmDialog>
       )}

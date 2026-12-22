@@ -6,6 +6,13 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Small fixes for everyday use (D330). Settings say when a save failed or a number was changed to
+  fit, and the field shows what is stored. Dragging in a colour picker is one change in the
+  history, not dozens. History has "Show older" beyond the newest 200 changes. Deleting a node
+  lists its notes too and says plainly that it cannot be undone. Enter and Space select a card or
+  arrow reached with the keyboard. The table, profile and canvas exports are in the command
+  palette, and the table's file is named after the investigation and the profile. Pull, rebuild
+  and restart.
 - Dialogs work with the keyboard and say what went wrong (D330). A dialog takes the focus when it
   opens, Tab stays in it, and closing it brings you back to where you were; a question that
   deletes something starts on Cancel. When a deletion is refused, the reason stands in that

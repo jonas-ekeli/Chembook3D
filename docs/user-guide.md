@@ -81,7 +81,7 @@ member's Boltzmann population. **Order members…** sets their order; **Expand g
 import or Claude. A single field can be set back with **Restore old value**; an import, or a whole
 batch import, is undone with **Undo import** or **Undo batch** on its entry, after a preview of
 what will be removed. The tab lists the newest 200 changes; **Show older** adds 200 more (up to
-1000).
+5000).
 
 ## Energy profiles and the table
 

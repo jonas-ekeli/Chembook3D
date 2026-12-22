@@ -446,7 +446,7 @@ export function TransitionInspector({
           <p>Only this transition is removed; both nodes stay.</p>
           {paths.length > 0 && (
             <>
-              <p>These scan paths stay as nodes, unlinked, with their boxes back on the canvas (INV-7):</p>
+              <p>These scan paths stay as nodes, unlinked, with their boxes back on the canvas:</p>
               <ul aria-label="Scan paths kept">
                 {paths.map((p) => (
                   <li key={p.node_id}>{p.label || 'Untitled path'}</li>
@@ -684,7 +684,7 @@ function RemoveGroupDialog({
               </li>
             </ul>
           )}
-          <p className="muted small">Either way the change is recorded in the investigation history.</p>
+          <p className="muted small">{choice === 'delete' ? 'This cannot be undone. The history only keeps a record of it.' : 'The change is recorded in the investigation history.'}</p>
         </div>
       )}
       {error && <p role="alert">{error}</p>}
@@ -773,6 +773,7 @@ function RemoveMemberDialog({
               ))}
             </ul>
           )}
+          <p className="muted small">Deleting it cannot be undone. The history only keeps a record of it.</p>
         </>
       )}
     </Modal>

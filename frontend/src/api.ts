@@ -3037,7 +3037,7 @@ export type SagaBudget = {
 
 /** D330: how many history entries are asked for at a time, and the most the backend sends. */
 export const HISTORY_PAGE = 200
-export const HISTORY_MOST = 1000
+export const HISTORY_MOST = 5000
 
 /** D91: this tab's name in the backend's change counter, so it reloads only for changes made
  * elsewhere (by Claude, or in another tab). */

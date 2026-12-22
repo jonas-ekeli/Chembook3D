@@ -161,6 +161,7 @@ test('deleting a node asks first and lists what goes', async ({ page }) => {
   await page.getByRole('menuitem', { name: 'Delete node' }).click()
   const dialog = page.getByRole('dialog', { name: 'Delete node?' })
   await expect(dialog).toContainText('1 calculation on it')
+  await expect(dialog).toContainText('This cannot be undone.')
   // D330a: the focus starts on Cancel, Tab stays in the window, and it goes back afterwards.
   const cancel = dialog.getByRole('button', { name: 'Cancel' })
   await expect(cancel).toBeFocused()

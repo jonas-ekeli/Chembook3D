@@ -225,6 +225,7 @@ export function NodeInspector({
   const nodes = [...canvas.nodes, ...canvas.species]
   // D69: a free species has no step, branch, group or edges; transitions list it instead.
   const isSpecies = node.kind === 'species'
+  const pinnedNotes = canvas.notes.filter((n) => n.node_id === node.id)
   const [dragging, setDragging] = useState(false)
   const [history, setHistory] = useState<HistoryEntry[]>([])
   const [historyAsked, setHistoryAsked] = useState(HISTORY_PAGE)
@@ -884,7 +885,7 @@ export function NodeInspector({
         <Notes key={node.id} record={node.id} notes={node.notes} onSave={(notes) => update({ notes })} />
         {!isSpecies && (
           <PinnedNotesSection
-            notes={canvas.notes.filter((n) => n.node_id === node.id)}
+            notes={pinnedNotes}
             onAdd={() => onEditNote(null)}
             onEdit={onEditNote}
           />
@@ -958,6 +959,12 @@ export function NodeInspector({
                 </ul>
               )}
             </li>
+            {node.notes.trim() && <li>the text in its Notes field</li>}
+            {pinnedNotes.length > 0 && (
+              <li>
+                {pinnedNotes.length} note{pinnedNotes.length === 1 ? '' : 's'} pinned to its card
+              </li>
+            )}
           </ul>
           {confirmDelete.species_on.length > 0 && (
             <>
@@ -971,8 +978,11 @@ export function NodeInspector({
               </ul>
             </>
           )}
-          <p className="muted">No other transition is changed (INV-7).</p>
-          <p className="muted">The deletion is recorded in the investigation history.</p>
+          <p className="muted">No other transition is changed.</p>
+          <p>
+            <strong>This cannot be undone.</strong> The history keeps a record of the deletion, but nothing can be brought
+            back from it.
+          </p>
         </ConfirmDialog>
       )}
       {splitting && branch && (
