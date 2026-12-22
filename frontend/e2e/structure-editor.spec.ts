@@ -144,9 +144,20 @@ test('hold, freeze and minimize', async ({ page }) => {
   await expect(held).toContainText('H3 frozen')
   await pick(dialog, '1 2')
   await dialog.getByLabel('New distance').fill('1.75')
+  // The measurement that follows Hold answers late: what is typed meanwhile stays in the field.
+  let answer = () => {}
+  const typedFirst = new Promise<void>((resolve) => (answer = resolve))
+  await page.route('**/api/builder/describe', async (route) => {
+    await typedFirst
+    await route.continue()
+  })
   await dialog.getByRole('button', { name: 'Hold', exact: true }).click()
   await expect(dialog.getByLabel('Last change')).toHaveText('Distance 1–2 held at 1.750 Å')
   await dialog.getByLabel('New distance').fill('1.75')
+  const measured = page.waitForResponse('**/api/builder/describe')
+  answer()
+  await measured
+  await page.unroute('**/api/builder/describe')
   await dialog.getByRole('button', { name: 'Set', exact: true }).click()
   await expect(dialog.getByLabel('Picked', { exact: true })).toHaveText('C1–C2: 1.750 Å')
   await expect(moves.getByText('The 4 changed atoms and two bonds round them')).toBeChecked()
