@@ -71,8 +71,12 @@ export function StructureEditor({
   const [picks, setPicks] = useState<number[]>([])
   const [typed, setTyped] = useState('')
   const [described, setDescribed] = useState<BuilderDescription | null>(null)
+  // What `described` was measured on; until the answer for the present picks is in, it is old.
+  const [measured, setMeasured] = useState<{ structure: BuilderStructure; picks: number[]; ignore: [number, number][] } | null>(null)
   const [parts, setParts] = useState<BuilderParts | null>(null)
-  const [value, setValue] = useState('')
+  // The new distance or angle as typed; null shows the measured one. Kept apart from it, so
+  // that a measurement arriving late never replaces what was typed.
+  const [typedValue, setTypedValue] = useState<string | null>(null)
   const [turn, setTurn] = useState('120')
   const [move, setMove] = useState<number | null>(null)
   const [element, setElement] = useState('C')
@@ -111,7 +115,7 @@ export function StructureEditor({
       (d) => {
         if (!current) return
         setDescribed(d)
-        setValue(d.value === null ? '' : d.kind === 'distance' ? d.value.toFixed(3) : d.value.toFixed(1))
+        setMeasured({ structure, picks, ignore })
       },
       (err: unknown) => current && setError(errorText(err)),
     )
@@ -121,6 +125,7 @@ export function StructureEditor({
   }, [structure, picks, node.charge, node.multiplicity, ignore])
 
   const pick = (next: number[]) => {
+    if (next.join() !== picks.join()) setTypedValue(null)
     setPicks(next)
     setMove(null)
     setIgnore([])
@@ -143,6 +148,8 @@ export function StructureEditor({
       setStructure({ rows, added, removed, changed, holds, minimized_from, minimized_metals })
       // Minimize and the list of holds leave the picked atoms as they were.
       if (tool !== 'minimize' && on === picks) pick(result.picks)
+      // Back to the measured value, unless another was typed while the tool ran.
+      setTypedValue((now) => (now === typedValue ? null : now))
       setMessage(result.message)
       return true
     } catch (err) {
@@ -160,6 +167,7 @@ export function StructureEditor({
     setFuture([structure, ...future])
     setStructure(previous)
     pick(picks.filter((i) => i < previous.rows.length))
+    setTypedValue(null)
     setMessage('Undone')
     setError(null)
   }
@@ -171,6 +179,7 @@ export function StructureEditor({
     setPast([...past, structure])
     setStructure(next)
     pick(picks.filter((i) => i < next.rows.length))
+    setTypedValue(null)
     setMessage('Redone')
     setError(null)
   }
@@ -223,7 +232,11 @@ export function StructureEditor({
   const kind = described?.kind ?? null
   const sides = described?.sides ?? []
   const chosen = move ?? described?.default_side ?? null
+  const shown = described?.value ?? null
+  const value = typedValue ?? (shown === null ? '' : shown.toFixed(kind === 'distance' ? 3 : 1))
   const numeric = Number(value)
+  // The tools that use the measurement (value, sides, bond, tie) wait for the present one.
+  const waiting = busy || measured?.structure !== structure || measured.picks !== picks || measured.ignore !== ignore
   const flip = kind === 'angle' ? (described?.flip ?? null) : null
   const sameBond = (a: [number, number], b: [number, number]) => a[0] === b[0] && a[1] === b[1]
   // D166: the tie's bonds and those already ticked, which stay listed to be unticked.
@@ -332,18 +345,18 @@ export function StructureEditor({
               <label className="field">
                 <span>Set the {kind} to</span>
                 <span className="row">
-                  <input aria-label={`New ${kind}`} className="number" value={value} onChange={(event) => setValue(event.target.value)} />
+                  <input aria-label={`New ${kind}`} className="number" value={value} onChange={(event) => setTypedValue(event.target.value)} />
                   <span>{UNITS[kind]}</span>
                   <button
                     className="small primary"
-                    disabled={busy || value.trim() === '' || !Number.isFinite(numeric)}
+                    disabled={waiting || value.trim() === '' || !Number.isFinite(numeric)}
                     onClick={() => void run(kind, { value: numeric, move: chosen })}
                   >
                     Set
                   </button>
                   <button
                     className="small"
-                    disabled={busy || value.trim() === '' || !Number.isFinite(numeric)}
+                    disabled={waiting || value.trim() === '' || !Number.isFinite(numeric)}
                     title={`Keep this ${kind} at the value typed when minimizing`}
                     onClick={() => void run('hold', { value: numeric })}
                   >
@@ -369,7 +382,7 @@ export function StructureEditor({
                 <div className="row" aria-label="Flip">
                   <button
                     className="small"
-                    disabled={busy || flip.error !== null || flip.tie.length > 0}
+                    disabled={waiting || flip.error !== null || flip.tie.length > 0}
                     title={
                       flip.error ??
                       (flip.tie.length
@@ -408,14 +421,14 @@ export function StructureEditor({
                       <span className="small">°</span>
                       <button
                         className="small"
-                        disabled={busy || !Number.isFinite(Number(turn))}
+                        disabled={waiting || !Number.isFinite(Number(turn))}
                         onClick={() => void run('rotate', { value: Number(turn), move: chosen })}
                       >
                         Turn
                       </button>
                     </>
                   )}
-                  <button className="small" disabled={busy} onClick={() => void run('bond', { present: !described?.bonded })}>
+                  <button className="small" disabled={waiting} onClick={() => void run('bond', { present: !described?.bonded })}>
                     {described?.bonded ? 'Remove bond' : 'Add bond'}
                   </button>
                 </div>
