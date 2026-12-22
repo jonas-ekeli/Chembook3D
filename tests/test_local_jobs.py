@@ -110,7 +110,9 @@ def test_other_web_pages_cannot_start_or_install(open_client, water, stub_tools)
     assert open_client.post("/api/local/tools/install", headers=bad).status_code == 403
 
 
-def test_refine_runs_detached_and_imports_onto_the_node(open_client, water, stub_tools):
+def test_refine_runs_detached_and_imports_onto_the_node(
+    open_client, water, stub_tools, monkeypatch
+):
     """T-LOC-02: the job folder, progress, the result and its import."""
     job = open_client.post("/api/local/jobs", json={"node_id": water, "method": "stub"}).json()
     assert job["status"] in ("starting", "queued", "running", "converged")
@@ -122,7 +124,19 @@ def test_refine_runs_detached_and_imports_onto_the_node(open_client, water, stub
     result = json.loads((folder / "result.json").read_text())
     assert len(result["frames"]) == result["cycles"] == len(result["energies"])
 
-    imported = open_client.post(f"/api/local/jobs/{job['id']}/import")
+    # On Windows a poll reading job.json makes replacing it fail for a moment.
+    replace, refused = os.replace, []
+
+    def refuse_once(source, target):
+        if not refused and Path(target) == folder / "job.json":
+            refused.append(target)
+            raise PermissionError("job.json is open")
+        replace(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(local_jobs.os, "replace", refuse_once)
+        imported = open_client.post(f"/api/local/jobs/{job['id']}/import")
+    assert len(refused) == 1
     assert imported.status_code == 200, imported.text
     info = imported.json()["imported"]
     assert info["node_id"] == water and not info["derived"]  # a node without calculations
@@ -182,13 +196,30 @@ def test_cancel_stops_the_process(open_client, water, stub_tools, monkeypatch):
     monkeypatch.setenv("CHEMBOOK3D_LOCAL_STUB_DELAY", "1")
     job = open_client.post("/api/local/jobs", json={"node_id": water, "method": "stub"}).json()
     wait_for(open_client, job["id"], lambda j: j["status"] == "running" and j["progress"]["cycle"])
-    pid = json.loads(
-        (folder_of(open_client) / "local-jobs" / job["id"] / "progress.json").read_text()
-    )["pid"]
+    folder = folder_of(open_client) / "local-jobs" / job["id"]
+    pid = json.loads((folder / "progress.json").read_text())["pid"]
+    scratch = [folder / "scratch", folder / "gxtb-run"]
+    for path in scratch:
+        path.mkdir(exist_ok=True)
+        (path / "left.dat").write_text("x")
     cancelled = open_client.post(f"/api/local/jobs/{job['id']}/cancel").json()
     assert cancelled["status"] == "cancelled"
     assert not local_jobs._running(pid)
+    assert not any(path.exists() for path in scratch)  # the killed worker could not remove them
     assert open_client.post(f"/api/local/jobs/{job['id']}/import").status_code == 422
+
+    # Cancelled before the worker wrote anything: it is held back until the cancel is in. A single
+    # point, since nothing in its computation looks for the cancel file.
+    spawn, held = local_jobs._spawn, []
+    with monkeypatch.context() as patch:
+        patch.setattr(local_jobs, "_spawn", held.append)
+        body = {"node_ids": [water], "level": "stub"}
+        early = open_client.post("/api/local/single-points", json=body).json()[0]
+    open_client.post(f"/api/local/jobs/{early['id']}/cancel")
+    assert not (held[0] / "progress.json").exists()
+    spawn(held[0])
+    done = wait_for(open_client, early["id"], lambda j: "result" in j)
+    assert (done["result"]["state"], done["result"]["cycles"]) == ("cancelled", 0)
 
 
 def test_jobs_wait_for_each_other(open_client, water, stub_tools, monkeypatch):
