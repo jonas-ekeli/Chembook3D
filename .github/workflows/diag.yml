@@ -1,0 +1,72 @@
+name: Diagnose slow Windows requests
+on:
+  push:
+    branches: [diag-windows-slow-requests]
+permissions:
+  contents: read
+jobs:
+  ui:
+    name: Diag ${{ matrix.drive }} ${{ matrix.n }}
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
+        drive: [C, D]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - run: uv sync --locked
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      # The same build command the README gives for every platform.
+      - run: uv run python scripts/build_frontend.py
+      # Chromium is kept between runs for each Playwright version (the download took ~4 min on
+      # Windows); `install` then only adds what is missing, and the Linux system libraries.
+      - name: Playwright version
+        id: playwright
+        shell: bash
+        run: echo "version=$(node -p "require('./frontend/package-lock.json').packages['node_modules/@playwright/test'].version")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ runner.os == 'Windows' && '~\AppData\Local\ms-playwright' || '~/.cache/ms-playwright' }}
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+      # --with-deps installs the system libraries, which only Linux needs; on Windows it spent
+      # ~3 min enabling the Media Foundation feature on every run.
+      - name: Install Chromium and its system libraries
+        if: runner.os == 'Linux'
+        run: npx playwright install --with-deps chromium
+        working-directory: frontend
+      - name: Install Chromium
+        if: runner.os == 'Windows'
+        run: npx playwright install chromium
+        working-directory: frontend
+      - name: Test data on D
+        if: matrix.drive == 'D'
+        shell: bash
+        run: mkdir -p "$RUNNER_TEMP/e2e" && echo "E2E_DIR=$RUNNER_TEMP\\e2e" >> "$GITHUB_ENV"
+      - name: UI tests with the probe
+        shell: bash
+        env:
+          CHEMBOOK3D_SLOW_REQUESTS: "0.5"
+        run: |
+          uv run --no-project --with psutil python diag/probe.py "$RUNNER_TEMP/probe.jsonl" > "$RUNNER_TEMP/probe.log" 2>&1 &
+          trap 'touch "$RUNNER_TEMP/probe.stop"; sleep 3; cat "$RUNNER_TEMP/probe.log"' EXIT
+          cd frontend && npm run test:e2e -- --shard=2/2
+      - name: Machine
+        if: always()
+        shell: pwsh
+        run: |
+          Get-PhysicalDisk | Format-Table FriendlyName, MediaType, BusType, Size
+          Get-Partition | Format-Table DiskNumber, DriveLetter, Size
+          Get-MpComputerStatus | Format-List AMServiceEnabled, RealTimeProtectionEnabled
+          Get-MpPreference | Format-List ExclusionPath, DisableRealtimeMonitoring
+      - name: Probe
+        if: always()
+        shell: bash
+        run: echo PROBE-BEGIN; cat "$RUNNER_TEMP/probe.jsonl"; echo PROBE-END

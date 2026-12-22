@@ -119,7 +119,9 @@ class SlowRequests:
         if scope["type"] != "http" or "wait" in parse_qs(scope["query_string"].decode()):
             await self.app(scope, receive, send)
             return
-        start = time.perf_counter()
+        from chembook3d.investigation import TimedConnection as T
+
+        start, cpu, com, n = time.perf_counter(), time.process_time(), T.seconds, T.count
 
         async def timed(message: Message) -> None:
             if message["type"] == "http.response.start":
@@ -127,7 +129,9 @@ class SlowRequests:
                 if took >= self.seconds:
                     print(
                         f"Chembook3D slow request: {scope['method']} {scope['path']} took "
-                        f"{took:.1f} s (status {message['status']})",
+                        f"{took:.1f} s (status {message['status']}) at={time.time():.1f} "
+                        f"cpu={time.process_time() - cpu:.2f} commit={T.seconds - com:.2f} "
+                        f"commits={T.count - n}",
                         file=sys.stderr,
                         flush=True,
                     )

@@ -18,6 +18,7 @@ import re
 import shutil
 import socket
 import sqlite3
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -124,10 +125,25 @@ def _busy_timeout() -> float:
     return min(LOOP_BUSY_TIMEOUT, BUSY_TIMEOUT)
 
 
+class TimedConnection(sqlite3.Connection):
+    """Diagnostic only: the time spent in commits, over all connections."""
+
+    seconds = 0.0
+    count = 0
+
+    def commit(self):
+        start = time.perf_counter()
+        try:
+            super().commit()
+        finally:
+            TimedConnection.seconds += time.perf_counter() - start
+            TimedConnection.count += 1
+
+
 def _make_engine(db_path: Path) -> Engine:
     # No limit on connections (the server's worker threads are one): requests waiting for a long
     # import each hold one, and the next would otherwise fail for want of a connection.
-    engine = create_engine(URL.create("sqlite", database=str(db_path)), max_overflow=-1)
+    engine = create_engine(URL.create("sqlite", database=str(db_path)), max_overflow=-1, connect_args={"factory": TimedConnection})
 
     @event.listens_for(engine, "connect")
     def _sqlite_pragmas(dbapi_connection, _record):
