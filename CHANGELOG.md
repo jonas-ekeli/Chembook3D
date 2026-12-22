@@ -6,6 +6,13 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Clearer errors and stricter Claude tools (D329). A tool Claude calls with a misspelt argument is
+  now refused with the right name; before, it reported success and changed nothing. Opening an
+  investigation whose database is damaged says so and names the newest backup and how to put it
+  back, a folder that cannot be made or read gives the reason, and a folder must be given by its
+  whole path. Coordinates with nan or inf, as in the output of a failed job, and impossible
+  settings are refused instead of breaking the energies later. Pull, rebuild and restart.
+
 - Vibrations now move the right way, and several outputs are read more carefully (D325). For
   Gaussian jobs run without NoSymm, the arrows and the animation of a vibration pointed in
   another direction than the molecule on screen; they are turned onto it, also for files you
