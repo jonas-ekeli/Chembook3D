@@ -3267,7 +3267,7 @@ def test_saga_watcher_follows_the_agents_node_jobs(at_work, saga, monkeypatch, t
                 encoding="ascii",
             )
             [looked] = await saga_watch.check(app, force=True)
-            assert looked["state"] == "running"
+            assert looked["state"] == "running" and looked["started"]
             assert saga_watch.jobs(folder)[0]["status"] == "running"
 
             write_completed_preopt(stage, "guess", "72412", [1, 2])
@@ -4367,6 +4367,12 @@ def test_saga_node_ts_is_verified_then_its_single_point_prepared(at_work, saga, 
 
             parent_import = await result("import_saga_node_result", attempt=parent["attempt"])
             assert parent_import["verification"] is None  # a TS guess gets no verdict
+            # imported by Claude, with the watcher off: not under way, and not told again
+            folder = at_work.app.state.investigation.folder
+            [entry] = [e for e in saga_watch.entries(folder) if e["attempt"] == parent["attempt"]]
+            assert (entry["state"], entry["ending"]) == ("ended", "completed")
+            assert entry["imported"]["calculation_ids"] == parent_import["calculation_ids"]
+            assert entry["reported"]
             # The parent's level names a basis set (here set as the person would override it;
             # in the project's own inputs the first step names it).
             with at_work.app.state.investigation.sessions.begin() as db:

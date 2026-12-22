@@ -3413,9 +3413,15 @@ async def import_saga_node_result(
     """D271e: import a finished Saga node parent or TS child into the request's node as an
     ordinary calculation, with its provenance in the calculations' notes. `preview` answers
     with the ordinary import plan and writes nothing."""
+    from chembook3d.api.live import AGENT, CLIENT_HEADER
+
     _check(request, page_only=False)
     return await import_node_result(
-        _investigation(request), server_id, attempt, body or SagaImportIn()
+        _investigation(request),
+        server_id,
+        attempt,
+        body or SagaImportIn(),
+        told=request.headers.get(CLIENT_HEADER) == AGENT,
     )
 
 
@@ -3471,9 +3477,14 @@ def _refusal(refused: list[str], found: dict) -> dict:
     return {"blockers": [message], "message": message}
 
 
-async def import_node_result(investigation, server_id: str, attempt: str, body: SagaImportIn):
+async def import_node_result(
+    investigation, server_id: str, attempt: str, body: SagaImportIn, *, told: bool = False
+):
     """The import of `import_saga_node_result`, also made by the app's Saga watcher (D272g)
-    when it sees an attempt completed."""
+    when it sees an attempt completed. Either way the followed job is then ended and imported
+    (`saga_watch.mark_imported`); `told`: Claude asked for it, so this answer is its report."""
+    from chembook3d import saga_watch
+
     info = investigation.info()
     record, _ = _record(
         server_id,
@@ -3548,36 +3559,40 @@ async def import_node_result(investigation, server_id: str, attempt: str, body: 
                             _refusal(refused, found)["message"],
                         ]
                     return found
-                with _importing, investigation.sessions.begin() as db:
-                    if _imported(db, attempt):
-                        raise HTTPException(409, "This attempt's output is imported already.")
-                    routed, _ = irc_ends.routed(db, investigation.folder, staged, used)
-                    found = imports.plan(db, staged, routed).as_dict()
-                    refused, left_out = _whole_file(found)
-                    if refused:  # D304
-                        raise HTTPException(422, _refusal(refused, found))
-                    committed = imports.commit(db, investigation.folder, staged, routed)
-                    checked = saga_verify.note(verdict) if verdict else ""
-                    for calculation_id in committed.calculation_ids:
-                        calculation = db.get(Calculation, calculation_id)
-                        calculation.notes = "\n\n".join(
-                            n for n in (calculation.notes, provenance, basis_note, checked) if n
+                with _importing:
+                    with investigation.sessions.begin() as db:
+                        if _imported(db, attempt):
+                            raise HTTPException(409, "This attempt's output is imported already.")
+                        routed, _ = irc_ends.routed(db, investigation.folder, staged, used)
+                        found = imports.plan(db, staged, routed).as_dict()
+                        refused, left_out = _whole_file(found)
+                        if refused:  # D304
+                            raise HTTPException(422, _refusal(refused, found))
+                        committed = imports.commit(db, investigation.folder, staged, routed)
+                        checked = saga_verify.note(verdict) if verdict else ""
+                        for calculation_id in committed.calculation_ids:
+                            calculation = db.get(Calculation, calculation_id)
+                            calculation.notes = "\n\n".join(
+                                n for n in (calculation.notes, provenance, basis_note, checked) if n
+                            )
+                        db.flush()
+                        _keep_verification(
+                            record["folder"], attempt, verdict, list(committed.calculation_ids)
                         )
-                    db.flush()
-                    _keep_verification(
-                        record["folder"], attempt, verdict, list(committed.calculation_ids)
-                    )
-                return {
-                    "attempt": attempt,
-                    "job_id": job_id,
-                    "node_id": committed.node_id,
-                    "derived_node_id": committed.derived_node_id,
-                    "calculation_ids": list(committed.calculation_ids),
-                    "provenance": provenance,
-                    "verification": _shown(verdict),
-                    "steps_left_out": left_out,
-                    "warnings": found["warnings"],
-                }
+                    result = {
+                        "attempt": attempt,
+                        "job_id": job_id,
+                        "node_id": committed.node_id,
+                        "derived_node_id": committed.derived_node_id,
+                        "calculation_ids": list(committed.calculation_ids),
+                        "provenance": provenance,
+                        "verification": _shown(verdict),
+                        "steps_left_out": left_out,
+                        "warnings": found["warnings"],
+                    }
+                    # once the import is committed, before another call may find it made
+                    saga_watch.mark_imported(record["folder"], attempt, result, told=told)
+                return result
             except imports.ImportBlocked as exc:
                 raise HTTPException(422, {"blockers": exc.blockers, "message": str(exc)}) from exc
             except imports.ImportFailed as exc:

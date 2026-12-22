@@ -23,15 +23,20 @@ import asyncio
 import base64
 import json
 import sys
-from datetime import UTC, datetime
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from chembook3d import saga_lease, saga_records
+from chembook3d.remote import saga_prepare
 
 EVERY = 30 * 60.0  # seconds between looks at one followed job (D272g, Q115)
 TICK = 60.0  # seconds between the watcher's looks at whether a check is due
-STALE = 7 * 24 * 3600.0  # a job not seen to end this long after its submission is given up on
+# A job not seen to end is given up on this long after its wall time could have passed, counted
+# from its start, or from its submission while it was never seen running (`gives_up`).
+STALE = 7 * 24 * 3600.0
+MAX_HOURS = float(saga_prepare.RESOURCE_BOUNDS["hours"][1])  # A205: a wall time not recorded
 ACTIVE = ("submitted", "queued", "running")  # followed; "ended" is not
 LOG_HEAD = 512 * 1024  # bytes of a long wrapper log read from each end
 PROGRESS_TAIL = 1024 * 1024  # bytes of a running output read at each look, at most (A216)
@@ -105,6 +110,7 @@ def follow(attempt: str, record: dict, job_id: str, *, unattended: bool = False)
         "salvaged": None,  # D303e: when and why it was stopped to salvage
         "input_name": record["input_name"],
         "submitted": _stamp(_now()),
+        "started": None,  # when it began to run, once a look saw it running (`_started`)
         "computer": saga_lease.computer()["name"],  # D320b: shown in the node's handover note
         "state": "submitted",
         "ending": None,  # completed, timed_out, cancelled, abnormal or unknown
@@ -156,22 +162,59 @@ def unfinished(server_id: str) -> list[dict]:
 
 
 def update(entry: dict, **changes: Any) -> dict:
-    """Write the changes into the attempt's watch part. Nothing is written when the attempt
-    is no longer in the folder the entry was read from (a carry moved it, D311). `checked` is
-    this computer's own look and goes to its config folder."""
-    entry = {**entry, **changes}
-    if "checked" in changes and changes["checked"]:
-        saga_records.look(
-            entry.get("investigation_id"), entry["folder"], entry["attempt"], changes["checked"]
-        )
+    """Write the changes, and only them, into the attempt's watch part as the file has it now:
+    `entry` may be older than a stop, a salvage or a report written since. Returns the entry with
+    the file's values. Nothing is written when the attempt is no longer in the folder the entry
+    was read from (a carry moved it, D311). `checked` is this computer's own look and goes to
+    its config folder."""
+    return _merge(entry, changes, lambda watch: changes)
+
+
+def _looked(entry: dict, **changes: Any) -> dict:
+    """`update` with what a look found. A result imported while the look ran stands: the look
+    neither makes the attempt active again nor puts its own failed import over it."""
+
+    def found(watch: dict) -> dict:
+        if watch.get("state") == "ended" and watch.get("imported") and not changes.get("imported"):
+            return {}
+        return changes
+
+    return _merge(entry, changes, found)
+
+
+def _merge(entry: dict, changes: dict, pick: Callable[[dict], dict]) -> dict:
+    """Write what `pick` takes of the changes, given the file's watch part, under the lock."""
+    folder, attempt = entry["folder"], entry["attempt"]
+    if changes.get("checked"):
+        saga_records.look(entry.get("investigation_id"), folder, attempt, changes["checked"])
 
     def edit(data: dict | None) -> dict | None:
         if data is None or not isinstance(data.get("watch"), dict):
             return None
-        return {**data, "watch": _part(entry)}
+        return {**data, "watch": {**data["watch"], **_part(pick(data["watch"]))}}
 
-    saga_records.change(entry["folder"], entry["attempt"], edit)
-    return entry
+    after = saga_records.change(folder, attempt, edit)
+    if after is None or not isinstance(after.get("watch"), dict):
+        return {**entry, **changes}
+    return {
+        **entry,
+        **after["watch"],
+        "checked": changes.get("checked", entry.get("checked")),
+        **({"verification": after["verification"]} if after.get("verification") else {}),
+    }
+
+
+def _imported_changes(calculation_ids: list[str], node_id: str, verdict: dict | None) -> dict:
+    """What an import writes into the watch part, whoever made it: the job ended, completed."""
+    return {
+        "state": "ended",
+        "ending": "completed",
+        "imported": {"calculation_ids": list(calculation_ids), "node_id": node_id},
+        "verification": verdict,
+        "import_error": None,
+        "failure": None,
+        "error": None,
+    }
 
 
 def _read(folder: Path | str, attempt: str) -> dict | None:
@@ -200,6 +243,56 @@ def mark_salvaged(folder: Path | str, attempt: str, job_id: str, exception: dict
     entry = _read(folder, attempt)
     if entry and entry.get("job_id") == job_id:
         update(entry, salvaged={"at": _stamp(_now()), "reason": exception["reason"]})
+
+
+def mark_imported(folder: Path | str, attempt: str, result: dict, *, told: bool = False) -> None:
+    """The attempt's output was imported (`hpc_jobs.import_node_result`, `result` its answer), so
+    it is not under way any more, whether or not the watcher runs. `told`: Claude made the
+    import itself and has its answer, so it is not told again that the job ended. Nothing for an
+    attempt that is not followed."""
+    if entry := _read(folder, attempt):
+        made = _imported_changes(
+            result["calculation_ids"], result["node_id"], result["verification"]
+        )
+        update(entry, **made, **({"reported": True} if told else {}))
+
+
+# ---------- when a job is given up on ----------
+
+
+def _hours(record: dict | None) -> float | None:
+    hours = (record or {}).get("hours")
+    return float(hours) if isinstance(hours, int | float) and hours > 0 else None
+
+
+def gives_up(watch: dict, record: dict | None) -> datetime | None:
+    """When a followed job not seen to end is given up on: its start, or its submission while it
+    was never seen running, plus the wall time of its prepared record, plus `STALE`. None while
+    neither time is known (recovered from Saga and not seen running yet)."""
+    since = _when(watch.get("started")) or _when(watch.get("submitted"))
+    if since is None:
+        return None
+    return since + timedelta(hours=_hours(record) or MAX_HOURS, seconds=STALE)
+
+
+def _gave_up_text(watch: dict, record: dict) -> str:
+    started = _when(watch.get("started"))
+    since = f"started {watch['started']}" if started else f"was submitted {watch['submitted']}"
+    hours = _hours(record)
+    wall = f"its {hours:g} h wall time" if hours else f"the longest wall time ({MAX_HOURS:g} h)"
+    return f"No end of this job was seen: it {since}, and {wall} and {STALE / 86400:g} days passed."
+
+
+def _started(entry: dict, report, now: datetime) -> str:
+    """When a job seen running started: the wrapper log's own start line, unless it does not fit
+    (another zone, or before the submission or after now by this computer's clock), else now."""
+    stamp = report.start_timestamp()
+    if stamp is not None:
+        when = datetime.fromtimestamp(stamp, UTC)
+        submitted = _when(entry.get("submitted"))
+        if when <= now and (submitted is None or when >= submitted):
+            return _stamp(when)
+    return _stamp(now)
 
 
 # D272b: the standing budget as the app last read it from Saga, by server
@@ -456,10 +549,7 @@ async def _import(investigation, entry: dict) -> dict:
     if done:  # Claude imported it already
         kept = saga_records.load(entry["folder"], entry["attempt"]) or {}
         verdict = hpc_jobs._shown(kept.get("verification"))
-        return {
-            "imported": {"calculation_ids": done, "node_id": entry["node_id"]},
-            "verification": verdict,
-        }
+        return _imported_changes(done, entry["node_id"], verdict)
     try:
         result = await hpc_jobs.import_node_result(
             investigation, entry["server_id"], entry["attempt"], hpc_jobs.SagaImportIn()
@@ -469,10 +559,9 @@ async def _import(investigation, entry: dict) -> dict:
         if isinstance(detail, dict):
             detail = detail.get("message") or json.dumps(detail)
         return {"import_error": str(detail)}
-    return {
-        "imported": {"calculation_ids": result["calculation_ids"], "node_id": result["node_id"]},
-        "verification": result.get("verification"),
-    }
+    return _imported_changes(
+        result["calculation_ids"], result["node_id"], result.get("verification")
+    )
 
 
 async def check_one(investigation, entry: dict, now: datetime | None = None) -> dict:
@@ -508,7 +597,7 @@ async def check_one(investigation, entry: dict, now: datetime | None = None) -> 
             saga_lease.acting(record),  # D320c
         )
         if status.get("state") != "submitted" or status.get("job_id") != entry["job_id"]:
-            return update(
+            return _looked(
                 entry,
                 checked=_stamp(now),
                 state="ended",
@@ -520,13 +609,15 @@ async def check_one(investigation, entry: dict, now: datetime | None = None) -> 
         log = await _wrapper_log(entry["server_id"], record["directory"], stem)
     except (HTTPException, client.KeeperError, KeyError, ValueError) as exc:
         detail = getattr(exc, "detail", None) or str(exc)
-        return update(entry, error=str(detail))
+        return _looked(entry, error=str(detail))
     if log is None:
         changes: dict[str, Any] = {"state": "queued"}
     else:
         report = saga_job.parse(log[0], entry["job_id"], log[1])
         if report.state == "started":
             changes = {"state": "running", "progress": await _progress(entry, record)}
+            if not entry.get("started"):
+                changes["started"] = _started(entry, report, now)
         elif report.state in {"completed", "ended"}:
             if report.wrapper_termination == "normal" and report.copy_announced:
                 changes = {"state": "ended", "ending": "completed", "evidence": report.evidence}
@@ -537,16 +628,13 @@ async def check_one(investigation, entry: dict, now: datetime | None = None) -> 
             changes = {"state": "ended", "ending": report.state, "evidence": report.evidence}
         else:
             changes = {"state": "ended", "ending": "unknown", "evidence": report.evidence}
-    submitted = _when(entry.get("submitted"))
-    if (
-        changes["state"] in ACTIVE
-        and submitted is not None
-        and (now - submitted).total_seconds() > STALE
-    ):
+    watch = {**entry, **changes}
+    limit = gives_up(watch, record)
+    if changes["state"] in ACTIVE and limit is not None and now > limit:
         changes = {
             "state": "ended",
             "ending": "unknown",
-            "evidence": f"No end of this job was seen in {STALE / 86400:g} days.",
+            "evidence": _gave_up_text(watch, record),
         }
     if changes["state"] == "ended" and (
         changes.get("ending") != "completed" or changes.get("import_error")
@@ -559,7 +647,20 @@ async def check_one(investigation, entry: dict, now: datetime | None = None) -> 
         except (HTTPException, client.KeeperError, KeyError, ValueError) as exc:
             changes["failure"] = {"class": "unknown", "evidence": str(getattr(exc, "detail", exc)),
                                   "retry": False}  # fmt: skip
-    return update(entry, checked=_stamp(now), error=None, **changes)
+    return _looked(entry, **{"error": None, **changes}, checked=_stamp(now))
+
+
+def _failed(entry: dict, exc: Exception, **changes: Any) -> dict:
+    """An error nobody foresaw in one entry: kept as its `error`, so the others are still looked
+    at and the panel and the node's note say it."""
+    print(f"Chembook3D Saga watcher, {name(entry)}: {exc!r}", file=sys.stderr, flush=True)
+    # an ended entry is here to be imported again: its error is not a look overtaken by an import
+    write = update if entry["state"] == "ended" else _looked
+    try:
+        return write(entry, error=f"{type(exc).__name__}: {exc}", **changes)
+    except Exception as again:  # noqa: BLE001 - its file cannot be written either
+        print(f"Chembook3D Saga watcher: {again!r}", file=sys.stderr, flush=True)
+        return entry
 
 
 async def check(app, now: datetime | None = None, force: bool = False) -> list[dict]:
@@ -601,7 +702,10 @@ async def check(app, now: datetime | None = None, force: bool = False) -> list[d
             current = getattr(app.state, "investigation", None)
             if current is not investigation or not live.autonomy.on_for(folder):
                 break
-            after = await check_one(investigation, entry, now)
+            try:
+                after = await check_one(investigation, entry, now)
+            except Exception as exc:  # noqa: BLE001 - one bad entry must not stop the others
+                after = _failed(entry, exc, checked=_stamp(now))  # again at its next look
             looked.append(after)
             if after.get("imported") and not entry.get("imported"):
                 live.changed(AGENT)  # open tabs show the new calculations
@@ -609,11 +713,15 @@ async def check(app, now: datetime | None = None, force: bool = False) -> list[d
             current = getattr(app.state, "investigation", None)
             if current is not investigation or not live.autonomy.on_for(folder):
                 break
-            changes = await _import(investigation, entry)
-            if changes.get("imported"):  # Claude is told again that it ended and was imported
-                after = update(entry, error=None, import_error=None, reported=False, **changes)
-                looked.append(after)
+            try:
+                changes = await _import(investigation, entry)
+                if not changes.get("imported"):
+                    continue
+                # Claude is told again that it ended and was imported
+                looked.append(update(entry, reported=False, **changes))
                 live.changed(AGENT)
+            except Exception as exc:  # noqa: BLE001
+                looked.append(_failed(entry, exc))
     finally:
         history.MADE.reset(made)
         history.SOURCE.reset(source)
@@ -625,26 +733,36 @@ async def check(app, now: datetime | None = None, force: bool = False) -> list[d
 
 async def _renew(investigation, server_ids: set[str]) -> set[str]:
     """D320c: renew the investigation's lease on each server (or take it if free); the servers
-    where this computer may not act on it, with why kept for the panel (`summary`)."""
+    where nothing is followed or imported in this pass. One that refused, since another computer
+    acts there, is asked again after `EVERY`, with why kept for the panel (`summary`); one that
+    could not be asked is asked again at the next tick."""
     from fastapi import HTTPException
 
     from chembook3d.api import hpc_jobs
 
     folder = str(investigation.folder)
-    refused, why = set(), _elsewhere.get(folder)
+    refused, elsewhere, why = set(), False, _elsewhere.get(folder)
     for server_id in sorted(server_ids):
         last = _refused.get((folder, server_id))
         if last is not None and _now().timestamp() - last < EVERY:
             refused.add(server_id)  # asked again at the next look, not every minute
+            elsewhere = True
             continue
         try:
             await saga_lease.renew(server_id, hpc_jobs._target(server_id), investigation)
             _refused.pop((folder, server_id), None)
-        except HTTPException as exc:
+        except saga_lease.Elsewhere as exc:
             refused.add(server_id)
             _refused[(folder, server_id)] = _now().timestamp()
-            why = str(exc.detail)
-    if not refused:
+            elsewhere, why = True, str(exc.detail)
+        except HTTPException as exc:
+            refused.add(server_id)
+            print(
+                f"Chembook3D Saga watcher, lease on {_server_name(server_id)}: {exc.detail}",
+                file=sys.stderr,
+                flush=True,
+            )
+    if not elsewhere:
         _elsewhere.pop(folder, None)
     elif why:
         _elsewhere[folder] = why

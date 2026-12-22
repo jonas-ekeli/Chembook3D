@@ -123,6 +123,12 @@ def acting(record: dict, *, taking: bool = False) -> dict:
     return by
 
 
+class Elsewhere(HTTPException):
+    """This computer may not act on the investigation's Saga jobs: another holds or handed over
+    the lease, or this one handed the jobs over. Any other failure of a lease operation (the
+    connection, the keeper) says nothing about who holds it."""
+
+
 async def call(server_id: str, target: list, request: dict) -> dict:
     """One lease operation through the keeper; its result, or 409 with the helper's words."""
     from chembook3d.remote import client
@@ -141,11 +147,46 @@ async def call(server_id: str, target: list, request: dict) -> dict:
 
 async def renew(server_id: str, target: list, investigation) -> dict:
     """D320c: the watcher's renewal at a look (a free lease is taken as at any first act);
-    refused (409) when another computer holds it or this one handed it over."""
+    `Elsewhere` when another computer holds it or this one handed it over. The keeper answers a
+    refusal and a lost connection alike, so after a failed renewal the lease itself is read: only
+    what it says tells the two apart, never the wording of the error."""
     info = investigation.info()
     record = {"investigation_id": info.uuid if info else None, "folder": investigation.folder}
-    result = await call(server_id, target, {"operation": "renew_lease", "by": acting(record)})
+    if handed_over(record["investigation_id"]):
+        raise Elsewhere(409, HANDED_OVER)
+    by = acting(record)
+    try:
+        result = await call(server_id, target, {"operation": "renew_lease", "by": by})
+    except HTTPException:
+        why = await _held_elsewhere(server_id, target, by)
+        if why is None:
+            raise
+        raise Elsewhere(409, why) from None
     return result["lease"]
+
+
+async def _held_elsewhere(server_id: str, target: list, by: dict) -> str | None:
+    """Why this computer may not renew, from the lease Saga keeps, as the helper's own check
+    decides it (`saga_prepare.check_lease`); None when it may, or when Saga cannot be asked."""
+    from chembook3d.remote import saga_prepare
+
+    try:
+        found = await call(
+            server_id, target, {"operation": "lease_status", "investigation": by["investigation"]}
+        )
+    except HTTPException:
+        return None
+    for lease in found["leases"]:
+        if lease["investigation"] != by["investigation"] or lease["computer"] == by["computer"]:
+            continue
+        if lease["released"] is None:
+            return saga_prepare.held_text(lease, found["now"])
+        return (
+            f"The Saga jobs of this investigation were handed over by {lease['name']}. The "
+            "person continues them here with Take over in Chembook's Saga section, which also "
+            "recovers jobs this copy lacks (D320c-d)."
+        )
+    return None
 
 
 def _stamp(seconds: int | None) -> str | None:
@@ -234,6 +275,7 @@ def _rebuilt(found: dict, record: dict, text: str, key_id: str, label: str | Non
             "salvaged": None,
             "input_name": record["input_name"],
             "submitted": None,
+            "started": None,
             "state": "submitted",
             "ending": None,
             "evidence": None,
