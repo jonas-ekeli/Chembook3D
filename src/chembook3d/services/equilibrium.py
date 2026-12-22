@@ -19,7 +19,8 @@ the rates of the TSs between them, and how long the set takes to reach equilibri
   populations against time from it (D171f, A112).
 - D173, Curtin–Hammett: the TSs of the step that follows, each balanced by the free species
   along its route from the lowest conformer (D72, as D103), are summed from the pool of the
-  lowest conformer's set; their rate is set beside that set's slowest relaxation.
+  lowest conformer's set; their rate is set beside that set's slowest relaxation. The same TS
+  imported twice counts once there too (D328, as D156).
 - The result says what was computed, not whether the chemistry is right (X6).
 """
 
@@ -40,7 +41,7 @@ from chembook3d.models import (
     NodeKind,
     Role,
 )
-from chembook3d.services import geometry, history, levels, thermo_settings
+from chembook3d.services import history, thermo_settings
 from chembook3d.services import species as species_service
 from chembook3d.services import transitions as transition_service
 from chembook3d.services.energies import (
@@ -55,7 +56,7 @@ from chembook3d.services.energies import (
     temperatures_text,
 )
 from chembook3d.services.records import RecordError, get, number_value, text_value, unique_name
-from chembook3d.services.selectivity import LEFT_OUT, SAME_ENERGY
+from chembook3d.services.selectivity import LEFT_OUT, drop_duplicates
 from chembook3d.units import HARTREE_PER_KCAL, K_OVER_H, R_HARTREE
 
 FIELDS = (
@@ -380,49 +381,6 @@ def check_atoms(nodes: list[Node]) -> str | None:
     return None
 
 
-def drop_duplicates(
-    rows: list[dict[str, Any]],
-    nodes: dict[str, Node],
-    tolerance: float,
-    geometry_level_id: str | None = None,
-):
-    """As D156: a member with the same charge and multiplicity as an earlier one of its kind,
-    within the duplicate tolerance in geometry and 0.1 kcal/mol in value, is the same structure
-    counted twice. D254: the geometries compared are those at the geometry level of the values
-    (`levels.geometry_at_level`). Returns the rows kept, {dropped id: kept id} and the notes."""
-    at_level = {
-        node_id: levels.geometry_at_level(node, geometry_level_id)
-        for node_id, node in nodes.items()
-    }
-    kept: list[dict[str, Any]] = []
-    twins: dict[str, str] = {}
-    notes = []
-    for row in rows:
-        node = nodes[row["id"]]
-        twin = None
-        for other_row in kept:
-            other = nodes[other_row["id"]]
-            if (
-                other_row["is_ts"] != row["is_ts"]
-                or (other.charge, other.multiplicity) != (node.charge, node.multiplicity)
-                or abs(other_row["value"] - row["value"]) > SAME_ENERGY
-            ):
-                continue
-            rmsd = geometry.aligned_rmsd(at_level[row["id"]], at_level[other_row["id"]])
-            if rmsd is not None and rmsd <= tolerance:
-                twin = (other_row, rmsd)
-                break
-        if twin is None:
-            kept.append(row)
-            continue
-        twins[row["id"]] = twin[0]["id"]
-        notes.append(
-            f"“{row['label']}” duplicates “{twin[0]['label']}” (RMSD {twin[1]:.3f} Å, the same "
-            "energy) and counts once."
-        )
-    return kept, twins, notes
-
-
 def _atoms(session: Session, node: Node, balance: species_service.Balance) -> Counter | None:
     """The atoms of a node with the free species of its balance, or None without structures."""
     if not node.geometry:
@@ -446,9 +404,11 @@ def _next_step(
     pool: list[int],
     interconversion: dict[str, Any] | None,
     temperature: float,
+    tolerance: float,
 ) -> dict[str, Any]:
     """D173: the next step's TSs from the pool of the lowest conformer's set, beside how fast
-    that set interconverts. Energies in hartree, rates in 1/s, times in s."""
+    that set interconverts. `tolerance` is the duplicate tolerance (Å, D156). Energies in
+    hartree, rates in 1/s, times in s."""
     found: dict[str, Any] = {
         "members": [],
         "pool": None,  # G of the pool from the lowest conformer (≤ 0)
@@ -470,7 +430,7 @@ def _next_step(
     reference = session.get(Node, lowest["id"])
     atoms = Counter(row[0] for row in reference.geometry)
     graph = species_service.balances_from(session, lowest["id"])
-    seen: set[str] = set()
+    seen: dict[str, Node] = {}
     balances = []
     for record_id in equilibrium.next_ids:
         node = session.get(Node, record_id)
@@ -487,7 +447,7 @@ def _next_step(
         for node in nodes:
             if node.id in seen:
                 continue
-            seen.add(node.id)
+            seen[node.id] = node
             row: dict[str, Any] = {
                 "id": node.id,
                 "label": _name_of(node),
@@ -543,7 +503,18 @@ def _next_step(
             "Free species join or leave on the way to the next step, so its rate is at the "
             "standard state of the joining species (pseudo-first-order)."
         )
-    counted = [r for r in found["members"] if r["barrier"] is not None]
+    # D328: a TS imported twice counts once, as D156; the values hold the free species.
+    counted, twins, dropped = drop_duplicates(
+        [r for r in found["members"] if r["barrier"] is not None],
+        seen,
+        tolerance,
+        key.geometry_level_id,
+    )
+    notes.extend(dropped)
+    for row in found["members"]:
+        if row["id"] in twins:
+            row["barrier"] = None
+            row["message"] = f"duplicates “{_name_of(seen[twins[row['id']]])}”, counted once"
     if not counted:
         found["message"] = (
             "No TS of the next step has a value here."
@@ -871,6 +842,7 @@ def result(
             pool,
             found["sets"][0] if len(pool) > 1 else None,
             temperature,
+            settings.duplicate_tolerance,
         )
     found["conformers"] = states
     found["barriers"] = tops

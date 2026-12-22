@@ -8,7 +8,7 @@
 - E is the calculation's final SCF energy. H, G and G_qh add a thermal correction from the
   frequency calculation on the same node at the geometry level (EN-4, D35); there is no
   fallback to another level or type (EN-3, D27). G_qh is recomputed from that step's
-  frequencies (EN-5, EN-6, `thermochem`).
+  frequencies (EN-5, EN-6, `thermochem`); one atom has none and needs none (D328).
 - With the 1 M standard state chosen in Settings (D95), G and G_qh of every node add
   RT ln(V_m / 1 L mol⁻¹); E and H never do. G is the file's, at its frequency job's
   temperature, so its shift is at that temperature; G_qh's is at the G_qh temperature (or an
@@ -307,10 +307,11 @@ def quasi_harmonic(
     calculation: Calculation, temperature: float, cutoff: float
 ) -> thermochem.QuasiHarmonic:
     result = calculation.result
-    if result is None or not result.frequencies:
+    single_atom = thermo_model.is_single_atom(calculation)  # D328
+    if result is None or not (result.frequencies or single_atom):
         raise thermochem.NotComputable("W-NOFREQ", "the calculation has no frequencies")
     return thermochem.quasi_harmonic(
-        frequencies=list(result.frequencies),
+        frequencies=list(result.frequencies or []),
         scf_energy=result.energy,
         molecular_mass=result.molecular_mass,
         multiplicity=calculation.multiplicity,
@@ -319,6 +320,7 @@ def quasi_harmonic(
         point_group=result.point_group,
         temperature=temperature,
         cutoff=cutoff,
+        single_atom=single_atom,
     )
 
 
@@ -607,8 +609,7 @@ class NodeEnergies:
         found = [
             c
             for c in self.by_key.get(at_geometry, [])
-            if c.type == CalculationType.FREQUENCY
-            and (c.result.frequencies or c.result.g_corr is not None)
+            if c.type == CalculationType.FREQUENCY and thermo_model.has_thermochemistry(c)
         ]
         if any(set_aside_at(c, key) for c in found):
             energy = self.energy(key)
@@ -1087,7 +1088,7 @@ class Energies:
             return []
         models = self.thermo_models(key)
         mine = models.get(node_id)
-        if mine is None:
+        if mine is None or mine.single_atom:  # D328: neither matters for one atom
             return []
         # Compared with the few distinct scales and models at the level, not with every other
         # node: that was each node against all the others, 90,000 comparisons for 300 nodes.
@@ -1114,6 +1115,8 @@ class Energies:
             scales: set[float] = set()
             kinds: dict[tuple[str | None, str], thermo_model.Thermo] = {}
             for model in self.thermo_models(key).values():
+                if model.single_atom:
+                    continue  # D328
                 scales.add(model.scale_for(energy_type))
                 kinds.setdefault((model.model, model.model_label), model)
             found = self._kinds[(key, energy_type)] = (scales, list(kinds.values()))

@@ -360,6 +360,22 @@ def test_curtin_hammett_against_the_next_step(open_client):
     assert found["faster"] == "interconversion"
     assert any("pseudo-first-order" in n for n in found["notes"])
 
+    # T-EQ-08, D328: N2 imported twice (0.05 kcal/mol apart, ethylene joining too) counts once,
+    # is listed with the reason and noted as a duplicate conformer is (D156).
+    again = node(
+        open_client, label="N2 again", role="transition_state", charge=0, xyz=xyz(*ATOMS, *"CCHHHH")
+    )["id"]
+    add_energies(open_client, again, E0 - 78.0 + 14.05 / KCAL)
+    joined = edge(open_client, b, again)["id"]
+    put(open_client, f"/transitions/{joined}/species", body, 200)
+    patch(open_client, f"/equilibria/{created['id']}", {"next_ids": [n1, n2, again]})
+    twice = result(open_client, created["id"])["next_step"]
+    assert twice["effective_barrier"] == pytest.approx(found["effective_barrier"], abs=1e-12)
+    assert twice["rate"] == pytest.approx(found["rate"])
+    [dropped] = [r for r in twice["members"] if r["label"] == "N2 again"]
+    assert dropped["barrier"] is None and dropped["message"] == "duplicates “N2”, counted once"
+    assert any(n.startswith("“N2 again” duplicates “N2” (RMSD 0.000") for n in twice["notes"])
+
     # The rotation made slower than the next step flips it.
     slow = conformer(open_client, "R slow", 20.0, role="transition_state")
     edge(open_client, a, slow)

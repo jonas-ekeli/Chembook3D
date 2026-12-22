@@ -291,9 +291,7 @@ def _level(program: str, step: ParsedStep) -> tuple[dict[str, Any], str, bool]:
         basis = f"{basis}:{levels.definition_key(prints)}"
     if not named:
         basis = shown_basis = ""
-    method = route.method or ""
-    if program == gaussian.PROGRAM:
-        method = levels.canonical_method(method, step.multiplicity)
+    method = levels.method_of(program, route, step.multiplicity)
     iops = (
         gaussian.dispersion_iops(route.iops, route.dispersion)
         if program == gaussian.PROGRAM

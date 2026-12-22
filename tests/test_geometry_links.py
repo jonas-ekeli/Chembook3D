@@ -98,7 +98,8 @@ def test_older_investigations_are_linked_once_with_no_value_moving(open_client, 
     assert after == before
     with open_client.app.state.investigation.sessions() as session:
         assert "geometry_links" in session.get(InvestigationInfo, 1).repairs
-        assert list(repairs.REPAIRS)[-1] == "geometry_links"
+        # Only D327's names come after: they follow the links.
+        assert list(repairs.REPAIRS)[-2:] == ["geometry_links", "level_names"]
 
 
 def test_a_job_without_coordinates_stays_at_the_geometry_of_its_time(open_client):

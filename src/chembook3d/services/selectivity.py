@@ -265,40 +265,50 @@ def _members(session: Session, outcome: SelectivityOutcome) -> tuple[list, list[
     return found, notes
 
 
-def _drop_duplicates(
-    session: Session, outcome: dict[str, Any], tolerance: float, geometry_level_id: str | None
-) -> list[str]:
-    """D156: a member with the same atoms, charge and multiplicity as an earlier one of its
-    outcome within the duplicate tolerance (D62, as W-DUP judges a new node) and the same value
-    within 0.1 kcal/mol is the same TS imported twice: it counts once. D254: the geometries
-    compared are those at the selectivity's geometry level (`levels.geometry_at_level`)."""
+def drop_duplicates(
+    rows: list[dict[str, Any]],
+    nodes: dict[str, Node],
+    tolerance: float,
+    geometry_level_id: str | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, str], list[str]]:
+    """D156: a row whose node has the same atoms, charge and multiplicity as an earlier one's,
+    within the duplicate tolerance (D62, as W-DUP judges a new node), and the same value within
+    0.1 kcal/mol is the same structure imported twice: it counts once. The one check of an
+    outcome's TSs, a conformer equilibrium's members and next step (D328) and a group's
+    populations. D254: the geometries compared are those at the geometry level of the values
+    (`levels.geometry_at_level`).
+
+    A row has its node's "id", a "label", a "value" in hartree and, where TSs and conformers are
+    listed together, "is_ts" (one never duplicates the other). Returns the rows kept,
+    {dropped id: kept id} and the notes."""
+    kept: list[tuple[dict[str, Any], Any]] = []
+    twins: dict[str, str] = {}
     notes = []
-    kept: list[tuple[Node, Any, dict[str, Any]]] = []
-    for member in outcome["members"]:
-        node = session.get(Node, member["node_id"])
-        rows = levels.geometry_at_level(node, geometry_level_id)
+    for row in rows:
+        node = nodes[row["id"]]
+        atoms = levels.geometry_at_level(node, geometry_level_id)
         twin = None
-        for other, other_rows, other_member in kept:
+        for other_row, other_atoms in kept:
+            other = nodes[other_row["id"]]
             if (
-                not rows
-                or not other_rows
+                other_row.get("is_ts") != row.get("is_ts")
                 or (other.charge, other.multiplicity) != (node.charge, node.multiplicity)
-                or abs(other_member["value"] - member["value"]) > SAME_ENERGY
+                or abs(other_row["value"] - row["value"]) > SAME_ENERGY
             ):
                 continue
-            rmsd = geometry.aligned_rmsd(rows, other_rows)
+            rmsd = geometry.aligned_rmsd(atoms, other_atoms)
             if rmsd is not None and rmsd <= tolerance:
-                twin = (other_member, rmsd)
+                twin = (other_row, rmsd)
                 break
         if twin is None:
-            kept.append((node, rows, member))
+            kept.append((row, atoms))
             continue
+        twins[row["id"]] = twin[0]["id"]
         notes.append(
-            f"“{member['label']}” duplicates “{twin[0]['label']}” (RMSD {twin[1]:.3f} Å, the "
-            "same energy) and counts once."
+            f"“{row['label']}” duplicates “{twin[0]['label']}” (RMSD {twin[1]:.3f} Å, the same "
+            "energy) and counts once."
         )
-    outcome["members"] = [member for _, _, member in kept]
-    return notes
+    return [row for row, _ in kept], twins, notes
 
 
 def _log_weight(values: list[float], base: float, temperature: float) -> float:
@@ -570,10 +580,16 @@ def result(
         found["job_temperatures"] = distinct_temperatures(job_temperatures)
     if missing:
         return stop("n/a", f"No {selectivity.energy_type} at this level for {', '.join(missing)}.")
+    nodes = {node.id: node for node, _ in rows}
     for outcome in found["outcomes"]:
-        notes.extend(
-            _drop_duplicates(session, outcome, settings.duplicate_tolerance, key.geometry_level_id)
+        _, twins, dropped = drop_duplicates(
+            [{**member, "id": member["node_id"]} for member in outcome["members"]],
+            nodes,
+            settings.duplicate_tolerance,
+            key.geometry_level_id,
         )
+        outcome["members"] = [m for m in outcome["members"] if m["node_id"] not in twins]
+        notes.extend(dropped)
     # D160: free species at 1 atm in a solvation model.
     note = species_service.standard_state_note(
         session, energies, list(balances.values()), key, selectivity.energy_type

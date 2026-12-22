@@ -32,6 +32,7 @@ from chembook3d.parsers.common import (
     Route,
     add_constraint,
     coordinate_name,
+    is_atom,
     set_thermo_model,
 )
 from chembook3d.xyz import Atom, element_of
@@ -71,6 +72,32 @@ SETTINGS = set(
     STRONGSCF TIGHTPNO TIGHTSCF TRAH UCO UNO USESYM VERYSLOWCONV VERYTIGHTSCF XYZFILE
     """.split()
 )
+# D327: more of them, by the names ORCA 6's own input library (orca-pi) and its manual give.
+SETTINGS |= set(
+    """
+    3CONV ADIIS AIM ALLOWRHF AODIIS AODIISTRAH BPOP CALCGUESSENERGY CDOUBLE CFLOAT CHEAPINTS
+    CHELPG(LARGE) CLUSTERALL COSJXC COSXCLUSTERALL DENSITYANALYSIS DIIS DIISTRAH DOEQ DOUBLE
+    EHTANO ENERGY EXTRATIGHTSCF FLOAT FMM FMOPOP FRACOCC FREEZEANDRELEASE FRSOSCF GRIDPRINT
+    KDIISTRAH KEEPDENSITY KEEPFOCK KEEPRESPDENSITY KEEPTRANSDENSITY LEAN2AH LEANSCFSTART LIBINT
+    LOEWDIN MASS2016 MAYER MODIIS MULLIKEN NOADIIS NOAIM NOALLOWRHF NOAODIIS NOBUPO NOCHEAPINTS
+    NODIIS NOEQ NOFMOPOP NOFRACOCC NOHIRSHFELD NOINCREMENTAL NOKDIIS NOKEEPDENS NOKEEPDENSITY
+    NOKEEPFOCK NOKEEPINTS NOLIBINT NOLOEWDIN NOMAYER NOMBIS NOMODIIS NOMOPRINT NOMULLIKEN NONBO
+    NONPA NOPROP NOPROPFILE NOREADINTS NOREDUCEDPOP NORIJCOSX NORIJONX NOSCFSTAB NOSHARK
+    NOSLOPPYSCFCHECK NOSMARTSCF NOSMEAR NOSPLITRIJ NOSPLITRIJK NOSYMMETRY NOTRAHRANDOMIZE NOUCO
+    NOUNO NOUSESHARK NOUSESYMMETRY NOXCFUN NPA PAF PMODELX PMODELXAV PMODELXPM POPDISP PREFERC2V
+    PREFERD2 PRINTGAP PRINTTHERMOCHEM PROPERTIESONLY REDUCEDPOP REFGRID RESCUE RESP RI-JK RIAO
+    RICOSJ RICOSJX RIJXC ROTINVGRID SCALEPC SCFCHECKGRAD SCFCONVFORCED SCFLBFGS SCFLBOFILL
+    SCFLPOWELL SCFLSR1 SCFSOLVERTIME SCFSTAB SCFSTABILITY SHARK SLOPPYSCFCHECK SMARTSCF SMEAR
+    SPLITRIJ STAB STABILITY SYMBREAKGUESS UCDOUBLE UCFLOAT USEC2V USED2 USEGRAMSCHMIDT
+    USEINCREMENTAL USESHARK USESYMMETRY WRITEONLYINITIALPROPFILE XCFUN
+    AMFI NOSOCENERGY REL1C RELDLU RELFULL SOCENERGY SOMF ZEFF-SOC VEFF-SOC
+    """.split()
+)
+# D327: scalar relativistic Hamiltonians. The energies of two of them, or of one and none,
+# are not comparable, so the Hamiltonian is part of the level. `/RI` only approximates its
+# integrals, and DKH alone is second order.
+_RELATIVISTIC = re.compile(r"^(ZORA|IORA|IORAMM|DKH[12]?|(?:DLU-)?X2C|NESC)(?:[/_]RI)?$")
+_REL_BLOCK = re.compile(r"^%rel\b")
 _DISPERSION = re.compile(r"^(D2|D3|D3BJ|D3ZERO|D3TZ|D4|NL|SCNL|ABC)$")
 _SOLVATION = re.compile(r"^(CPCM|CPCMC|SMD|ALPB|DDCOSMO|COSMORS)(?:\((.*)\))?$")
 _BASIS = re.compile(
@@ -82,7 +109,9 @@ _BASIS = re.compile(
 # Methods that carry their own basis set (composite "3c" methods and semi-empirical xTB).
 _BUILT_IN_BASIS = re.compile(r"(-3C$|^XTB\d?$|^GFN\d?-XTB$|^GFN-FF$|^NATIVE-GFN)")
 _PAL = re.compile(r"^PAL\d+$")
-_GRID = re.compile(r"^(FINAL)?GRID\d+$|^DEFGRID\d$")
+_GRID = re.compile(r"^(FINAL)?GRID\d+$|^DEFGRID\d$|^SCFCONV\d+$|^SMARTSCF\(|^(RI-)?SOMF\(")
+# D327: functionals written with a slash; any other word with one is an auxiliary basis set.
+_METHODS_WITH_SLASH = {"B3LYP/G"}
 
 
 def has_built_in_basis(method: str) -> bool:
@@ -91,14 +120,49 @@ def has_built_in_basis(method: str) -> bool:
 
 def _is_auxiliary(word: str) -> bool:
     """RI/COSX auxiliary basis sets (def2/J, def2-TZVP/C, AutoAux) do not change the level."""
-    return "/" in word or word.startswith("AUTOAUX")
+    return ("/" in word and word not in _METHODS_WITH_SLASH) or word.startswith("AUTOAUX")
 
 
-def parse_keywords(words: list[str], multiplicity: int | None) -> Route:
-    """The level and job type from ORCA's `!` keywords (case-insensitive)."""
+def _hamiltonian(word: str) -> str | None:
+    """D327: `ZORA`, `ZORA/RI` → "ZORA", `DKH` → "DKH2"; None for any other word."""
+    match = _RELATIVISTIC.match(word.upper())
+    if match is None:
+        return None
+    return "DKH2" if match.group(1) == "DKH" else match.group(1)
+
+
+def relativistic_block(echoed: list[str]) -> str | None:
+    """D327: the Hamiltonian a `%rel` block asks for (`method ZORA`, `method DKH order 1`), ""
+    for `method none`, None when the input (its lines, lower case) sets none there."""
+    words: list[str] = []
+    inside = False
+    for line in echoed:
+        if _REL_BLOCK.match(line):
+            inside, line = True, line[len("%rel") :]
+        if inside:
+            found = line.split("#", 1)[0].replace("=", " ").split()
+            words += found
+            inside = "end" not in found
+    values = dict(zip(words, words[1:], strict=False))
+    method = values.get("method", "").strip("\"'")
+    if not method:
+        return None
+    named = _hamiltonian(method)
+    if named is None:
+        return ""  # none
+    if named == "DKH2" and values.get("order") == "1":
+        return "DKH1"
+    return "DLU-X2C" if named == "X2C" and values.get("dlu") == "true" else named
+
+
+def parse_keywords(
+    words: list[str], multiplicity: int | None, echoed: list[str] | None = None
+) -> Route:
+    """The level and job type from ORCA's `!` keywords (case-insensitive), and D327 the
+    Hamiltonian of a `%rel` block in the `echoed` input, which overrides the keywords'."""
     route = Route(text="! " + " ".join(words))
     upper = [w.upper() for w in words]
-    reference = None
+    reference = hamiltonian = None
     is_opt = is_ts = is_freq = is_other = False
     for word in upper:
         if word in OPT_KEYWORDS:
@@ -119,6 +183,8 @@ def parse_keywords(words: list[str], multiplicity: int | None) -> Route:
             route.solvation_model = match.group(1)
             if match.group(2):
                 route.solvent = match.group(2).strip().strip('"').lower()
+        elif _hamiltonian(word):
+            hamiltonian = _hamiltonian(word)
         elif _is_auxiliary(word):
             pass
         elif _BASIS.match(word):
@@ -137,6 +203,12 @@ def parse_keywords(words: list[str], multiplicity: int | None) -> Route:
         default = "R" if multiplicity == 1 else "U" if multiplicity else None
         if prefix != default:
             route.method = prefix + route.method
+    block = relativistic_block(echoed or [])
+    if hamiltonian == "X2C" and "RELDLU" in upper:
+        hamiltonian = "DLU-X2C"
+    hamiltonian = hamiltonian if block is None else block
+    if route.method and hamiltonian:
+        route.method = f"{hamiltonian}-{route.method}"  # D327: ZORA-PBE0, ZORA-UPBE0
 
     if is_other:
         route.job_type = "other"
@@ -599,7 +671,7 @@ def parse(text: str, companion: Companion | None = None) -> ParsedFile:
         if line.startswith(" Multiplicity") and "...." in line:
             multiplicity = int(line.split()[-1])
             break
-    route = parse_keywords(words, multiplicity) if words else None
+    route = parse_keywords(words, multiplicity, echoed) if words else None
     if route is not None and any(re.match(r"^scan\b", line) for line in echoed):
         route.job_type = "other"  # a %geom scan (A18)
 
@@ -778,7 +850,7 @@ def _missing_fields(step: ParsedStep) -> list[str]:
     if step.scf_energy is None and step.job_type != "other":
         missing.append("final single point energy")
     if step.job_type == "frequency":
-        if not step.frequencies:
+        if not step.frequencies and not is_atom(step):
             missing.append("frequencies")
         for key, label in (("g", "free energy"), ("temperature", "temperature")):
             if key not in step.thermo:

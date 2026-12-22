@@ -56,8 +56,11 @@ from chembook3d.investigation import (
     FILES_DIR,
     Investigation,
     InvestigationError,
+    InvestigationOwnership,
     _make_engine,
     _migrate,
+    _run_repairs,
+    _session_factory,
     acquire_ownership,
 )
 from chembook3d.models import Base, HistoryEntry, Node, new_id, utcnow
@@ -296,6 +299,22 @@ def _read_database(path: Path, since: int | None = None) -> tuple[Rows, list[dic
         return rows, entries
     finally:
         engine.dispose()  # Windows keeps a file open until its connections are closed
+
+
+def _read_playground(
+    found: "Playground", lease: InvestigationOwnership
+) -> tuple[Rows, list[dict[str, Any]]]:
+    """The playground's rows and its history since it was made, first brought to where opening
+    it would (its schema, and D327 the repairs it has not had, after their backup): a playground
+    not opened since an update would otherwise bring back what they corrected in the original."""
+    path = found.folder / DB_NAME
+    engine = _make_engine(path)
+    try:
+        migrated = _migrate(engine, path, allow_upgrade=True)
+        _run_repairs(found.folder, _session_factory(engine, lease), backed_up=migrated is not None)
+    finally:
+        engine.dispose()
+    return _read_database(path, since=found.fork)
 
 
 def _read_base(folder: Path) -> Rows:
@@ -1009,8 +1028,8 @@ def check_original(investigation: Investigation, found: Playground) -> None:
 def _plan(session: Session, found: Playground) -> Plan:
     """Read the three versions, holding the playground's lease while reading it (refused while
     another app has it open), and plan the merge."""
-    with acquire_ownership(found.folder):
-        play, entries = _read_database(found.folder / DB_NAME, since=found.fork)
+    with acquire_ownership(found.folder) as lease:
+        play, entries = _read_playground(found, lease)
     base = _read_base(found.folder)
     orig = read_rows(session.connection())
     return plan(base, play, orig, entries)
@@ -1656,8 +1675,8 @@ def merge(
         )
     except ValueError as exc:
         raise MergeError(str(exc)) from exc
-    with acquire_ownership(found.folder):
-        play, entries = _read_database(found.folder / DB_NAME, since=found.fork)
+    with acquire_ownership(found.folder) as lease:
+        play, entries = _read_playground(found, lease)
         base = _read_base(found.folder)
         # D311: read while the playground's lease is held, so no job is prepared there meanwhile
         saga = {

@@ -44,6 +44,7 @@ from chembook3d.services import (
     geometry,
     history,
     imports,
+    level_repair,
     levels,
     thermo_settings,
 )
@@ -625,6 +626,13 @@ def _finish_saga_parent(
     return added
 
 
+def level_names(session: Session, folder: Path) -> dict[str, int]:
+    """D327: levels of theory read wrongly before (solvents with a comma, generic solvents,
+    ORCA's relativistic Hamiltonians, rare Gaussian routes, TD-DFT on an excited state's
+    surface), with that state's energy."""
+    return level_repair.run(session, folder, SOURCE)
+
+
 REPAIRS: dict[str, Callable[[Session, Path], Any]] = {
     # D252: first, so the repairs after it match geometries with the investigation's tolerance.
     "geometry_tolerance": geometry_tolerance,
@@ -641,7 +649,9 @@ REPAIRS: dict[str, Callable[[Session, Path], Any]] = {
     "dispersion_without_model": dispersion_without_model,
     "setup_steps": setup_steps,  # D307
     "mode_frames": mode_frames,  # D325
-    "geometry_links": geometry_links,  # D255: last, on the levels the repairs above leave
+    "geometry_links": geometry_links,  # D255: by the levels the links were read with until now
+    # D327: after the links, which say which optimization a geometry level follows.
+    "level_names": level_names,
 }
 
 

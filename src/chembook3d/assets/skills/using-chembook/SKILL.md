@@ -137,7 +137,9 @@ of the values they use:
 
 - **New selectivity**: ΔΔG‡ and ee/de between outcomes, each a set of transition states (also
   **Selectivity…** on a multi-selection).
-- **New turnover**: the energetic span model (TOF, TDTS, TDI) of a closed cycle.
+- **New turnover**: the energetic span model (TOF, TDTS, TDI) of a closed cycle. δE is the largest
+  energetic span in the cycle, and the TDTS and TDI are the two states it lies between. When
+  states are close in energy, another one can have a larger degree of TOF control in the table.
 - **New conformer equilibrium**: populations and equilibration times between conformers (also
   **Conformer equilibrium…** on a multi-selection).
 

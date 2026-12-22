@@ -40,6 +40,8 @@ class Thermo:
     scale: float  # the scale factor the program's own thermochemistry used
     frequencies_scaled: bool  # the stored frequencies carry it (ORCA)
     read: bool  # the factor was read from the file (False: imported before D163, taken as 1)
+    # D328: one atom has no vibrations, so its H, G and G_qh depend on neither model nor scale.
+    single_atom: bool = False
 
     @property
     def qh_scale(self) -> float:
@@ -67,12 +69,29 @@ class Thermo:
         }
 
 
+def is_single_atom(calculation: Calculation) -> bool:
+    """D328: whether the calculation's structure is one atom, which has no frequencies. Judged
+    by its geometry: a molecule whose frequencies were not read is never one."""
+    return len(calculation.geometry or []) == 1
+
+
+def has_thermochemistry(calculation: Calculation) -> bool:
+    """Whether a frequency job gave what H, G or G_qh is made of: frequencies or a printed
+    free energy, or for one atom its mass (D328)."""
+    result = calculation.result
+    return result is not None and bool(
+        result.frequencies
+        or result.g_corr is not None
+        or (is_single_atom(calculation) and result.molecular_mass is not None)
+    )
+
+
 def of(calculation: Calculation | None) -> Thermo | None:
-    """A frequency job's thermochemistry model and scale; None for a calculation with neither
-    frequencies nor a printed free energy."""
-    result = calculation.result if calculation is not None else None
-    if result is None or (not result.frequencies and result.g_corr is None):
+    """A frequency job's thermochemistry model and scale; None for a calculation without
+    thermochemistry (`has_thermochemistry`)."""
+    if calculation is None or not has_thermochemistry(calculation):
         return None
+    result = calculation.result
     printed = result.printed or {}
     scale = _number(printed.get(FREQUENCY_SCALE))
     return Thermo(
@@ -81,6 +100,7 @@ def of(calculation: Calculation | None) -> Thermo | None:
         scale=scale if scale is not None and scale > 0 else 1.0,
         frequencies_scaled=calculation.program in SCALED_FREQUENCIES,
         read=scale is not None,
+        single_atom=is_single_atom(calculation),
     )
 
 

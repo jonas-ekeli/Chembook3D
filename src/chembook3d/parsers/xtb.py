@@ -28,6 +28,7 @@ from chembook3d.parsers.common import (
     Route,
     add_constraint,
     coordinate_name,
+    is_atom,
     set_thermo_model,
 )
 from chembook3d.xyz import ELEMENTS, Atom, element_of
@@ -446,7 +447,7 @@ def _missing_fields(step: ParsedStep) -> list[str]:
     if step.scf_energy is None and step.job_type != "other":
         missing.append("total energy")
     if step.job_type == "frequency":
-        if not step.frequencies:
+        if not step.frequencies and not is_atom(step):
             missing.append("frequencies")
         if "g" not in step.thermo:
             missing.append("free energy")

@@ -196,7 +196,8 @@ reference. Counterpoise and ONIOM jobs use their corrected or extrapolated total
 (100 cm⁻¹ by default) are raised to the cutoff for the vibrational entropy only; the zero-point
 and thermal energies use the frequencies as computed. Imaginary modes are left out and counted.
 Temperature (298.15 K by default) and cutoff are set per investigation, and every change is in
-the history. Linear molecules use the linear rotor. The method follows
+the history. Linear molecules use the linear rotor, and a single atom (a halide ion, say) has
+translational and electronic entropy only. The method follows
 [`docs/reference/thermochem_corr_G16.py`](docs/reference/thermochem_corr_G16.py), a script kept
 verbatim as the reference.
 

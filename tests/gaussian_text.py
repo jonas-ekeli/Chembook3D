@@ -105,10 +105,12 @@ def step(
     after=(),
     thermo=THERMO,
     spin=None,
+    excited=None,
 ) -> str:
     """One job step. `spin` prints ⟨S²⟩ after every SCF as an unrestricted job does (D162):
     a (before, after) annihilation pair, or a list of pairs, one per structure; `after` None
-    prints only the summary line."""
+    prints only the summary line. `excited` prints an excited state's total after every SCF
+    (D327): (its name, one energy per structure, None where the job was cut off)."""
     lines = [
         " Link1:  Proceeding to internal job step number  2."
         if internal
@@ -125,11 +127,18 @@ def step(
         *body,
     ]
     pairs = spin if isinstance(spin, list) else [spin] * len(geometries)
-    for atoms, pair in zip(geometries, pairs, strict=True):
+    name, totals = excited or ("", [None] * len(geometries))
+    for atoms, pair, total in zip(geometries, pairs, totals, strict=True):
         lines += orientation(atoms)
         lines.append(f" SCF Done:  E(RB3LYP) =  {energy:.8f}     A.U. after   10 cycles")
         if pair is not None:
             lines += spin_lines(*pair)
+        if total is not None:
+            lines += [
+                " This state for optimization and/or second-order correction.",
+                f" Total Energy, {name} =  {total:.9f}    ",
+                " Copying the excited state density for this state as the 1-particle density.",
+            ]
     if converged:
         lines += [" Optimization completed.", "    -- Stationary point found."]
     if frequencies:
@@ -197,6 +206,33 @@ TS_FREQUENCIES = (-500.0, 1650.0, 3700.0, 3800.0)
 
 def single_point(atoms, route="#P B3LYP/def2TZVP SP", energy=-76.45) -> str:
     return output(step(route, [atoms], energy))
+
+
+def solvent_line(name: str, epsilon: float) -> str:
+    """D327: the solvent as Gaussian 16's PCM summary prints it."""
+    return f" Solvent              : {name}, Eps={epsilon:11.6f} Eps(inf)={2.0:11.6f}"
+
+
+TD_TOTAL = "E(TD-HF/TD-DFT)"
+TDA_TOTAL = "E(CIS/TDA)"
+
+
+def td_opt_freq(
+    start, end, words="TD=(NStates=3,Root=1)", name=TD_TOTAL, totals=(-76.14, -76.15), again=True
+) -> str:
+    """D327: an excited-state `opt freq` whose ground-state SCF energy is -76.4; `again`: the
+    frequency step's own route repeats TD."""
+    freq = "#P Geom=AllCheck Guess=TCheck SCRTyp=Grad RB3LYP/6-31G(d) Freq"
+    return output(
+        step(
+            f"#P B3LYP/6-31G(d) {words} Opt Freq", [start, end], -76.4, converged=True,
+            terminate=False, excited=(name, totals),
+        ),
+        step(
+            f"{freq} {words}" if again else freq, [end], -76.4,
+            frequencies=[1650.0, 3700.0, 3800.0], internal=True, excited=(name, totals[-1:]),
+        ),
+    )  # fmt: skip
 
 
 # ---------- a linear molecule (D164) ----------

@@ -22,6 +22,7 @@ from chembook3d.models import (
     LevelOfTheory,
     Node,
 )
+from chembook3d.parsers.common import Route
 from chembook3d.services import geometry, history, thermo_settings
 
 T = TypeVar("T")
@@ -74,6 +75,20 @@ def canonical_method(method: str, multiplicity: int | None) -> str:
     return method
 
 
+def method_of(program: str, route: Route, multiplicity: int | None) -> str:
+    """The method a level is named by, from a step's route: the default reference dropped for
+    Gaussian (A12; ORCA's parser does it itself) and the excited state in front (D327), so
+    `TD-RB3LYP` of a compound job's frequency step is the `TD-B3LYP` of its optimization."""
+    method = route.method or ""
+    if program == "Gaussian":
+        method = canonical_method(method, multiplicity)
+    return route.with_state(method)
+
+
+# D327: the excited state in front of a level's method, `TD-` or `TD(ROOT=2)-`.
+_EXCITED_STATE = re.compile(r"^TDA?(\([^()]*\))?-", re.IGNORECASE)
+
+
 # Methods that come with their own basis set: semi-empirical xTB (and GFN-FF), the composite
 # "3c" methods and ONIOM, whose layers each name theirs (D161); a machine-learned potential such
 # as MACE-OMOL-0 has none (D237).
@@ -81,7 +96,9 @@ _BUILT_IN_BASIS = re.compile(r"(-3C$|^GFN|XTB|^ONIOM\s*\(|^MACE)", re.IGNORECASE
 
 
 def needs_basis(program: str, method: str) -> bool:
-    return program not in ("xTB", "CREST") and not _BUILT_IN_BASIS.search(method or "")
+    return program not in ("xTB", "CREST") and not _BUILT_IN_BASIS.search(
+        _EXCITED_STATE.sub("", method or "")
+    )
 
 
 # D246: how far a method is from a full electronic-structure calculation, so a lower-ranked
@@ -99,7 +116,7 @@ FORCE_FIELD, MACHINE_LEARNED, SEMI_EMPIRICAL, ELECTRONIC = 0, 1, 2, 3
 def method_rank(fields: dict[str, str] | None) -> int:
     """D246: FORCE_FIELD < MACHINE_LEARNED < SEMI_EMPIRICAL < ELECTRONIC for a level's method
     (the test-only "stub" ranks as semi-empirical)."""
-    method = ((fields or {}).get("method") or "").strip()
+    method = _EXCITED_STATE.sub("", ((fields or {}).get("method") or "").strip())
     if _FORCE_FIELD.match(method):
         return FORCE_FIELD
     if _MACHINE_LEARNED.match(method):
