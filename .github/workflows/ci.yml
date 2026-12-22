@@ -37,6 +37,12 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
+      - name: "Temporary folder on D:"  # why: see the ui job
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
       # pytest-xdist: one worker per CPU; the 25 slowest tests are listed at the end.
       - run: uv run pytest -W error -n auto --durations=25
         env:
@@ -126,6 +132,16 @@ jobs:
         if: runner.os == 'Windows'
         run: npx playwright install chromium
         working-directory: frontend
+      # Windows runners keep the temporary folder on C:, the system disk, where a flushed write
+      # sometimes takes 0.1-2 s for minutes on end (likely Windows' own background work); every
+      # SQLite commit waits for such writes. D:, a separate disk that also holds the checkout,
+      # stayed at ~1 ms meanwhile.
+      - name: "Temporary folder on D:"
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - run: npm run test:e2e -- --shard=${{ matrix.shard }}/2
         working-directory: frontend
         env:
