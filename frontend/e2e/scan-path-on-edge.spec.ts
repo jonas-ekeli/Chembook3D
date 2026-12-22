@@ -1,6 +1,6 @@
 import { join, resolve } from 'node:path'
 import { expect, test } from '@playwright/test'
-import { newInvestigation } from './helpers.ts'
+import { newInvestigation, pressInView } from './helpers.ts'
 
 const FIXTURES = resolve(import.meta.dirname, '..', '..', 'tests', 'fixtures')
 const SCREENSHOTS = process.env.SCREENSHOTS
@@ -46,7 +46,7 @@ test('a scan path shown as a chip on its edge, opened from there', async ({ page
 
   // The chip opens the edge's panel with the path's movie; removing a point there acts on the
   // path node and the chip follows the new top.
-  await chip.click()
+  await pressInView(page, chip) // the canvas is still on the place of the imported node (D326)
   const edge = page.getByLabel('Transition inspector')
   const paths = edge.getByLabel('Scan paths')
   await expect(paths.getByRole('button', { name: 'xtbscan' })).toBeVisible()
@@ -100,7 +100,7 @@ test('a Gaussian scan imported as a node is shown on an edge', async ({ page }) 
 
   await section.getByLabel('On that edge only').click()
   await expect(page.locator('.react-flow__node')).toHaveCount(2)
-  await chip.click()
+  await pressInView(page, chip) // the canvas is still on the place of the imported node (D326)
   const paths = page.getByLabel('Transition inspector').getByLabel('Scan paths')
   await expect(paths.getByRole('button', { name: 'dvb_scan_relaxed' })).toBeVisible()
   await expect(paths.getByLabel('Optimization steps')).toBeVisible()
