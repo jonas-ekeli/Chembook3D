@@ -935,129 +935,202 @@ def _print(data, as_json):
             print(f"{key}: {value}")
 
 
-def main(argv=None):  # noqa: C901
+def _write(path, text):
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def _read_json(path):
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def _build_parser():
+    """The command line: one subcommand each for the functions of `COMMANDS`."""
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    sub = parser.add_subparsers(dest="command", required=True)
-    p = sub.add_parser("diff")
-    p.add_argument("start")
-    p.add_argument("end")
-    p.add_argument("--json", action="store_true")
-    p = sub.add_parser("rmsd")
-    p.add_argument("a")
-    p.add_argument("b")
-    p = sub.add_parser("measure")
-    p.add_argument("file")
-    p.add_argument("atoms", nargs="+", type=int)
-    p = sub.add_parser("frames")
-    p.add_argument("file")
-    which = p.add_mutually_exclusive_group()
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    command = commands.add_parser("diff")
+    command.add_argument("start")
+    command.add_argument("end")
+    command.add_argument("--json", action="store_true")
+
+    command = commands.add_parser("rmsd")
+    command.add_argument("a")
+    command.add_argument("b")
+
+    command = commands.add_parser("measure")
+    command.add_argument("file")
+    command.add_argument("atoms", nargs="+", type=int)
+
+    command = commands.add_parser("frames")
+    command.add_argument("file")
+    which = command.add_mutually_exclusive_group()
     which.add_argument("--last", action="store_true")
     which.add_argument("--index", type=int)
-    p.add_argument("-o", "--out", required=True)
-    p = sub.add_parser("trace")
-    p.add_argument("file")
-    p.add_argument("--input")
-    p.add_argument("--atoms", action="append", nargs="+", type=int)
-    p.add_argument("--to", action="append", type=float)
-    p.add_argument("--json", action="store_true")
-    p = sub.add_parser("mode")
-    p.add_argument("ts")
-    p.add_argument("mode")
-    p.add_argument("--atoms", action="append", nargs="+", type=int, default=[])
-    p.add_argument("--json", action="store_true")
-    p = sub.add_parser("displace")
-    p.add_argument("ts")
-    p.add_argument("mode")
-    p.add_argument("--toward", required=True)
-    p.add_argument("--step", type=float, default=0.1)
-    p.add_argument("-o", "--out", required=True)
-    p = sub.add_parser("pathfinder")
-    p.add_argument("path")
-    p.add_argument("output")
-    p.add_argument("-o", "--out", required=True)
-    p = sub.add_parser("join")
-    p.add_argument("out")
-    p.add_argument("stages", nargs="+")
-    p.add_argument("--call", action="append", required=True)
-    p.add_argument("--reverse", action="append", type=int, default=[])
-    p = sub.add_parser("check")
-    p.add_argument("path")
-    p.add_argument("start")
-    p.add_argument("end")
-    p.add_argument("--mapping")
-    p.add_argument("--settings")
-    p.add_argument("--apart", nargs=2, metavar=("COMPLEX", "SPECIES"))
-    p.add_argument("--json", action="store_true")
-    args = parser.parse_args(argv)
-    if args.command == "diff":
-        _print(diff(read_xyz(args.start), read_xyz(args.end)), args.json)
-    elif args.command == "rmsd":
-        print(f"{rmsd(read_xyz(args.a), read_xyz(args.b)):.4f}")
-    elif args.command == "measure":
-        if not 2 <= len(args.atoms) <= 4:
-            parser.error("give 2 to 4 atom numbers")
-        for _, rows in read_frames(args.file):
-            print(f"{measure(rows, args.atoms):.4f}")
-    elif args.command == "frames":
-        picked = frames_of(args.file, -1 if args.last else args.index)
-        with open(args.out, "w", encoding="utf-8") as handle:
-            handle.write("".join(format_frame(rows, comment) for comment, rows in picked))
-        print(f"{args.out}: {len(picked)} structures")
-    elif args.command == "trace":
-        if args.input:
-            report = trace_input(args.file, args.input)
-        elif args.atoms:
-            report = trace(args.file, args.atoms, args.to)
-        else:
-            parser.error("give the stage's --input scan.inp or --atoms")
-        _print(report, args.json)
-        if report.get("warnings"):
-            return 1
-    elif args.command == "pathfinder":
-        text = path_finder(args.path, args.output)
-        with open(args.out, "w", encoding="utf-8") as handle:
-            handle.write(text)
-        print(f"{args.out}: {text.count(' energy: ')} structures, energies in Eh")
-    elif args.command == "mode":
-        _print(mode_report(read_xyz(args.ts), read_mode(args.mode), args.atoms), args.json)
-    elif args.command == "displace":
-        rows = displace(read_xyz(args.ts), read_mode(args.mode), read_xyz(args.toward), args.step)
-        comment = f" pushed {args.step} A along the imaginary mode toward {args.toward}"
-        with open(args.out, "w", encoding="utf-8") as handle:
-            handle.write(format_frame(rows, comment))
-        print(f"{args.out}: rmsd to {args.toward} {rmsd(rows, read_xyz(args.toward)):.4f}")
-    elif args.command == "join":
-        text = join(args.stages, args.call, set(args.reverse))
-        with open(args.out, "w", encoding="utf-8") as handle:
-            handle.write(text)
-        print(f"{args.out}: {text.count(' energy: ')} structures")
-    elif args.command == "check":
-        allowed = None
-        if args.mapping:
-            with open(args.mapping, encoding="utf-8") as handle:
-                mapping = json.load(handle)
-            allowed = mapping.get("formed", []) + mapping.get("broken", [])
-        active = drive = species = apart = constrain = None
-        if args.settings:
-            with open(args.settings, encoding="utf-8") as handle:
-                settings = json.load(handle)
-            active = settings.get("active")
-            drive = (settings.get("drive") or {}).get("coordinates")
-            species = settings.get("species")
-            constrain = settings.get("constrain")
-        if args.apart:
-            if not species:
-                parser.error("--apart needs --settings with a species (path.json's `species`)")
-            apart = []
-            for name in args.apart:
-                energy = energy_of(read_frames(name)[-1][0])
-                if energy is None:
-                    parser.error(f"{name} has no `energy:` on its comment line (use xtbopt.xyz)")
-                apart.append(energy)
-        start, end = read_xyz(args.start), read_xyz(args.end)
-        report = check(args.path, start, end, allowed, active, drive, species, apart, constrain)
-        _print(report, args.json)
+    command.add_argument("-o", "--out", required=True)
+
+    command = commands.add_parser("trace")
+    command.add_argument("file")
+    command.add_argument("--input")
+    command.add_argument("--atoms", action="append", nargs="+", type=int)
+    command.add_argument("--to", action="append", type=float)
+    command.add_argument("--json", action="store_true")
+
+    command = commands.add_parser("mode")
+    command.add_argument("ts")
+    command.add_argument("mode")
+    command.add_argument("--atoms", action="append", nargs="+", type=int, default=[])
+    command.add_argument("--json", action="store_true")
+
+    command = commands.add_parser("displace")
+    command.add_argument("ts")
+    command.add_argument("mode")
+    command.add_argument("--toward", required=True)
+    command.add_argument("--step", type=float, default=0.1)
+    command.add_argument("-o", "--out", required=True)
+
+    command = commands.add_parser("pathfinder")
+    command.add_argument("path")
+    command.add_argument("output")
+    command.add_argument("-o", "--out", required=True)
+
+    command = commands.add_parser("join")
+    command.add_argument("out")
+    command.add_argument("stages", nargs="+")
+    command.add_argument("--call", action="append", required=True)
+    command.add_argument("--reverse", action="append", type=int, default=[])
+
+    command = commands.add_parser("check")
+    command.add_argument("path")
+    command.add_argument("start")
+    command.add_argument("end")
+    command.add_argument("--mapping")
+    command.add_argument("--settings")
+    command.add_argument("--apart", nargs=2, metavar=("COMPLEX", "SPECIES"))
+    command.add_argument("--json", action="store_true")
+    return parser
+
+
+# One function per subcommand, described in the text at the top of this file. `parser` is there
+# to refuse arguments that do not fit together: its `error` prints the usage and exits.
+
+
+def _run_diff(args, parser):
+    _print(diff(read_xyz(args.start), read_xyz(args.end)), args.json)
     return 0
+
+
+def _run_rmsd(args, parser):
+    print(f"{rmsd(read_xyz(args.a), read_xyz(args.b)):.4f}")
+    return 0
+
+
+def _run_measure(args, parser):
+    if not 2 <= len(args.atoms) <= 4:
+        parser.error("give 2 to 4 atom numbers")
+    for _, rows in read_frames(args.file):
+        print(f"{measure(rows, args.atoms):.4f}")
+    return 0
+
+
+def _run_frames(args, parser):
+    picked = frames_of(args.file, -1 if args.last else args.index)
+    _write(args.out, "".join(format_frame(rows, comment) for comment, rows in picked))
+    print(f"{args.out}: {len(picked)} structures")
+    return 0
+
+
+def _run_trace(args, parser):
+    """Exit status 1 when the scan barely moved or slipped from its start value."""
+    if args.input:
+        report = trace_input(args.file, args.input)
+    elif args.atoms:
+        report = trace(args.file, args.atoms, args.to)
+    else:
+        parser.error("give the stage's --input scan.inp or --atoms")
+    _print(report, args.json)
+    return 1 if report.get("warnings") else 0
+
+
+def _run_mode(args, parser):
+    _print(mode_report(read_xyz(args.ts), read_mode(args.mode), args.atoms), args.json)
+    return 0
+
+
+def _run_displace(args, parser):
+    rows = displace(read_xyz(args.ts), read_mode(args.mode), read_xyz(args.toward), args.step)
+    comment = f" pushed {args.step} A along the imaginary mode toward {args.toward}"
+    _write(args.out, format_frame(rows, comment))
+    print(f"{args.out}: rmsd to {args.toward} {rmsd(rows, read_xyz(args.toward)):.4f}")
+    return 0
+
+
+def _run_pathfinder(args, parser):
+    text = path_finder(args.path, args.output)
+    _write(args.out, text)
+    print(f"{args.out}: {text.count(' energy: ')} structures, energies in Eh")
+    return 0
+
+
+def _run_join(args, parser):
+    text = join(args.stages, args.call, set(args.reverse))
+    _write(args.out, text)
+    print(f"{args.out}: {text.count(' energy: ')} structures")
+    return 0
+
+
+def _energies_apart(args, parser):
+    """The energies of the complex and the species, each optimised alone (`--apart`)."""
+    energies = []
+    for name in args.apart:
+        energy = energy_of(read_frames(name)[-1][0])
+        if energy is None:
+            parser.error(f"{name} has no `energy:` on its comment line (use xtbopt.xyz)")
+        energies.append(energy)
+    return energies
+
+
+def _run_check(args, parser):
+    allowed = None
+    if args.mapping:
+        mapping = _read_json(args.mapping)
+        allowed = mapping.get("formed", []) + mapping.get("broken", [])
+    settings = _read_json(args.settings) if args.settings else {}
+    active = settings.get("active")
+    drive = (settings.get("drive") or {}).get("coordinates")
+    species = settings.get("species")
+    constrain = settings.get("constrain")
+    apart = None
+    if args.apart:
+        if not species:
+            parser.error("--apart needs --settings with a species (path.json's `species`)")
+        apart = _energies_apart(args, parser)
+    start, end = read_xyz(args.start), read_xyz(args.end)
+    report = check(args.path, start, end, allowed, active, drive, species, apart, constrain)
+    _print(report, args.json)
+    return 0
+
+
+COMMANDS = {
+    "diff": _run_diff,
+    "rmsd": _run_rmsd,
+    "measure": _run_measure,
+    "frames": _run_frames,
+    "trace": _run_trace,
+    "mode": _run_mode,
+    "displace": _run_displace,
+    "pathfinder": _run_pathfinder,
+    "join": _run_join,
+    "check": _run_check,
+}
+
+
+def main(argv=None):
+    """Run one subcommand and return its exit status."""
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    return COMMANDS[args.command](args, parser)
 
 
 if __name__ == "__main__":
