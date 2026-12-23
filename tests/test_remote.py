@@ -617,14 +617,14 @@ def test_files_to_inspect_without_a_prompt_after_them_go_on_after_a_pause(monkey
         shell = keeper.Shell(process=None, tracked=True)  # type: ignore[arg-type]
         viewer: asyncio.Queue = asyncio.Queue()
         shell.viewers.add(viewer)
+        # No await between the two: a slow computer could reach the pause's end there.
         shell.feed(b"\x1b]1337;Inspect=/w/a.out\x07")
-        await asyncio.sleep(0.01)
         shell.feed(b"\x1b]1337;Inspect=/w/b.out\x07")
         assert viewer.qsize() == 2  # only the output so far
-        await asyncio.sleep(0.2)
+        messages = [await asyncio.wait_for(viewer.get(), 10) for _ in range(3)]
         shell.feed(b"\x1b]1337;Inspect=/w/c.out\x07")
         shell.end("closed")
-        return [m for m in (viewer.get_nowait() for _ in range(viewer.qsize()))]
+        return messages + [viewer.get_nowait() for _ in range(viewer.qsize())]
 
     messages = [m for m in asyncio.run(run()) if m["type"] != "output"]
     assert messages == [
