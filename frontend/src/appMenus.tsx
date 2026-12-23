@@ -21,29 +21,13 @@ import type { MenuHeading } from './components/ContextMenu'
 import type { MenuItem } from './components/MoreMenu'
 import { SyncState } from './components/SyncDialogs'
 import { MOD, PALETTE_KEY } from './commands'
+import type { Show } from './dialogs'
 import type { IconName } from './icons'
 import { nodeName } from './names'
 import { groupActions, selectionActions } from './panelActions'
 import { subName } from './subCanvas'
 import { TIDY_MODES } from './tidy'
 import { errorText } from './util'
-
-/** One import dialog at a time; dropped files wait in a queue (WF-04: one or more files). */
-export type ImportRequest = {
-  targetId: string | null
-  files: File[]
-  position: { x: number; y: number } | null
-  /** Create a free species rather than a node (D69). */
-  species?: boolean
-  /** D122e: an output on an SSH server instead of a file here. */
-  remote?: { server: string; path: string }
-  /** D123c: the file read in the Inspect window, staged from its copy. */
-  inspection?: { id: string; name: string }
-  /** D137: a joined scan from the scan editor, shown on this edge only. */
-  pathEdge?: string | null
-  /** D318: a conformer search's ensemble, with the level, charge and multiplicity it ran with. */
-  ensemble?: { method: string; charge: number; multiplicity: number }
-}
 
 export type InspectorSelection = Selection | { kind: 'branch'; id: string }
 
@@ -71,13 +55,13 @@ export type MenuContext = {
   syncing: boolean
 
   // What the entries run.
+  /** Opens a window, menu or dialog. */
+  show: Show
   ask: (target: string, action: string) => void
   reload: () => void
   setError: (error: string) => void
   setView: (view: 'canvas' | 'history' | 'analyses') => void
   setDrawerOpen: (open: boolean) => void
-  setPalette: (open: boolean) => void
-  setShortcuts: (open: boolean) => void
   setSelection: (selection: InspectorSelection) => void
   setMulti: (ids: string[]) => void
   goTo: (id: string) => void
@@ -85,29 +69,14 @@ export type MenuContext = {
   toggleGroup: (id: string) => void
   orderGroup: (id: string) => void
   addNode: (position?: { x: number; y: number }) => void
-  setImportRequest: (request: ImportRequest) => void
   importOnto: (id: string) => void
   copyXyz: (node: Node) => void
   setReferenceId: (id: string) => void
-  setEditingNode: (id: string) => void
-  setRefineNode: (id: string) => void
-  setSinglePoint: (ids: string[]) => void
-  setConformerNode: (id: string) => void
-  setNodeMerge: (merge: [Node, Node | null]) => void
-  setIrcNode: (id: string) => void
-  setNoteEditing: (note: { nodeId: string }) => void
-  setSubDialog: (dialog: { kind: 'new' | 'move'; ids: string[] }) => void
   undoTidy: () => void
-  setPicker: (picker: 'open' | 'create') => void
   close: () => void
   syncNow: () => void
-  setLinking: (linking: boolean) => void
   setShareError: (error: string | null) => void
   setShareOrigins: (origins: boolean) => void
-  setSharing: (sharing: 'ask') => void
-  setArchiving: (archiving: { server: string | null; run: number | null }) => void
-  setShowBases: (show: boolean) => void
-  setShuttingDown: (shuttingDown: boolean) => void
 }
 
 /** An edge's end as the scan editor lists it: the node's label, or the group's. */
@@ -119,7 +88,7 @@ export function endLabel(canvas: Canvas, id: string): string {
 }
 
 function syncItems(app: MenuContext): MenuItem[] {
-  const { investigation, sync, syncing, syncNow, setLinking } = app
+  const { investigation, sync, syncing, syncNow, show } = app
   return investigation.playground
     ? []
     : [
@@ -132,19 +101,16 @@ function syncItems(app: MenuContext): MenuItem[] {
               onSelect: syncNow,
               separated: true,
             }
-          : { label: 'Sync with GitHub…', icon: 'branch', onSelect: () => setLinking(true), separated: true },
+          : { label: 'Sync with GitHub…', icon: 'branch', onSelect: () => show('linking', true), separated: true },
       ]
 }
 
 // D180: the investigation menu's commands; the palette offers them too (D184).
 export function investigationItems(app: MenuContext): MenuItem[] {
-  const {
-    investigation, setPicker, close, setShareError, setShareOrigins, setSharing, setArchiving, setShowBases,
-    setShuttingDown,
-  } = app
+  const { investigation, show, close, setShareError, setShareOrigins } = app
   return [
-    { label: 'New investigation…', icon: 'plus', onSelect: () => setPicker('create') },
-    { label: 'Open investigation…', icon: 'folder', onSelect: () => setPicker('open') },
+    { label: 'New investigation…', icon: 'plus', onSelect: () => show('picker', 'create') },
+    { label: 'Open investigation…', icon: 'folder', onSelect: () => show('picker', 'open') },
     { label: 'Close investigation', icon: 'x', onSelect: close },
     // D235: a playground stays on this computer, so it has no Sync (Q71)
     ...syncItems(app),
@@ -155,7 +121,7 @@ export function investigationItems(app: MenuContext): MenuItem[] {
       onSelect: () => {
         setShareError(null)
         setShareOrigins(true)
-        setSharing('ask')
+        show('sharing', 'ask')
       },
     },
     ...(investigation.playground || investigation.read_only
@@ -165,14 +131,14 @@ export function investigationItems(app: MenuContext): MenuItem[] {
             label: 'Archive to long-term storage…',
             icon: 'folder' as const,
             title: 'Copy the calculations from the work cluster to long-term storage, sorted as the investigation is (D315)',
-            onSelect: () => setArchiving({ server: null, run: null }),
+            onSelect: () => show('archiving', { server: null, run: null }),
           },
         ]),
     {
       label: 'Basis sets',
       icon: 'book',
       title: 'The saved custom basis sets, to inspect and download (D94)',
-      onSelect: () => setShowBases(true),
+      onSelect: () => show('bases', true),
     },
     {
       label: 'Shut down Chembook3D',
@@ -180,7 +146,7 @@ export function investigationItems(app: MenuContext): MenuItem[] {
       danger: true,
       separated: true,
       title: 'Close the investigation and stop Chembook3D',
-      onSelect: () => setShuttingDown(true),
+      onSelect: () => show('shuttingDown', true),
     },
   ]
 }
@@ -247,21 +213,20 @@ function statusItems(app: MenuContext, current: Status, set: (status: Status) =>
 
 // D193: "Move to…" and "Move into new sub-investigation…", for a record or the selection.
 function moveItems(app: MenuContext, ids: string[]): MenuItem[] {
-  const { setSubDialog } = app
+  const { show } = app
   return [
-    { label: 'Move to…', icon: 'layers', separated: true, onSelect: () => setSubDialog({ kind: 'move', ids }) },
+    { label: 'Move to…', icon: 'layers', separated: true, onSelect: () => show('subDialog', { kind: 'move', ids }) },
     {
       label: 'Move into new sub-investigation…',
       icon: 'layers',
-      onSelect: () => setSubDialog({ kind: 'new', ids }),
+      onSelect: () => show('subDialog', { kind: 'new', ids }),
     },
   ]
 }
 
 export function nodeItems(app: MenuContext, node: Node): MenuItem[] {
   const {
-    canvas, referenceId, ask, setReferenceId, importOnto, setEditingNode, setRefineNode, setSinglePoint,
-    setConformerNode, setNodeMerge, setIrcNode, setSelection, setMulti, setNoteEditing, copyXyz,
+    canvas, referenceId, ask, show, setReferenceId, importOnto, setSelection, setMulti, copyXyz,
   } = app
   const species = node.kind === 'species'
   const others = canvas.groups.filter((g) => g.id !== node.group_id)
@@ -287,19 +252,19 @@ export function nodeItems(app: MenuContext, node: Node): MenuItem[] {
       shortcut: 'I',
       onSelect: () => importOnto(node.id),
     },
-    { label: 'Edit structure in 3D…', icon: 'pencil', onSelect: () => setEditingNode(node.id) },
-    node.atom_count > 0 && { label: 'Refine geometry…', icon: 'flask', onSelect: () => setRefineNode(node.id) },
-    node.atom_count > 0 && { label: 'Single point on this computer…', icon: 'flask', onSelect: () => setSinglePoint([node.id]) },
-    node.atom_count > 0 && { label: 'Conformer search (CREST)…', icon: 'flask', onSelect: () => setConformerNode(node.id) },
+    { label: 'Edit structure in 3D…', icon: 'pencil', onSelect: () => show('editingNode', node.id) },
+    node.atom_count > 0 && { label: 'Refine geometry…', icon: 'flask', onSelect: () => show('refineNode', node.id) },
+    node.atom_count > 0 && { label: 'Single point on this computer…', icon: 'flask', onSelect: () => show('singlePoint', [node.id]) },
+    node.atom_count > 0 && { label: 'Conformer search (CREST)…', icon: 'flask', onSelect: () => show('conformerNode', node.id) },
     species &&
       node.atom_count > 0 && {
         label: 'Merge another species into this one…',
         icon: 'layers',
         title: 'D262: the other free species dissolves into this one, its calculations moving onto it',
-        onSelect: () => setNodeMerge([node, null]),
+        onSelect: () => show('nodeMerge', [node, null]),
       },
     !species &&
-      node.role === 'transition_state' && { label: 'IRC…', icon: 'wave', onSelect: () => setIrcNode(node.id) },
+      node.role === 'transition_state' && { label: 'IRC…', icon: 'wave', onSelect: () => show('ircNode', node.id) },
     !species && addToProfile(app, node.id, true),
     !species && {
       label: 'Add to group',
@@ -318,7 +283,7 @@ export function nodeItems(app: MenuContext, node: Node): MenuItem[] {
       })),
     },
     { ...statusItems(app, node.status, (status) => api.updateNode(node.id, { status })), separated: species },
-    !species && { label: 'Add pinned note', icon: 'note', onSelect: () => setNoteEditing({ nodeId: node.id }) },
+    !species && { label: 'Add pinned note', icon: 'note', onSelect: () => show('noteEditing', { nodeId: node.id }) },
     ...(species ? [] : moveItems(app, [node.id])),
     {
       label: 'Copy xyz',
@@ -456,19 +421,19 @@ export function selectionItems(app: MenuContext): MenuItem[] {
 }
 
 function paneItems(app: MenuContext, at: { x: number; y: number }): MenuItem[] {
-  const { addNode, setImportRequest, ask, tidyUndo, undoTidy, setPalette, setShortcuts } = app
+  const { addNode, show, ask, tidyUndo, undoTidy } = app
   return [
     { label: 'Add node here', icon: 'plus', onSelect: () => addNode(at) },
     {
       label: 'Import file here…',
       icon: 'upload',
-      onSelect: () => setImportRequest({ targetId: null, files: [], position: at }),
+      onSelect: () => show('importRequest', { targetId: null, files: [], position: at }),
     },
     { label: 'Fit view', icon: 'fit', shortcut: 'F', separated: true, onSelect: () => ask('canvas', 'fit-all') },
     { label: 'Tidy canvas', icon: 'tidy', onSelect: () => ask('canvas', 'tidy-all'), items: tidyItems(app, 'tidy-all') },
     ...(tidyUndo ? [{ label: 'Undo tidy', icon: 'undo', onSelect: undoTidy } satisfies MenuItem] : []),
-    { label: 'Search and commands…', icon: 'search', shortcut: PALETTE_KEY, onSelect: () => setPalette(true) },
-    { label: 'Keyboard shortcuts', icon: 'keyboard', shortcut: '?', onSelect: () => setShortcuts(true) },
+    { label: 'Search and commands…', icon: 'search', shortcut: PALETTE_KEY, onSelect: () => show('palette', true) },
+    { label: 'Keyboard shortcuts', icon: 'keyboard', shortcut: '?', onSelect: () => show('shortcuts', true) },
   ]
 }
 

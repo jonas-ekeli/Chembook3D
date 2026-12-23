@@ -76,9 +76,6 @@ export type PaletteContext = MenuContext & {
   addSpecies: () => void
   setOpenAnalysis: (id: string | null) => void
   openScanEditor: (targets: ScanEditorTarget[]) => void
-  setShowJobs: (show: boolean) => void
-  setShowLocalJobs: (show: boolean) => void
-  setBuilding: (building: boolean) => void
   openSettings: (section?: string) => void
   selectNode: (id: string, centre: boolean) => void
   selectBranch: (id: string) => void
@@ -94,8 +91,8 @@ export function paletteEntries(app: PaletteContext): PaletteEntry[] {
     selectedEdge, view, setView, mode, chooseMode, filters, setFilters, edgeEnergies, setEdgeEnergies, energyOptions,
     levelOption, levelKey, setEnergyLevel, shownType, setEnergyType, withBsse, setWithBsse, canvasEnergy, drawerOpen,
     setDrawerOpen, drawerPaths, sideTab, setSideTab, remote, settings, setSettings, setError, groupsItems, tidyUndo,
-    undoTidy, ask, addNode, addSpecies, setImportRequest, setOpenAnalysis, openScanEditor, setShowJobs,
-    setShowLocalJobs, setBuilding, openSettings, setShortcuts, selectNode, selectBranch, choose, focusOn, setCanvasId,
+    undoTidy, ask, addNode, addSpecies, show, setOpenAnalysis, openScanEditor, openSettings, selectNode,
+    selectBranch, choose, focusOn, setCanvasId,
     setSelection, setMulti,
   } = app
   const entries: PaletteEntry[] = []
@@ -135,11 +132,11 @@ export function paletteEntries(app: PaletteContext): PaletteEntry[] {
     run()
   }
   command('add-node', 'Add node', 'plus', onCanvas(() => addNode()))
-  const importFiles = () => setImportRequest({ targetId: null, files: [], position: null })
+  const importFiles = () => show('importRequest', { targetId: null, files: [], position: null })
   command('import', 'Import output files…', 'upload', importFiles, { keywords: 'Gaussian ORCA xTB CREST' })
   command('add-species', 'Add free species', 'plus', addSpecies)
   command('import-species', 'Import free species…', 'upload', () =>
-    setImportRequest({ targetId: null, files: [], position: null, species: true }),
+    show('importRequest', { targetId: null, files: [], position: null, species: true }),
   )
   command('view-canvas', 'Go to Canvas', 'hexagon', () => setView('canvas'))
   command('view-history', 'Go to History', 'clock', () => setView('history'))
@@ -247,13 +244,13 @@ export function paletteEntries(app: PaletteContext): PaletteEntry[] {
   for (const st of canvas.steps) filter('steps', st.id, `step ${st.name || 'Unnamed step'}`)
   command('scan-editor', 'Scan editor', 'wave', () => openScanEditor([]))
   // D235 (Q71): cloud jobs need a linked repository, which a playground never has
-  if (!investigation.playground) command('cloud-jobs', 'Cloud jobs', 'cloud', () => setShowJobs(true))
-  command('local-jobs', 'Local jobs', 'flask', () => setShowLocalJobs(true))
+  if (!investigation.playground) command('cloud-jobs', 'Cloud jobs', 'cloud', () => show('jobs', true))
+  command('local-jobs', 'Local jobs', 'flask', () => show('localJobs', true))
   command('claude', sideTab === 'claude' ? 'Hide the Claude panel' : 'Claude panel', 'spark', () =>
     setSideTab(sideTab === 'claude' ? null : 'claude'),
   )
   if (!investigation.read_only)
-    command('build-mechanism', 'Build mechanism from folder…', 'spark', () => setBuilding(true), {
+    command('build-mechanism', 'Build mechanism from folder…', 'spark', () => show('building', true), {
       keywords: 'Claude playground outputs import link',
     })
   if (remote?.enabled)
@@ -285,7 +282,7 @@ export function paletteEntries(app: PaletteContext): PaletteEntry[] {
         },
         { keywords: 'dark mode light mode colours' },
       )
-  command('shortcuts', 'Keyboard shortcuts', 'keyboard', () => setShortcuts(true), { shortcut: '?' })
+  command('shortcuts', 'Keyboard shortcuts', 'keyboard', () => show('shortcuts', true), { shortcut: '?' })
 
   for (const node of [...canvas.nodes, ...canvas.species]) {
     const energy = node.kind === 'species' ? null : cardEnergy(canvasEnergy, node.id)
