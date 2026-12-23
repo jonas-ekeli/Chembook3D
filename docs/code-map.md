@@ -51,7 +51,7 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 - Saga jobs on detach and discard (D311c, D311d): `playgrounds.detach` takes `saga_carry.everything` before the move, keeps it in the "detach" history entry (`saga_jobs`); the folder is renamed whole, so its `saga/` goes with it and nothing is carried (D320a; `saga_carry.migrate` still finishes a detach an older build cut short). `detach_preview.saga_jobs` counts them for `DetachPlaygroundDialog`. `discard`/`discard_preview` refuse while `saga_carry.unfinished` lists a job (`refuse_saga_running`; preview `saga_running`, `refused`), and `DiscardPlaygroundDialog` shows why with Discard off. Tests: `tests/test_playground_detach.py`, `tests/test_playgrounds.py`.
 - Claude (D235i): `api/claude.py` `set_autonomy` passes `backup=False` in a playground (`autonomy.Autonomy.turn_on`); the panel launch passes `claude_panel.Playground` to `prepare`, which adds `PLAYGROUND_GUIDE` to the panel's CLAUDE.md.
 - `routes._investigation_out` adds `playground` (`PlaygroundOut`); `Investigation.name` is "Name (Playground name)" in a playground; `routes._remember` keeps a playground off the recent list and its original on it (`settings.keep_recent`); `/sync/link` refuses a playground. `sync.IGNORED` and `sync._owned`'s local exclusions have `playgrounds/`.
-- Frontend: `components/Playgrounds.tsx` (`NewPlaygroundDialog`, `PlaygroundBand` with Open original and Discard…, `DiscardPlaygroundDialog`), the rows and their menus in `StartPage.tsx` (`PlaygroundRowItem`), `App.tsx` `makePlayground` (lock and upgrade prompts answered through `LockPrompt.again`; `alone` for Claude) and `discarded`, Sync and Cloud jobs hidden when `investigation.playground` is set. "Make a playground first" is `ClaudePanel.tsx`'s `AutonomyDialog` `onPlaygroundFirst`, passed down through `SidePanel`. `util.ts` `relativeTime`, `nextPlaygroundName`, `byteSize`.
+- Frontend: `components/Playgrounds.tsx` (`NewPlaygroundDialog`, `PlaygroundBand` with Open original and Discard…, `DiscardPlaygroundDialog`), the rows and their menus in `StartPage.tsx` (`PlaygroundRowItem`), `App.tsx` `makePlayground` (lock and upgrade prompts answered through `LockPrompt.again`; `alone` for Claude) and `discarded`, Sync and Cloud jobs hidden in `components/AppBar.tsx` when `investigation.playground` is set. "Make a playground first" is `ClaudePanel.tsx`'s `AutonomyDialog` `onPlaygroundFirst`, passed down through `SidePanel`. `util.ts` `relativeTime`, `nextPlaygroundName`, `byteSize`.
 - Tests: `tests/test_playgrounds.py` (T-OPS-08, T-OPS-09, T-OPS-11, T-OPS-12), `tests/portability.py` (T-OPS-10), `e2e/playgrounds.spec.ts` (T-UI-100, T-UI-101).
 
 ## Notebook identity and ownership (F02)
@@ -164,7 +164,7 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 - Routes `api/proposals.py`: `POST /api/mechanism/propose` (MCP write tool `propose_mechanism`; its answer's `next` says to call `tidy_canvas`, since Tidy is the page's own code, D226), `GET /api/proposals` (read tool `list_proposals`), and the person's review, the app's page only (`playgrounds._from_the_page`) and in `test_mcp.py`'s NOT_OFFERED: `POST /api/transitions/{id}/accept`, `/reject`, `/fix` and `POST /api/transitions/accept-high`.
 - Merge review: `playground_merge.proposal_warnings` (open rows of the playground's `transitions`) gives `MergeReviewOut.warnings` and `MergeResultOut.warnings`, never a blocker; `MergePlaygroundDialog` lists them ("Before merging").
 - Own merges (D264c): `api/live.py` `_own_merge`, the `own` rule of `merge_nodes`: in a playground, both nodes and all that is theirs (`_own_nodes`) Claude's own; elsewhere it always asks. A194: two runs (`node_merge.runs`, levels both optimized at; the preview's `runs`) are refused there unless `anyway`.
-- Frontend: `api.ts` `Confidence`, `acceptProposal`, `acceptHighProposals`, `rejectProposal`, `fixProposal`; `Canvas.tsx` `TransitionData.proposal`, the badge button (`ProposalClick` selects the edge) and the "To review" filter (`Filters.review`, not saved with the view; `canvasView.ts` `hiddenCount`, `openProposals`); `FilterMenu.tsx`'s Review box, the canvas bar's "To review (N)" toggle and the palette command in `paletteEntries.ts`; `PathwayInspectors.tsx` `ProposalSection` (evidence, Accept, Fix…, Reject, Accept all high). Tokens `--proposal-{high,medium,low}-{text,bg,border}`.
+- Frontend: `api.ts` `Confidence`, `acceptProposal`, `acceptHighProposals`, `rejectProposal`, `fixProposal`; `Canvas.tsx` `TransitionData.proposal`, the badge button (`ProposalClick` selects the edge) and the "To review" filter (`Filters.review`, not saved with the view; `canvasView.ts` `hiddenCount`, `openProposals`); `FilterMenu.tsx`'s Review box, the "To review (N)" toggle in `components/CanvasBar.tsx` and the palette command in `paletteEntries.ts`; `PathwayInspectors.tsx` `ProposalSection` (evidence, Accept, Fix…, Reject, Accept all high). Tokens `--proposal-{high,medium,low}-{text,bg,border}`.
 - Tests: `tests/test_proposals.py` (T-PANEL-11 to T-PANEL-15), `e2e/playgrounds.spec.ts` (T-UI-118).
 
 ### Playbook and start action (D263 a, f, g, h)
@@ -266,7 +266,7 @@ Routes for all of these are in `api/pathway.py`.
   - a box as `csub` (`SubBox`: + is Expand here, the arrow or a double-click is Open);
   - an expanded box's inside as React Flow children placed from its content's corner (`origins`);
   - an end outside the open canvas as a faded `stub` at the rim, level with the box it joins and its arrows on the facing sides (`StubNode`, D211, D212; a click opens its canvas through `onOpenRecord`).
-- `App.tsx` keeps `canvasId`: `openCanvas` while the box exists, `reveal` opens a selected record's canvas, Esc goes up, the breadcrumb `.crumbs` in the canvas bar.
+- `App.tsx` keeps `canvasId`: `openCanvas` while the box exists, `reveal` opens a selected record's canvas, Esc goes up, the breadcrumb `.crumbs` in the canvas bar (`components/CanvasBar.tsx`).
 - `components/SubInvestigations.tsx` holds `SubInspector`, `NewSubDialog`, `MoveToDialog`, `BoxEndDialog` (an arrow drawn to a box ends at a node inside) and the Dissolve or Delete dialog.
 - Elsewhere (FR-SUB-05): `subCanvas.placeText` ("in <box>", a transition by `transitionCanvas`, the innermost canvas holding both ends) and `placed` name where a record is in the overview's open items, the outline's node search, Ctrl K's node entries (group "Sub-investigations" opens boxes), the drawer's "Continue with" and the Analyses pickers. `openInside` is the card's open count. The outline's `SubInvestigations` section opens canvases.
 - The read-only copy carries `canvas` in its view (`snapshot._view`, `ReaderView.canvas`) with the same breadcrumb, stubs and a box panel.
@@ -283,7 +283,7 @@ Routes for all of these are in `api/pathway.py`.
 
 ## Resume overview (D191)
 
-- `services/overview.py`, route `GET /api/overview` in `api/pathway.py`, shown by `components/Overview.tsx` whenever nothing is selected.
+- `services/overview.py`, route `GET /api/overview` in `api/pathway.py`, shown by `components/Overview.tsx` whenever nothing is selected (chosen in `components/InspectorPane.tsx`).
 - D191: planned transitions fold into one closed line at the end of the open items (`plannedEdges`), so edges drawn between finished nodes do not bury what is still to compute.
 
 ## Remembered view (D105, A52)
@@ -299,12 +299,13 @@ Routes for all of these are in `api/pathway.py`.
 
 ### App
 
+- `App.tsx` holds the state, the effects and the layout; the menus are in `appMenus.tsx`, the palette's entries in `paletteEntries.ts`, the windows in `dialogs.ts` and `components/AppDialogs.tsx`, and the app bar, the canvas bar and the inspector's choice of panel in `components/AppBar.tsx`, `CanvasBar.tsx` and `InspectorPane.tsx`.
 - `App.tsx` holds the selection and the energy view (level, type, reference).
   - `reload` after a change fetches the canvas, the energy options and the energy view side by side, `loadView` keeping only the latest answer.
   - The history is fetched only while History is shown (`e2e/refetch.spec.ts`), `HISTORY_PAGE` entries with **Show older** for more (`HistoryList`'s `older`; also a node's own History).
   - Moving or resizing a note patches `canvas.notes` in place.
-- The app bar (D180): the investigation's commands in the `Menu` of `components/MoreMenu.tsx` on its name, the view tabs, the sync chip `SyncDialogs.SyncChip`.
-- The canvas toolbar under it: Fit and Export are drawn into it by `Canvas.tsx` through a portal (its `tools` prop).
+- The app bar (D180), `components/AppBar.tsx`: the investigation's commands in the `Menu` of `components/MoreMenu.tsx` on its name, the view tabs, the sync chip `SyncDialogs.SyncChip`.
+- The canvas toolbar under it, `components/CanvasBar.tsx`: Fit and Export are drawn into it by `Canvas.tsx` through a portal (its `tools` prop).
 - `components/StartPage.tsx` (D182): the start page with the ways in, the recent investigations (D235: with their playgrounds under them and a ⋯ menu with New playground…), and the Scan editor and Shut down set apart. D229: rows whose folder has no investigation (`recent_missing` from `GET /api/settings`, `settings.missing_recent`) show "Not found"; each row's × calls `DELETE /api/settings/recent` (`settings.forget_recent`). `components/EmptyState.tsx` (D182): what an empty view says, with buttons to start.
 
 ### Menus and command palette (D184)
@@ -428,7 +429,7 @@ Routes for all of these are in `api/pathway.py`.
 
 - `gaussian._parse_step` takes a `Counterpoise=N` step's corrected total (skipping the fragments) and keeps the BSSE as `printed["bsse"]` (`common.BSSE`).
 - An ONIOM step gives its extrapolated energy, with the route word as its method (`gaussian.is_oniom`; `levels.canonical_method` per layer).
-- `energies.bsse_of` reads the BSSE back. A counterpoise job counts as the uncorrected complex unless `Energies(bsse=True)` (`bsse` on `/api/energies/view` and `ProfileIn`; "With BSSE" in `App.tsx`, not remembered).
+- `energies.bsse_of` reads the BSSE back. A counterpoise job counts as the uncorrected complex unless `Energies(bsse=True)` (`bsse` on `/api/energies/view` and `ProfileIn`; "With BSSE" in `components/CanvasBar.tsx`, its state in `App.tsx`, not remembered).
 - Repair `counterpoise_energies`.
 
 ### Temperature, standard state and concentration (D160)
