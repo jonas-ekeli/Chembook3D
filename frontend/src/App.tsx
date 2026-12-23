@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   api,
   HISTORY_PAGE,
-  displayUnit,
   ApiError,
   setInvestigationIdentity,
   energyTypeName,
@@ -19,59 +18,41 @@ import {
   type Investigation,
   type MergeResult,
   type MergeUndo,
-  type MergeReview,
   type PlaygroundRow,
   type Node,
   type Note,
   type NoteLayout,
-  type InspectTarget,
   type LocalJob,
   type ScanEditorTarget,
-  type RemoteServer,
   type RemoteStatus,
   type Settings,
   type SubInvestigation,
-  type SyncConflict,
   type TransitionSides,
   type SyncStatus,
   type ViewState,
 } from './api'
 import { pathwayLabels, pathwayLegend } from './profileStyle'
+import { AppDialogs } from './components/AppDialogs'
+import { useDialogs, type LockPrompt } from './dialogs'
 import { NO_FILTERS, openProposals, type Filters, type Selection, type ViewMode } from './canvasView'
-import { BasisSetsDialog } from './components/BasisSets'
-import { BoxEndDialog, MoveToDialog, NewSubDialog, SubInspector } from './components/SubInvestigations'
+import { SubInspector } from './components/SubInvestigations'
 import { canvasOf, chainOf, subName, subsOf, transitionCanvas, visibleCanvases } from './subCanvas'
-import { CloudJobsDialog } from './components/CloudJobsDialog'
 import { useScanPathImports } from './cloudJobs'
-import { LocalJobsDialog } from './components/LocalJobsDialog'
-import { RefineDialog } from './components/RefineDialog'
-import { ConformerSearchDialog } from './components/ConformerSearchDialog'
-import { MergeNodesDialog, UndoNodeMergeDialog } from './components/MergeNodesDialog'
-import { SinglePointDialog } from './components/SinglePointDialog'
+import { UndoNodeMergeDialog } from './components/MergeNodesDialog'
 import { scanText, tsCheckText, useLocalJobs } from './localJobs'
-import { CanvasPane, type CanvasEnergy, type CanvasContextMenu, type CanvasTarget, type TidySides } from './components/Canvas'
+import { CanvasPane, type CanvasEnergy, type CanvasContextMenu, type TidySides } from './components/Canvas'
 import { EnergyDrawer, type DrawerPath, type DrawerView } from './components/EnergyDrawer'
 import { downloadBlob, errorText } from './util'
 import { SavedPositions, withPositions } from './savedPositions'
 import { FilterMenu } from './components/FilterMenu'
-import { FolderPicker } from './components/FolderPicker'
 import { BuildMechanismDialog } from './components/BuildMechanism'
 import type { BuildRun } from './components/ClaudePanel'
 import { GModelBadge } from './components/GModelBadge'
 import { HistoryList } from './components/HistoryList'
-import { SettingsDialog } from './components/SettingsDialog'
 import { UndoImportDialog } from './components/UndoImportDialog'
-import { BatchImportDialog } from './components/BatchImportDialog'
-import { ImportDialog } from './components/ImportDialog'
-import { InspectWindow } from './components/InspectWindow'
-import { ArchiveWindow, UndoArchiveDialog } from './components/ArchiveWindow'
+import { UndoArchiveDialog } from './components/ArchiveWindow'
 import { runOfReport } from './archive'
-import { ScanEditor } from './components/ScanEditor'
 import { OpenScanEditor } from './scanEditor'
-import { IrcWindow } from './components/IrcWindow'
-import { StructureEditor } from './components/StructureEditor'
-import { RemoteFilesDialog } from './components/RemoteFilesDialog'
-import { Modal } from './components/Modal'
 import {
   DetachPlaygroundDialog,
   DiscardPlaygroundDialog,
@@ -81,11 +62,9 @@ import {
   PlaygroundBand,
 } from './components/Playgrounds'
 import { NodeInspector } from './components/NodeInspector'
-import { NoteEditor } from './components/NoteEditor'
 import { Outline } from './components/Outline'
 import { Overview } from './components/Overview'
 import { AnalysesView } from './components/Analyses'
-import { ClaudeRequestDialog } from './components/ClaudeRequestDialog'
 import { SidePanel, type SideTab } from './components/SidePanel'
 import { HPC, hpcLabel } from './hpc'
 import { LaunchNotices, ShutDownDialog } from './components/ShutDown'
@@ -112,42 +91,24 @@ import { nodeName, recordNames } from './names'
 import { HydrogenDisplay, StericColourSetting, type StericColours } from './display'
 import { setTheme } from './theme'
 import { EnergyNotes } from './components/EnergyNotes'
-import {
-  CloneDialog,
-  ConflictDialog,
-  LinkDialog,
-  SyncChip,
-  UpgradeDialog,
-} from './components/SyncDialogs'
+import { SyncChip } from './components/SyncDialogs'
 import {
   BranchInspector,
   GroupInspector,
-  GroupOrderDialog,
   SelectionInspector,
   TransitionInspector,
 } from './components/PathwayInspectors'
 import { useStable } from './stable'
 import {
-  endLabel,
   investigationItems,
   menuContent,
   nodeOrSpeciesName,
-  type ImportRequest,
   type InspectorSelection,
   type MenuContext,
   type PlaceEntry,
   type Placing,
 } from './appMenus'
 import { paletteEntries, type PaletteContext } from './paletteEntries'
-
-type LockPrompt = {
-  folder: string
-  host?: string
-  openedAt?: string
-  canForce?: boolean
-  /** D235: what Open anyway (or Upgrade) does instead of opening the folder: make a playground of it. */
-  again?: (force: boolean, upgrade: boolean) => void
-}
 
 const EMPTY_CANVAS: Canvas = { nodes: [], species: [], steps: [], branches: [], transitions: [], groups: [], notes: [] }
 
@@ -204,40 +165,15 @@ function App() {
   useEffect(() => {
     if (themeChoice) setTheme(themeChoice)
   }, [themeChoice])
-  const [picker, setPicker] = useState<'open' | 'create' | null>(null)
-  const [lockPrompt, setLockPrompt] = useState<LockPrompt | null>(null)
-  const [showSettings, setShowSettings] = useState(false)
-  // D184: the Settings section the palette opened the dialog on.
-  const [settingsSection, setSettingsSection] = useState<string | undefined>(undefined)
-  const [showBases, setShowBases] = useState(false) // D94
-  const [showJobs, setShowJobs] = useState(false) // D115
-  const [showLocalJobs, setShowLocalJobs] = useState(false) // D213
-  // D315: the Archive window, and the offer made when a terminal names an archive report
-  const [archiving, setArchiving] = useState<{ server: string | null; run: number | null } | null>(null)
-  const [archiveOffer, setArchiveOffer] = useState<{ server: string; run: number | null } | null>(null)
-  const [refineNode, setRefineNode] = useState<string | null>(null) // D213: its Refine geometry dialog
-  const [conformerNode, setConformerNode] = useState<string | null>(null) // D318: its Conformer search dialog
-  // D262: the Merge window: the node kept, and the one merged into it (null: picked, for a free species)
-  const [nodeMerge, setNodeMerge] = useState<[Node, Node | null] | null>(null)
-  const [singlePoint, setSinglePoint] = useState<string[] | null>(null) // D240: the nodes of a single point dialog
-  // D89: the group whose member order list is open
-  const [ordering, setOrdering] = useState<string | null>(null)
+  const { windows, show, hide, closeAll, inspect, openScanEditor } = useDialogs()
+  // Read into constants, so that the callbacks they are used in know they are still set.
+  const { playgroundFor, archiveOffer } = windows
   // Git sync (D71)
   const [sync, setSync] = useState<SyncStatus | null>(null)
   const [syncing, setSyncing] = useState(false)
-  const [linking, setLinking] = useState(false)
-  const [shuttingDown, setShuttingDown] = useState(false) // D180: asked from the investigation menu
   const [canvasTools, setCanvasTools] = useState<HTMLDivElement | null>(null) // D180: Fit and Export
-  const [cloning, setCloning] = useState<{ url: string; name: string } | 'address' | null>(null)
-  const [conflict, setConflict] = useState<SyncConflict | null>(null)
-  const [upgrade, setUpgrade] = useState<Pick<LockPrompt, 'folder' | 'again'> | null>(null)
-  // D235: the start page's playgrounds, and the folder whose New playground… dialog is open
+  // D235: the start page's playgrounds
   const [playgroundRows, setPlaygroundRows] = useState<Record<string, PlaygroundRow[]>>({})
-  const [playgroundFor, setPlaygroundFor] = useState<{ folder: string; name: string } | null>(null)
-  const [discarding, setDiscarding] = useState<string | null>(null)
-  // D236: the playground whose Make its own investigation… dialog is open
-  const [detaching, setDetaching] = useState<string | null>(null)
-  const [merging, setMerging] = useState<{ folder: string; review: MergeReview } | null>(null)
 
   const [view, setView] = useState<'canvas' | 'history' | 'analyses'>('canvas')
   // D83, D86: the selectivity or turnover to show when the Analyses view opens
@@ -259,11 +195,7 @@ function App() {
   const focusOn = (id: string) => setFocus((f) => ({ id, n: (f?.n ?? 0) + 1 }))
   // Done with, so a canvas drawn again later keeps the view it remembers.
   const clearFocus = useCallback(() => setFocus(null), [])
-  // D184: the right-click menu, the command palette, the shortcut list, and the action a menu
-  // asked of the panel that holds it.
-  const [menu, setMenu] = useState<{ x: number; y: number; target: CanvasTarget } | null>(null)
-  const [palette, setPalette] = useState(false)
-  const [shortcuts, setShortcuts] = useState(false)
+  // D184: the action a menu asked of the panel that holds it.
   const [asked, setAsked] = useState<Request | null>(null)
   const ask = (target: string, action: string) => setAsked(request(target, action))
   // D314 (d): where the node or group the menu (or the palette) is on fits on the pathways of the
@@ -276,7 +208,7 @@ function App() {
       setNotice(null)
       if (target.kind === 'node' || target.kind === 'group' || target.kind === 'sub') {
         if (multi.length >= 2 && multi.includes(target.id)) {
-          setMenu({ ...point, target: { kind: 'selection' } })
+          show('menu', { ...point, target: { kind: 'selection' } })
           return
         }
         setSelection({ kind: target.kind, id: target.id })
@@ -287,47 +219,18 @@ function App() {
       } else if (target.kind === 'selection' && multi.length < 2) {
         return
       }
-      setMenu({ ...point, target })
+      show('menu', { ...point, target })
     },
-    [multi],
+    [multi, show],
   )
   const [mode, setMode] = useState<ViewMode>(readMode)
   const [filters, setFilters] = useState<Filters>(NO_FILTERS)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
-  // D193: the sub-investigation whose canvas is open (none: the main canvas); the dialogs that
-  // move things onto another canvas; an arrow drawn to a closed box, to end at a node inside.
+  // D193: the sub-investigation whose canvas is open (none: the main canvas).
   const [canvasId, setCanvasId] = useState<string | null>(null)
-  const [subDialog, setSubDialog] = useState<{ kind: 'new' | 'move'; ids: string[] } | null>(null)
-  const [boxEnd, setBoxEnd] = useState<{ source: string; target: string; sides: TransitionSides } | null>(null)
   const [history, setHistory] = useState<HistoryEntry[]>([])
   const [historyAsked, setHistoryAsked] = useState(HISTORY_PAGE) // D330
-  const [undoing, setUndoing] = useState<HistoryEntry | null>(null) // D102
   const [refreshKey, setRefreshKey] = useState(0)
-  const [importRequest, setImportRequest] = useState<ImportRequest | null>(null)
-  // D97: the folder whose outputs are being imported at once.
-  const [batchFolder, setBatchFolder] = useState<string | null>(null)
-  // D122e: "Import from here" on a server's tab, then the files chosen there.
-  const [remoteFiles, setRemoteFiles] = useState<RemoteServer | null>(null)
-  const [remoteBatch, setRemoteBatch] = useState<{ server: string; paths: string[] } | null>(null)
-  // D123c: the files shown in the Inspect window. D129: several are one list, stepped through in
-  // the window; a new list replaces it.
-  const [inspecting, setInspecting] = useState<{ id: number; targets: InspectTarget[] } | null>(null)
-  const [ircNode, setIrcNode] = useState<string | null>(null) // D131: the node whose IRC window is open
-  const [editingNode, setEditingNode] = useState<string | null>(null) // D139: the Edit structure window's node
-  const inspectCount = useRef(0)
-  const inspect = useCallback((targets: InspectTarget[]) => {
-    if (targets.length === 0) return
-    inspectCount.current += 1
-    setInspecting({ id: inspectCount.current, targets })
-  }, [])
-  // D135: the files the scan editor opened with; a new list opens a new editor.
-  const [scanEditing, setScanEditing] = useState<{ id: number; targets: ScanEditorTarget[] } | null>(null)
-  const openScanEditor = useCallback((targets: ScanEditorTarget[]) => {
-    inspectCount.current += 1
-    setScanEditing({ id: inspectCount.current, targets })
-  }, [])
-  // D85: the pinned note being written: an existing one by id, or a new one on a node.
-  const [noteEditing, setNoteEditing] = useState<{ noteId: string } | { nodeId: string } | null>(null)
   const [inspectorWidth, setInspectorWidth] = useState(520)
   // Energies (FR-EN-01): one level and one energy type for the whole view (EN-2, INV-5).
   const [energyOptions, setEnergyOptions] = useState<EnergyOptions | null>(null)
@@ -341,10 +244,8 @@ function App() {
   const [drawerOpen, setDrawerOpen] = useState(false)
   // D92, D122: the side panel's tab (Claude or an SSH server), or null when it is hidden.
   const [sideTab, setSideTab] = useState<SideTab | null>(null)
-  // D263a: "Build mechanism from folder…": its start dialog, the build the Claude panel of the
-  // investigation in `folder` is to start, and the start page's card, which makes a new
-  // investigation first.
-  const [building, setBuilding] = useState(false)
+  // D263a: "Build mechanism from folder…": the build the Claude panel of the investigation in
+  // `folder` is to start, and the start page's card, which makes a new investigation first.
   const [buildRun, setBuildRun] = useState<(BuildRun & { folder: string }) | null>(null)
   const buildAfterCreate = useRef(false)
   // FR-INV-02: the folder dialog stays open while an investigation is created, and says why one
@@ -375,7 +276,10 @@ function App() {
   // Analyses) and are remembered in the investigation; `drawerKey` starts it anew from them.
   const [drawerView, setDrawerView] = useState<DrawerView | null>(null)
   const placeTarget = (() => {
-    const id = menu ? (menu.target.kind === 'node' || menu.target.kind === 'group' ? menu.target.id : null) : palette ? selection?.id : null
+    const target = windows.menu?.target
+    const id = target
+      ? target.kind === 'node' || target.kind === 'group' ? target.id : null
+      : windows.palette ? selection?.id : null
     const node = canvas.nodes.find((n) => n.id === id)
     return id && (node ? node.kind !== 'species' : canvas.groups.some((g) => g.id === id)) ? id : null
   })()
@@ -429,7 +333,6 @@ function App() {
   // What was saved last; null until the restored view has been seen, which is not saved again.
   // Opening an investigation must not change its database (D71: nothing new to sync).
   const lastSaved = useRef<string | null>(null)
-  const [sharing, setSharing] = useState<'ask' | 'saving' | null>(null)
   const [shareError, setShareError] = useState<string | null>(null)
   // D310, A225: ticked each time the dialog opens, never remembered.
   const [shareOrigins, setShareOrigins] = useState(true)
@@ -567,12 +470,7 @@ function App() {
   /** fresh: the investigation was closed in between (to resolve a sync conflict), so it is
    * shown anew even if it is the one this render still has. */
   const resetInvestigation = (inv: Investigation | null) => {
-    // The Inspect window and the scan editor also work from the start page: only those opened
-    // in an investigation close with it.
-    if (identity.current) {
-      setInspecting(null)
-      setScanEditing(null)
-    }
+    const leaving = !!identity.current
     identity.current = inv?.folder ?? null
     identityVersion.current += 1
     setInvestigationIdentity(identity.current)
@@ -585,40 +483,11 @@ function App() {
     setCanvasId(null)
     setDrawerPaths([])
     setDrawerReference(null)
-    setImportRequest(null)
-    setBatchFolder(null)
-    setRemoteFiles(null)
-    setRemoteBatch(null)
-    setEditingNode(null)
-    setIrcNode(null)
-    setRefineNode(null)
-    setConformerNode(null)
-    setSinglePoint(null)
-    setNodeMerge(null)
-    setArchiving(null)
-    setArchiveOffer(null)
-    setNoteEditing(null)
-    setOrdering(null)
-    setBuilding(false)
-    setMerging(null)
-    // Not on closing: a discarded playground is closed before its dialog has the answer.
-    if (inv) setDiscarding(null)
-    setMenu(null)
-    setPalette(false)
+    closeAll(leaving, inv !== null)
     setPlacing(null)
     setAsked(null)
     setTidied(null)
-    setSubDialog(null)
-    setBoxEnd(null)
-    setUndoing(null)
     setOpenAnalysis(null)
-    setSharing(null)
-    setShowBases(false)
-    setShowSettings(false)
-    setShowJobs(false)
-    setShowLocalJobs(false)
-    setLinking(false)
-    setConflict(null)
     setCanvas(EMPTY_CANVAS)
     setCanvasIn(false)
     setHistory([])
@@ -686,6 +555,7 @@ function App() {
         setError(`Backend not reachable: ${errorText(err)}`)
       },
     )
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- on start, once
   }, [])
 
   // D91: changes Claude (or another tab) makes show at once; Claude's deletes wait for an answer.
@@ -729,7 +599,7 @@ function App() {
   const openEnsemble = (text: string, label: string, method: string, charge: number, multiplicity: number) => {
     const file = new File([text], `${label || 'node'} CREST.xyz`, { type: 'chemical/x-xyz' })
     setView('canvas')
-    setImportRequest({ targetId: null, files: [file], position: null, ensemble: { method, charge, multiplicity } })
+    show('importRequest', { targetId: null, files: [file], position: null, ensemble: { method, charge, multiplicity } })
   }
 
   const localImported = (job: LocalJob) => {
@@ -816,9 +686,6 @@ function App() {
 
   // D91: what this tab shows, for Claude's get_selection ("this node"). The tab used last wins.
   const groupIds = useMemo(() => new Set(canvas.groups.map((g) => g.id)), [canvas.groups])
-  // A free species is kept off the canvas (D69), so the Refine and Single point dialogs look there too.
-  const nodeOrSpecies = (id: string) =>
-    canvas.nodes.find((n) => n.id === id) ?? canvas.species.find((n) => n.id === id)
   useEffect(() => {
     if (!investigation) return
     const many = multi.length >= 2
@@ -849,20 +716,20 @@ function App() {
 
   const openFailed = (folder: string, again?: LockPrompt['again']) => (err: unknown) => {
     if (err instanceof ApiError && err.lock) {
-      setLockPrompt({ folder, host: err.lock.host, openedAt: err.lock.opened_at, canForce: err.lock.can_force, again })
+      show('lockPrompt', { folder, host: err.lock.host, openedAt: err.lock.opened_at, canForce: err.lock.can_force, again })
     } else if (err instanceof ApiError && err.syncConflict) {
-      setConflict(err.syncConflict)
+      show('conflict', err.syncConflict)
     } else if (err instanceof ApiError && err.needsUpgrade) {
-      setUpgrade({ folder, again })
+      show('upgrade', { folder, again })
     } else {
       setError(errorText(err))
     }
   }
 
   const openFolder = (folder: string, force = false, upgradeConfirmed = false) => {
-    setPicker(null)
-    setLockPrompt(null)
-    setUpgrade(null)
+    hide('picker')
+    hide('lockPrompt')
+    hide('upgrade')
     const version = identityVersion.current
     api.openInvestigation(folder, force, upgradeConfirmed).then(
       (inv) => answerStands(version, inv) && opened(inv),
@@ -883,12 +750,12 @@ function App() {
     alone?: { job_limit: number; cloud: boolean; saga_jobs?: boolean },
     then?: (made: Investigation) => void,
   ): Promise<void> => {
-    setLockPrompt(null)
-    setUpgrade(null)
+    hide('lockPrompt')
+    hide('upgrade')
     const version = identityVersion.current
     return api.createPlayground(folder, name, force, upgradeConfirmed, alone).then(
       (inv) => {
-        setPlaygroundFor(null)
+        hide('playgroundFor')
         if (!answerStands(version, inv)) return
         // Shown anew, unless the live link showed it already.
         opened(inv, version === identityVersion.current)
@@ -897,7 +764,7 @@ function App() {
       },
       (err: unknown) => {
         if (err instanceof ApiError && (err.lock || err.needsUpgrade || err.syncConflict)) {
-          setPlaygroundFor(null)
+          hide('playgroundFor')
           openFailed(folder, (f, u) => void makePlayground(folder, name, f, u, alone, then).catch(openFailed(folder)))(err)
           return
         }
@@ -909,8 +776,8 @@ function App() {
   // D235h: Merge… closes what is open, opens the playground's original (as Open does: pulled
   // first, the lock and upgrade prompts asking again) and shows the review over it.
   const startMerge = (folder: string, force = false, upgradeConfirmed = false) => {
-    setLockPrompt(null)
-    setUpgrade(null)
+    hide('lockPrompt')
+    hide('upgrade')
     setError(null)
     const version = identityVersion.current
     api.startMerge(folder, force, upgradeConfirmed).then(
@@ -918,15 +785,15 @@ function App() {
         // The live link may have shown the original already (it follows the switch); the
         // review is shown either way.
         if (answerStands(version, inv)) opened(inv, version === identityVersion.current)
-        setMerging({ folder, review: inv.review })
+        show('merging', { folder, review: inv.review })
       },
       (err: unknown) => openFailed(folder, (f, u) => startMerge(folder, f, u))(err),
     )
   }
 
   const merged = (result: MergeResult) => {
-    const name = merging?.review.playground.name ?? 'the playground'
-    setMerging(null)
+    const name = windows.merging?.review.playground.name ?? 'the playground'
+    hide('merging')
     const { added, changed, removed } = result.counts
     setNotice(
       `Merged ${name}: ${added} added, ${changed} changed, ${removed} removed.` +
@@ -937,7 +804,7 @@ function App() {
 
   // D235j: a playground's merge undone from its history entry.
   const mergeUndone = (result: MergeUndo) => {
-    setUndoing(null)
+    hide('undoing')
     reload()
     setNotice(
       `Undid the merge of ${result.name}.` +
@@ -951,7 +818,7 @@ function App() {
 
   // D235g: a playground discarded (from its band, closing it, or from the start page).
   const discarded = (fromBand: boolean) => {
-    setDiscarding(null)
+    hide('discarding')
     if (fromBand) closed()
     else api.playgrounds().then(setPlaygroundRows, () => undefined)
   }
@@ -959,14 +826,14 @@ function App() {
   // D236: a playground made its own investigation, which is now open (from its band or its row).
   // The dialog stays over the page until the answer arrives, so nothing else was opened meanwhile.
   const detached = (inv: Investigation & { notice: string | null }) => {
-    setDetaching(null)
+    hide('detaching')
     opened(inv, true)
     if (inv.notice) setNotice(inv.notice)
   }
-  const detachDialog = detaching && (
+  const detachDialog = windows.detaching && (
     <DetachPlaygroundDialog
-      folder={detaching}
-      onCancel={() => setDetaching(null)}
+      folder={windows.detaching}
+      onCancel={() => hide('detaching')}
       onDetached={detached}
     />
   )
@@ -986,7 +853,7 @@ function App() {
   }, [investigation, settings?.recent])
 
   const cloneInto = (url: string, folder: string) => {
-    setCloning(null)
+    hide('cloning')
     setNotice(null)
     setError(null)
     const version = identityVersion.current
@@ -1003,7 +870,7 @@ function App() {
       (status) => {
         setSyncing(false)
         setSync(status)
-        if (status.state === 'diverged') setConflict({ ...status, folder: investigation.folder })
+        if (status.state === 'diverged') show('conflict', { ...status, folder: investigation.folder })
         else if (SYNC_PROBLEMS.includes(status.state)) setError(syncMessage(status))
         else setNotice(syncMessage(status))
       },
@@ -1015,17 +882,17 @@ function App() {
   }
 
   const keepCopy = (keep: 'this' | 'github') => {
-    if (!conflict) return
-    const folder = conflict.folder
+    if (!windows.conflict) return
+    const folder = windows.conflict.folder
     // The backend closes the investigation to resolve; it is opened again afterwards.
     if (investigation && investigation.folder === folder) closed()
     api.resolveSync(folder, keep).then(
       () => {
-        setConflict(null)
+        hide('conflict')
         api.openInvestigation(folder).then((inv) => opened(inv, true), openFailed(folder))
       },
       (err: unknown) => {
-        setConflict(null)
+        hide('conflict')
         setError(errorText(err))
       },
     )
@@ -1040,7 +907,7 @@ function App() {
   const closePicker = () => {
     clearCreate()
     buildAfterCreate.current = false
-    setPicker(null)
+    hide('picker')
   }
 
   const createAt = (folder: string, name: string) => {
@@ -1056,7 +923,7 @@ function App() {
         // build dialog (D263a) is still wanted then.
         if (!answerStands(version, inv)) return
         opened(inv)
-        if (build) setBuilding(true)
+        if (build) show('building', true)
       },
       async (err: unknown) => {
         // A folder that holds an investigation already can be opened instead.
@@ -1081,14 +948,14 @@ function App() {
       setSideTab('claude')
     }
     if (investigation.playground) {
-      setBuilding(false)
+      hide('building')
       start(investigation.folder)
       return
     }
     await makePlayground(investigation.folder, null, false, false, { job_limit: run.jobLimit, cloud: run.cloud }, (made) =>
       start(made.folder),
     )
-    setBuilding(false)
+    hide('building')
   }
 
   const close = () => {
@@ -1098,7 +965,7 @@ function App() {
       if (version !== identityVersion.current && identity.current !== null) return
       if (version === identityVersion.current) closed()
       // Closing pushes a linked investigation (FR-SYNC-05).
-      if (status && folder && status.state === 'diverged') setConflict({ ...status, folder })
+      if (status && folder && status.state === 'diverged') show('conflict', { ...status, folder })
       else if (status && SYNC_PROBLEMS.includes(status.state)) setError(syncMessage(status))
     }, (err: unknown) => setError(errorText(err)))
   }
@@ -1160,7 +1027,7 @@ function App() {
   }
 
   const nextImport = () =>
-    setImportRequest((current) => {
+    show('importRequest', (current) => {
       // The Inspect window's copy is no longer needed once its import is done or cancelled.
       if (current?.inspection) void api.closeInspection(current.inspection.id)
       return current && current.files.length > 1
@@ -1307,9 +1174,9 @@ function App() {
     api.updateGroup(id, { layout }).catch((err: unknown) => setError(errorText(err)))
   }, [])
 
-  const orderGroup = useCallback((id: string) => setOrdering(id), [])
+  const orderGroup = useCallback((id: string) => show('ordering', id), [show])
 
-  const openNote = useCallback((noteId: string) => setNoteEditing({ noteId }), [])
+  const openNote = useCallback((noteId: string) => show('noteEditing', { noteId }), [show])
   // Shown at once and saved in the background; nothing else on the canvas changes with it.
   const layoutNote = useCallback(
     (noteId: string, layout: Partial<NoteLayout>) => {
@@ -1372,7 +1239,7 @@ function App() {
   }
 
   const saveSnapshot = () => {
-    setSharing('saving')
+    show('sharing', 'saving')
     setShareError(null)
     // D128: the copy opens on what is shown here.
     const view = {
@@ -1388,11 +1255,11 @@ function App() {
     api.exportSnapshot(drawerPaths, referenceId, view, drawerReference, shareOrigins).then(
       ({ blob, name }) => {
         downloadBlob(blob, name)
-        setSharing(null)
+        hide('sharing')
         setNotice(`Saved “${name}”. It opens in a browser, offline, and cannot be edited.`)
       },
       (err: unknown) => {
-        setSharing('ask')
+        show('sharing', 'ask')
         setShareError(errorText(err))
       },
     )
@@ -1409,515 +1276,52 @@ function App() {
   const multiGroups = multi.map((id) => canvas.groups.find((g) => g.id === id)).filter((g): g is Group => !!g)
   const multiSubs = multi.map((id) => subs.find((b) => b.id === id)).filter((b): b is SubInvestigation => !!b)
 
-  const editedNote = noteEditing && 'noteId' in noteEditing ? canvas.notes.find((n) => n.id === noteEditing.noteId) : null
-  const notedNodeId = editedNote ? editedNote.node_id : noteEditing && 'nodeId' in noteEditing ? noteEditing.nodeId : null
-  const notedNode = notedNodeId ? canvas.nodes.find((n) => n.id === notedNodeId) : undefined
-
   const dialogs = (
-    <StericColourSetting value={stericColours}>
-      {notedNode && (
-        <NoteEditor
-          note={editedNote ?? null}
-          nodeId={notedNode.id}
-          nodeLabel={nodeName(notedNode)}
-          onClose={() => setNoteEditing(null)}
-          onSaved={() => {
-            setNoteEditing(null)
-            reload()
-          }}
-        />
-      )}
-      {picker && (
-        <FolderPicker
-          mode={picker}
-          onCancel={closePicker}
-          onChoose={(folder, name) => (picker === 'open' ? openFolder(folder) : createAt(folder, name))}
-          busy={creating}
-          onEdit={clearCreate}
-          problem={
-            createProblem && (
-              <>
-                {createProblem.message}
-                {createProblem.existing && (
-                  <>
-                    {' '}
-                    <button
-                      className="small"
-                      onClick={() => {
-                        closePicker()
-                        openFolder(createProblem.existing!)
-                      }}
-                    >
-                      Open it
-                    </button>
-                  </>
-                )}
-              </>
-            )
-          }
-        />
-      )}
-      {cloning === 'address' && (
-        <CloneDialog onCancel={() => setCloning(null)} onNext={(url, name) => setCloning({ url, name })} />
-      )}
-      {cloning && cloning !== 'address' && (
-        <FolderPicker
-          mode="create"
-          title="Where to put the investigation"
-          chooseLabel="Copy from GitHub"
-          initialName={cloning.name}
-          onCancel={() => setCloning(null)}
-          onChoose={(folder) => cloneInto(cloning.url, folder)}
-        />
-      )}
-      {linking && (
-        <LinkDialog
-          onCancel={() => setLinking(false)}
-          onLinked={(status) => {
-            setLinking(false)
-            setSync(status)
-            if (investigation) setInvestigation({ ...investigation, linked: true, sync: status })
-            setNotice(syncMessage(status))
-          }}
-        />
-      )}
-      {conflict && <ConflictDialog conflict={conflict} onCancel={() => setConflict(null)} onKeep={keepCopy} />}
-      {upgrade && (
-        <UpgradeDialog
-          folder={upgrade.folder}
-          onCancel={() => setUpgrade(null)}
-          onUpgrade={() => (upgrade.again ? upgrade.again(false, true) : openFolder(upgrade.folder, false, true))}
-        />
-      )}
-      {ordering && canvas.groups.some((g) => g.id === ordering) && (
-        <GroupOrderDialog
-          group={canvas.groups.find((g) => g.id === ordering)!}
-          nodes={canvas.nodes}
-          onClose={() => setOrdering(null)}
-          onChanged={fetchRecords}
-        />
-      )}
-      {lockPrompt && (
-        <Modal
-          title="Investigation may be open elsewhere"
-          onClose={() => setLockPrompt(null)}
-          actions={
-            <>
-              <button onClick={() => setLockPrompt(null)}>Cancel</button>
-              {lockPrompt.canForce !== false && (
-                <button
-                  className="danger"
-                  onClick={() => (lockPrompt.again ? lockPrompt.again(true, false) : openFolder(lockPrompt.folder, true))}
-                >
-                  Open anyway
-                </button>
-              )}
-            </>
-          }
-        >
-          <p>
-            <code>{lockPrompt.folder}</code> was opened on <strong>{lockPrompt.host ?? 'another computer'}</strong>
-            {lockPrompt.openedAt && <> at {new Date(lockPrompt.openedAt + 'Z').toLocaleString()}</>} and has
-            not been closed.
-          </p>
-          {lockPrompt.canForce === false ? (
-            <p>Close the other Chembook3D instance before opening this investigation.</p>
-          ) : (
-            <p>
-              If it is really open there, changes from both places can damage the database, especially in a
-              synced folder. Open it anyway only if you are sure it is closed (for example after a crash).
-            </p>
-          )}
-        </Modal>
-      )}
-      {showJobs && investigation && (
-        <CloudJobsDialog
-          linked={investigation.linked}
-          onClose={() => setShowJobs(false)}
-          onImported={pathImported}
-          onSelectNode={(id) => {
-            setView('canvas')
-            selectNode(id, true)
-          }}
-          onOpenEnsemble={async (job) => {
-            const text = await api.cloudEnsemble(job.id)
-            const spec = job.conformer_search
-            openEnsemble(text, job.node_label ?? job.name, spec?.level_label ?? 'GFN2-xTB', spec?.charge ?? 0, spec?.multiplicity ?? 1)
-          }}
-        />
-      )}
-      {archiving && investigation && (
-        <ArchiveWindow
-          servers={remote?.servers ?? []}
-          serverId={archiving.server}
-          runId={archiving.run}
-          onClose={() => setArchiving(null)}
-          onChanged={reload}
-        />
-      )}
-      {showLocalJobs && investigation && (
-        <LocalJobsDialog
-          jobs={localJobs.jobs}
-          onChanged={localJobs.refresh}
-          onClose={() => setShowLocalJobs(false)}
-          onImported={localImported}
-          onSelectNode={(id) => {
-            setView('canvas')
-            selectNode(id, true)
-          }}
-          onInspect={(job) => inspect([{ path: `${job.node_label} · ${job.level}`, job: job.id }])}
-          onOpenEnsemble={async (job) => {
-            // D318: the search's ensemble goes to the CREST import preview, with the level it ran at
-            const text = await api.localEnsemble(job.id)
-            openEnsemble(text, job.node_label, job.conformer_search?.level_label ?? 'GFN2-xTB', job.charge, job.multiplicity)
-          }}
-          onSettings={() => {
-            setShowLocalJobs(false)
-            setSettingsSection('local')
-            setShowSettings(true)
-          }}
-        />
-      )}
-      {singlePoint && investigation && (
-        <SinglePointDialog
-          nodes={singlePoint.map((id) => nodeOrSpecies(id)).filter((n): n is Node => !!n)}
-          onClose={() => setSinglePoint(null)}
-          onStarted={(jobs) => {
-            localJobs.refresh()
-            const what = jobs.length === 1 ? `A single point of “${jobs[0].node_label}”` : `${jobs.length} single points`
-            setNotice(
-              `${what} with ${jobs[0]?.level ?? ''} started on this computer${jobs.length > 1 ? ', one after another' : ''}; Local jobs shows how ${jobs.length === 1 ? 'it goes' : 'they go'}.`,
-            )
-          }}
-          onSettings={() => {
-            setSinglePoint(null)
-            setSettingsSection('local')
-            setShowSettings(true)
-          }}
-        />
-      )}
-      {nodeMerge && investigation && (
-        <MergeNodesDialog
-          key={nodeMerge.map((n) => n?.id).join('-')}
-          nodes={nodeMerge}
-          candidates={canvas.species}
-          onClose={() => setNodeMerge(null)}
-          onMerged={(into, done) => {
-            choose({ kind: 'node', id: into.id })
-            reload()
-            setNotice(`“${done.from.label || 'Untitled node'}” is merged into “${nodeName(into)}”.`)
-          }}
-        />
-      )}
-      {refineNode && investigation && nodeOrSpecies(refineNode) && (
-        <RefineDialog
-          key={refineNode}
-          node={nodeOrSpecies(refineNode)!}
-          onClose={() => setRefineNode(null)}
-          onStarted={(job) => {
-            localJobs.refresh()
-            setNotice(`Refining “${job.node_label}” with ${job.level} on this computer; Local jobs shows how it goes.`)
-          }}
-          onSettings={() => {
-            setRefineNode(null)
-            setSettingsSection('local')
-            setShowSettings(true)
-          }}
-        />
-      )}
-      {conformerNode && investigation && nodeOrSpecies(conformerNode) && (
-        <ConformerSearchDialog
-          key={conformerNode}
-          node={nodeOrSpecies(conformerNode)!}
-          onClose={() => setConformerNode(null)}
-          onStarted={(where) => {
-            localJobs.refresh()
-            const label = nodeOrSpecies(conformerNode)?.label ?? 'the node'
-            setNotice(
-              where === 'local'
-                ? `CREST conformer search of “${label}” started on this computer; Local jobs shows how it goes and opens the ensemble when it is done.`
-                : `CREST conformer search of “${label}” written as a cloud job; Cloud jobs shows where it stands and opens the ensemble when it is done.`,
-            )
-          }}
-          onSettings={() => {
-            setConformerNode(null)
-            setSettingsSection('local')
-            setShowSettings(true)
-          }}
-        />
-      )}
-      {showBases && (
-        <BasisSetsDialog
-          onClose={() => setShowBases(false)}
-          onSelectNode={(id) => {
-            setView('canvas')
-            selectNode(id, true)
-          }}
-        />
-      )}
-      {showSettings && settings && (
-        <SettingsDialog
-          settings={settings}
-          investigation={investigation ?? null}
-          onSettings={setSettings}
-          onError={setError}
-          onThermoSaved={(s) => {
-            setSettings(s)
-            if (s.thermo_scope === 'investigation') reload()
-          }}
-          onClose={() => setShowSettings(false)}
-          section={settingsSection}
-        />
-      )}
-      {sharing && (
-        <Modal
-          title="Share a read-only copy"
-          onClose={() => setSharing(null)}
-          actions={
-            <>
-              <button onClick={() => setSharing(null)}>Cancel</button>
-              <button className="primary" disabled={sharing === 'saving'} onClick={saveSnapshot}>
-                {sharing === 'saving' ? 'Saving…' : 'Save file'}
-              </button>
-            </>
-          }
-        >
-          <p>
-            Saves this investigation as one HTML file that opens in a current browser, offline, with nothing to install.
-            Send it to a supervisor or co-author: they can look around but cannot change anything.
-          </p>
-          <p>
-            It holds the canvas, notes, calculations and their results, the 3D structures and the energies at every level.
-            Energy profiles and the table show{' '}
-            {drawerPaths.length
-              ? `the ${drawerPaths.length === 1 ? 'pathway' : `${drawerPaths.length} pathways`} in “Profile and table”.`
-              : 'one pathway per branch. To choose others, add them under “Profile and table” first.'}
-          </p>
-          <p className="muted small">
-            Left out: the investigation folder, the output files themselves, and the change history. Notes are included
-            as written.
-          </p>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={shareOrigins}
-              disabled={sharing === 'saving'}
-              onChange={(event) => setShareOrigins(event.target.checked)}
-            />
-            <span>Include where each file came from (device and original path)</span>
-          </label>
-          {shareError && <p role="alert">{shareError}</p>}
-        </Modal>
-      )}
-      {subDialog?.kind === 'new' && (
-        <NewSubDialog
-          canvas={canvas}
-          ids={subDialog.ids}
-          onClose={() => setSubDialog(null)}
-          onDone={(sub) => {
-            setSubDialog(null)
-            setMulti([])
-            choose({ kind: 'sub', id: sub.id })
-            reload()
-          }}
-        />
-      )}
-      {subDialog?.kind === 'move' && (
-        <MoveToDialog
-          canvas={canvas}
-          ids={subDialog.ids}
-          onClose={() => setSubDialog(null)}
-          onDone={() => {
-            setSubDialog(null)
-            setMulti([])
-            reload()
-          }}
-        />
-      )}
-      {boxEnd && (
-        <BoxEndDialog
-          canvas={canvas}
-          {...boxEnd}
-          onClose={() => setBoxEnd(null)}
-          onDone={() => {
-            setBoxEnd(null)
-            reload()
-          }}
-        />
-      )}
-      {importRequest && investigation && (
-        <ImportDialog
-          key={`${importRequest.targetId}-${importRequest.files.length}-${importRequest.files[0]?.name ?? ''}-${importRequest.ensemble?.method ?? ''}-${importRequest.remote?.path ?? ''}-${importRequest.inspection?.id ?? ''}-${importRequest.pathEdge ?? ''}`}
-          file={importRequest.files[0] ?? null}
-          remote={importRequest.remote ?? null}
-          inspection={importRequest.inspection ?? null}
-          pathEdge={importRequest.pathEdge ?? null}
-          ensemble={importRequest.ensemble ?? null}
-          canvasId={openCanvas}
-          target={[...canvas.nodes, ...canvas.species].find((n) => n.id === importRequest.targetId) ?? null}
-          nodes={[...canvas.nodes, ...canvas.species]}
-          asSpecies={importRequest.species ?? false}
-          linked={investigation.linked}
-          energyUnit={displayUnit(settings).unit}
-          energyFactor={displayUnit(settings).factor}
-          queued={Math.max(0, importRequest.files.length - 1)}
-          position={importRequest.position}
-          onClose={nextImport}
-          onImported={(imported, message) => {
-            setNotice(message)
-            choose(imported)
-            // A node the backend placed (no drop point) is brought into view.
-            const placed = !importRequest.position && !importRequest.targetId && !importRequest.pathEdge
-            // An existing node chosen in the preview may be inside a group: the group's card is shown.
-            const card = canvas.nodes.find((n) => n.id === imported.id)?.group_id ?? imported.id
-            if (imported.kind === 'group' || placed) focusOn(card)
-            setView('canvas')
-            reload()
-            nextImport()
-          }}
-          onImportFolder={
-            importRequest.targetId ||
-            importRequest.species ||
-            importRequest.files.length > 0 ||
-            importRequest.remote ||
-            importRequest.inspection
-              ? undefined
-              : (folder) => {
-                  setImportRequest(null)
-                  setBatchFolder(folder)
-                }
-          }
-          onInspect={(paths) => {
-            setImportRequest(null)
-            inspect(paths.map((path) => ({ path })))
-          }}
-          onScanEditor={(paths) => {
-            setImportRequest(null)
-            openScanEditor(paths.map((path) => ({ path })))
-          }}
-        />
-      )}
-      {remoteFiles && investigation && (
-        <RemoteFilesDialog
-          server={remoteFiles}
-          onClose={() => setRemoteFiles(null)}
-          onImport={({ server, paths, batch }) => {
-            setRemoteFiles(null)
-            if (batch) setRemoteBatch({ server, paths })
-            else setImportRequest({ targetId: null, files: [], position: null, remote: { server, path: paths[0] } })
-          }}
-          onInspect={(targets) => {
-            setRemoteFiles(null)
-            inspect(targets)
-          }}
-          onScanEditor={(targets) => {
-            setRemoteFiles(null)
-            openScanEditor(targets)
-          }}
-        />
-      )}
-      {ircNode && investigation && canvas.nodes.some((n) => n.id === ircNode) && (
-        <IrcWindow
-          key={ircNode}
-          node={canvas.nodes.find((n) => n.id === ircNode)!}
-          nodes={[...canvas.nodes, ...canvas.species]}
-          settings={settings}
-          linked={investigation.linked}
-          onClose={() => setIrcNode(null)}
-          onChanged={(message) => {
-            setNotice(message)
-            reload()
-          }}
-          onShowNode={(id) => {
-            setIrcNode(null)
-            selectNode(id, true)
-          }}
-          servers={remote?.servers.filter((s) => s.connected) ?? []}
-        />
-      )}
-      {editingNode && investigation && [...canvas.nodes, ...canvas.species].some((n) => n.id === editingNode) && (
-        <StructureEditor
-          key={editingNode}
-          node={[...canvas.nodes, ...canvas.species].find((n) => n.id === editingNode)!}
-          nodes={[...canvas.nodes, ...canvas.species]}
-          onClose={() => setEditingNode(null)}
-          onSaved={(saved, derived) => {
-            const original = [...canvas.nodes, ...canvas.species].find((n) => n.id === editingNode)
-            setEditingNode(null)
-            changed(
-              saved,
-              derived ? `Saved as a new node derived from “${nodeName(original)}”.` : 'Structure saved.',
-            )
-          }}
-        />
-      )}
-      {scanEditing && (
-        <ScanEditor
-          key={scanEditing.id}
-          targets={scanEditing.targets}
-          settings={settings}
-          edges={
-            investigation
-              ? canvas.transitions.map((t) => ({ id: t.id, name: `${endLabel(canvas, t.source_id)} → ${endLabel(canvas, t.target_id)}` }))
-              : null
-          }
-          servers={remote?.servers.filter((s) => s.connected) ?? []}
-          hidden={Boolean(importRequest)}
-          onImport={(file, edge) => setImportRequest({ targetId: null, files: [file], position: null, pathEdge: edge })}
-          onClose={() => setScanEditing(null)}
-        />
-      )}
-      {inspecting && (
-        <InspectWindow
-          key={inspecting.id}
-          targets={inspecting.targets}
-          settings={settings}
-          canImport={Boolean(investigation)}
-          onClose={() => setInspecting(null)}
-          onScanEditor={(target) => {
-            setInspecting(null)
-            openScanEditor([target])
-          }}
-          onImport={(found) => {
-            setInspecting(null)
-            setImportRequest({
-              targetId: null,
-              files: [],
-              position: null,
-              inspection: { id: found.id, name: found.name },
-            })
-          }}
-        />
-      )}
-      {(batchFolder || remoteBatch) && investigation && (
-        <BatchImportDialog
-          folder={batchFolder ?? ''}
-          remote={remoteBatch}
-          nodes={[...canvas.nodes, ...canvas.species]}
-          linked={investigation.linked}
-          canvasId={openCanvas}
-          onClose={() => {
-            setBatchFolder(null)
-            setRemoteBatch(null)
-          }}
-          onImported={(result, message) => {
-            setBatchFolder(null)
-            setRemoteBatch(null)
-            setNotice(message)
-            const first = result.files.find((f) => f.how === 'new' || f.how === 'derived' || f.how === 'group')
-            if (first?.group_id) choose({ kind: 'group', id: first.group_id })
-            else if (first?.node_id) choose({ kind: 'node', id: first.node_id })
-            if (first) focusOn((first.group_id ?? first.node_id)!)
-            setView('canvas')
-            reload()
-          }}
-        />
-      )}
-      {/* D323: last, so it is over any other window */}
-      {claudeRequests.length > 0 && (
-        <ClaudeRequestDialog key={claudeRequests[0].id} request={claudeRequests[0]} onError={setError} />
-      )}
-    </StericColourSetting>
+    <AppDialogs
+      windows={windows}
+      investigation={investigation}
+      canvas={canvas}
+      settings={settings}
+      remote={remote}
+      openCanvas={openCanvas}
+      stericColours={stericColours}
+      localJobs={localJobs}
+      claudeRequests={claudeRequests}
+      drawerPaths={drawerPaths}
+      creating={creating}
+      createProblem={createProblem}
+      shareError={shareError}
+      shareOrigins={shareOrigins}
+      show={show}
+      hide={hide}
+      inspect={inspect}
+      openScanEditor={openScanEditor}
+      reload={reload}
+      fetchRecords={fetchRecords}
+      setError={setError}
+      setNotice={setNotice}
+      setView={setView}
+      setMulti={setMulti}
+      choose={choose}
+      selectNode={selectNode}
+      focusOn={focusOn}
+      changed={changed}
+      setSettings={setSettings}
+      setSync={setSync}
+      setInvestigation={setInvestigation}
+      setShareOrigins={setShareOrigins}
+      saveSnapshot={saveSnapshot}
+      closePicker={closePicker}
+      clearCreate={clearCreate}
+      openFolder={openFolder}
+      createAt={createAt}
+      cloneInto={cloneInto}
+      keepCopy={keepCopy}
+      nextImport={nextImport}
+      pathImported={pathImported}
+      localImported={localImported}
+      openEnsemble={openEnsemble}
+    />
   )
 
   const toggleNode = (id: string) =>
@@ -2110,7 +1514,7 @@ function App() {
     connect: useStable((source: string, target: string, sides: TransitionSides) =>
       // D193: an arrow to a closed box ends at a node inside it, picked in a dialog.
       subs.some((b) => b.id === source || b.id === target)
-        ? setBoxEnd({ source, target, sides })
+        ? show('boxEnd', { source, target, sides })
         : api.createTransition(source, target, sides).then(reload, (err: unknown) => setError(errorText(err))),
     ),
     moveEnds: useStable((ids: string[], sides: TransitionSides) =>
@@ -2119,11 +1523,11 @@ function App() {
       ),
     ),
     addNode: useStable(addNode),
-    importFiles: useCallback(() => setImportRequest({ targetId: null, files: [], position: null }), []),
+    importFiles: useCallback(() => show('importRequest', { targetId: null, files: [], position: null }), [show]),
     dropFiles: useCallback(
       (files: File[], targetId: string | null, position: { x: number; y: number }) =>
-        setImportRequest({ targetId, files, position }),
-      [],
+        show('importRequest', { targetId, files, position }),
+      [show],
     ),
     dragged: useStable(dragged),
     tidy: useStable(tidy),
@@ -2144,21 +1548,21 @@ function App() {
       <StartPage
         settings={settings}
         error={error}
-        onNew={() => setPicker('create')}
+        onNew={() => show('picker', 'create')}
         onBuild={() => {
           buildAfterCreate.current = true
-          setPicker('create')
+          show('picker', 'create')
         }}
-        onOpen={() => setPicker('open')}
-        onClone={() => setCloning('address')}
+        onOpen={() => show('picker', 'open')}
+        onClone={() => show('cloning', 'address')}
         onScanEditor={() => openScanEditor([])}
         onOpenFolder={openFolder}
         onForget={(folder) => api.forgetRecent(folder).then(setSettings, (err: unknown) => setError(errorText(err)))}
         playgrounds={playgroundRows}
-        onNewPlayground={(folder, name) => setPlaygroundFor({ folder, name })}
-        onDiscardPlayground={setDiscarding}
+        onNewPlayground={(folder, name) => show('playgroundFor', { folder, name })}
+        onDiscardPlayground={(folder) => show('discarding', folder)}
         onMergePlayground={(folder) => startMerge(folder)}
-        onDetachPlayground={setDetaching}
+        onDetachPlayground={(folder) => show('detaching', folder)}
         notices={<LaunchNotices />}
       >
         {dialogs}
@@ -2167,14 +1571,14 @@ function App() {
             original={playgroundFor.name}
             folder={playgroundFor.folder}
             taken={(playgroundRows[playgroundFor.folder] ?? []).map((row) => row.name)}
-            onCancel={() => setPlaygroundFor(null)}
+            onCancel={() => hide('playgroundFor')}
             onMake={(name) => makePlayground(playgroundFor.folder, name)}
           />
         )}
-        {discarding && (
+        {windows.discarding && (
           <DiscardPlaygroundDialog
-            folder={discarding}
-            onCancel={() => setDiscarding(null)}
+            folder={windows.discarding}
+            onCancel={() => hide('discarding')}
             onDiscarded={() => discarded(false)}
           />
         )}
@@ -2288,7 +1692,7 @@ function App() {
       )
   }
 
-  const importOnto = (id: string) => setImportRequest({ targetId: id, files: [], position: null })
+  const importOnto = (id: string) => show('importRequest', { targetId: id, files: [], position: null })
   // As the coordinates' Copy does (FR-3D-06).
   const copyXyz = (node: Node) => {
     if (!node.xyz) return
@@ -2304,26 +1708,23 @@ function App() {
         ? selectSub(id)
         : selectNode(id, true)
   const openSettings = (section?: string) => {
-    setSettingsSection(section)
-    setShowSettings(true)
+    show('settings', { section })
   }
 
   // D184: what the right-click menus (appMenus.tsx) and the palette (paletteEntries.ts) read and run.
   const menuContext: MenuContext = {
     investigation, canvas, subs, expanded, referenceId, multi, multiNodes, multiGroups, multiSubs, placing, tidyUndo,
     sync, syncing,
-    ask, reload, setError, setView, setDrawerOpen, setPalette, setShortcuts, setSelection, setMulti, goTo, setCanvasId,
-    toggleGroup, orderGroup, addNode, setImportRequest, importOnto, copyXyz, setReferenceId, setEditingNode,
-    setRefineNode, setSinglePoint, setConformerNode, setNodeMerge, setIrcNode, setNoteEditing, setSubDialog, undoTidy,
-    setPicker, close, syncNow, setLinking, setShareError, setShareOrigins, setSharing, setArchiving, setShowBases,
-    setShuttingDown,
+    show, ask, reload, setError, setView, setDrawerOpen, setSelection, setMulti, goTo, setCanvasId,
+    toggleGroup, orderGroup, addNode, importOnto, copyXyz, setReferenceId, undoTidy, close, syncNow, setShareError,
+    setShareOrigins,
   }
   const paletteContext: PaletteContext = {
     ...menuContext,
     selectedNode, selectedGroup, selectedSub, selectedEdge, view, mode, chooseMode, filters, setFilters, edgeEnergies,
     setEdgeEnergies, energyOptions, levelOption, levelKey, setEnergyLevel, shownType, setEnergyType, withBsse,
     setWithBsse, canvasEnergy, drawerOpen, drawerPaths, sideTab, setSideTab, remote, settings, setSettings, groupsItems,
-    addSpecies, setOpenAnalysis, openScanEditor, setShowJobs, setShowLocalJobs, setBuilding, openSettings, selectNode,
+    addSpecies, setOpenAnalysis, openScanEditor, openSettings, selectNode,
     selectBranch, choose, focusOn,
   }
 
@@ -2332,18 +1733,18 @@ function App() {
   const onKey = (event: KeyboardEvent) => {
     const target = event.target instanceof HTMLElement ? event.target : null
     if (isPaletteKey(event)) {
-      if (palette) {
+      if (windows.palette) {
         event.preventDefault()
-        setPalette(false)
+        hide('palette')
         return
       }
       if (target?.closest('.xterm, .ketcher-drawer') || dialogOpen()) return
       event.preventDefault()
-      setMenu(null)
-      setPalette(true)
+      hide('menu')
+      show('palette', true)
       return
     }
-    if (palette || menu || shortcuts || dialogOpen() || view !== 'canvas') return
+    if (windows.palette || windows.menu || windows.shortcuts || dialogOpen() || view !== 'canvas') return
     if (typingIn(target)) return
     const onCanvasFocus = !target || target === document.body || target.closest('.canvas') !== null
     if (!onCanvasFocus || target?.closest('button, a, [role="menuitem"]')) return
@@ -2361,7 +1762,7 @@ function App() {
       event.preventDefault()
       action()
     }
-    if (key === '?') run(() => setShortcuts(true))
+    if (key === '?') run(() => show('shortcuts', true))
     else if (key === ' ' && node?.xyz) run(() => ask(node.id, 'open-3d'))
     else if (key === 'Delete' || key === 'Backspace') {
       if (multi.length >= 2) return
@@ -2398,8 +1799,8 @@ function App() {
         }}
         onSelectivity={() => newSelectivity(multiNodes, multiGroups)}
         onEquilibrium={() => newEquilibrium(multiNodes, multiGroups)}
-        onSinglePoint={setSinglePoint}
-        onMerge={(pair) => setNodeMerge(pair)}
+        onSinglePoint={(ids) => show('singlePoint', ids)}
+        onMerge={(pair) => show('nodeMerge', pair)}
         onRenumbered={(node, derived) => {
           choose({ kind: 'node', id: node.id })
           reload()
@@ -2422,8 +1823,7 @@ function App() {
           )
         }}
         onSettings={() => {
-          setSettingsSection('local')
-          setShowSettings(true)
+          show('settings', { section: 'local' })
         }}
         asked={asked}
       />
@@ -2441,26 +1841,26 @@ function App() {
         onSelectBranch={selectBranch}
         onSelectTransition={selectEdge}
         onDeleted={cleared}
-        onImport={() => setImportRequest({ targetId: selectedNode.id, files: [], position: null })}
-        onDropFiles={(files) => setImportRequest({ targetId: selectedNode.id, files, position: null })}
+        onImport={() => show('importRequest', { targetId: selectedNode.id, files: [], position: null })}
+        onDropFiles={(files) => show('importRequest', { targetId: selectedNode.id, files, position: null })}
         onRefresh={fetchRecords}
         isReference={referenceId === selectedNode.id}
         onUseAsReference={() => setReferenceId(selectedNode.id)}
-        onEditNote={(noteId) => setNoteEditing(noteId ? { noteId } : { nodeId: selectedNode.id })}
+        onEditNote={(noteId) => show('noteEditing', noteId ? { noteId } : { nodeId: selectedNode.id })}
         settings={settings}
         servers={remote?.enabled ? remote.servers.filter((s) => s.connected) : []}
-        onIrc={() => setIrcNode(selectedNode.id)}
-        onRefine={() => setRefineNode(selectedNode.id)}
-        onMerge={selectedNode.kind === 'species' ? () => setNodeMerge([selectedNode, null]) : undefined}
+        onIrc={() => show('ircNode', selectedNode.id)}
+        onRefine={() => show('refineNode', selectedNode.id)}
+        onMerge={selectedNode.kind === 'species' ? () => show('nodeMerge', [selectedNode, null]) : undefined}
         onFixMode={(job) => {
           localJobs.refresh()
           setNotice(
             `Fixing the imaginary mode of “${job.node_label}” with ${job.level} on this computer; Local jobs shows how it goes and offers Replace when it ends.`,
           )
         }}
-        onSinglePoint={() => setSinglePoint([selectedNode.id])}
-        onConformerSearch={() => setConformerNode(selectedNode.id)}
-        onEditStructure={() => setEditingNode(selectedNode.id)}
+        onSinglePoint={() => show('singlePoint', [selectedNode.id])}
+        onConformerSearch={() => show('conformerNode', selectedNode.id)}
+        onEditStructure={() => show('editingNode', selectedNode.id)}
         energy={canvasEnergy}
         levelLabel={levelLabel}
         asked={asked}
@@ -2477,7 +1877,7 @@ function App() {
         onSelectNode={(id) => selectNode(id, true)}
         onSelectBranch={selectBranch}
         energy={{ view: shownView, typeName: shownType, settings }}
-        onSinglePoint={setSinglePoint}
+        onSinglePoint={(ids) => show('singlePoint', ids)}
         asked={asked}
       />
     )
@@ -2493,7 +1893,7 @@ function App() {
         onOpen={setCanvasId}
         onToggle={toggleGroup}
         onSelect={goTo}
-        onMoveTo={(ids) => setSubDialog({ kind: 'move', ids })}
+        onMoveTo={(ids) => show('subDialog', { kind: 'move', ids })}
         asked={asked}
       />
     )
@@ -2596,7 +1996,7 @@ function App() {
               gives the key, so the key's own text is left out of the name. */}
           <button
             className="command-search"
-            onClick={() => setPalette(true)}
+            onClick={() => show('palette', true)}
             title={`Search nodes, branches, steps and commands (${PALETTE_KEY})`}
             aria-keyshortcuts={MAC ? 'Meta+K' : 'Control+K'}
           >
@@ -2616,7 +2016,7 @@ function App() {
           {!investigation.playground && (
             <button
               className="quiet"
-              onClick={() => setShowJobs(true)}
+              onClick={() => show('jobs', true)}
               title="Calculations handed to Claude Code cloud sessions (D93, D115)"
             >
               <Icon name="cloud" />
@@ -2625,7 +2025,7 @@ function App() {
           )}
           <button
             className="quiet"
-            onClick={() => setShowLocalJobs(true)}
+            onClick={() => show('localJobs', true)}
             title="Calculations run on this computer, such as Refine geometry (D213)"
           >
             <Icon name="flask" />
@@ -2662,7 +2062,7 @@ function App() {
               status={sync}
               busy={syncing}
               onSync={syncNow}
-              onLink={() => setLinking(true)}
+              onLink={() => show('linking', true)}
             />
           )}
           <button className="quiet icon-only" aria-label="Settings" title="Settings" onClick={() => openSettings()}>
@@ -2674,23 +2074,23 @@ function App() {
             playground={investigation.playground}
             onOpenOriginal={() => openFolder(investigation.playground!.original_folder)}
             onMerge={() => startMerge(investigation.folder)}
-            onDetach={() => setDetaching(investigation.folder)}
-            onDiscard={() => setDiscarding(investigation.folder)}
+            onDetach={() => show('detaching', investigation.folder)}
+            onDiscard={() => show('discarding', investigation.folder)}
           />
         )}
         {investigation.playground && detachDialog}
-        {merging && (
+        {windows.merging && (
           <MergePlaygroundDialog
-            folder={merging.folder}
-            review={merging.review}
-            onCancel={() => setMerging(null)}
+            folder={windows.merging.folder}
+            review={windows.merging.review}
+            onCancel={() => hide('merging')}
             onMerged={merged}
           />
         )}
-        {investigation.playground && discarding && (
+        {investigation.playground && windows.discarding && (
           <DiscardPlaygroundDialog
-            folder={discarding}
-            onCancel={() => setDiscarding(null)}
+            folder={windows.discarding}
+            onCancel={() => hide('discarding')}
             onDiscarded={() => discarded(true)}
           />
         )}
@@ -2815,7 +2215,7 @@ function App() {
             </button>
           </div>
         )}
-        {shuttingDown && <ShutDownDialog onClose={() => setShuttingDown(false)} />}
+        {windows.shuttingDown && <ShutDownDialog onClose={() => hide('shuttingDown')} />}
         <LaunchNotices />
         {(error || notice) && (
           <div className={error ? 'banner error' : 'banner'} role={error ? 'alert' : 'status'}>
@@ -2830,13 +2230,13 @@ function App() {
             The terminal wrote an archive report. Open the Archive window to check it and apply it.
             <button
               onClick={() => {
-                setArchiving({ server: archiveOffer.server, run: archiveOffer.run })
-                setArchiveOffer(null)
+                show('archiving', { server: archiveOffer.server, run: archiveOffer.run })
+                hide('archiveOffer')
               }}
             >
               Open Apply report
             </button>
-            <button className="link" onClick={() => setArchiveOffer(null)}>
+            <button className="link" onClick={() => hide('archiveOffer')}>
               Dismiss
             </button>
           </div>
@@ -2861,9 +2261,9 @@ function App() {
                 selectedNodeIds={multi}
                 onSelectBranch={selectBranch}
                 onAdd={() => addNode()}
-                onImport={() => setImportRequest({ targetId: null, files: [], position: null })}
+                onImport={() => show('importRequest', { targetId: null, files: [], position: null })}
                 onAddSpecies={addSpecies}
-                onImportSpecies={() => setImportRequest({ targetId: null, files: [], position: null, species: true })}
+                onImportSpecies={() => show('importRequest', { targetId: null, files: [], position: null, species: true })}
                 onChanged={(branchId) => {
                   reload()
                   if (branchId) selectBranch(branchId)
@@ -2982,39 +2382,39 @@ function App() {
               labels={labels}
               names={names}
               onSelect={(id) => selectNode(id, true)}
-              onUndo={setUndoing}
+              onUndo={(entry) => show('undoing', entry)}
               older={{ asked: historyAsked, ask: setHistoryAsked }}
             />
-            {undoing && undoing.undo !== 'merge' && undoing.undo !== 'node_merge' && undoing.undo !== 'archive' && (
+            {windows.undoing && windows.undoing.undo !== 'merge' && windows.undoing.undo !== 'node_merge' && windows.undoing.undo !== 'archive' && (
               <UndoImportDialog
-                entry={undoing}
-                onClose={() => setUndoing(null)}
+                entry={windows.undoing}
+                onClose={() => hide('undoing')}
                 onDone={() => {
-                  setUndoing(null)
+                  hide('undoing')
                   reload()
                 }}
               />
             )}
-            {undoing && undoing.undo === 'merge' && (
-              <UndoMergeDialog entry={undoing} onClose={() => setUndoing(null)} onDone={mergeUndone} />
+            {windows.undoing && windows.undoing.undo === 'merge' && (
+              <UndoMergeDialog entry={windows.undoing} onClose={() => hide('undoing')} onDone={mergeUndone} />
             )}
-            {undoing && undoing.undo === 'archive' && (
+            {windows.undoing && windows.undoing.undo === 'archive' && (
               <UndoArchiveDialog
-                entry={undoing}
-                onClose={() => setUndoing(null)}
+                entry={windows.undoing}
+                onClose={() => hide('undoing')}
                 onDone={() => {
-                  setUndoing(null)
+                  hide('undoing')
                   reload()
                   setNotice('Undid the archive report: the outputs have their old origins again.')
                 }}
               />
             )}
-            {undoing && undoing.undo === 'node_merge' && (
+            {windows.undoing && windows.undoing.undo === 'node_merge' && (
               <UndoNodeMergeDialog
-                entry={undoing}
-                onClose={() => setUndoing(null)}
+                entry={windows.undoing}
+                onClose={() => hide('undoing')}
                 onDone={(result) => {
-                  setUndoing(null)
+                  hide('undoing')
                   reload()
                   setNotice(`Undid the merge: “${result.from_label}” is back.`)
                 }}
@@ -3028,14 +2428,14 @@ function App() {
             onTab={setSideTab}
             remote={remote}
             onRemoteChanged={loadRemote}
-            onImportFrom={setRemoteFiles}
+            onImportFrom={(server) => show('remoteFiles', server)}
             onInspect={inspect}
             onScanEditor={openScanEditor}
-            onArchive={(server) => setArchiving({ server: server.id, run: null })}
+            onArchive={(server) => show('archiving', { server: server.id, run: null })}
             onArchiveReport={(server, path) =>
               void api.archiveState().then(
-                (found) => setArchiveOffer({ server, run: runOfReport(found.runs, server, path)?.id ?? null }),
-                () => setArchiveOffer({ server, run: null }),
+                (found) => show('archiveOffer', { server, run: runOfReport(found.runs, server, path)?.id ?? null }),
+                () => show('archiveOffer', { server, run: null }),
               )
             }
             onCwd={followCwd}
@@ -3045,31 +2445,31 @@ function App() {
             }
             build={buildRun?.folder === investigation.folder ? buildRun : null}
             onBuildTaken={() => setBuildRun(null)}
-            onBuildMechanism={() => setBuilding(true)}
+            onBuildMechanism={() => show('building', true)}
           />
-          {building && (
+          {windows.building && (
             <BuildMechanismDialog
               playground={investigation.playground != null}
-              onCancel={() => setBuilding(false)}
+              onCancel={() => hide('building')}
               onStart={startBuild}
             />
           )}
         </div>
         {dialogs}
         <KeyListener onKey={onKey} />
-        {menu && (
+        {windows.menu && (
           <ContextMenu
-            key={`${menu.x},${menu.y}`}
-            x={menu.x}
-            y={menu.y}
-            content={() => menuContent(menuContext, menu)}
-            onClose={() => setMenu(null)}
+            key={`${windows.menu.x},${windows.menu.y}`}
+            x={windows.menu.x}
+            y={windows.menu.y}
+            content={() => menuContent(menuContext, windows.menu)}
+            onClose={() => hide('menu')}
           />
         )}
-        {palette && (
-          <CommandPalette build={() => paletteEntries(paletteContext)} onClose={() => setPalette(false)} onShortcuts={() => setShortcuts(true)} />
+        {windows.palette && (
+          <CommandPalette build={() => paletteEntries(paletteContext)} onClose={() => hide('palette')} onShortcuts={() => show('shortcuts', true)} />
         )}
-        {shortcuts && <ShortcutsDialog onClose={() => setShortcuts(false)} />}
+        {windows.shortcuts && <ShortcutsDialog onClose={() => hide('shortcuts')} />}
       </div>
     </Displays>
   )
