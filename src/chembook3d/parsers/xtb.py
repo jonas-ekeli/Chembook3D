@@ -20,6 +20,8 @@ is not imported (its results are in the output) but can be inspected (D123c,
 
 import re
 import shlex
+from dataclasses import replace
+from typing import NamedTuple
 
 from chembook3d.parsers.common import (
     Criterion,
@@ -165,11 +167,13 @@ def _read_final_structure(lines: list[str], start: int) -> list[Atom]:
 
 
 def _read_values(lines: list[str], start: int, pattern: re.Pattern[str]) -> list[str]:
-    values = []
-    i = start + 1
-    while i < len(lines) and pattern.match(lines[i]):
-        values += pattern.match(lines[i]).group(1).split()
-        i += 1
+    """The words of the table under lines[start], whose rows match `pattern`."""
+    values: list[str] = []
+    for line in lines[start + 1 :]:
+        match = pattern.match(line)
+        if match is None:
+            break
+        values += match.group(1).split()
     return values
 
 
@@ -192,6 +196,11 @@ _CYCLE_ENERGY = re.compile(
 _CYCLE_GNORM = re.compile(r"^\s+gradient norm\s*:\s*(" + _FLOAT + ")")
 _ENERGY_THRESHOLD = re.compile(r"^\s+:\s+energy convergence\s+(" + _FLOAT + ") Eh")
 _GRADIENT_THRESHOLD = re.compile(r"^\s+:\s+grad\. convergence\s+(" + _FLOAT + ") Eh")
+# The SETUP block of the thermochemistry.
+_LINEAR = re.compile(r"^\s+:\s+linear\?\s+(true|false)")
+_POINT_GROUP = re.compile(r"^\s+:\s+symmetry\s+(\S+)\s+:")
+_SCALING = re.compile(r"^\s+:\s+scaling factor\s+(\d*\.?\d+)\s+:")
+_SYMMETRY_NUMBER = re.compile(r"^\s+:\s+rotational number\s+(\d+)\s+:")
 
 
 def criteria(change: float | None, gnorm: float | None, thresholds: tuple[float, float]):
@@ -253,81 +262,166 @@ def _atom_count(lines: list[str]) -> int | None:
     return max(atoms, default=None)
 
 
-def _parse_block(lines: list[str], step: ParsedStep, atom_count: int | None = None) -> None:
-    energies: list[float] = []
-    total: float | None = None
-    raw_frequencies: list[float] = []
-    reduced_masses: list[float] = []
-    linear: bool | None = None  # None until the thermo setup says
-    scale: str | None = None  # D163: the "scaling factor" of the thermo setup
-    cycle: tuple[float | None, float | None] = (None, None)  # D123b: the last cycle's change, gnorm
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        stripped = line.strip()
-        if match := _CYCLE_ENERGY.match(line):
-            cycle = (float(match.group(1)), None)
-        elif cycle[0] is not None and (match := _CYCLE_GNORM.match(line)):
-            cycle = (cycle[0], float(match.group(1)))
-        elif stripped == "final structure:":
-            atoms = _read_final_structure(lines, i)
-            if atoms:
-                step.geometries.append(atoms)
-        elif "GEOMETRY OPTIMIZATION CONVERGED" in line:
-            step.optimization_converged = True
-        elif "FAILED TO CONVERGE GEOMETRY OPTIMIZATION" in line:
-            step.optimization_converged = False
-        elif stripped.startswith("projected vibrational frequencies") and not raw_frequencies:
-            raw_frequencies = [float(v) for v in _read_values(lines, i, _EIGVAL)]
-        elif stripped == "reduced masses (amu)" and not reduced_masses:
-            pairs = _read_values(lines, i, _MASSES)
-            reduced_masses = [float(v) for v in pairs if not v.endswith(":")]
-        elif match := re.match(r"^\s+:\s+linear\?\s+(true|false)", line):
-            linear = match.group(1) == "true"
-        elif match := re.match(r"^\s+:\s+symmetry\s+(\S+)\s+:", line):
-            step.thermo["point_group"] = match.group(1).upper()
-        elif match := re.match(r"^\s+:\s+scaling factor\s+(\d*\.?\d+)\s+:", line):
-            scale = match.group(1)
-        elif match := re.match(r"^\s+:\s+rotational number\s+(\d+)\s+:", line):
-            step.thermo["symmetry_number"] = int(match.group(1))
-        elif stripped.startswith("T/K") and "G(T)/Eh" in line and i + 2 < len(lines):
-            # The first row of the table below: T/K, H(0)-H(T)+PV, H(T), T*S, G(T)
-            row = lines[i + 2].split()
-            if "temperature" not in step.thermo and len(row) == 5:
-                step.thermo["temperature"] = float(row[0])
-        else:
-            for key, pattern in _SUMMARY.items():
-                if (match := pattern.match(line)) is not None:
-                    value = float(match.group(1))
-                    if key == "energy":
-                        energies.append(value)
-                    elif key == "total":
-                        total = value
-                    else:
-                        step.thermo[key] = value
-                        step.printed[key] = stripped.strip("|: ")
-                    break
-        i += 1
+class _StepReader:
+    """Reads one job step of an output into `step`, line by line, as Gaussian's reader does.
 
-    step.scf_energy = total if total is not None else (energies[-1] if energies else None)
-    thresholds = thresholds_of(lines)
-    if step.geometries and cycle[0] is not None and thresholds is not None:
-        # The final structure is the last cycle's: its energy change and gradient norm.
-        step.geometry_criteria = [[] for _ in step.geometries[:-1]]
-        step.geometry_criteria.append(criteria(*cycle, thresholds))
-    if raw_frequencies:
-        kept = _vibrations(raw_frequencies, linear, atom_count)
-        step.frequencies = [raw_frequencies[n] for n in kept]
-        if len(reduced_masses) == len(raw_frequencies):
-            step.reduced_masses = [reduced_masses[n] for n in kept]
-    if linear:
-        step.thermo["point_group"] = "C*V" if step.thermo.get("point_group") == "C*V" else "D*H"
-    if "h" in step.thermo and step.scf_energy is not None:
-        step.thermo["h_corr"] = step.thermo["h"] - step.scf_energy
-    if "zpe" in step.thermo and step.scf_energy is not None:
-        step.thermo["e_zpe"] = step.scf_energy + step.thermo["zpe"]
-    # D163: xTB's G is its modified RRHO (low modes mixed with free rotors, "rotor cutoff").
-    set_thermo_model(step, "mRRHO", scale)
+    `read` shows each line to the `_read_…` methods in the order of `_LINE_READERS`; the first
+    one that knows the line keeps what it says and returns True. When the lines run out, the
+    `_settle_…` methods decide what the step's energy, convergence and vibrations are."""
+
+    def __init__(self, lines: list[str], step: ParsedStep, atom_count: int | None):
+        """`atom_count`: None when it is not known, or atoms are frozen (see `_vibrations`)."""
+        self.lines = lines
+        self.this_line = 0  # the index of the line being read
+        self.step = step
+        self.atom_count = atom_count
+        # The energy of the last summary block (`:: total energy`), and the total of the closing
+        # table, which counts when it is there.
+        self.summary_energy: float | None = None
+        self.closing_energy: float | None = None
+        # D123b: the last optimization cycle's energy change and gradient norm.
+        self.cycle_change: float | None = None
+        self.cycle_gnorm: float | None = None
+        # As printed, with the translations and rotations.
+        self.frequencies: list[float] = []
+        self.reduced_masses: list[float] = []
+        self.linear: bool | None = None  # None until the thermo setup says
+        self.scale: str | None = None  # D163: the "scaling factor" of the thermo setup
+
+    def read(self) -> None:
+        for index, line in enumerate(self.lines):
+            self.this_line = index
+            for read_line in self._LINE_READERS:
+                if read_line(self, line):
+                    break
+
+        self._settle_energy()
+        self._settle_criteria()
+        self._settle_vibrations()
+        self._settle_thermochemistry()
+
+    # ---------- one line at a time ----------
+
+    def _read_cycle(self, line: str) -> bool:
+        if match := _CYCLE_ENERGY.match(line):
+            self.cycle_change = float(match.group(1))
+            self.cycle_gnorm = None  # this cycle's is still to come
+        elif self.cycle_change is not None and (match := _CYCLE_GNORM.match(line)):
+            self.cycle_gnorm = float(match.group(1))
+        else:
+            return False
+        return True
+
+    def _read_optimization_result(self, line: str) -> bool:
+        if line.strip() == "final structure:":
+            atoms = _read_final_structure(self.lines, self.this_line)
+            if atoms:
+                self.step.geometries.append(atoms)
+        elif "GEOMETRY OPTIMIZATION CONVERGED" in line:
+            self.step.optimization_converged = True
+        elif "FAILED TO CONVERGE GEOMETRY OPTIMIZATION" in line:
+            self.step.optimization_converged = False
+        else:
+            return False
+        return True
+
+    def _read_vibrations(self, line: str) -> bool:
+        """The first table of frequencies and the first of reduced masses."""
+        title = line.strip()
+        if title.startswith("projected vibrational frequencies") and not self.frequencies:
+            values = _read_values(self.lines, self.this_line, _EIGVAL)
+            self.frequencies = [float(value) for value in values]
+        elif title == "reduced masses (amu)" and not self.reduced_masses:
+            words = _read_values(self.lines, self.this_line, _MASSES)  # `1: 11.52 2: 9.87 …`
+            self.reduced_masses = [float(word) for word in words if not word.endswith(":")]
+        else:
+            return False
+        return True
+
+    def _read_thermo_setup(self, line: str) -> bool:
+        if match := _LINEAR.match(line):
+            self.linear = match.group(1) == "true"
+        elif match := _POINT_GROUP.match(line):
+            self.step.thermo["point_group"] = match.group(1).upper()
+        elif match := _SCALING.match(line):
+            self.scale = match.group(1)
+        elif match := _SYMMETRY_NUMBER.match(line):
+            self.step.thermo["symmetry_number"] = int(match.group(1))
+        else:
+            return False
+        return True
+
+    def _read_temperature(self, line: str) -> bool:
+        """The temperature, from the first row of the table T/K, H(0)-H(T)+PV, H(T), T*S, G(T),
+        two lines below its column titles."""
+        if not (line.strip().startswith("T/K") and "G(T)/Eh" in line):
+            return False
+        first_row = self.this_line + 2
+        if first_row < len(self.lines) and "temperature" not in self.step.thermo:
+            values = self.lines[first_row].split()
+            if len(values) == 5:
+                self.step.thermo["temperature"] = float(values[0])
+        return True
+
+    def _read_summary(self, line: str) -> bool:
+        """The energies of the summary block and of the closing table."""
+        for key, pattern in _SUMMARY.items():
+            match = pattern.match(line)
+            if match is None:
+                continue
+            value = float(match.group(1))
+            if key == "energy":
+                self.summary_energy = value
+            elif key == "total":
+                self.closing_energy = value
+            else:
+                self.step.thermo[key] = value
+                self.step.printed[key] = line.strip().strip("|: ")
+            return True
+        return False
+
+    _LINE_READERS = (
+        _read_cycle,
+        _read_optimization_result,
+        _read_vibrations,
+        _read_thermo_setup,
+        _read_temperature,
+        _read_summary,
+    )
+
+    # ---------- when every line has been read ----------
+
+    def _settle_energy(self) -> None:
+        self.step.scf_energy = self.closing_energy
+        if self.closing_energy is None:
+            self.step.scf_energy = self.summary_energy
+
+    def _settle_criteria(self) -> None:
+        """The final structure is the last cycle's: its energy change and gradient norm."""
+        thresholds = thresholds_of(self.lines)
+        if not self.step.geometries or self.cycle_change is None or thresholds is None:
+            return
+        self.step.geometry_criteria = [[] for _ in self.step.geometries]
+        self.step.geometry_criteria[-1] = criteria(self.cycle_change, self.cycle_gnorm, thresholds)
+
+    def _settle_vibrations(self) -> None:
+        kept = _vibrations(self.frequencies, self.linear, self.atom_count)
+        self.step.frequencies = [self.frequencies[i] for i in kept]
+        if len(self.reduced_masses) == len(self.frequencies):
+            self.step.reduced_masses = [self.reduced_masses[i] for i in kept]
+
+    def _settle_thermochemistry(self) -> None:
+        """Adds what xTB does not print: a linear molecule's point group, and the enthalpy's
+        correction and the zero-point corrected energy, both relative to the step's energy."""
+        thermo, energy = self.step.thermo, self.step.scf_energy
+        if self.linear and thermo.get("point_group") != "C*V":
+            thermo["point_group"] = "D*H"
+        if "h" in thermo and energy is not None:
+            thermo["h_corr"] = thermo["h"] - energy
+        if "zpe" in thermo and energy is not None:
+            thermo["e_zpe"] = energy + thermo["zpe"]
+        # D163: xTB's G is its modified RRHO (low modes mixed with free rotors, "rotor cutoff").
+        set_thermo_model(self.step, "mRRHO", self.scale)
 
 
 _CONSTRAINING = re.compile(r"^\s*constraining\s+(\w+)((?:\s+\d+)+)", re.IGNORECASE)
@@ -360,33 +454,36 @@ def _termination(lines: list[str]) -> str:
 
 
 def _charge_multiplicity(lines: list[str], args: list[str]) -> tuple[int | None, int | None]:
-    charge = _flag_value(args, "--chrg", "-c")
-    unpaired = _flag_value(args, "--uhf", "-u")
-    value = None
-    if charge is not None:
-        try:
-            value = int(charge)
-        except ValueError:
-            value = None
-    if value is None:
-        for line in lines:
-            if match := re.match(r"^\s+:: total charge\s+(" + _FLOAT + ") e", line):
-                value = round(float(match.group(1)))
-                break
-    electrons = None
+    """The charge and multiplicity of the command line `args`, else as the output prints them."""
+    charge = _int(_flag_value(args, "--chrg", "-c"))
+    if charge is None:
+        charge = _printed_charge(lines)
+    electrons = _printed_electrons(lines)
+    unpaired = _int(_flag_value(args, "--uhf", "-u"))
+    if unpaired is not None:
+        return charge, unpaired + 1
+    if electrons is None:
+        return charge, None
+    return charge, _lowest_multiplicity(electrons)
+
+
+def _printed_charge(lines: list[str]) -> int | None:
+    for line in lines:
+        if match := re.match(r"^\s+:: total charge\s+(" + _FLOAT + ") e", line):
+            return round(float(match.group(1)))
+    return None
+
+
+def _printed_electrons(lines: list[str]) -> int | None:
     for line in lines[:2000]:
         if match := re.search(r":\s+# electrons\s+(\d+)\s+:", line):
-            electrons = int(match.group(1))
-            break
-    if unpaired is not None:
-        try:
-            return value, int(unpaired) + 1
-        except ValueError:
-            pass
-    if electrons is None:
-        return value, None
-    # xTB's default: all electrons paired, or one unpaired for an odd count.
-    return value, 1 if electrons % 2 == 0 else 2
+            return int(match.group(1))
+    return None
+
+
+def _lowest_multiplicity(electrons: int) -> int:
+    """xTB's default: all electrons paired, or one unpaired for an odd count."""
+    return 1 if electrons % 2 == 0 else 2
 
 
 def _version(lines: list[str]) -> str | None:
@@ -411,19 +508,20 @@ def parse(text: str) -> ParsedFile:
     frozen = any("frozen atom" in description for description in held)
     atom_count = None if frozen else _atom_count(lines)
 
-    chunks = [(lines, route.job_type)]
+    parts = [(lines, route.job_type)]
     if route.compound_freq:
-        start = next((n for n, line in enumerate(lines) if "Numerical Hessian" in line), None)
-        if start is not None:
-            chunks = [(lines[:start], "optimization"), (lines[start:], "frequency")]
+        hessian = next((n for n, line in enumerate(lines) if "Numerical Hessian" in line), None)
+        if hessian is not None:
+            parts = [(lines[:hessian], "optimization"), (lines[hessian:], "frequency")]
 
     steps: list[ParsedStep] = []
-    for n, (chunk, job_type) in enumerate(chunks, start=1):
-        step_route = Route(**{**route.__dict__, "job_type": job_type, "compound_freq": False})
-        step = ParsedStep(index=n, route=step_route, charge=charge, multiplicity=multiplicity)
-        _parse_block(chunk, step, atom_count)
-        step.termination = "normal" if n < len(chunks) else termination
-        if n > 1 and not step.geometries and steps[-1].geometries:
+    for number, (part, job_type) in enumerate(parts, start=1):
+        step_route = replace(route, job_type=job_type, compound_freq=False)
+        step = ParsedStep(index=number, route=step_route, charge=charge, multiplicity=multiplicity)
+        _StepReader(part, step, atom_count).read()
+        # A step followed by another one finished; the last one ends with the file.
+        step.termination = "normal" if number < len(parts) else termination
+        if steps and not step.geometries and steps[-1].geometries:
             step.geometries = [steps[-1].geometries[-1]]
         if job_type == "optimization":
             step.optimization_converged = bool(step.optimization_converged)
@@ -504,35 +602,55 @@ def _int(value: str | None) -> int | None:
         return None
 
 
-def _frames(text: str) -> tuple[list[tuple[dict[str, str], list[str], list[Atom]]], bool]:
+class _Frame(NamedTuple):
+    """One structure of such a file: its atoms and what its comment line says (`_comment`)."""
+
+    keys: dict[str, str]
+    call: list[str]
+    atoms: list[Atom]
+
+
+def _frames(text: str) -> tuple[list[_Frame], bool]:
     """Every whole structure in the file, and whether the file ended inside one."""
     lines = text.lstrip("\ufeff").splitlines()
-    frames = []
+    frames: list[_Frame] = []
     i = 0
     while i < len(lines):
-        if not lines[i].strip():
+        header = lines[i].strip()
+        if not header:
             i += 1
             continue
-        header = lines[i].strip()
         if not header.isdigit() or i + 1 >= len(lines):
             return frames, True
         count = int(header)
         keys, call = _comment(lines[i + 1])
-        atoms = []
-        for number in range(i + 2, i + 2 + count):
-            parts = lines[number].split() if number < len(lines) else []
-            element = element_of(parts[0]) if len(parts) >= 4 else None
-            if element is None:
-                return frames, True
-            try:
-                atoms.append(Atom(element, *(float(v) for v in parts[1:4])))
-            except ValueError:
-                return frames, True
-        if frames and [a.element for a in atoms] != [a.element for a in frames[0][2]]:
+        atoms = _frame_atoms(lines[i + 2 : i + 2 + count])
+        if len(atoms) != count:
+            return frames, True
+        if frames and not _same_elements(atoms, frames[0].atoms):
             raise NotXtbOutput(f"structure {len(frames) + 1} has different atoms")
-        frames.append((keys, call, atoms))
+        frames.append(_Frame(keys, call, atoms))
         i += 2 + count
     return frames, False
+
+
+def _frame_atoms(rows: list[str]) -> list[Atom]:
+    """The atoms of a structure's rows, up to the first row that is not a whole atom."""
+    atoms: list[Atom] = []
+    for row in rows:
+        words = row.split()
+        element = element_of(words[0]) if len(words) >= 4 else None
+        if element is None:
+            break
+        try:
+            atoms.append(Atom(element, *(float(value) for value in words[1:4])))
+        except ValueError:
+            break
+    return atoms
+
+
+def _same_elements(some: list[Atom], others: list[Atom]) -> bool:
+    return [atom.element for atom in some] == [atom.element for atom in others]
 
 
 def representative(energies: list[float | None]) -> int:
@@ -561,20 +679,22 @@ def _same_structure(a: list[Atom], b: list[Atom], tolerance: float = 1e-4) -> bo
     )
 
 
+def _ends_on(output: str, atoms: list[Atom]) -> bool:
+    """Whether an xTB output's final structure, the first it prints as such, is `atoms`."""
+    lines = output.splitlines()
+    for i, line in enumerate(lines):
+        if line.strip() == "final structure:":
+            return _same_structure(_read_final_structure(lines, i), atoms)
+    return False
+
+
 def _scan_output(outputs: list[str], first: list[Atom]) -> str | None:
     """The xTB output that wrote this scan: the only one in the folder that ran a relaxed
     scan, or the one whose final structure (the optimized start) is the scan's first point."""
     scans = [text for text in outputs if ran_relaxed_scan(text)]
     if len(scans) == 1:
         return scans[0]
-    for text in scans:
-        lines = text.splitlines()
-        for n, line in enumerate(lines):
-            if line.strip() == "final structure:":
-                if _same_structure(_read_final_structure(lines, n), first):
-                    return text
-                break
-    return None
+    return next((text for text in scans if _ends_on(text, first)), None)
 
 
 def _electrons(atoms: list[Atom], charge: int) -> int:
@@ -588,46 +708,24 @@ def parse_structures(text: str, name: str = "", outputs: list[str] | None = None
     frames, cut = _frames(text)
     if not frames:
         raise NotXtbOutput("no structures were found")
-    first_keys = frames[0][0]
-    if "gnorm" in first_keys and "stage" not in first_keys and "xtbopt" in name.lower():
+    first = frames[0]
+    if "gnorm" in first.keys and "stage" not in first.keys and "xtbopt" in name.lower():
         raise OptimizationLog(
             f"{name} is xTB's optimization log. Import the xTB output of that run instead; "
             "its optimized structure and energy are there"
         )
-    version = first_keys.get("xtb")
-    call = next((c for _, c, _ in frames if c), [])
-    missing: list[str] = []
-    charge: int | None = None
-    multiplicity: int | None = None
-    if call:
-        route = route_from_call(call, _method([], call) or DEFAULT_METHOD)
-        charge = _int(_flag_value(call, "--chrg", "-c"))
-        unpaired = _int(_flag_value(call, "--uhf", "-u"))
-        multiplicity = unpaired + 1 if unpaired is not None else None
-    else:
-        output = _scan_output(outputs or [], frames[0][2])
-        if output is not None:
-            lines = output.splitlines()
-            args = _call(lines)
-            route = route_from_call(args, _method(lines, args) or DEFAULT_METHOD)
-            charge, multiplicity = _charge_multiplicity(lines, args)
-            version = version or _version(lines)
-        else:
-            route = Route(text="", method=DEFAULT_METHOD)
-            missing += [
-                f"level of theory (taken as {DEFAULT_METHOD}, gas phase)",
-                "charge and multiplicity (taken as xTB's defaults)",
-            ]
-    if charge is None:
-        charge = 0
+    run = _scan_run(frames, outputs or [])
+    charge = run.charge or 0
+    multiplicity = run.multiplicity
     if multiplicity is None:
-        multiplicity = 1 if _electrons(frames[0][2], charge) % 2 == 0 else 2
+        multiplicity = _lowest_multiplicity(_electrons(first.atoms, charge))
+    route = run.route
     route.job_type = "other"
     route.compound_freq = False
     route.text = f"{SCAN_ROUTE}: {route.text}" if route.text else SCAN_ROUTE
 
-    energies = [_float(keys.get("energy")) for keys, _, _ in frames]
-    stages = [_int(keys.get("stage")) for keys, _, _ in frames]
+    energies = [_float(frame.keys.get("energy")) for frame in frames]
+    stages = [_int(frame.keys.get("stage")) for frame in frames]
     chosen = representative(energies)
     step = ParsedStep(
         index=1,
@@ -635,21 +733,60 @@ def parse_structures(text: str, name: str = "", outputs: list[str] | None = None
         title=name or None,
         charge=charge,
         multiplicity=multiplicity,
-        geometries=[atoms for _, _, atoms in frames],
+        geometries=[frame.atoms for frame in frames],
         geometry_energies=energies,
         geometry_points=list(range(1, len(frames) + 1)),
-        geometry_stages=stages if any(s is not None for s in stages) else [],
+        geometry_stages=stages if any(stage is not None for stage in stages) else [],
         converged_geometries=list(range(len(frames))),
         scan="relaxed",
         node_geometry=chosen,
         scf_energy=energies[chosen],
         optimization_converged=None,
         termination="abnormal" if cut else "normal",
+        missing=run.missing,
     )
     if step.scf_energy is None:
-        missing.append("total energy")
-    step.missing = missing
-    return ParsedFile(program=PROGRAM, version=version, steps=[step])
+        step.missing.append("total energy")
+    return ParsedFile(program=PROGRAM, version=run.version, steps=[step])
+
+
+class _ScanRun(NamedTuple):
+    """What is known of the xTB run that wrote a scan; `missing`: what was taken as xTB's
+    default instead."""
+
+    route: Route
+    charge: int | None
+    multiplicity: int | None
+    version: str | None
+    missing: list[str]
+
+
+def _scan_run(frames: list[_Frame], outputs: list[str]) -> _ScanRun:
+    """The run that wrote a scan, from the first `call:` in its comment lines, else from its
+    output among `outputs`."""
+    version = frames[0].keys.get("xtb")
+    call = next((frame.call for frame in frames if frame.call), [])
+    if call:
+        unpaired = _int(_flag_value(call, "--uhf", "-u"))
+        return _ScanRun(
+            route=route_from_call(call, _method([], call) or DEFAULT_METHOD),
+            charge=_int(_flag_value(call, "--chrg", "-c")),
+            multiplicity=unpaired + 1 if unpaired is not None else None,
+            version=version,
+            missing=[],
+        )
+    output = _scan_output(outputs, frames[0].atoms)
+    if output is not None:
+        lines = output.splitlines()
+        args = _call(lines)
+        route = route_from_call(args, _method(lines, args) or DEFAULT_METHOD)
+        charge, multiplicity = _charge_multiplicity(lines, args)
+        return _ScanRun(route, charge, multiplicity, version or _version(lines), [])
+    missing = [
+        f"level of theory (taken as {DEFAULT_METHOD}, gas phase)",
+        "charge and multiplicity (taken as xTB's defaults)",
+    ]
+    return _ScanRun(Route(text="", method=DEFAULT_METHOD), None, None, version, missing)
 
 
 # ---------- the optimization log (D123c) ----------
@@ -673,12 +810,8 @@ def _optimization_output(outputs: list[str], last: list[Atom]) -> str | None:
     """The output beside the log that wrote it: the one whose final structure is the log's last,
     else the only optimization there."""
     for text in outputs:
-        lines = text.splitlines()
-        for n, line in enumerate(lines):
-            if line.strip() == "final structure:":
-                if _same_structure(_read_final_structure(lines, n), last):
-                    return text
-                break
+        if _ends_on(text, last):
+            return text
     return outputs[0] if len(outputs) == 1 else None
 
 
@@ -692,9 +825,9 @@ def parse_optimization_log(
     frames, cut = _frames(text)
     if not frames:
         raise NotXtbOutput("no structures were found")
-    output = _optimization_output(outputs or [], frames[-1][2])
+    output = _optimization_output(outputs or [], frames[-1].atoms)
     lines = output.splitlines() if output is not None else []
-    thresholds = thresholds_of(lines) if lines else None
+    thresholds = thresholds_of(lines)
     missing = []
     if thresholds is None:
         thresholds = OPT_LEVELS[DEFAULT_LEVEL]
@@ -702,7 +835,7 @@ def parse_optimization_log(
             f"convergence thresholds (taken as xTB's {DEFAULT_LEVEL} level; the output of the "
             "run was not found beside it)"
         )
-    call = next((c for _, c, _ in frames if c), []) or (_call(lines) if lines else [])
+    call = next((frame.call for frame in frames if frame.call), []) or _call(lines)
     route = route_from_call(call, _method(lines, call) or DEFAULT_METHOD)
     route.job_type = "optimization"
     route.compound_freq = False
@@ -710,31 +843,38 @@ def parse_optimization_log(
     if charge is None:
         charge = _int(_flag_value(call, "--chrg", "-c")) or 0
     if multiplicity is None:
-        multiplicity = 1 if _electrons(frames[0][2], charge) % 2 == 0 else 2
+        multiplicity = _lowest_multiplicity(_electrons(frames[0].atoms, charge))
 
-    energies = [_float(keys.get("energy")) for keys, _, _ in frames]
-    gnorms = [_float(keys.get("gnorm")) for keys, _, _ in frames]
-    found = []
-    for n, gnorm in enumerate(gnorms):
-        before, now = (energies[n - 1] if n else None), energies[n]
-        change = now - before if now is not None and before is not None else None
-        found.append(criteria(change, gnorm, thresholds))
-    last = found[-1]
-    converged = len(last) == 2 and all(c.converged for c in last)
+    cycle_criteria = _cycle_criteria(frames, thresholds)
+    last = cycle_criteria[-1]
+    converged = len(last) == 2 and all(criterion.converged for criterion in last)
+    energies = [_float(frame.keys.get("energy")) for frame in frames]
     step = ParsedStep(
         index=1,
         route=route,
         title=name or None,
         charge=charge,
         multiplicity=multiplicity,
-        geometries=[atoms for _, _, atoms in frames],
+        geometries=[frame.atoms for frame in frames],
         geometry_energies=energies,
-        geometry_criteria=found,
+        geometry_criteria=cycle_criteria,
         converged_geometries=[len(frames) - 1] if converged else [],
         scf_energy=energies[-1],
         optimization_converged=converged,
         termination="abnormal" if cut or not converged else "normal",
         missing=missing,
     )
-    version = frames[0][0].get("xtb") or (_version(lines) if lines else None)
+    version = frames[0].keys.get("xtb") or _version(lines)
     return ParsedFile(program=PROGRAM, version=version, steps=[step])
+
+
+def _cycle_criteria(frames: list[_Frame], thresholds: tuple[float, float]) -> list[list[Criterion]]:
+    """The convergence criteria of each cycle; the first one has no energy change."""
+    found = []
+    previous: float | None = None
+    for frame in frames:
+        energy = _float(frame.keys.get("energy"))
+        change = energy - previous if energy is not None and previous is not None else None
+        found.append(criteria(change, _float(frame.keys.get("gnorm")), thresholds))
+        previous = energy
+    return found

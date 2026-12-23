@@ -241,7 +241,7 @@ def _table(found: dict[str, Any], points: list[dict[str, Any]], unit: str) -> di
     return {"columns": columns, "rows": rows}
 
 
-def result(
+def result(  # noqa: C901
     session: Session,
     turnover: Turnover,
     settings: app_settings.Settings | None = None,

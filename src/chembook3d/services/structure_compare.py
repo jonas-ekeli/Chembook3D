@@ -724,7 +724,7 @@ def _formula_difference(a: Structure, b: Structure) -> str:
     return "; ".join(parts) or "the same atoms"
 
 
-def compare(
+def compare(  # noqa: C901
     a: Structure,
     b: Structure,
     ts: Structure | None = None,

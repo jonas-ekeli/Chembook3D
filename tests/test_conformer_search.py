@@ -112,7 +112,7 @@ def test_conformer_search_runs_crest_and_opens_the_ensemble_in_the_import_previe
 def test_a_node_without_a_known_solvent_runs_in_gas_phase_and_cancel_stops_crest(
     open_client,
     fake_crest,
-    monkeypatch,  # noqa: F811
+    monkeypatch,
 ):
     client = open_client
     from tests.conftest import WATER
@@ -139,7 +139,7 @@ def test_crest_is_refused_on_native_windows_with_the_cloud_offered(
     open_client,
     ts,
     fake_crest,
-    monkeypatch,  # noqa: F811
+    monkeypatch,
 ):
     # T-LOC-63, Q168: the platform is patched
     monkeypatch.setattr(local_tools, "on_windows", lambda: True)

@@ -93,8 +93,8 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 ## Output parsers and importing a file (D61, D64)
 
 - `src/chembook3d/parsers/`: output parsers, one `ParsedStep` per job step (`common.py`), all our own code, not cclib.
-  - `gaussian.py`, `orca.py`, `xtb.py`; `crest.py` reads a conformer ensemble.
-  - Gaussian routes (D327): `split_route_words`, `_beside` (method and basis as separate words), `_solvation` (all SCRF words together, solvents with commas, `Solvent=Generic` with its dielectric constant from the output). `Route.excited`: the job follows an excited state, its energy is the last printed total TD energy; `Route.vertical`: excitations at the ground state's energy.
+  - `gaussian.py`, `orca.py`, `xtb.py`, each with a `_StepReader` that reads one job step line by line; `crest.py` reads a conformer ensemble.
+  - Gaussian routes (D327): `split_route_words`, `_method_and_basis`, `_beside` (method and basis as separate words), `_solvation` (all SCRF words together, solvents with commas, `Solvent=Generic` with its dielectric constant from the output). `Route.excited`: the job follows an excited state, its energy is the last printed total TD energy; `Route.vertical`: excitations at the ground state's energy.
   - ORCA keywords (D327): `SETTINGS`, `_GRID` and `_hamiltonian` separate settings and relativistic keywords from the method; `relativistic_block` reads `%rel` from the echoed input.
   - `common.is_atom`: a single atom has no frequencies to miss (no W-PARSE).
   - `ParsedStep.normal_modes` are in the frame of `final_geometry`: `gaussian._turn_modes` turns Gaussian's from the standard orientation onto it with `services/geometry.py` `turned` (D325), and `printed_modes` keeps them as printed, for `remote/saga_verify.py`, whose structure is the standard orientation too. A mode set beside another structure of the same atoms (a node's coordinates, `scan_path.imaginary_mode`) goes through `turned`.
@@ -427,7 +427,7 @@ Routes for all of these are in `api/pathway.py`.
 
 ### Counterpoise and ONIOM (D161)
 
-- `gaussian._parse_step` takes a `Counterpoise=N` step's corrected total (skipping the fragments) and keeps the BSSE as `printed["bsse"]` (`common.BSSE`).
+- `gaussian._StepReader` takes a `Counterpoise=N` step's corrected total (skipping the fragments) and keeps the BSSE as `printed["bsse"]` (`common.BSSE`).
 - An ONIOM step gives its extrapolated energy, with the route word as its method (`gaussian.is_oniom`; `levels.canonical_method` per layer).
 - `energies.bsse_of` reads the BSSE back. A counterpoise job counts as the uncorrected complex unless `Energies(bsse=True)` (`bsse` on `/api/energies/view` and `ProfileIn`; "With BSSE" in `components/CanvasBar.tsx`, its state in `App.tsx`, not remembered).
 - Repair `counterpoise_energies`.

@@ -211,7 +211,7 @@ def read(
             document.close()
 
 
-def _read(
+def _read(  # noqa: C901
     document: pdfium.PdfDocument,
     path: Path,
     pages: str | None,

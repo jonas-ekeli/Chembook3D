@@ -1339,7 +1339,7 @@ def forget_recent(folder: str, request: Request):
 
 
 @router.put("/settings", response_model=SettingsOut)
-def put_settings(body: SettingsIn, request: Request):
+def put_settings(body: SettingsIn, request: Request):  # noqa: C901
     # Checked first and saved at the end in one update, which holds the settings lock: the
     # investigation's session below must not be waited for while holding it.
     changes: dict[str, Any] = {}

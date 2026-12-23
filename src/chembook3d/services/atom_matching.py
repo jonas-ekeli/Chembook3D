@@ -365,7 +365,7 @@ def check_atoms(start: Rows, end: Rows) -> None:
         raise RecordError(differs)
 
 
-def match(
+def match(  # noqa: C901
     start: Rows,
     end: Rows,
     fixed: Iterable[tuple[int, int]] = (),

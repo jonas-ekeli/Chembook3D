@@ -591,7 +591,7 @@ def _jobs(collected: Collected) -> list[Job]:
     return list(jobs.values())
 
 
-def _fill_server_jobs(jobs: list[Job], listings: Listings, location: Location) -> None:
+def _fill_server_jobs(jobs: list[Job], listings: Listings, location: Location) -> None:  # noqa: C901
     by_folder: dict[str, list[Job]] = {}
     for job in jobs:
         if job.kind == "server":

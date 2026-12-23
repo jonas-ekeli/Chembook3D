@@ -238,7 +238,7 @@ def _runs(step: ParsedStep, calculation: Calculation, file: str) -> dict[str, _R
     return found
 
 
-def read(session: Session, folder: Path, node_id: str, structures: bool = True) -> Irc:
+def read(session: Session, folder: Path, node_id: str, structures: bool = True) -> Irc:  # noqa: C901
     """The node's IRC; without `structures` the points carry no coordinates (Claude's read)."""
     node = get(session, Node, node_id, "Node")
     settings = thermo_settings.settings(session)  # D159: the investigation's G_qh

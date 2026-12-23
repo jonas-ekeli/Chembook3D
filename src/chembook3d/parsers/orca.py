@@ -15,8 +15,10 @@ An IRC (D133) prints only its energies; ORCA writes the points to `<base>_IRC_F_
 `companion` when it is given one (the folder the file was picked in, or its stored copy's).
 """
 
+import contextlib
 import re
 from collections.abc import Callable
+from dataclasses import replace
 
 from chembook3d.parsers.common import (
     FREQUENCY_SCALE,
@@ -44,6 +46,9 @@ GHZ_PER_WAVENUMBER = 29.9792458
 KELVIN_PER_WAVENUMBER = 1.438776877
 
 
+OPTIMIZATIONS = ("optimization", "ts_optimization")  # the job types that move the structure
+
+
 class NotOrcaOutput(ValueError):
     pass
 
@@ -58,6 +63,9 @@ TS_KEYWORDS = {"OPTTS", "SCANTS"}
 FREQ_KEYWORDS = {"FREQ", "NUMFREQ", "ANFREQ"}
 SINGLE_POINT_KEYWORDS = {"SP", "ENGRAD", "NUMGRAD"}
 OTHER_JOB_KEYWORDS = {"MD", "IRC", "NEB", "NEB-TS", "NEB-CI", "ZOOM-NEB", "GOAT", "NMR", "EPR"}
+JOB_KEYWORDS = (
+    OPT_KEYWORDS | TS_KEYWORDS | FREQ_KEYWORDS | SINGLE_POINT_KEYWORDS | OTHER_JOB_KEYWORDS
+)
 REFERENCES = {"RHF": "R", "UHF": "U", "ROHF": "RO", "RKS": "R", "UKS": "U", "ROKS": "RO"}
 # Keywords that set accuracy, approximations, printing or resources: not part of the level.
 SETTINGS = set(
@@ -123,6 +131,11 @@ def _is_auxiliary(word: str) -> bool:
     return ("/" in word and word not in _METHODS_WITH_SLASH) or word.startswith("AUTOAUX")
 
 
+def _is_setting(word: str) -> bool:
+    """Accuracy, approximations, printing and resources, which do not change the level."""
+    return bool(word in SETTINGS or _PAL.match(word) or _GRID.match(word))
+
+
 def _hamiltonian(word: str) -> str | None:
     """D327: `ZORA`, `ZORA/RI` → "ZORA", `DKH` → "DKH2"; None for any other word."""
     match = _RELATIVISTIC.match(word.upper())
@@ -161,65 +174,83 @@ def parse_keywords(
     """The level and job type from ORCA's `!` keywords (case-insensitive), and D327 the
     Hamiltonian of a `%rel` block in the `echoed` input, which overrides the keywords'."""
     route = Route(text="! " + " ".join(words))
-    upper = [w.upper() for w in words]
-    reference = hamiltonian = None
-    is_opt = is_ts = is_freq = is_other = False
-    for word in upper:
-        if word in OPT_KEYWORDS:
-            is_opt = True
-        elif word in TS_KEYWORDS:
-            is_opt = is_ts = True
-        elif word in FREQ_KEYWORDS:
-            is_freq = True
-        elif word in OTHER_JOB_KEYWORDS:
-            is_other = True
-        elif word in SINGLE_POINT_KEYWORDS:
-            pass
-        elif word in REFERENCES:
-            reference = word
-        elif _DISPERSION.match(word):
-            route.dispersion = word
-        elif match := _SOLVATION.match(word):
-            route.solvation_model = match.group(1)
-            if match.group(2):
-                route.solvent = match.group(2).strip().strip('"').lower()
-        elif _hamiltonian(word):
-            hamiltonian = _hamiltonian(word)
-        elif _is_auxiliary(word):
-            pass
-        elif _BASIS.match(word):
-            route.basis = route.basis or word
-        elif word in SETTINGS or _PAL.match(word) or _GRID.match(word):
-            pass
-        elif route.method is None:
-            route.method = word
+    keywords = [word.upper() for word in words]
+    route.job_type = _job_type(keywords)
+    if route.job_type in OPTIMIZATIONS:
+        route.compound_freq = not FREQ_KEYWORDS.isdisjoint(keywords)
 
-    if route.method is None and reference and reference.endswith("HF"):
-        route.method = "HF"
-    if route.method and reference:
-        # A12, as for Gaussian: the default reference (restricted for singlets, unrestricted
-        # otherwise) is not written; RO and a non-default choice are.
-        prefix = REFERENCES[reference]
-        default = "R" if multiplicity == 1 else "U" if multiplicity else None
-        if prefix != default:
-            route.method = prefix + route.method
-    block = relativistic_block(echoed or [])
-    if hamiltonian == "X2C" and "RELDLU" in upper:
-        hamiltonian = "DLU-X2C"
-    hamiltonian = hamiltonian if block is None else block
+    for keyword in keywords:
+        _read_level_keyword(keyword, route)
+    route.method = _with_reference(route.method, keywords, multiplicity)
+    hamiltonian = _requested_hamiltonian(keywords, echoed or [])
     if route.method and hamiltonian:
         route.method = f"{hamiltonian}-{route.method}"  # D327: ZORA-PBE0, ZORA-UPBE0
-
-    if is_other:
-        route.job_type = "other"
-    elif is_opt:
-        route.job_type = "ts_optimization" if is_ts else "optimization"
-        route.compound_freq = is_freq
-    elif is_freq:
-        route.job_type = "frequency"
-    else:
-        route.job_type = "single_point"
     return route
+
+
+def _job_type(keywords: list[str]) -> str:
+    asked = set(keywords)
+    if asked & OTHER_JOB_KEYWORDS:
+        return "other"
+    if asked & TS_KEYWORDS:
+        return "ts_optimization"
+    if asked & OPT_KEYWORDS:
+        return "optimization"
+    if asked & FREQ_KEYWORDS:
+        return "frequency"
+    return "single_point"
+
+
+def _read_level_keyword(keyword: str, route: Route) -> None:
+    """Puts one keyword's dispersion, solvation, basis set or method in the route. The method is
+    the first word that is nothing else ORCA knows."""
+    if keyword in JOB_KEYWORDS or keyword in REFERENCES or _hamiltonian(keyword):
+        return  # read by `_job_type`, `_with_reference` and `_requested_hamiltonian`
+    if _DISPERSION.match(keyword):
+        route.dispersion = keyword
+    elif match := _SOLVATION.match(keyword):
+        route.solvation_model = match.group(1)
+        if match.group(2):
+            route.solvent = match.group(2).strip().strip('"').lower()
+    elif _is_auxiliary(keyword) or _is_setting(keyword):
+        pass  # not part of the level; def2/J would else be taken for a basis set
+    elif _BASIS.match(keyword):
+        route.basis = route.basis or keyword
+    elif route.method is None:
+        route.method = keyword
+
+
+def _with_reference(
+    method: str | None, keywords: list[str], multiplicity: int | None
+) -> str | None:
+    """The method with the prefix of the reference the keywords name last (`UKS PBE0` for a
+    singlet → "UPBE0"). `! UHF` with no other method is Hartree-Fock itself."""
+    reference = next((word for word in reversed(keywords) if word in REFERENCES), None)
+    if reference is None:
+        return method
+    if method is None and reference.endswith("HF"):
+        method = "HF"
+    if not method:
+        return method
+    # A12, as for Gaussian: the default reference (restricted for singlets, unrestricted
+    # otherwise) is not written; RO and a non-default choice are.
+    prefix = REFERENCES[reference]
+    default = None
+    if multiplicity:
+        default = "R" if multiplicity == 1 else "U"
+    return method if prefix == default else prefix + method
+
+
+def _requested_hamiltonian(keywords: list[str], echoed: list[str]) -> str | None:
+    """D327: the scalar relativistic Hamiltonian of the job, from the input's `%rel` block, else
+    from the last keyword that names one; None or "" for a non-relativistic job."""
+    in_block = relativistic_block(echoed)
+    if in_block is not None:
+        return in_block
+    named = [found for word in keywords if (found := _hamiltonian(word))]
+    if not named:
+        return None
+    return "DLU-X2C" if named[-1] == "X2C" and "RELDLU" in keywords else named[-1]
 
 
 # ---------- output sections ----------
@@ -245,6 +276,14 @@ _S2 = re.compile(r"^Expectation value of <S\*\*2>\s*:\s*(-?\d+\.\d+)")
 _S2_IDEAL = re.compile(r"^Ideal value S\*\(S\+1\) for S=\S+\s*:\s*(-?\d+\.\d+)")
 _LINEAR_GROUPS = {"DINFH": "D*H", "CINFV": "C*V"}
 _FREQUENCY = re.compile(r"^\s*(\d+):\s+(" + _FLOAT + r")\s+cm\*\*-1")
+_SCAN_STEP = re.compile(r"RELAXED SURFACE SCAN STEP\s+(\d+)")
+# D163: ORCA prints its frequencies already scaled by this factor (`%freq ScalFreq`), and says
+# whether its entropy is Grimme's quasi-RRHO.
+_SCALING = re.compile(r"^Scaling factor for frequencies =\s+(\d*\.?\d+)")
+_QUASI_RRHO = re.compile(r"^Quasi RRHO\s+\.\.\.\s+(True|False)", re.IGNORECASE)
+_SCALFREQ = re.compile(r"\bscalfreq\s*=?\s*(\d*\.?\d+)")
+_COORDINATES = "CARTESIAN COORDINATES (ANGSTROEM)"  # the title of each structure's table
+_ENERGY = "FINAL SINGLE POINT ENERGY"
 
 
 def looks_like_orca(text: str) -> bool:
@@ -279,68 +318,97 @@ _CRITERION = re.compile(
     r"^\s+(Energy change|RMS gradient|MAX gradient|RMS step|MAX step)"
     r"\s+(\S+)\s+(\S+)\s+(YES|NO)\s*$"
 )
-_CRITERION_UNITS = {"energy": "Eh", "gradient": "Eh/bohr", "step": "bohr"}
+_CRITERION_UNITS = {"change": "Eh", "gradient": "Eh/bohr", "step": "bohr"}
 
 
 def _criterion(match: re.Match) -> Criterion | None:
+    """The row of the convergence table that `_CRITERION` matched; None when a value in it is
+    not a number."""
     try:
         value, threshold = float(match.group(2)), float(match.group(3))
     except ValueError:
         return None
     name = match.group(1).replace("MAX", "Maximum")
-    unit = _CRITERION_UNITS[name.split()[-1].lower() if "change" not in name else "energy"]
+    unit = _CRITERION_UNITS[name.split()[-1]]
     return Criterion(name, value, threshold, match.group(4) == "YES", unit)
 
 
 def _read_coordinates(lines: list[str], start: int) -> tuple[list[Atom], int]:
-    """`CARTESIAN COORDINATES (ANGSTROEM)` at lines[start], then dashes, then atoms."""
+    """The atoms of the coordinate table whose title is at lines[start] (dashes follow it, then
+    one atom a line), and the index of the line after them."""
     atoms = []
     i = start + 2
     while i < len(lines):
-        parts = lines[i].split()
-        if len(parts) != 4:
+        words = lines[i].split()
+        if len(words) != 4:
             break
-        element = element_of(parts[0])
+        element = element_of(words[0])
         if element is None:
             break
-        atoms.append(Atom(element, *(float(v) for v in parts[1:])))
+        atoms.append(Atom(element, *(float(value) for value in words[1:])))
         i += 1
     return atoms, i
 
 
-def _read_normal_modes(lines: list[str], start: int, atom_count: int) -> tuple[list, int]:
-    """The NORMAL MODES table: 3N rows per block of up to six (or ten) columns."""
-    columns: dict[int, list[float]] = {}
+def _read_normal_modes(
+    lines: list[str], start: int, atom_count: int
+) -> tuple[list[list[list[float]]], int]:
+    """The whole modes ([mode][atom][xyz]) of the NORMAL MODES table that starts at
+    lines[start], and the index of the line that ends it. The table is printed in blocks of up
+    to six (or ten) modes: their numbers, then one row for x, y and z of each atom."""
+    columns: dict[int, list[float]] = {}  # mode number: its displacements, x, y, z per atom
+    row_count = 3 * atom_count
     i = start
-    rows = 3 * atom_count
     while i < len(lines):
         line = lines[i]
-        if line.startswith("The first frequency") or line.startswith("-----------"):
+        if line.startswith(("The first frequency", "-----------")):
             break
-        parts = line.split()
-        if parts and all(p.isdigit() for p in parts) and rows:
-            indices = [int(p) for p in parts]
-            i += 1
-            if i < len(lines) and not lines[i].split()[0:1] == ["0"]:
-                i += 1  # the irrep row printed with UseSym
-            for row in range(rows):
-                if i + row >= len(lines):
-                    break
-                try:
-                    values = [float(value) for value in lines[i + row].split()[1:]]
-                except ValueError:  # a file cut off inside a number: the table ends here
-                    break
-                for index, value in zip(indices, values, strict=False):
-                    columns.setdefault(index, []).append(value)
-            i += rows
-            continue
         i += 1
+        words = line.split()
+        if words and all(word.isdigit() for word in words) and row_count:
+            mode_numbers = [int(word) for word in words]
+            if i < len(lines) and lines[i].split()[0:1] != ["0"]:
+                i += 1  # the irrep row printed with UseSym
+            _read_mode_rows(lines[i : i + row_count], mode_numbers, columns)
+            i += row_count
     modes = [
-        [columns[k][3 * a : 3 * a + 3] for a in range(atom_count)]
-        for k in sorted(columns)
-        if len(columns[k]) == rows
+        [columns[number][3 * atom : 3 * atom + 3] for atom in range(atom_count)]
+        for number in sorted(columns)
+        if len(columns[number]) == row_count
     ]
     return modes, i
+
+
+def _read_mode_rows(
+    rows: list[str], mode_numbers: list[int], columns: dict[int, list[float]]
+) -> None:
+    """Adds the rows of one block of the NORMAL MODES table to its modes' columns."""
+    for row in rows:
+        try:
+            values = [float(value) for value in row.split()[1:]]
+        except ValueError:  # a file cut off inside a number: the table ends here
+            return
+        for number, value in zip(mode_numbers, values, strict=False):
+            columns.setdefault(number, []).append(value)
+
+
+def _version(lines: list[str]) -> str | None:
+    for line in lines[:300]:
+        if match := re.search(r"Program Version\s+(\S+)", line):
+            return match.group(1)
+    return None
+
+
+def _printed_multiplicity(lines: list[str]) -> int | None:
+    for line in lines:
+        if _is_scf_setting(line, "Multiplicity"):
+            return int(line.split()[-1])
+    return None
+
+
+def _is_scf_setting(line: str, name: str) -> bool:
+    """A line of the SCF settings, such as ` Total Charge           Charge          ....    0`."""
+    return line.startswith(f" {name}") and "...." in line
 
 
 def _termination(lines: list[str]) -> str:
@@ -348,172 +416,277 @@ def _termination(lines: list[str]) -> str:
     return "normal" if any("ORCA TERMINATED NORMALLY" in line for line in tail) else "abnormal"
 
 
-def _parse_block(lines: list[str], step: ParsedStep, geometries: bool = True) -> dict:
-    """Read one step's lines into `step`; return the raw frequency data."""
-    energies: list[float] = []
-    frequencies: list[tuple[int, float]] = []
-    first_vibration: int | None = None
-    modes: list = []
-    point: int | None = None  # D101: the relaxed scan step being read
-    final_evaluation = False  # the next structure is the converged one, printed again
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        stripped = line.strip()
-        if stripped == "CARTESIAN COORDINATES (ANGSTROEM)":
-            atoms, i = _read_coordinates(lines, i)
-            if atoms and geometries:
-                step.geometries.append(atoms)
-                step.geometry_energies.append(None)
-                step.geometry_points.append(point)
-                step.geometry_criteria.append([])
-                if final_evaluation and step.converged_geometries:
-                    step.converged_geometries[-1] = len(step.geometries) - 1
-                final_evaluation = False
-            continue
-        if line.startswith("FINAL SINGLE POINT ENERGY"):
-            try:
-                energies.append(float(line.split()[4]))
-            except (IndexError, ValueError):
-                pass
-            else:
-                if step.geometry_energies:
-                    step.geometry_energies[-1] = energies[-1]
-        elif (match := _S2.match(line)) is not None:
-            step.printed[S2] = match.group(1)  # D162: the last SCF's counts
-        elif (match := _S2_IDEAL.match(line)) is not None:
-            step.printed[S2_IDEAL] = match.group(1)
-        elif (match := _CRITERION.match(line)) and step.geometry_criteria:
+def _add_structure(
+    step: ParsedStep, atoms: list[Atom], energy: float | None = None, point: int | None = None
+) -> int:
+    """Adds a structure to the step, with its energy and scan point; returns its index."""
+    step.geometries.append(atoms)
+    step.geometry_energies.append(energy)
+    step.geometry_points.append(point)
+    return len(step.geometries) - 1
+
+
+class _StepReader:
+    """Reads one job step of an output into `step`, line by line, as Gaussian's reader does.
+
+    `read` shows each line to the `_read_…` methods in the order of `_LINE_READERS`; the first
+    one that knows the line keeps what it says and returns True. A method that reads a whole
+    table moves `self.next_line` past it. ORCA prints a structure first and then its energy and
+    its convergence, so those belong to the last structure read. When the lines run out, the
+    `_settle_…` methods decide which structures, frequencies and energies are the step's."""
+
+    def __init__(self, lines: list[str], step: ParsedStep):
+        self.lines = lines
+        self.next_line = 0
+        self.step = step
+        self.scan_point: int | None = None  # D101: the relaxed scan step being read
+        self.final_evaluation = False  # the next structure is the converged one, printed again
+        # The frequencies as printed, (number, cm⁻¹), translations and rotations included; the
+        # number of the first one ORCA counts as a vibration; and a mode for each of them.
+        self.frequencies: list[tuple[int, float]] = []
+        self.first_vibration: int | None = None
+        self.modes: list[list[list[float]]] = []
+        self.rotational_constants: list[float] | None = None  # cm⁻¹
+
+    def read(self) -> None:
+        while self.next_line < len(self.lines):
+            line = self.lines[self.next_line]
+            self.next_line += 1
+            for read_line in self._LINE_READERS:
+                if read_line(self, line):
+                    break
+
+        self._settle_structures()
+        self._settle_frequencies()
+        self._settle_rotation()
+        self._settle_thermochemistry()
+
+    # ---------- one line at a time ----------
+
+    @property
+    def _this_line(self) -> int:
+        """The index of the line being read; `next_line` is already past it."""
+        return self.next_line - 1
+
+    def _read_structure(self, line: str) -> bool:
+        if line.strip() != _COORDINATES:
+            return False
+        atoms, self.next_line = _read_coordinates(self.lines, self._this_line)
+        if atoms:
+            structure = _add_structure(self.step, atoms, point=self.scan_point)
+            self.step.geometry_criteria.append([])
+            if self.final_evaluation and self.step.converged_geometries:
+                self.step.converged_geometries[-1] = structure
+            self.final_evaluation = False
+        return True
+
+    def _read_energy(self, line: str) -> bool:
+        if not line.startswith(_ENERGY):
+            return False
+        with contextlib.suppress(IndexError, ValueError):  # a line cut off before its number
+            self.step.scf_energy = float(line.split()[4])
+            if self.step.geometry_energies:
+                self.step.geometry_energies[-1] = self.step.scf_energy
+        return True
+
+    def _read_spin(self, line: str) -> bool:
+        """D162: the last SCF's values count, as its energy does."""
+        if match := _S2.match(line):
+            self.step.printed[S2] = match.group(1)
+        elif match := _S2_IDEAL.match(line):
+            self.step.printed[S2_IDEAL] = match.group(1)
+        else:
+            return False
+        return True
+
+    def _read_optimization(self, line: str) -> bool:
+        """How the optimization goes: its convergence table after each cycle, and its end."""
+        step = self.step
+        if match := _CRITERION.match(line):
             # The table belongs to the cycle's structure, the last one read.
-            if (found := _criterion(match)) is not None:
-                step.geometry_criteria[-1].append(found)
-        elif match := re.search(r"RELAXED SURFACE SCAN STEP\s+(\d+)", line):
-            step.scan, point = "relaxed", int(match.group(1))
-        elif stripped == "* Parameter Scan Calculation *":
-            step.scan = "rigid"
-        elif "FINAL ENERGY EVALUATION AT THE STATIONARY POINT" in line:
-            final_evaluation = True
-        elif step.charge is None and line.startswith(" Total Charge") and "...." in line:
-            step.charge = int(line.split()[-1])
-        elif step.multiplicity is None and line.startswith(" Multiplicity") and "...." in line:
-            step.multiplicity = int(line.split()[-1])
+            criterion = _criterion(match)
+            if criterion is not None and step.geometry_criteria:
+                step.geometry_criteria[-1].append(criterion)
         elif "THE OPTIMIZATION HAS CONVERGED" in line:
             step.optimization_converged = True
             if step.geometries:
                 step.converged_geometries.append(len(step.geometries) - 1)
         elif "The optimization did not converge" in line:
             step.optimization_converged = False
-        elif (match := _QUASI_RRHO.match(line)) is not None:
-            step.printed[G_MODEL] = "qRRHO" if match.group(1).lower() == "true" else "RRHO"
-        elif line.startswith("Vibrational entropy computed according to the QRRHO"):
-            step.printed.setdefault(G_MODEL, "qRRHO")
-        elif stripped == "VIBRATIONAL FREQUENCIES" and not frequencies:
-            header = i
-            while i < len(lines) and i < header + 20 and not _FREQUENCY.match(lines[i]):
-                if (match := _SCALING.match(lines[i])) is not None:
-                    step.printed[FREQUENCY_SCALE] = match.group(1)  # D163: "(already applied!)"
-                i += 1
-            while i < len(lines) and (match := _FREQUENCY.match(lines[i])):
-                frequencies.append((int(match.group(1)), float(match.group(2))))
-                i += 1
-            continue
-        elif stripped == "NORMAL MODES" and not modes:
-            atom_count = len(step.geometries[-1]) if step.geometries else len(frequencies) // 3
-            modes, i = _read_normal_modes(lines, i + 2, atom_count)
-            continue
+        elif "FINAL ENERGY EVALUATION AT THE STATIONARY POINT" in line:
+            self.final_evaluation = True
+        else:
+            return False
+        return True
+
+    def _read_scan_progress(self, line: str) -> bool:
+        if match := _SCAN_STEP.search(line):
+            self.step.scan = "relaxed"
+            self.scan_point = int(match.group(1))
+        elif line.strip() == "* Parameter Scan Calculation *":
+            self.step.scan = "rigid"
+        else:
+            return False
+        return True
+
+    def _read_charge(self, line: str) -> bool:
+        if self.step.charge is None and _is_scf_setting(line, "Total Charge"):
+            self.step.charge = int(line.split()[-1])
+        elif self.step.multiplicity is None and _is_scf_setting(line, "Multiplicity"):
+            self.step.multiplicity = int(line.split()[-1])
+        else:
+            return False
+        return True
+
+    def _read_vibrations(self, line: str) -> bool:
+        """The first table of frequencies and the first of normal modes; later ones repeat
+        them."""
+        title = line.strip()
+        if title == "VIBRATIONAL FREQUENCIES" and not self.frequencies:
+            self._read_frequency_table()
+        elif title == "NORMAL MODES" and not self.modes:
+            atom_count = len(self.frequencies) // 3
+            if self.step.geometries:
+                atom_count = len(self.step.geometries[-1])
+            self.modes, self.next_line = _read_normal_modes(
+                self.lines, self._this_line + 2, atom_count
+            )
         elif line.startswith("The first frequency considered to be a vibration is"):
-            first_vibration = int(line.split()[-1])
-        elif (match := _POINT_GROUP.match(line)) and "symmetry_number" not in step.thermo:
+            self.first_vibration = int(line.split()[-1])
+        else:
+            return False
+        return True
+
+    def _read_frequency_table(self) -> None:
+        """Reads on from the title of the frequency table, first through the few lines before
+        its first row, one of which gives the scale factor, then through its rows."""
+        last_header_line = min(self._this_line + 20, len(self.lines))
+        while self.next_line < last_header_line:
+            line = self.lines[self.next_line]
+            if _FREQUENCY.match(line):
+                break
+            if match := _SCALING.match(line):
+                self.step.printed[FREQUENCY_SCALE] = match.group(1)  # D163: "(already applied!)"
+            self.next_line += 1
+        while self.next_line < len(self.lines):
+            match = _FREQUENCY.match(self.lines[self.next_line])
+            if match is None:
+                break
+            self.frequencies.append((int(match.group(1)), float(match.group(2))))
+            self.next_line += 1
+
+    def _read_entropy_model(self, line: str) -> bool:
+        """D163: whether the printed G is quasi-RRHO, by ORCA's own setting where it prints it,
+        else by the heading of its entropy."""
+        if match := _QUASI_RRHO.match(line):
+            quasi = match.group(1).lower() == "true"
+            self.step.printed[G_MODEL] = "qRRHO" if quasi else "RRHO"
+        elif line.startswith("Vibrational entropy computed according to the QRRHO"):
+            self.step.printed.setdefault(G_MODEL, "qRRHO")
+        else:
+            return False
+        return True
+
+    def _read_rotation(self, line: str) -> bool:
+        """What the rigid-rotor part of the thermochemistry is computed from, as first
+        printed."""
+        step = self.step
+        if (match := _POINT_GROUP.match(line)) and "symmetry_number" not in step.thermo:
             group = match.group(1)
             step.thermo["point_group"] = _LINEAR_GROUPS.get(group.upper(), group)
             step.thermo["symmetry_number"] = int(match.group(2))
-            step.printed["symmetry"] = stripped
-        elif (match := _ROTATIONAL.match(line)) and "thermo_rotational" not in step.thermo:
-            try:
-                constants = [float(v) for v in match.group(1).split()]
-            except ValueError:
-                constants = []
-            if len(constants) == 3:
-                step.thermo["thermo_rotational"] = constants
+            step.printed["symmetry"] = line.strip()
+        elif (match := _ROTATIONAL.match(line)) and self.rotational_constants is None:
+            with contextlib.suppress(ValueError):
+                constants = [float(value) for value in match.group(1).split()]
+                if len(constants) == 3:
+                    self.rotational_constants = constants
         else:
-            for key, pattern in _THERMO.items():
-                if key not in step.thermo and (match := pattern.match(line)) is not None:
-                    step.thermo[key] = float(match.group(1))
-                    step.printed[key] = stripped
-                    break
-        i += 1
-    if energies:
-        step.scf_energy = energies[-1]
-    if not any(step.geometry_criteria):
-        step.geometry_criteria = []
-    if step.scan == "rigid":  # every structure of a rigid scan is one of its points
-        step.geometry_points = list(range(1, len(step.geometries) + 1))
-        step.converged_geometries = list(range(len(step.geometries)))
-    return {"frequencies": frequencies, "first": first_vibration, "modes": modes}
+            return False
+        return True
 
+    def _read_thermochemistry(self, line: str) -> bool:
+        for key, pattern in _THERMO.items():
+            if key not in self.step.thermo and (match := pattern.match(line)):
+                self.step.thermo[key] = float(match.group(1))
+                self.step.printed[key] = line.strip()
+                return True
+        return False
 
-# D163: ORCA prints its frequencies already scaled by this factor (`%freq ScalFreq`), and says
-# whether its entropy is Grimme's quasi-RRHO.
-_SCALING = re.compile(r"^Scaling factor for frequencies =\s+(\d*\.?\d+)")
-_QUASI_RRHO = re.compile(r"^Quasi RRHO\s+\.\.\.\s+(True|False)", re.IGNORECASE)
-_SCALFREQ = re.compile(r"\bscalfreq\s*=?\s*(\d*\.?\d+)")
+    _LINE_READERS = (
+        _read_structure,
+        _read_energy,
+        _read_spin,
+        _read_optimization,
+        _read_scan_progress,
+        _read_charge,
+        _read_vibrations,
+        _read_entropy_model,
+        _read_rotation,
+        _read_thermochemistry,
+    )
 
+    # ---------- when every line has been read ----------
 
-def _thermo_model(step: ParsedStep, echoed: list[str]) -> None:
-    """D163: the model of the printed G (qRRHO unless ORCA says Quasi RRHO False) and the scale
-    factor ORCA printed, else the input's ScalFreq, else 1."""
-    scale = step.printed.pop(FREQUENCY_SCALE, None)
-    if scale is None:
-        scale = next((m.group(1) for line in echoed if (m := _SCALFREQ.search(line))), None)
-    model = step.printed.pop(G_MODEL, None) or "qRRHO"
-    set_thermo_model(step, model, scale)
+    def _settle_structures(self) -> None:
+        step = self.step
+        if not any(step.geometry_criteria):
+            step.geometry_criteria = []
+        if step.scan == "rigid":  # every structure of a rigid scan is one of its points
+            step.geometry_points = list(range(1, len(step.geometries) + 1))
+            step.converged_geometries = list(range(len(step.geometries)))
 
+    def _settle_frequencies(self) -> None:
+        """Keeps the frequencies and modes that are vibrations.
 
-def _drop_starting_hessian(step: ParsedStep, raw: dict) -> None:
-    """D325: frequencies inside an optimization are a Hessian computed on the way (Calc_Hess,
-    Recalc_Hess), not the final structure's, so the step keeps none, nor their thermochemistry.
-    `! Opt Freq`'s own are on its frequency step."""
-    if raw["frequencies"]:
-        raw["frequencies"] = []
-        step.thermo = {}
-        step.printed = {k: v for k, v in step.printed.items() if k in SPIN_KEYS}
+        D325: frequencies inside an optimization are a Hessian computed on the way (Calc_Hess,
+        Recalc_Hess), not the final structure's, so the step keeps none, nor their
+        thermochemistry. `! Opt Freq`'s own are on its frequency step."""
+        step = self.step
+        if not self.frequencies:
+            return
+        if step.job_type in OPTIMIZATIONS:
+            step.thermo = {}
+            step.printed = {key: step.printed[key] for key in step.printed if key in SPIN_KEYS}
+            return
+        first = self.first_vibration
+        if first is None:  # after 3 translations and 3 rotations, 2 for a linear molecule
+            first = 5 if self._has_linear_group() else 6
+        step.frequencies = [value for number, value in self.frequencies if number >= first]
+        if len(self.modes) == len(self.frequencies):
+            step.normal_modes = self.modes[first:]
 
+    def _has_linear_group(self) -> bool:
+        return self.step.thermo.get("point_group") in _LINEAR_GROUPS.values()
 
-def _finish_frequencies(step: ParsedStep, raw: dict) -> None:
-    frequencies = raw["frequencies"]
-    if not frequencies:
-        return
-    first = raw["first"]
-    if first is None:
-        linear = step.thermo.get("point_group") in _LINEAR_GROUPS.values()
-        first = 5 if linear else 6
-    step.frequencies = [value for index, value in frequencies if index >= first]
-    modes = raw["modes"]
-    if len(modes) == len(frequencies):
-        step.normal_modes = modes[first:]
+    def _settle_rotation(self) -> None:
+        """Keeps the rotational constants (GHz) and temperatures (K) of a step with frequencies.
+        A linear molecule does not rotate about its axis: that constant is printed as 0 and has
+        no temperature."""
+        constants = self.rotational_constants
+        if constants is None or not self.step.frequencies:
+            return
+        self.step.thermo["rotational_constants"] = [
+            constant * GHZ_PER_WAVENUMBER for constant in constants
+        ]
+        self.step.thermo["rotational_temperatures"] = [
+            constant * KELVIN_PER_WAVENUMBER for constant in constants if constant != 0.0
+        ]
 
-
-def _finish_thermo(step: ParsedStep) -> None:
-    thermo = step.thermo
-    constants = thermo.pop("thermo_rotational", None)
-    if constants is not None and step.frequencies:
-        thermo["rotational_constants"] = [c * GHZ_PER_WAVENUMBER for c in constants]
-        if thermo.get("point_group") in _LINEAR_GROUPS.values() or 0.0 in constants:
-            thermo["rotational_temperatures"] = [
-                c * KELVIN_PER_WAVENUMBER for c in constants if c != 0.0
-            ]
-        else:
-            thermo["rotational_temperatures"] = [c * KELVIN_PER_WAVENUMBER for c in constants]
-    electronic = thermo.pop("electronic", None)
-    if electronic is None:
-        return
-    step.printed.pop("electronic", None)
-    if "zpe" in thermo:
-        thermo["e_zpe"] = electronic + thermo["zpe"]
-    if "h" in thermo:
-        thermo["h_corr"] = thermo["h"] - electronic
-    if step.scf_energy is None:
-        step.scf_energy = electronic
+    def _settle_thermochemistry(self) -> None:
+        """Adds the two sums ORCA does not print, from the electronic energy it repeats in its
+        thermochemistry; a step without another energy takes that one."""
+        step, thermo = self.step, self.step.thermo
+        electronic = thermo.pop("electronic", None)
+        if electronic is None:
+            return
+        step.printed.pop("electronic", None)
+        if "zpe" in thermo:
+            thermo["e_zpe"] = electronic + thermo["zpe"]
+        if "h" in thermo:
+            thermo["h_corr"] = thermo["h"] - electronic
+        if step.scf_energy is None:
+            step.scf_energy = electronic
 
 
 # ---------- IRC (D133) ----------
@@ -536,7 +709,7 @@ def irc_trajectories(text: str) -> list[str]:
     """D134: the names of the trajectories an ORCA IRC output says it wrote beside itself."""
     if IRC_HEADER not in text:
         return []
-    return [m.group(2) for line in text.splitlines() if (m := _IRC_STORED.match(line))]
+    return [match.group(2) for line in text.splitlines() if (match := _IRC_STORED.match(line))]
 
 
 def _trajectory(text: str) -> list[tuple[list[Atom], float | None]]:
@@ -570,7 +743,7 @@ def _trajectory(text: str) -> list[tuple[list[Atom], float | None]]:
     return frames
 
 
-def _read_irc(lines: list[str], step: ParsedStep, termination: str, companion: Companion | None):
+def _read_irc(lines: list[str], step: ParsedStep, companion: Companion | None) -> None:
     """D133: an IRC's directions, endings and TS from the output, its points from the
     trajectories beside it. The step's structures become the TS (the last structure before the
     IRC) and then each direction's points, as Gaussian's IRC reader leaves them; a trajectory
@@ -579,183 +752,212 @@ def _read_irc(lines: list[str], step: ParsedStep, termination: str, companion: C
     if header is None:
         return
     run = IrcRun(requested="both")
-    ts: list[Atom] = []
-    for n in range(header - 1, -1, -1):
-        if lines[n].strip() == "CARTESIAN COORDINATES (ANGSTROEM)":
-            ts, _ = _read_coordinates(lines, n)
+    ts, run.ts_energy = _last_structure(lines[:header])
+    trajectories, iterations = _read_irc_report(lines[header:], run)
+    if not run.directions:
+        run.directions = {1: run.requested}
+        if run.requested == "both":
+            run.directions = {1: "forward", 2: "reverse"}
+
+    step.geometries, step.geometry_energies, step.geometry_points = [], [], []
+    step.geometry_criteria, step.converged_geometries = [], []
+    if ts:
+        structure = _add_structure(step, ts, run.ts_energy)
+        run.points.append(IrcPoint(1, 0, structure, run.ts_energy, 0.0))
+        step.node_geometry = 0  # the job's structure is the TS, as before the IRC was read
+    for path, direction in sorted(run.directions.items()):
+        run.endings.setdefault(
+            path, _irc_ending(iterations.get(path), run.max_points, step.termination)
+        )
+        name = trajectories.get(direction)
+        contents = companion(name) if companion and name else None
+        if name is None or contents is None:
+            run.missing.append(name or f"the {direction} trajectory")
+            continue
+        run.files[name] = contents
+        _add_irc_points(contents, path, run, step, ts)
+    step.converged_geometries = sorted({point.structure for point in run.points})
+    step.irc = run
+
+
+def _last_structure(lines: list[str]) -> tuple[list[Atom], float | None]:
+    """The last structure and the last energy printed in `lines`: before an IRC, its TS's."""
+    atoms: list[Atom] = []
+    for i in range(len(lines) - 1, -1, -1):
+        if lines[i].strip() == _COORDINATES:
+            atoms, _ = _read_coordinates(lines, i)
             break
-    ts_energy = next(
-        (
-            float(line.split()[4])
-            for line in reversed(lines[:header])
-            if line.startswith("FINAL SINGLE POINT ENERGY") and len(line.split()) > 4
-        ),
-        None,
-    )
-    files: dict[str, str] = {}
+    for line in reversed(lines):
+        if line.startswith(_ENERGY) and len(line.split()) > 4:
+            return atoms, float(line.split()[4])
+    return atoms, None
+
+
+def _read_irc_report(lines: list[str], run: IrcRun) -> tuple[dict[str, str], dict[int, int]]:
+    """Reads into `run` what ORCA prints about an IRC: the direction asked for, the direction
+    of each path it followed, which of them reached a minimum, and the TS's energy where none
+    is known yet. Returns the name of the trajectory it stored for each direction, and how many
+    iterations each path ran."""
+    trajectories: dict[str, str] = {}
     iterations: dict[int, int] = {}
-    path = 0
-    for line in lines[header:]:
+    path = 0  # the path being followed, counted from 1; 0 before the first one starts
+    for line in lines:
         if match := _IRC_REQUESTED.match(line):
-            value = match.group(1).lower()
-            if " and " not in value:
-                run.requested = next((v for k, v in _IRC_SIDES.items() if k in value), "both")
+            asked = match.group(1).lower()  # "forward", "backward" or "forward and backward"
+            if " and " not in asked:
+                named = [side for word, side in _IRC_SIDES.items() if word in asked]
+                run.requested = named[0] if named else "both"
         elif match := _IRC_MAX_ITER.match(line):
             run.max_points = int(match.group(1))
         elif match := _IRC_STORED.match(line):
-            files[_IRC_SIDES[match.group(1)]] = match.group(2)
+            trajectories[_IRC_SIDES[match.group(1)]] = match.group(2)
         elif match := _IRC_BLOCK.match(line):
             path += 1
             run.directions[path] = _IRC_SIDES[match.group(1).lower()]
         elif path and (match := _IRC_ITERATION.match(line)):
-            iterations[path] = int(match.group(1)) + 1
-        elif "THE IRC HAS CONVERGED" in line and path:
+            iterations[path] = int(match.group(1)) + 1  # ORCA counts them from 0
+        elif path and "THE IRC HAS CONVERGED" in line:
             run.endings.setdefault(path, "minimum")
-        elif match := _IRC_TS_SUMMARY.match(line):
-            ts_energy = ts_energy if ts_energy is not None else float(match.group(1))
-    if not run.directions:
-        if run.requested == "both":
-            run.directions = {1: "forward", 2: "reverse"}
-        else:
-            run.directions = {1: run.requested}
-    run.ts_energy = ts_energy
+        elif (match := _IRC_TS_SUMMARY.match(line)) and run.ts_energy is None:
+            run.ts_energy = float(match.group(1))
+    return trajectories, iterations
 
-    step.geometries, step.geometry_energies, step.geometry_points = [], [], []
-    step.geometry_criteria, step.converged_geometries = [], []
 
-    def add(atoms: list[Atom], energy: float | None) -> int:
-        step.geometries.append(atoms)
-        step.geometry_energies.append(energy)
-        step.geometry_points.append(None)
-        return len(step.geometries) - 1
+def _irc_ending(iterations: int | None, max_points: int | None, termination: str) -> str:
+    """How a path ended that did not reach a minimum (see `IrcRun`). `iterations`: how many it
+    ran, None when it never started."""
+    if iterations is None:
+        return "stopped"
+    if max_points and iterations >= max_points:
+        return "max_points"
+    return "complete" if termination == "normal" else "stopped"
 
-    if ts:
-        run.points.append(IrcPoint(1, 0, add(ts, ts_energy), ts_energy, 0.0))
-        step.node_geometry = 0  # the job's structure is the TS, as before the IRC was read
-    for path_number, direction in sorted(run.directions.items()):
-        if path_number not in run.endings and path_number in iterations:
-            limit = run.max_points and iterations[path_number] >= run.max_points
-            run.endings[path_number] = (
-                "max_points" if limit else "complete" if termination == "normal" else "stopped"
-            )
-        run.endings.setdefault(path_number, "stopped")
-        name = files.get(direction)
-        data = companion(name) if companion and name else None
-        if name is None or data is None:
-            run.missing.append(name or f"the {direction} trajectory")
-            continue
-        run.files[name] = data
-        frames = _trajectory(data.decode("utf-8", errors="replace"))
-        for number, (atoms, energy) in enumerate(frames, start=1):
-            if ts and [a.element for a in atoms] != [a.element for a in ts]:
-                break
-            run.points.append(IrcPoint(path_number, number, add(atoms, energy), energy, None))
-    step.converged_geometries = sorted({p.structure for p in run.points})
-    step.irc = run
+
+def _add_irc_points(
+    contents: bytes, path: int, run: IrcRun, step: ParsedStep, ts: list[Atom]
+) -> None:
+    """Adds the structures of one direction's trajectory as the path's points, up to the first
+    one whose atoms are not the TS's."""
+    frames = _trajectory(contents.decode("utf-8", errors="replace"))
+    for number, (atoms, energy) in enumerate(frames, start=1):
+        if ts and [atom.element for atom in atoms] != [atom.element for atom in ts]:
+            break
+        structure = _add_structure(step, atoms, energy)
+        run.points.append(IrcPoint(path, number, structure, energy, None))
+
+
+# ---------- file ----------
 
 
 def parse(text: str, companion: Companion | None = None) -> ParsedFile:
     if not looks_like_orca(text):
         raise NotOrcaOutput("not an ORCA output file")
     lines = text.splitlines()
-    version = None
-    for line in lines[:300]:
-        if match := re.search(r"Program Version\s+(\S+)", line):
-            version = match.group(1)
-            break
-
+    version = _version(lines)
     words, echoed = _read_input(lines)
     held = _constraints(echoed)
-    multiplicity = None
-    for line in lines:
-        if line.startswith(" Multiplicity") and "...." in line:
-            multiplicity = int(line.split()[-1])
-            break
+    multiplicity = _printed_multiplicity(lines)
     route = parse_keywords(words, multiplicity, echoed) if words else None
     if route is not None and any(re.match(r"^scan\b", line) for line in echoed):
         route.job_type = "other"  # a %geom scan (A18)
-
     termination = _termination(lines)
-    # A18: a multi-job input ($new_job) is read up to its second job; the rest is not imported.
-    later_jobs = next(
-        (n for n, line in enumerate(lines) if re.match(r"^\s*\$+\s+JOB NUMBER\s+2\b", line)),
-        None,
-    )
-    if later_jobs is not None:
-        lines = lines[:later_jobs]
-    compound = (
-        route is not None
-        and route.job_type
-        in (
-            "optimization",
-            "ts_optimization",
-        )
-        and (route.compound_freq)
-    )
-    if compound:
-        done = next(
-            (n for n, line in enumerate(lines) if "*** OPTIMIZATION RUN DONE ***" in line),
-            None,
-        )
-        # An optimization that never finished never started its frequency job.
-        chunks = [(lines, route.job_type)]
-        if done is not None:
-            chunks = [(lines[: done + 1], route.job_type), (lines[done + 1 :], "frequency")]
-    else:
-        chunks = [(lines, route.job_type if route else "other")]
+    lines, has_later_jobs = _first_job(lines)
 
     steps: list[ParsedStep] = []
-    for n, (chunk, job_type) in enumerate(chunks, start=1):
-        step_route = None
+    parts = _split_steps(lines, route)
+    for number, (part, job_type) in enumerate(parts, start=1):
+        step = ParsedStep(index=number)
         if route is not None:
-            step_route = Route(**{**route.__dict__, "job_type": job_type, "compound_freq": False})
-        step = ParsedStep(index=n, route=step_route)
-        raw = _parse_block(chunk, step)
-        if job_type in ("optimization", "ts_optimization"):
-            _drop_starting_hessian(step, raw)
-        _finish_frequencies(step, raw)
-        _finish_thermo(step)
+            step.route = replace(route, job_type=job_type, compound_freq=False)
+        _StepReader(part, step).read()
         # A step followed by another one finished; the last one ends with the file.
-        step.termination = "normal" if n < len(chunks) else termination
-        if job_type == "other":
-            _read_irc(chunk, step, step.termination, companion)
+        step.termination = "normal" if number < len(parts) else termination
+        if step.job_type == "other":
+            _read_irc(part, step, companion)
         steps.append(step)
-    for n, step in enumerate(steps):
-        if n > 0:
-            previous = steps[n - 1]
-            if step.charge is None:
-                step.charge, step.multiplicity = previous.charge, previous.multiplicity
-            if not step.geometries and previous.geometries:
-                step.geometries = [previous.geometries[-1]]
-            if step.scf_energy is None:
-                step.scf_energy = previous.scf_energy
-                # D162: the frequency job of an `opt freq` runs no SCF of its own.
-                if S2 not in step.printed:
-                    for key in SPIN_KEYS:
-                        if key in previous.printed:
-                            step.printed[key] = previous.printed[key]
-        if step.charge is None:
-            step.charge, step.multiplicity = _charge_from_input(echoed)
-        _thermo_model(step, echoed)
-        _read_solvation(lines, step)
-        if step.job_type in ("optimization", "ts_optimization"):
-            step.optimization_converged = bool(step.optimization_converged)
-        else:
-            step.optimization_converged = None
-        if step.route is not None:
-            step.resolved_basis = step.route.basis
-        if step.scan:
-            step.scan_coordinates = _scan_coordinates(echoed)
-            for atoms in step.scan_coordinates:
-                add_constraint(step, f"scan {coordinate_name([str(a) for a in atoms])}")
-            if not step.constraints:
-                add_constraint(step, f"{step.scan} scan")
+
+    previous: ParsedStep | None = None
+    for step in steps:
+        if previous is not None:
+            _carry_over(previous, step)
+        _complete(step, lines, echoed)
         for description in held:  # D157
             add_constraint(step, description)
         step.missing = _missing_fields(step)
-        if later_jobs is not None:
+        if has_later_jobs:
             step.missing.append("jobs after the first ($new_job)")
+        previous = step
     return ParsedFile(program=PROGRAM, version=version, steps=steps)
+
+
+def _first_job(lines: list[str]) -> tuple[list[str], bool]:
+    """A18: a multi-job input ($new_job) is read up to its second job; the rest is not imported.
+    Returns the first job's lines and whether others follow it."""
+    for i, line in enumerate(lines):
+        if re.match(r"^\s*\$+\s+JOB NUMBER\s+2\b", line):
+            return lines[:i], True
+    return lines, False
+
+
+def _split_steps(lines: list[str], route: Route | None) -> list[tuple[list[str], str]]:
+    """The lines and job type of each step: two for an `opt freq` job, else one."""
+    if route is None:
+        return [(lines, "other")]
+    if route.job_type in OPTIMIZATIONS and route.compound_freq:
+        for i, line in enumerate(lines):
+            if "*** OPTIMIZATION RUN DONE ***" in line:
+                return [(lines[: i + 1], route.job_type), (lines[i + 1 :], "frequency")]
+        # An optimization that never finished never started its frequency job.
+    return [(lines, route.job_type)]
+
+
+def _carry_over(previous: ParsedStep, step: ParsedStep) -> None:
+    """Gives the frequency step of an `opt freq` job what ORCA printed only before it: the
+    charge and multiplicity, the final structure and its energy."""
+    if step.charge is None:
+        step.charge, step.multiplicity = previous.charge, previous.multiplicity
+    if not step.geometries and previous.geometries:
+        step.geometries = [previous.geometries[-1]]
+    if step.scf_energy is None:
+        step.scf_energy = previous.scf_energy
+        # D162: the frequency job of an `opt freq` runs no SCF of its own.
+        if S2 not in step.printed:
+            for key in SPIN_KEYS:
+                if key in previous.printed:
+                    step.printed[key] = previous.printed[key]
+
+
+def _complete(step: ParsedStep, lines: list[str], echoed: list[str]) -> None:
+    """Fills in what a step takes from the whole job, its `lines` and its `echoed` input: the
+    thermochemistry's model, the solvation, a scan's coordinates and, where the step printed
+    none, the charge. An optimization that never said it converged did not."""
+    if step.charge is None:
+        step.charge, step.multiplicity = _charge_from_input(echoed)
+    _thermo_model(step, echoed)
+    _read_solvation(lines, step)
+    if step.job_type in OPTIMIZATIONS:
+        step.optimization_converged = bool(step.optimization_converged)
+    else:
+        step.optimization_converged = None
+    if step.route is not None:
+        step.resolved_basis = step.route.basis
+    if step.scan:
+        step.scan_coordinates = _scan_coordinates(echoed)
+        for atoms in step.scan_coordinates:
+            add_constraint(step, f"scan {coordinate_name([str(atom) for atom in atoms])}")
+        if not step.constraints:
+            add_constraint(step, f"{step.scan} scan")
+
+
+def _thermo_model(step: ParsedStep, echoed: list[str]) -> None:
+    """D163: the model of the printed G (qRRHO unless ORCA says Quasi RRHO False) and the scale
+    factor ORCA printed, else the input's ScalFreq, else 1."""
+    scale = step.printed.pop(FREQUENCY_SCALE, None)
+    if scale is None:
+        in_input = (_SCALFREQ.search(line) for line in echoed)
+        scale = next((match.group(1) for match in in_input if match), None)
+    model = step.printed.pop(G_MODEL, None) or "qRRHO"
+    set_thermo_model(step, model, scale)
 
 
 def _scan_coordinates(echoed: list[str]) -> list[list[int]]:
@@ -799,6 +1001,7 @@ def _constraints(echoed: list[str]) -> list[str]:
 
 
 def _charge_from_input(echoed: list[str]) -> tuple[int | None, int | None]:
+    """The charge and multiplicity of the input's coordinate line, such as `* xyz 0 1`."""
     for line in echoed:
         if match := re.match(r"^\*\s*(xyz|int|gzmt|xyzfile|pdbfile)\s+(-?\d+)\s+(\d+)", line):
             return int(match.group(2)), int(match.group(3))

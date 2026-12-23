@@ -751,7 +751,7 @@ def _renumbered(atoms: list[Any], back: list[int]) -> list[Any]:
     return [back[n - 1] + 1 if isinstance(n, int) and 1 <= n <= len(back) else n for n in atoms]
 
 
-def _plan_records(session: Session, merge: Merge) -> None:
+def _plan_records(session: Session, merge: Merge) -> None:  # noqa: C901
     """D262f, g: everything else that names A is repointed to B."""
     a, b = merge.source.id, merge.into.id
     into, source = merge.into, merge.source

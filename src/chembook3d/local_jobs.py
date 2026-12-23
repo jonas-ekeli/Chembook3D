@@ -374,7 +374,7 @@ def check_start(node: Node, atoms: list[xyz.Atom], charge: int, multiplicity: in
             )
 
 
-def create_job(
+def create_job(  # noqa: C901
     folder: Path,
     node: Node,
     method: str,
@@ -2367,7 +2367,7 @@ def _turning(rows: list[dict[str, Any]], atoms: list[int]) -> bool:
     return any(r["kind"] == "dihedral" and sorted(r["atoms"][1:3]) == middle for r in rows)
 
 
-def create_scan_path(
+def create_scan_path(  # noqa: C901
     session: Session,
     folder: Path,
     start_id: str,

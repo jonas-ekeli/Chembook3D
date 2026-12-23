@@ -194,7 +194,7 @@ class Finder:
         return found[0]
 
 
-def table(
+def table(  # noqa: C901
     session: Session,
     measurements: list[Measurement],
     node_ids: list[str] = (),  # type: ignore[assignment]

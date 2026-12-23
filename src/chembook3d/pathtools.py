@@ -935,7 +935,7 @@ def _print(data, as_json):
             print(f"{key}: {value}")
 
 
-def main(argv=None):
+def main(argv=None):  # noqa: C901
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("diff")

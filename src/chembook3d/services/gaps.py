@@ -380,7 +380,7 @@ def _partner_mirrors(
     return holes
 
 
-def _ts_end_holes(
+def _ts_end_holes(  # noqa: C901
     session: Session, folder: Path, mechanism: _Mechanism, tolerance: float
 ) -> list[Hole]:
     holes = []
