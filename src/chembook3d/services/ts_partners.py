@@ -282,10 +282,14 @@ class Found:
     """A candidate on one side of the mode: its sort key, the answer's entry and its atom for
     each of the TS's."""
 
-    key: tuple
+    key: tuple  # (at another level than the TS's, mixed, has imaginary frequencies, RMSD)
     candidate: Candidate
     entry: dict[str, Any]
     mapping: list[int]
+
+    @property
+    def other_level(self) -> bool:
+        return self.key[0]
 
 
 def _mapping(ts_rows: Rows, rows: Rows, active: set) -> list[int] | None:
@@ -377,7 +381,100 @@ def _predicted(rows: Rows, mode: Any) -> dict[str, dict[str, list[str]]]:
     return out
 
 
-def find(  # noqa: C901
+class _Search:
+    """Places candidates on the two sides of a TS's imaginary mode, one `place` at a time."""
+
+    def __init__(self, ts: compare.Structure, mode: Any, level: Level | None):
+        self.ts = ts
+        self.mode = mode
+        self.level = level
+        # The atom pairs the mode moves, and every atom in one: only there may bonds (and the
+        # handedness of an atom) differ between the TS and a minimum it links.
+        self.active = {(i, j) for i, j, _ in mode.active}
+        self.moving_atoms = {atom for pair in self.active for atom in pair}
+        self.free_counts = self._free_bond_counts()
+
+        # What was found, by side of the mode.
+        self.found: dict[str, list[Found]] = {"+": [], "−": []}
+        # D267: the candidates that fit a side only as their mirror images.
+        self.mirrors: dict[str, list[Found]] = {"+": [], "−": []}
+        self.bond_counts_fit = 0  # candidates whose bond counts fit the TS's
+        self.stereoisomers = 0  # D267: those that are another stereoisomer
+
+    def _free_bond_counts(self) -> Any:
+        """The TS's bond counts with the active pairs free: each may be a bond or not."""
+        strict, loose = compare._adjacency(self.ts.rows)
+        for i, j in self.active:
+            strict[i, j] = strict[j, i] = False
+            loose[i, j] = loose[j, i] = True
+        return compare._counts(geometry.elements(self.ts.rows), strict, loose)
+
+    def place(self, candidate: Candidate) -> None:
+        """Keeps the candidate on the side of the mode it lies on, if the TS can link it: the
+        cheap tests first, then the numbering that lays it on the TS."""
+        if not _compatible(candidate.structure, self.ts):
+            return
+        if not compare._could_be_same(self.free_counts, candidate.counts(), False):
+            return
+        self.bond_counts_fit += 1
+        placing = _placing(self.ts.rows, candidate.structure, self.active, self.moving_atoms)
+        if placing is None:
+            return
+        structure, mapping, mirrored = placing
+        if mapping is None:
+            self.stereoisomers += 1  # D267: another stereoisomer, never a partner
+            return
+        placed = [structure.rows[atom] for atom in mapping]
+        apart = compare._apart(structure, mapping)
+        side, mixed = _side_of(self.mode, self.ts.rows, placed, apart)
+        if side == "none":
+            return  # where the TS is: no minimum on either side
+
+        rmsd = self._rmsd(structure, mapping, placed)
+        other_level = self._at_other_level(candidate)
+        entry = self._entry(candidate, structure, mapping, rmsd)
+        if mixed:
+            entry["mixed"] = True
+        if other_level:
+            entry["other_level"] = True
+        if mirrored:
+            entry["mirror_image"] = True
+        # Those at the TS's level first, then clear sides, then true minima, then the nearest.
+        distance = rmsd if rmsd is not None else np.inf
+        key = (other_level, mixed, bool(structure.imaginary), distance)
+        kept = self.mirrors if mirrored else self.found
+        kept[side].append(Found(key, candidate, entry, mapping))
+
+    @staticmethod
+    def _entry(
+        candidate: Candidate, structure: compare.Structure, mapping: list[int], rmsd: float | None
+    ) -> dict[str, Any]:
+        """How the answer names the candidate, with how it lies on the TS."""
+        entry = dict(candidate.entry)
+        entry["rmsd"] = None if rmsd is None else round(rmsd, 3)
+        if any(atom != ts_atom for ts_atom, atom in enumerate(mapping)):
+            entry["renumbered"] = True
+        if structure.imaginary:
+            entry["imaginary"] = [round(f, 1) for f in structure.imaginary]
+        return entry
+
+    def _rmsd(self, structure: compare.Structure, mapping: list[int], placed: Rows) -> float | None:
+        """The candidate's RMSD to the TS; of a sum, over its first (larger) species' atoms."""
+        main = [
+            i
+            for i, atom in enumerate(mapping)
+            if structure.species is None or structure.species[atom] == 0
+        ]
+        return geometry.aligned_rmsd([self.ts.rows[i] for i in main], [placed[i] for i in main])
+
+    def _at_other_level(self, candidate: Candidate) -> bool:
+        """Whether the candidate is known to hold no geometry at the TS's level."""
+        if self.level is None or candidate.levels is None:
+            return False
+        return self.level.id not in candidate.levels
+
+
+def find(
     ts: compare.Structure,
     candidates: list[Candidate],
     species: list[Candidate],
@@ -391,131 +488,110 @@ def find(  # noqa: C901
     nearest first, and A184's bond check of the best pair. `skipped`: the nodes left out of the
     default candidates, by why. See the module's docstring."""
     started = time.perf_counter()
-    mode = compare._active(ts)
-    if mode is None:
-        raise compare.StructureError(
-            f"“{ts.label}” has no imaginary mode to search along"
-            + ("" if ts.frequencies else " (no frequency job at its geometry)")
-        )
+    mode = _imaginary_mode(ts)
     top = max(1, min(int(top), MAX_TOP))
-    rows = ts.rows
-    elements = geometry.elements(rows)
-    active = {(i, j) for i, j, _ in mode.active}
-    strict, loose = compare._adjacency(rows)
-    for i, j in active:
-        strict[i, j] = strict[j, i] = False
-        loose[i, j] = loose[j, i] = True
-    free = compare._counts(elements, strict, loose)  # the TS's bonds, the active pairs free
-
-    tried = _tried(Counter(elements), candidates, species)
-    found: dict[str, list[Found]] = {"+": [], "−": []}
-    mirrors: dict[str, list[Found]] = {"+": [], "−": []}  # D267: fit only as mirror images
-    skip = {k for pair in active for k in pair}
-    matched = stereoisomers = 0
+    search = _Search(ts, mode, level)
+    tried = _tried(Counter(geometry.elements(ts.rows)), candidates, species)
     for candidate in tried:
-        structure = candidate.structure
-        if not _compatible(structure, ts):
-            continue
-        if not compare._could_be_same(free, candidate.counts(), False):
-            continue
-        matched += 1
-        placing = _placing(rows, structure, active, skip)
-        if placing is None:
-            continue
-        structure, mapping, mirror = placing
-        if mapping is None:
-            stereoisomers += 1  # D267: another stereoisomer, never a partner
-            continue
-        placed = [structure.rows[j] for j in mapping]
-        apart = compare._apart(structure, mapping)
-        side, mixed = _side_of(mode, rows, placed, apart)
-        if side == "none":
-            continue  # where the TS is: no minimum on either side
-        main = [
-            i
-            for i in range(len(rows))
-            if structure.species is None or structure.species[mapping[i]] == 0
-        ]
-        rmsd = geometry.aligned_rmsd([rows[i] for i in main], [placed[i] for i in main])
-        entry = dict(candidate.entry)
-        entry["rmsd"] = None if rmsd is None else round(rmsd, 3)
-        if any(i != j for i, j in enumerate(mapping)):
-            entry["renumbered"] = True
-        if structure.imaginary:
-            entry["imaginary"] = [round(f, 1) for f in structure.imaginary]
-        if mixed:
-            entry["mixed"] = True
-        other = (
-            level is not None and candidate.levels is not None and level.id not in candidate.levels
-        )
-        if other:
-            entry["other_level"] = True
-        key = (other, mixed, bool(structure.imaginary), rmsd if rmsd is not None else np.inf)
-        if mirror:
-            entry["mirror_image"] = True
-            mirrors[side].append(Found(key, candidate, entry, mapping))
-            continue
-        found[side].append(Found(key, candidate, entry, mapping))
-    predicted = _predicted(rows, mode)
+        search.place(candidate)
+
+    predicted = _predicted(ts.rows, mode)
     sides = []
+    listed: dict[str, list[Found]] = {}
     for side in ("−", "+"):
-        found[side].sort(key=lambda f: f.key)
-        same = [f for f in found[side] if not f.key[0]]
-        listed = same or found[side]  # other levels only when none is at the TS's (A186)
-        shown: dict[str, Any] = {
+        listed[side] = _listed(search.found[side])
+        shown = {
             "side": side,
             "bonds": predicted[side],
-            "found": len(listed),
-            "candidates": [f.entry for f in listed[:top]],
+            **_candidates_shown(listed[side], len(search.found[side]), top),
+            **_mirror_images_shown(search.mirrors[side], listed[side], top),
         }
-        if same and len(same) < len(found[side]):
-            shown["at_other_levels"] = len(found[side]) - len(same)
-        if listed and not same:
-            shown["other_level"] = True
-        if mirrors[side]:
-            mirrors[side].sort(key=lambda f: f.key)
-            shown["mirror_images"] = [f.entry for f in mirrors[side][:top]]
-            best = mirrors[side][0].entry
-            nearest = listed[0].entry.get("rmsd") if listed else None
-            if nearest is None or (best["rmsd"] is not None and best["rmsd"] < nearest):
-                # D267: a minimum fits this side well only as its mirror image
-                shown["mirror_of"] = {
-                    k: best[k] for k in ("label", "node_id", "rmsd", "group") if k in best
-                }
-        found[side] = listed
         sides.append(shown)
+    check, tries = _check(ts, listed, tolerance)
 
-    check, tries = _check(ts, found, tolerance)
-    seconds = round(time.perf_counter() - started, 2)
+    searched: dict[str, Any] = {
+        "structures": len(candidates),
+        "with_the_atoms": len(tried),
+        "bond_counts_fit": search.bond_counts_fit,
+    }
+    if search.stereoisomers:
+        searched["other_stereoisomers"] = search.stereoisomers
+    if skipped:
+        searched["left_out"] = skipped
     out: dict[str, Any] = {
         "ts": ts.describe(),
-        "mode": {
-            "wavenumber": round(mode.wavenumber, 1),
-            "active": [
-                {"bond": compare._bond(rows, i, j), "share": round(s, 2)} for i, j, s in mode.active
-            ],
-        },
+        "mode": _mode_shown(ts.rows, mode),
         "sides": sides,
         "check": check,
         "pairs_checked": tries,
-        "searched": {
-            "structures": len(candidates),
-            "with_the_atoms": len(tried),
-            "bond_counts_fit": matched,
-            **({"other_stereoisomers": stereoisomers} if stereoisomers else {}),
-        },
-        "seconds": seconds,
+        "searched": searched,
+        "seconds": round(time.perf_counter() - started, 2),
     }
     if level is not None:
         out["level"] = level.label
-    if skipped:
-        out["searched"]["left_out"] = skipped
     if len(ts.imaginary) > 1:
         out["notes"] = [
             f"“{ts.label}” has {len(ts.imaginary)} imaginary frequencies; the lowest is used."
         ]
     out["summary"], out["next"] = _words(ts, sides, check, level)
     return out
+
+
+def _imaginary_mode(ts: compare.Structure) -> Any:
+    """The TS's imaginary mode; a TS without one is refused."""
+    mode = compare._active(ts)
+    if mode is None:
+        raise compare.StructureError(
+            f"“{ts.label}” has no imaginary mode to search along"
+            + ("" if ts.frequencies else " (no frequency job at its geometry)")
+        )
+    return mode
+
+
+def _mode_shown(rows: Rows, mode: Any) -> dict[str, Any]:
+    return {
+        "wavenumber": round(mode.wavenumber, 1),
+        "active": [
+            {"bond": compare._bond(rows, i, j), "share": round(share, 2)}
+            for i, j, share in mode.active
+        ],
+    }
+
+
+def _listed(found: list[Found]) -> list[Found]:
+    """The candidates that count for a side, the best first: those at the TS's level, and
+    others only when none is (A186)."""
+    ordered = sorted(found, key=lambda f: f.key)
+    return [f for f in ordered if not f.other_level] or ordered
+
+
+def _candidates_shown(listed: list[Found], found: int, top: int) -> dict[str, Any]:
+    """What the answer says of a side's candidates: the first `top` listed of all `found`."""
+    shown: dict[str, Any] = {
+        "found": len(listed),
+        "candidates": [f.entry for f in listed[:top]],
+    }
+    if len(listed) < found:
+        shown["at_other_levels"] = found - len(listed)
+    if listed and listed[0].other_level:
+        shown["other_level"] = True
+    return shown
+
+
+def _mirror_images_shown(mirrors: list[Found], listed: list[Found], top: int) -> dict[str, Any]:
+    """D267: the candidates that fit a side only reflected, and `mirror_of`, the best of them,
+    when it fits better than the best candidate `listed` as it is: then the side's minimum is the
+    mirror image of that one, which is missing."""
+    if not mirrors:
+        return {}
+    ordered = sorted(mirrors, key=lambda f: f.key)
+    shown: dict[str, Any] = {"mirror_images": [f.entry for f in ordered[:top]]}
+    best = ordered[0].entry
+    nearest = listed[0].entry.get("rmsd") if listed else None
+    if nearest is None or (best["rmsd"] is not None and best["rmsd"] < nearest):
+        named = ("label", "node_id", "rmsd", "group")
+        shown["mirror_of"] = {k: best[k] for k in named if k in best}
+    return shown
 
 
 def _through_ts(a: Found, b: Found) -> tuple[list[int], list[int]]:
@@ -536,7 +612,7 @@ def _check(
     minus, plus = found["−"][:PAIR_TRIES], found["+"][:PAIR_TRIES]
     pairs = sorted(  # at the TS's level first, then nearest
         ((i, j) for i in range(len(minus)) for j in range(len(plus))),
-        key=lambda p: (minus[p[0]].key[0] + plus[p[1]].key[0], p[0] + p[1], p[0]),
+        key=lambda p: (minus[p[0]].other_level + plus[p[1]].other_level, p[0] + p[1], p[0]),
     )
     first = None
     for count, (i, j) in enumerate(pairs, start=1):

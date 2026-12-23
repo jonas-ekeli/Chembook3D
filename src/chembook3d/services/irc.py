@@ -30,7 +30,7 @@ step movie does (D101).
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 from sqlalchemy.orm import Session
@@ -155,7 +155,8 @@ class Irc:
     points: list[Point]
     sides: list[Side]
     ts_energy: float | None
-    ts_values: dict[str, Any]  # energy type -> the TS node's value at an end point's level
+    # level id (of an end point's optimization) -> energy type -> the TS node's value at it
+    ts_values: dict[str, Any]
     warnings: list[str]
     left: str = "reverse"  # the direction drawn on the left (Q39); its distances are negative
 
@@ -194,6 +195,15 @@ def mass_weighted_distance(a: list[list[Any]], b: list[list[Any]], masses: np.nd
     return float(np.sqrt((masses * ((p - q) ** 2).sum(axis=1)).sum())) / BOHR
 
 
+class _RunPoint(NamedTuple):
+    """One point a run printed after its TS."""
+
+    number: int
+    rows: geometry.Rows
+    energy: float | None  # hartree
+    coordinate: float | None  # the program's own distance from the TS
+
+
 @dataclass
 class _Run:
     """One file's points in one direction."""
@@ -202,12 +212,17 @@ class _Run:
     file: str
     run: IrcRun
     path: int
-    ts: list[list[Any]] | None
+    ts: geometry.Rows | None
     ts_energy: float | None
-    points: list[tuple[int, list[list[Any]], float | None, float | None]]  # number, rows, E, coord
+    points: list[_RunPoint]
+
+    @property
+    def ending(self) -> str:
+        return self.run.endings.get(self.path, "stopped")
 
 
 def _runs(step: ParsedStep, calculation: Calculation, file: str) -> dict[str, _Run]:
+    """The runs of an IRC job step by direction: one, or two when it ran both ways."""
     run = step.irc
     if run is None:
         return {}
@@ -215,241 +230,345 @@ def _runs(step: ParsedStep, calculation: Calculation, file: str) -> dict[str, _R
     ts_rows = imports._rows(step.geometries[ts.structure]) if ts else None
     found: dict[str, _Run] = {}
     for path, direction in run.directions.items():
-        points = sorted(
+        printed = sorted(
             (p for p in run.points if p.path == path and p.number > 0), key=lambda p: p.number
         )
-        found[direction] = _Run(
-            calculation,
-            file,
-            run,
-            path,
-            ts_rows,
-            run.ts_energy,
-            [
-                (
-                    p.number,
-                    imports._rows(step.geometries[p.structure]) or [],
-                    p.energy,
-                    p.coordinate,
-                )
-                for p in points
-            ],
-        )
+        points = [
+            _RunPoint(
+                p.number,
+                imports._rows(step.geometries[p.structure]) or [],
+                p.energy,
+                p.coordinate,
+            )
+            for p in printed
+        ]
+        found[direction] = _Run(calculation, file, run, path, ts_rows, run.ts_energy, points)
     return found
 
 
-def read(session: Session, folder: Path, node_id: str, structures: bool = True) -> Irc:  # noqa: C901
+def read(session: Session, folder: Path, node_id: str, structures: bool = True) -> Irc:
     """The node's IRC; without `structures` the points carry no coordinates (Claude's read)."""
     node = get(session, Node, node_id, "Node")
     settings = thermo_settings.settings(session)  # D159: the investigation's G_qh
     tolerance = settings.duplicate_tolerance
-    warnings: list[str] = []
-    parts: dict[str, Part] = {}
-    runs: dict[str, list[_Run]] = {d: [] for d in DIRECTIONS}
-    ends: dict[str, list[Calculation]] = {d: [] for d in DIRECTIONS}
 
-    def part_of(calculation: Calculation) -> Part:
-        return parts[calculation.source_file_id or calculation.id]
-
-    for calculation in node.irc_calculations:
-        source = calculation.source_file
-        key = calculation.source_file_id or calculation.id
-        if key not in parts:
-            parts[key] = Part(
-                source_file_id=calculation.source_file_id,
-                file=source.original_name if source else "",
-                part="path" if calculation.irc_part == "path" else "end",
-                direction=calculation.irc_direction or "",
-                calculation_ids=[],
-                types=[],
-                program=calculation.program,
-                level=levels.label(calculation.level) or "unknown level",
-                termination=calculation.termination,
-                imported_at=source.imported_at.isoformat() if source else "",
-            )
-        part = parts[key]
-        part.calculation_ids.append(calculation.id)
-        part.types.append(calculation.type)
-        if calculation.termination != "normal":
-            part.termination = calculation.termination
-        if calculation.irc_part != "path":
-            if calculation.irc_direction in ends:
-                ends[calculation.irc_direction].append(calculation)
-            continue
-        read_back = _read_step(folder, calculation)
-        if read_back is None:
-            part.used = False
-            part.note = "The copy of this file cannot be read"
-            continue
-        step, file = read_back
-        for direction, run in _runs(step, calculation, file).items():
-            part.endings[direction] = run.run.endings.get(run.path, "stopped")
-            part.max_points = run.run.max_points
-            part.points[direction] = len(run.points)
-            runs[direction].append(run)
-
-    # Each direction's run: a later file that starts where it ended continues it, any other
-    # later file starts it again.
-    chains: dict[str, list[_Run]] = {}
-    replaced: dict[int, str] = {}  # id of a replaced run's calculation -> the file replacing it
-    for direction, found in runs.items():
-        chain: list[_Run] = []
-        for run in found:
-            first = run.points[0][1] if run.points else run.ts
-            end = chain[-1].points[-1][1] if chain and chain[-1].points else None
-            if not (chain and end is not None and geometry.matches(first, end, tolerance)):
-                for earlier in chain:
-                    replaced[id(earlier.calculation)] = f"{run.file} ({direction})"
-                chain = []
-            chain.append(run)
-        chains[direction] = chain
-    used = {id(r.calculation) for chain in chains.values() for r in chain}
-    for found in runs.values():
-        for run in found:
-            if id(run.calculation) not in used:
-                part = part_of(run.calculation)
-                part.used = False
-                part.note = f"Replaced by a later IRC: {replaced.get(id(run.calculation), '')}"
-
-    first_runs = [chain[0] for chain in chains.values() if chain and chain[0].ts]
-    reference = node.geometry or (first_runs[0].ts if first_runs else None)
-    masses = _masses(reference) if reference else None
-    points: list[Point] = []
-    sides: list[Side] = []
-    last_rows: dict[str, list[list[Any]]] = {}
-    for direction in DIRECTIONS:
-        chain = chains[direction]
-        if not chain:
-            sides.append(Side(direction, None, None, 0, None, None))
-            continue
-        first = chain[0]
-        if first.ts and node.geometry:
-            distance = geometry.aligned_rmsd(first.ts, node.geometry)
-            if distance is not None and distance > tolerance:
-                warnings.append(
-                    f"The {direction} IRC ({first.file}) starts {distance:.3f} Å from the TS "
-                    "node's structure: it was run from another structure."
-                )
-        previous = _placed(reference, first.ts)
-        travelled = 0.0
-        sign = -1 if direction == "reverse" else 1
-        side_points: list[Point] = []
-        seen: list[list[Any]] | None = None
-        for run in chain:
-            for number, rows, energy, coordinate in run.points:
-                if seen is not None and geometry.matches(rows, seen, 1e-4):
-                    continue  # a continuation repeats the point it starts from
-                seen = rows
-                placed = _placed(reference, rows) or rows
-                if previous is not None and masses is not None and len(previous) == len(placed):
-                    travelled += mass_weighted_distance(previous, placed, masses)
-                previous = placed
-                relative = None
-                if energy is not None and run.ts_energy is not None:
-                    relative = energy - run.ts_energy
-                side_points.append(
-                    Point(
-                        direction,
-                        number,
-                        sign * travelled,
-                        coordinate,
-                        energy,
-                        relative,
-                        placed,
-                        run.calculation.id,
-                        run.file,
-                    )
-                )
-        last = chain[-1]
-        sides.append(
-            Side(
-                direction,
-                last.run.endings.get(last.path, "stopped"),
-                last.run.max_points,
-                len(side_points),
-                side_points[-1].relative if side_points else None,
-                None,
-            )
-        )
-        if side_points:
-            last_rows[direction] = side_points[-1].rows
-        points += side_points if direction == "forward" else list(reversed(side_points))
-
-    ts_energy = None
-    if first_runs:
-        ts_run = first_runs[0]
-        ts_energy = ts_run.ts_energy
-        split = sum(1 for p in points if p.side == "reverse")
-        points.insert(
-            split,
-            Point(
-                "ts",
-                0,
-                0.0,
-                0.0,
-                ts_energy,
-                0.0 if ts_energy is not None else None,
-                _placed(reference, ts_run.ts) or ts_run.ts,
-                ts_run.calculation.id,
-                ts_run.file,
-            ),
-        )
-    path_levels = {part_of(r.calculation).level for chain in chains.values() for r in chain}
-    if len(path_levels) > 1:
-        warnings.append(
-            "The forward and reverse IRCs are at different levels ("
-            + " and ".join(sorted(path_levels))
-            + "); each side's energies are relative to its own TS point."
-        )
-
-    ts_values: dict[str, Any] = {}
-    node_energies: energy_service.NodeEnergies | None = None
-    for side in sides:
-        found_ends = ends[side.direction]
-        if not found_ends:
-            continue
-        if node_energies is None:
-            node_energies = energy_service.NodeEnergies(
-                node, settings.qh_temperature, settings.qh_cutoff, settings.standard_state
-            )
-        side.end_point = _end_point(
-            folder,
-            side.direction,
-            found_ends,
-            node_energies,
-            settings,
-            last_rows.get(side.direction),
-        )
-        level_id = next(
-            (c.level_id for c in reversed(found_ends) if c.type == CalculationType.OPTIMIZATION),
-            None,
-        )
-        if level_id and level_id not in ts_values:
-            key = energy_service.LevelKey(level_id, level_id)
-            ts_values[level_id] = {t: _value(node_energies.value(key, t)) for t in ENERGY_TYPES}
-
-    _check_connections(session, node, sides, last_rows, settings.duplicate_tolerance)
-    left = _left_side(sides)
+    files = _read_files(folder, node)
+    chains = _chain_runs(files, tolerance)
+    path = _path_through_ts(node, chains, tolerance)
+    warnings = path.warnings + _level_warnings(files, chains)
+    ts_values = _read_end_points(folder, node, files.ends, path, settings)
+    _check_connections(session, node, path.sides, path.last_rows, tolerance)
+    left = _left_side(path.sides)
     if left == "forward":
-        points = list(reversed(points))
-        for point in points:
-            point.coordinate = -point.coordinate
-        sides.reverse()
+        path.turn_round()
     if not structures:
-        for point in points:
+        for point in path.points:
             point.rows = []
     return Irc(
         node_id=node.id,
         label=node.label,
         is_ts=node.role == Role.TRANSITION_STATE,
-        parts=list(parts.values()),
-        points=points,
-        sides=sides,
-        ts_energy=ts_energy,
+        parts=list(files.parts.values()),
+        points=path.points,
+        sides=path.sides,
+        ts_energy=path.ts_energy,
         ts_values=ts_values,
         warnings=warnings,
         left=left,
     )
+
+
+# ---------- the imported files ----------
+
+
+@dataclass
+class _Files:
+    """What the files of a node's IRC hold, each list in the order they were imported."""
+
+    parts: dict[str, Part] = field(default_factory=dict)  # by `_file_key`
+    runs: dict[str, list[_Run]] = field(default_factory=lambda: {d: [] for d in DIRECTIONS})
+    # The jobs run on each direction's end point.
+    ends: dict[str, list[Calculation]] = field(default_factory=lambda: {d: [] for d in DIRECTIONS})
+
+    def part_of(self, calculation: Calculation) -> Part:
+        return self.parts[_file_key(calculation)]
+
+
+def _file_key(calculation: Calculation) -> str:
+    """What the calculations of one imported file have in common; a calculation without a
+    source file stands for itself."""
+    return calculation.source_file_id or calculation.id
+
+
+def _read_files(folder: Path, node: Node) -> _Files:
+    """The node's IRC calculations sorted into files, runs and end-point jobs; the paths are
+    read from the copied files."""
+    files = _Files()
+    for calculation in node.irc_calculations:
+        key = _file_key(calculation)
+        if key not in files.parts:
+            files.parts[key] = _new_part(calculation)
+        part = files.parts[key]
+        part.calculation_ids.append(calculation.id)
+        part.types.append(calculation.type)
+        if calculation.termination != "normal":
+            part.termination = calculation.termination
+        if calculation.irc_part == "path":
+            _read_path(folder, calculation, part, files.runs)
+        elif calculation.irc_direction in files.ends:
+            files.ends[calculation.irc_direction].append(calculation)
+    return files
+
+
+def _new_part(calculation: Calculation) -> Part:
+    """The listing of the file `calculation` is the first one of."""
+    source = calculation.source_file
+    return Part(
+        source_file_id=calculation.source_file_id,
+        file=source.original_name if source else "",
+        part="path" if calculation.irc_part == "path" else "end",
+        direction=calculation.irc_direction or "",
+        calculation_ids=[],
+        types=[],
+        program=calculation.program,
+        level=levels.label(calculation.level) or "unknown level",
+        termination=calculation.termination,
+        imported_at=source.imported_at.isoformat() if source else "",
+    )
+
+
+def _read_path(
+    folder: Path, calculation: Calculation, part: Part, runs: dict[str, list[_Run]]
+) -> None:
+    """Adds the calculation's run in each direction to `runs`, and how it went to `part`."""
+    read_back = _read_step(folder, calculation)
+    if read_back is None:
+        part.used = False
+        part.note = "The copy of this file cannot be read"
+        return
+    step, file = read_back
+    for direction, run in _runs(step, calculation, file).items():
+        part.endings[direction] = run.ending
+        part.max_points = run.run.max_points
+        part.points[direction] = len(run.points)
+        runs[direction].append(run)
+
+
+# ---------- the path, drawn through the TS ----------
+
+
+def _chain_runs(files: _Files, tolerance: float) -> dict[str, list[_Run]]:
+    """Each direction's runs that together make its side of the path: a later file that starts
+    where the one before ended continues it, any other later file starts the side again. A file
+    none of whose runs is used is marked so in its part."""
+    chains: dict[str, list[_Run]] = {}
+    replaced_by: dict[str, str] = {}  # a replaced run's calculation id -> the file replacing it
+    for direction, found in files.runs.items():
+        chain: list[_Run] = []
+        for run in found:
+            if not _continues(chain, run, tolerance):
+                for earlier in chain:
+                    replaced_by[earlier.calculation.id] = f"{run.file} ({direction})"
+                chain = []
+            chain.append(run)
+        chains[direction] = chain
+
+    used = {run.calculation.id for chain in chains.values() for run in chain}
+    for found in files.runs.values():
+        for run in found:
+            if run.calculation.id not in used:
+                part = files.part_of(run.calculation)
+                part.used = False
+                part.note = f"Replaced by a later IRC: {replaced_by[run.calculation.id]}"
+    return chains
+
+
+def _continues(chain: list[_Run], run: _Run, tolerance: float) -> bool:
+    """Whether `run` starts on the structure the chain ends on."""
+    if not chain or not chain[-1].points:
+        return False
+    start = run.points[0].rows if run.points else run.ts
+    return geometry.matches(start, chain[-1].points[-1].rows, tolerance)
+
+
+@dataclass
+class _Path:
+    """The IRC through the TS, as it is drawn from left to right."""
+
+    points: list[Point] = field(default_factory=list)
+    sides: list[Side] = field(default_factory=list)
+    # Each direction's last point, fitted onto the TS.
+    last_rows: dict[str, geometry.Rows] = field(default_factory=dict)
+    ts_energy: float | None = None
+    warnings: list[str] = field(default_factory=list)
+
+    def turn_round(self) -> None:
+        """Puts the forward side on the left."""
+        self.points.reverse()
+        for point in self.points:
+            point.coordinate = -point.coordinate
+        self.sides.reverse()
+
+
+def _path_through_ts(node: Node, chains: dict[str, list[_Run]], tolerance: float) -> _Path:
+    """The reverse side, the TS and the forward side, every structure fitted onto the node's
+    own (onto the first run's TS when the node has none)."""
+    starts = [chain[0] for chain in chains.values() if chain and chain[0].ts]
+    ts_run = starts[0] if starts else None  # the TS point is this run's
+    reference = node.geometry or (ts_run.ts if ts_run else None)
+    masses = _masses(reference) if reference else None
+
+    path = _Path(ts_energy=ts_run.ts_energy if ts_run else None)
+    points_of: dict[str, list[Point]] = {}
+    for direction in DIRECTIONS:
+        chain = chains[direction]
+        if chain:
+            path.warnings += _start_warnings(node, direction, chain[0], tolerance)
+        points = _side_points(direction, chain, reference, masses)
+        points_of[direction] = points
+        path.sides.append(_side(direction, chain, points))
+        if points:
+            path.last_rows[direction] = points[-1].rows
+
+    path.points += reversed(points_of["reverse"])
+    if ts_run is not None:
+        path.points.append(_ts_point(ts_run, reference))
+    path.points += points_of["forward"]
+    return path
+
+
+def _start_warnings(node: Node, direction: str, first: _Run, tolerance: float) -> list[str]:
+    """Says so when a side's first run started from another structure than the TS node's."""
+    if not first.ts or not node.geometry:
+        return []
+    distance = geometry.aligned_rmsd(first.ts, node.geometry)
+    if distance is None or distance <= tolerance:
+        return []
+    return [
+        f"The {direction} IRC ({first.file}) starts {distance:.3f} Å from the TS "
+        "node's structure: it was run from another structure."
+    ]
+
+
+def _side_points(
+    direction: str,
+    chain: list[_Run],
+    reference: geometry.Rows | None,
+    masses: np.ndarray | None,
+) -> list[Point]:
+    """The points of one side from the TS outwards, each with the distance travelled to it."""
+    if not chain:
+        return []
+    points: list[Point] = []
+    sign = -1 if direction == "reverse" else 1
+    travelled = 0.0
+    before = _placed(reference, chain[0].ts)  # the structure the next step is measured from
+    last_read: geometry.Rows | None = None  # the point before, as its file gives it
+    for run in chain:
+        for number, rows, energy, coordinate in run.points:
+            if last_read is not None and geometry.matches(rows, last_read, 1e-4):
+                continue  # a continuation repeats the point it starts from
+            last_read = rows
+            placed = _placed(reference, rows) or rows
+            if before is not None and masses is not None and len(before) == len(placed):
+                travelled += mass_weighted_distance(before, placed, masses)
+            before = placed
+            relative = None
+            if energy is not None and run.ts_energy is not None:
+                relative = energy - run.ts_energy
+            points.append(
+                Point(
+                    side=direction,
+                    number=number,
+                    coordinate=sign * travelled,
+                    program_coordinate=coordinate,
+                    energy=energy,
+                    relative=relative,
+                    rows=placed,
+                    calculation_id=run.calculation.id,
+                    file=run.file,
+                )
+            )
+    return points
+
+
+def _side(direction: str, chain: list[_Run], points: list[Point]) -> Side:
+    """How one side of the path went; its end point and connection are filled in later."""
+    last = chain[-1] if chain else None
+    return Side(
+        direction=direction,
+        ending=last.ending if last else None,
+        max_points=last.run.max_points if last else None,
+        points=len(points),
+        last_relative=points[-1].relative if points else None,
+        end_point=None,
+    )
+
+
+def _ts_point(run: _Run, reference: geometry.Rows | None) -> Point:
+    return Point(
+        side="ts",
+        number=0,
+        coordinate=0.0,
+        program_coordinate=0.0,
+        energy=run.ts_energy,
+        relative=0.0 if run.ts_energy is not None else None,
+        rows=_placed(reference, run.ts) or run.ts,
+        calculation_id=run.calculation.id,
+        file=run.file,
+    )
+
+
+def _level_warnings(files: _Files, chains: dict[str, list[_Run]]) -> list[str]:
+    """Says so when the runs that make the path are at more than one level."""
+    path_levels = {files.part_of(run.calculation).level for c in chains.values() for run in c}
+    if len(path_levels) <= 1:
+        return []
+    return [
+        "The forward and reverse IRCs are at different levels ("
+        + " and ".join(sorted(path_levels))
+        + "); each side's energies are relative to its own TS point."
+    ]
+
+
+# ---------- the end points and what they connect ----------
+
+
+def _read_end_points(
+    folder: Path,
+    node: Node,
+    ends: dict[str, list[Calculation]],
+    path: _Path,
+    settings: app_settings.Settings,
+) -> dict[str, Any]:
+    """Fills in each side's end point from the jobs run on it. Returns the TS node's own values
+    at the levels of those jobs (level id -> energy type -> value), which they are relative to."""
+    ts_values: dict[str, Any] = {}
+    if not any(ends.values()):
+        return ts_values
+    node_energies = energy_service.NodeEnergies(
+        node, settings.qh_temperature, settings.qh_cutoff, settings.standard_state
+    )
+    for side in path.sides:
+        jobs = ends[side.direction]
+        if not jobs:
+            continue
+        side.end_point = _end_point(
+            folder,
+            side.direction,
+            jobs,
+            node_energies,
+            settings,
+            path.last_rows.get(side.direction),
+        )
+        level_id = next(
+            (job.level_id for job in reversed(jobs) if job.type == CalculationType.OPTIMIZATION),
+            None,
+        )
+        if level_id and level_id not in ts_values:
+            key = energy_service.LevelKey(level_id, level_id)
+            ts_values[level_id] = {t: _value(node_energies.value(key, t)) for t in ENERGY_TYPES}
+    return ts_values
 
 
 def _neighbours(session: Session, node: Node) -> list[tuple[Node, str]]:

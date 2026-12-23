@@ -105,6 +105,11 @@ class _Page:
     text: str
     pictures: int
 
+    @property
+    def has_text(self) -> bool:
+        """Whether the page has a text layer, rather than a stray character or two."""
+        return len("".join(self.text.split())) >= MIN_TEXT
+
 
 def _page(document: pdfium.PdfDocument, number: int) -> _Page:
     page = document[number - 1]
@@ -124,7 +129,7 @@ def _page(document: pdfium.PdfDocument, number: int) -> _Page:
 
 def _page_answer(number: int, page: _Page, with_text: bool) -> dict:
     answer: dict = {"page": number}
-    if len("".join(page.text.split())) < MIN_TEXT:
+    if not page.has_text:
         answer["no_text_layer"] = True
         answer["note"] = (
             "No text layer: the page is a picture, perhaps a scan. Look at it with images "
@@ -211,7 +216,7 @@ def read(
             document.close()
 
 
-def _read(  # noqa: C901
+def _read(
     document: pdfium.PdfDocument,
     path: Path,
     pages: str | None,
@@ -219,97 +224,119 @@ def _read(  # noqa: C901
     images: bool,
     box: tuple[float, float, float, float] | None,
 ) -> dict:
+    """The answer of `read` from the open document. `notes` collects what the reader must know
+    about what was left out or not found."""
     count = len(document)
     answer: dict = {"path": str(path), "page_count": count}
     title = (document.get_metadata_dict().get("Title") or "").strip()
     if title:
         answer["title"] = title
-    notes: list[str] = []
     named = page_numbers(pages, count) if pages else None
     if images:
-        if named is None:
-            raise PdfFailed(f"images: name the pages to draw (at most {MAX_IMAGE_PAGES})")
-        if len(named) > MAX_IMAGE_PAGES:
-            raise PdfFailed(
-                f"images: at most {MAX_IMAGE_PAGES} pages at a time; {len(named)} were named"
-            )
-        if box is not None and len(named) != 1:
-            raise PdfFailed("region: name one page")
+        _check_drawing(named, box)
 
+    notes: list[str] = []
     if pattern is not None:
-        searched = named or list(range(1, count + 1))
-        matches = []
-        unreadable = []
-        for number in searched:
-            page = _page(document, number)
-            if len("".join(page.text.split())) < MIN_TEXT and page.pictures:
-                unreadable.append(number)
-            lines = [line.strip() for line in page.text.split("\n") if pattern.search(line)]
-            hits = len(pattern.findall(page.text))
-            if hits:
-                matches.append(
-                    {
-                        "page": number,
-                        "count": hits,
-                        "lines": [line[:MAX_LINE] for line in lines[:LINES_PER_MATCH]],
-                    }
-                )
         answer["find"] = pattern.pattern
-        if len(matches) > MAX_MATCH_PAGES:
-            notes.append(
-                f"Found on {len(matches)} pages; the first {MAX_MATCH_PAGES} are listed. "
-                "Look for something more particular, or name pages."
-            )
-            matches = matches[:MAX_MATCH_PAGES]
-        answer["matches"] = matches
-        if not matches:
-            notes.append("Not found in the text of the pages searched.")
-        if unreadable:
-            notes.append(
-                f"Pages {_ranges(unreadable)} have no text layer, so they were not searched: "
-                "look at them with images."
-            )
+        answer["matches"] = _matches(document, pattern, named or list(range(1, count + 1)), notes)
         if named is None:
             notes.append("Read the pages found with `pages` (and `images` to see them).")
             answer["notes"] = notes
             return answer
 
+    given = _pages_given(named, count, notes)
+    answer["pages"] = _page_answers(document, given, notes)
+    if images:
+        answer["images"] = [_render(document, number, box) for number in given]
+    if notes:
+        answer["notes"] = notes
+    return answer
+
+
+def _check_drawing(named: list[int] | None, box: tuple[float, float, float, float] | None) -> None:
+    """Pictures are drawn of a few named pages only, and a part of a page of one."""
     if named is None:
-        named = list(range(1, min(count, MAX_TEXT_PAGES) + 1))
+        raise PdfFailed(f"images: name the pages to draw (at most {MAX_IMAGE_PAGES})")
+    if len(named) > MAX_IMAGE_PAGES:
+        raise PdfFailed(
+            f"images: at most {MAX_IMAGE_PAGES} pages at a time; {len(named)} were named"
+        )
+    if box is not None and len(named) != 1:
+        raise PdfFailed("region: name one page")
+
+
+def _matches(
+    document: pdfium.PdfDocument,
+    pattern: re.Pattern[str],
+    searched: list[int],
+    notes: list[str],
+) -> list[dict]:
+    """The pages the pattern is on, each with how often and its first lines."""
+    matches = []
+    unreadable = []
+    for number in searched:
+        page = _page(document, number)
+        if not page.has_text and page.pictures:
+            unreadable.append(number)
+        hits = len(pattern.findall(page.text))
+        if hits:
+            lines = [line.strip() for line in page.text.split("\n") if pattern.search(line)]
+            shown = [line[:MAX_LINE] for line in lines[:LINES_PER_MATCH]]
+            matches.append({"page": number, "count": hits, "lines": shown})
+
+    if len(matches) > MAX_MATCH_PAGES:
+        notes.append(
+            f"Found on {len(matches)} pages; the first {MAX_MATCH_PAGES} are listed. "
+            "Look for something more particular, or name pages."
+        )
+    if not matches:
+        notes.append("Not found in the text of the pages searched.")
+    if unreadable:
+        notes.append(
+            f"Pages {_ranges(unreadable)} have no text layer, so they were not searched: "
+            "look at them with images."
+        )
+    return matches[:MAX_MATCH_PAGES]
+
+
+def _pages_given(named: list[int] | None, count: int, notes: list[str]) -> list[int]:
+    """The pages whose text is given: those named, else the file's first; at most
+    MAX_TEXT_PAGES."""
+    if named is None:
         if count > MAX_TEXT_PAGES:
             notes.append(
                 f"The file has {count} pages; pages 1-{MAX_TEXT_PAGES} are given. Use `find` "
                 "to see which pages hold what you look for, or name pages."
             )
-    elif len(named) > MAX_TEXT_PAGES:
+        return list(range(1, min(count, MAX_TEXT_PAGES) + 1))
+    if len(named) > MAX_TEXT_PAGES:
         notes.append(
             f"At most {MAX_TEXT_PAGES} pages of text at a time; pages "
             f"{_ranges(named[MAX_TEXT_PAGES:])} were left out."
         )
-        named = named[:MAX_TEXT_PAGES]
+    return named[:MAX_TEXT_PAGES]
 
-    out = []
+
+def _page_answers(document: pdfium.PdfDocument, given: list[int], notes: list[str]) -> list[dict]:
+    """The pages' text, until the answer is full; a page past that is listed without its text."""
+    answers: list[dict] = []
     chars = 0
     cut: list[int] = []
-    for number in named:
+    for number in given:
         page = _page(document, number)
-        if chars + len(page.text) > MAX_CHARS and out:
+        # The first page is given however long it is, so that an answer always holds something.
+        fits = chars + len(page.text) <= MAX_CHARS or not answers
+        if fits:
+            chars += len(page.text)
+        else:
             cut.append(number)
-            out.append(_page_answer(number, page, with_text=False))
-            continue
-        chars += len(page.text)
-        out.append(_page_answer(number, page, with_text=True))
+        answers.append(_page_answer(number, page, with_text=fits))
     if cut:
         notes.append(
             f"The text of pages {_ranges(cut)} was left out to keep the answer under "
             f"{MAX_CHARS} characters; ask for them on their own."
         )
-    answer["pages"] = out
-    if images:
-        answer["images"] = [_render(document, number, box) for number in named]
-    if notes:
-        answer["notes"] = notes
-    return answer
+    return answers
 
 
 def _ranges(numbers: list[int]) -> str:

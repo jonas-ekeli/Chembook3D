@@ -194,7 +194,7 @@ class Finder:
         return found[0]
 
 
-def table(  # noqa: C901
+def table(
     session: Session,
     measurements: list[Measurement],
     node_ids: list[str] = (),  # type: ignore[assignment]
@@ -206,100 +206,155 @@ def table(  # noqa: C901
 ) -> Table:
     """D151: each node's measurements, with where its geometry came from, and per column n,
     mean, standard deviation, min and max over the rows kept."""
-    if not measurements:
-        raise RecordError("give at least one measurement")
-    if len(measurements) > MAX_MEASUREMENTS:
-        raise RecordError(f"give up to {MAX_MEASUREMENTS} measurements at a time")
-    for c in keep:
-        if not 0 <= c.measurement < len(measurements):
-            raise RecordError(f"there is no measurement {c.measurement + 1} to keep rows by")
-        if c.below is None and c.above is None:
-            raise RecordError("a condition needs `below` or `above`")
-    reference = None
-    if reference_id is not None:
-        reference = get(session, Node, reference_id, "Node")
-        if not reference.geometry:
-            raise RecordError(f"the reference “{reference.label or 'Untitled node'}” has no "
-                              "coordinates")  # fmt: skip
+    _check_request(measurements, keep)
+    reference = _reference(session, reference_id)
     finder = Finder(measurements)
-    notes: list[str] = []
     rows: list[Row] = []
     skipped: list[Skipped] = []
     for node, group in _nodes(session, list(node_ids), list(group_ids)):
         source = source_of(node)
-        if not node.geometry:
-            skipped.append(Skipped(node, "no coordinates"))
-            continue
-        if level is not None and not _level_matches(source, level):
-            skipped.append(
-                Skipped(node, f"geometry from {source.level or 'no optimization'}, not {level}")
-            )
-            continue
-        if converged_only and source.converged is not True:
-            reason = (
-                "no optimization"
-                if source.calculation_id is None
-                else "its optimization did not converge"
-                if source.converged is False
-                else "its optimization's convergence is not known"
-            )
+        reason = _unsuitable(node, source, level, converged_only)
+        if reason is not None:
             skipped.append(Skipped(node, reason))
             continue
         row = Row(node, group, source, [])
-        mapping: list[int] | None = None
-        if reference is not None and node.id != reference.id:
-            try:
-                matched = atom_matching.match(reference.geometry, node.geometry)
-            except RecordError as exc:
-                skipped.append(Skipped(node, f"cannot be matched to the reference: {exc}"))
-                continue
-            mapping = matched.mapping
-            if matched.doubts:
-                row.notes.append(
-                    "atom match to the reference doubtful: " + "; ".join(matched.doubts)
-                )
-        coords = np.array([[r[1], r[2], r[3]] for r in node.geometry], dtype=float)
-        for m in measurements:
-            try:
-                if m.smarts is not None:
-                    found = finder.match(node, m.smarts)
-                    atoms = [[found[a] for a in p] for p in m.points]
-                elif mapping is not None:
-                    atoms = [[mapping[a] for a in p] for p in m.points]
-                else:
-                    atoms = m.points
-                    for p in atoms:
-                        for a in p:
-                            if not 0 <= a < len(coords):
-                                raise RecordError(f"there is no atom {a + 1}")
-                row.values.append(_round(m, _value(coords, m, atoms)))
-            except RecordError as exc:
-                row.values.append(None)
-                row.notes.append(f"{m.name}: {exc}")
+        try:
+            numbering = _numbering(row, reference)
+        except RecordError as exc:
+            skipped.append(Skipped(node, f"cannot be matched to the reference: {exc}"))
+            continue
+        _measure(row, measurements, finder, numbering)
         if not _kept(row, keep):
-            skipped.append(
-                Skipped(node, "left out by the conditions: " + _said(measurements, keep))
-            )
+            reason = "left out by the conditions: " + _said(measurements, keep)
+            skipped.append(Skipped(node, reason))
             continue
         rows.append(row)
     summary = _summaries(measurements, rows)
-    by_level: dict[str, list[Summary]] = {}
-    named = {r.source.level or "no optimization" for r in rows}
-    if len(named) > 1:
-        for name in sorted(named):
-            by_level[name] = _summaries(
-                measurements, [r for r in rows if (r.source.level or "no optimization") == name]
-            )
-        notes.append(
-            f"the geometries come from {len(named)} levels; `by_level` summarises each apart"
-        )
-    for m, s in zip(measurements, summary, strict=True):
-        if m.kind == "dihedral" and s.n and (s.min < -180 or s.max > 180):  # type: ignore[operator]
-            notes.append(
-                f"{m.name} crosses ±180°: its summary counts each angle round the mean, so its "
-                "min or max lies past ±180°"
-            )
+    by_level = _by_level(measurements, rows)
+    notes = _notes(measurements, summary, by_level)
     return Table(measurements, rows, skipped, summary, by_level, notes)
+
+
+def _check_request(measurements: list[Measurement], keep: list[Condition]) -> None:
+    if not measurements:
+        raise RecordError("give at least one measurement")
+    if len(measurements) > MAX_MEASUREMENTS:
+        raise RecordError(f"give up to {MAX_MEASUREMENTS} measurements at a time")
+    for condition in keep:
+        if not 0 <= condition.measurement < len(measurements):
+            raise RecordError(
+                f"there is no measurement {condition.measurement + 1} to keep rows by"
+            )
+        if condition.below is None and condition.above is None:
+            raise RecordError("a condition needs `below` or `above`")
+
+
+def _reference(session: Session, reference_id: str | None) -> Node | None:
+    """The node whose atom numbers the measurements use, when one is given."""
+    if reference_id is None:
+        return None
+    reference = get(session, Node, reference_id, "Node")
+    if not reference.geometry:
+        label = reference.label or "Untitled node"
+        raise RecordError(f"the reference “{label}” has no coordinates")
+    return reference
+
+
+def _level_name(source: Source) -> str:
+    return source.level or "no optimization"
+
+
+def _unsuitable(node: Node, source: Source, level: str | None, converged_only: bool) -> str | None:
+    """Why the node's geometry is not one to measure, or None when it is."""
+    if not node.geometry:
+        return "no coordinates"
+    if level is not None and not _level_matches(source, level):
+        return f"geometry from {_level_name(source)}, not {level}"
+    if not converged_only or source.converged is True:
+        return None
+    if source.calculation_id is None:
+        return "no optimization"
+    if source.converged is False:
+        return "its optimization did not converge"
+    return "its optimization's convergence is not known"
+
+
+def _numbering(row: Row, reference: Node | None) -> list[int] | None:
+    """The row's atom for each of the reference's (D113), with a note when the match is
+    doubtful; None when the node's own numbers are used. Raises RecordError when the two
+    cannot be matched."""
+    if reference is None or row.node.id == reference.id:
+        return None
+    matched = atom_matching.match(reference.geometry, row.node.geometry)
+    if matched.doubts:
+        row.notes.append("atom match to the reference doubtful: " + "; ".join(matched.doubts))
+    return matched.mapping
+
+
+def _measure(
+    row: Row, measurements: list[Measurement], finder: Finder, numbering: list[int] | None
+) -> None:
+    """Fills in the row's values. One that cannot be measured is None, and a note says why."""
+    coords = np.array([[r[1], r[2], r[3]] for r in row.node.geometry], dtype=float)
+    for measurement in measurements:
+        try:
+            atoms = _atoms(measurement, row.node, finder, numbering, len(coords))
+            row.values.append(_round(measurement, _value(coords, measurement, atoms)))
+        except RecordError as exc:
+            row.values.append(None)
+            row.notes.append(f"{measurement.name}: {exc}")
+
+
+def _atoms(
+    measurement: Measurement,
+    node: Node,
+    finder: Finder,
+    numbering: list[int] | None,
+    count: int,
+) -> list[Point]:
+    """The measurement's points as the node's own atoms (it has `count`): found by the SMARTS
+    pattern, else through the numbering of the reference, else as they are given."""
+    if measurement.smarts is not None:
+        found = finder.match(node, measurement.smarts)
+        return [[found[atom] for atom in point] for point in measurement.points]
+    if numbering is not None:
+        return [[numbering[atom] for atom in point] for point in measurement.points]
+    for point in measurement.points:
+        for atom in point:
+            if not 0 <= atom < count:
+                raise RecordError(f"there is no atom {atom + 1}")
+    return measurement.points
+
+
+def _by_level(measurements: list[Measurement], rows: list[Row]) -> dict[str, list[Summary]]:
+    """A summary per level the geometries come from; empty when they all come from one."""
+    names = {_level_name(row.source) for row in rows}
+    if len(names) <= 1:
+        return {}
+    return {
+        name: _summaries(measurements, [r for r in rows if _level_name(r.source) == name])
+        for name in sorted(names)
+    }
+
+
+def _notes(
+    measurements: list[Measurement], summary: list[Summary], by_level: dict[str, list[Summary]]
+) -> list[str]:
+    """What the reader of the table should know about its summaries."""
+    notes = []
+    if by_level:
+        notes.append(
+            f"the geometries come from {len(by_level)} levels; `by_level` summarises each apart"
+        )
+    for measurement, column in zip(measurements, summary, strict=True):
+        if measurement.kind != "dihedral" or not column.n:
+            continue
+        if column.min < -180 or column.max > 180:  # type: ignore[operator]
+            notes.append(
+                f"{measurement.name} crosses ±180°: its summary counts each angle round the "
+                "mean, so its min or max lies past ±180°"
+            )
+    return notes
 
 
 def _kept(row: Row, keep: list[Condition]) -> bool:
