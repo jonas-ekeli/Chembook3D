@@ -87,7 +87,146 @@ def _inside(path: str, folder: str) -> bool:
     return path == folder or path.startswith(folder.rstrip("/") + "/")
 
 
-def collect(session: Session, server_id: str, run_id: int | None = None) -> Listing:  # noqa: C901
+class _RunFiles:
+    """Sorts the files one archive run took into `listing.targets`, which the script may offer
+    to delete, and `listing.left_out`, which says why the others are kept."""
+
+    def __init__(
+        self, session: Session, run: ArchiveRun, listing: Listing, listed_originals: set[str]
+    ):
+        self.session = session
+        self.run = run
+        self.listing = listing  # shared by all runs, as is `listed_originals`
+        self.listed_originals = listed_originals  # the originals already among the targets
+        # From the plan the run's archive script was written from:
+        self.jobs = {j["folder"]: j for j in run.plan.get("jobs", [])}  # job folder → job
+        self.host = run.plan.get("host")  # where the archive is, when on another host
+        self.archive = run.plan.get("archive", "")  # the archive folder's full path
+        # Where the outputs of this computer waited: the `<script stem>-pc/` folder (A229-2).
+        self.script_folder = posixpath.dirname(run.script_path)
+        self.staging = posixpath.basename(run.script_path).removesuffix(".sh") + "-pc"
+
+    def add(self, records: list[ArchiveRecord]) -> None:
+        """Sorts the files of the run's standing `records`, job by job."""
+        if not _absolute(self.archive) or (self.host is not None and not HOST.match(self.host)):
+            self.listing.left_out.append(
+                f"run {self.run.id}: its archive folder cannot be written safely"
+            )
+            return
+        groups: dict[tuple[int | None, str], list[ArchiveRecord]] = {}
+        for record in records:
+            groups.setdefault((record.entry_id, record.job_folder), []).append(record)
+        for (entry_id, folder), standing in groups.items():
+            self._add_job(entry_id, folder, standing)
+
+    def _add_job(self, entry_id: int | None, folder: str, standing: list[ArchiveRecord]) -> None:
+        """Sorts the files of one job of one apply (`entry_id`, its history entry); the job
+        is left out whole when it cannot be trusted."""
+        job = self.jobs.get(folder)
+        where = f"run {self.run.id}, {folder}"
+        if job is None or entry_id is None:
+            self.listing.left_out.append(f"{where}: not in the run's plan")
+            return
+        changed = self._changed_origins(standing)
+        if changed:
+            self.listing.left_out.append(
+                f"{where}: the origin of {', '.join(changed)} changed after the archive"
+            )
+            return
+        kept = self._kept_files(entry_id, folder)
+        by_output = {r.source_file_id: r for r in standing}
+        siblings_unknown = 0
+        for planned in job["files"]:
+            ours = [by_output[i] for i in planned.get("outputs", []) if i in by_output]
+            if kept or ours:
+                self._add_file(folder, planned, kept, ours)
+            else:
+                siblings_unknown += 1
+        if siblings_unknown:
+            self.listing.left_out.append(
+                f"{where}: {siblings_unknown} file(s) besides the outputs, applied before "
+                "Chembook3D kept their SHA-256"
+            )
+
+    def _changed_origins(self, standing: list[ArchiveRecord]) -> list[str]:
+        """The outputs whose origin is no longer the one the apply gave them, by name (by id
+        when the file is gone)."""
+        changed = []
+        for record in standing:
+            source = self.session.get(SourceFile, record.source_file_id)
+            if source is None or (source.origin_device, source.origin_path) != (
+                record.new_device,
+                record.new_path,
+            ):
+                changed.append(source.original_name if source else record.source_file_id)
+        return changed
+
+    def _kept_files(self, entry_id: int, folder: str) -> dict[str, ArchiveFile]:
+        """The files of the job whose SHA-256 the apply kept, by destination; empty for an
+        apply made before these were kept."""
+        rows = self.session.scalars(
+            select(ArchiveFile).where(
+                ArchiveFile.entry_id == entry_id, ArchiveFile.job_folder == folder
+            )
+        )
+        return {row.destination: row for row in rows}
+
+    def _add_file(
+        self,
+        folder: str,
+        planned: dict,
+        kept: dict[str, ArchiveFile],
+        ours: list[ArchiveRecord],
+    ) -> None:
+        """Checks that one planned file has a single SHA-256 and a known original. `ours` are
+        the records of the outputs it is; without `kept` sums there is at least one."""
+        where = f"run {self.run.id}, {folder}"
+        if kept:
+            row = kept.get(planned["dst"])
+            if row is None or row.source != planned["src"]:
+                self.listing.left_out.append(f"{where}: {planned['dst']} has no kept SHA-256")
+                return
+            sha256 = row.sha256
+        else:
+            sha256 = ours[0].sha256
+        if any(r.sha256 != sha256 for r in ours):
+            self.listing.left_out.append(f"{where}: {planned['dst']}'s sums disagree")
+            return
+        if planned["src"] == PC:
+            if self.host is None:
+                return  # sent straight into the archive: no original on the cluster
+            original = posixpath.join(self.script_folder, self.staging, planned["dst"])
+        else:
+            original = planned["src"]
+            origins = {SERVER_ORIGIN.match(r.old_path or "") for r in ours}
+            if any(m is None or posixpath.normpath(m[2]) != original for m in origins):
+                self.listing.left_out.append(f"{where}: {planned['dst']}'s original path disagrees")
+                return
+        self._offer(folder, original, planned["dst"], sha256)
+
+    def _offer(self, folder: str, original: str, copy: str, sha256: str) -> None:
+        """Makes `original` a target, if the script can name it and its copy safely."""
+        where = f"run {self.run.id}, {folder}"
+        if not SHA256.match(sha256) or not _absolute(original):
+            self.listing.left_out.append(f"{where}: {original} cannot be listed safely")
+            return
+        if _inside(original, self.archive):
+            self.listing.left_out.append(f"{where}: {original} is inside the archive folder")
+            return
+        try:
+            _relative(copy)
+        except ValueError:
+            self.listing.left_out.append(f"{where}: {copy} is not a path below the archive")
+            return
+        if original in self.listed_originals:
+            return  # the same original in two jobs: listed once, with the first copy
+        self.listed_originals.add(original)
+        self.listing.targets.append(
+            Target(original, self.archive, copy, sha256, self.host, self.run.id, folder)
+        )
+
+
+def collect(session: Session, server_id: str, run_id: int | None = None) -> Listing:
     """The files a delete script for `server_id` (one run, or every run on it) lists."""
     query = select(ArchiveRun).where(
         ArchiveRun.server_id == server_id, ArchiveRun.script_path != ""
@@ -104,7 +243,7 @@ def collect(session: Session, server_id: str, run_id: int | None = None) -> List
         info.name if info is not None else "",
         [],
     )
-    seen: set[str] = set()
+    listed_originals: set[str] = set()
     for run in runs:
         records = session.scalars(
             select(ArchiveRecord)
@@ -114,92 +253,7 @@ def collect(session: Session, server_id: str, run_id: int | None = None) -> List
         if not records:
             continue
         found.runs.append(run.id)
-        groups: dict[tuple[int | None, str], list[ArchiveRecord]] = {}
-        for record in records:
-            groups.setdefault((record.entry_id, record.job_folder), []).append(record)
-        jobs = {j["folder"]: j for j in run.plan.get("jobs", [])}
-        host = run.plan.get("host")
-        archive = run.plan.get("archive", "")
-        if not _absolute(archive) or (host is not None and not HOST.match(host)):
-            found.left_out.append(f"run {run.id}: its archive folder cannot be written safely")
-            continue
-        script_folder = posixpath.dirname(run.script_path)
-        staging = posixpath.basename(run.script_path).removesuffix(".sh") + "-pc"
-        for (entry_id, folder), standing in groups.items():
-            job = jobs.get(folder)
-            where = f"run {run.id}, {folder}"
-            if job is None or entry_id is None:
-                found.left_out.append(f"{where}: not in the run's plan")
-                continue
-            changed = []
-            for record in standing:
-                source = session.get(SourceFile, record.source_file_id)
-                if source is None or (source.origin_device, source.origin_path) != (
-                    record.new_device,
-                    record.new_path,
-                ):
-                    changed.append(source.original_name if source else record.source_file_id)
-            if changed:
-                found.left_out.append(
-                    f"{where}: the origin of {', '.join(changed)} changed after the archive"
-                )
-                continue
-            kept = {
-                k.destination: k
-                for k in session.scalars(
-                    select(ArchiveFile).where(
-                        ArchiveFile.entry_id == entry_id, ArchiveFile.job_folder == folder
-                    )
-                )
-            }
-            by_output = {r.source_file_id: r for r in standing}
-            siblings_unknown = 0
-            for f in job["files"]:
-                ours = [by_output[i] for i in f.get("outputs", []) if i in by_output]
-                if kept:
-                    k = kept.get(f["dst"])
-                    if k is None or k.source != f["src"]:
-                        found.left_out.append(f"{where}: {f['dst']} has no kept SHA-256")
-                        continue
-                    sha = k.sha256
-                elif ours:
-                    sha = ours[0].sha256
-                else:
-                    siblings_unknown += 1
-                    continue
-                if any(r.sha256 != sha for r in ours):
-                    found.left_out.append(f"{where}: {f['dst']}'s sums disagree")
-                    continue
-                if f["src"] == PC:
-                    if host is None:
-                        continue  # sent straight into the archive: no original on the cluster
-                    original = posixpath.join(script_folder, staging, f["dst"])
-                else:
-                    original = f["src"]
-                    paths = {SERVER_ORIGIN.match(r.old_path or "") for r in ours}
-                    if any(m is None or posixpath.normpath(m[2]) != original for m in paths):
-                        found.left_out.append(f"{where}: {f['dst']}'s original path disagrees")
-                        continue
-                if not SHA256.match(sha) or not _absolute(original):
-                    found.left_out.append(f"{where}: {original} cannot be listed safely")
-                    continue
-                if _inside(original, archive):
-                    found.left_out.append(f"{where}: {original} is inside the archive folder")
-                    continue
-                try:
-                    _relative(f["dst"])
-                except ValueError:
-                    found.left_out.append(f"{where}: {f['dst']} is not a path below the archive")
-                    continue
-                if original in seen:
-                    continue  # the same original in two jobs: listed once, with the first copy
-                seen.add(original)
-                found.targets.append(Target(original, archive, f["dst"], sha, host, run.id, folder))
-            if siblings_unknown:
-                found.left_out.append(
-                    f"{where}: {siblings_unknown} file(s) besides the outputs, applied before "
-                    "Chembook3D kept their SHA-256"
-                )
+        _RunFiles(session, run, found, listed_originals).add(records)
     return found
 
 
