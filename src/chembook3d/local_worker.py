@@ -39,7 +39,6 @@ import sys
 import threading
 import time
 import traceback
-import types
 from pathlib import Path
 
 HARTREE_TO_KCAL = 627.509474
@@ -1708,526 +1707,302 @@ def run_crest(job: dict, symbols, start, folder: Path, progress, cancel_file: Pa
     }
 
 
-def run(folder: Path, lock: Path | None) -> int:  # noqa: C901
-    import numpy as np
+# ---------- running a job ----------
 
-    job = json.loads((folder / "job.json").read_text(encoding="utf-8"))
-    progress = Progress(folder)
-    progress.update()
-    beat = threading.Thread(target=progress.beat, daemon=True)
-    beat.start()
-    cancel_file = folder / "cancel"
-    log = open(folder / "worker.log", "a", encoding="utf-8")  # noqa: SIM115
-    method = job["method"]
-    symbols = list(job["elements"])
-    numbers = np.array([ELEMENTS.index(s) + 1 for s in symbols])
-    start = np.array(job["coordinates"], float)
-    program, label = METHOD_LABELS.get(method, (method, method))
-    result = {
-        "format": RESULT_FORMAT,
-        "worker_version": WORKER_VERSION,
-        "method": method,
-        "program": program,
-        "level": job.get("level") or label,
-        "charge": int(job.get("charge", 0)),
-        "multiplicity": int(job.get("multiplicity", 1)),
-        "constraints": job.get("constraints") or None,
-        "transition": bool(job.get("transition", False)),
-    }
-    if job.get("oniom"):
-        result["oniom"] = job["oniom"]
-    t0 = time.time()
-    energies: list[float] = []
-    frames: list[list[list[float]]] = []
-    last: dict = {"coords": start, "energy": None}
-    frame_points: list[int] = []  # D218: per frame, the scan point it belongs to (from 1)
-    criteria: list[list] = []  # D220: per frame, the criteria geomeTRIC judged it by
-    point = {"index": 1}
-    budget: dict = {"at": None, "gradients": 0}  # D318: the recipe's deadline, its gradients
-    t_run = None
-    try:
-        queue = Queue(lock)
-        queue.wait(cancel_file.exists)
+
+class Recorder:
+    """The structures a job has computed: kept for result.json, and written to trajectory.xyz
+    and criteria.jsonl as they come, for the Inspect window of a running job."""
+
+    def __init__(self, folder: Path, symbols: list[str], start, scanning: bool):
+        self.symbols = symbols
+        self.trajectory = folder / "trajectory.xyz"
+        self.criteria_file = folder / CRITERIA
+
+        # One entry per frame in each list: the structure (Å), its energy (Hartree), the criteria
+        # geomeTRIC judged it by (D220) and the scan point it belongs to, counted from 1 (D218).
+        self.frames: list[list[list[float]]] = []
+        self.energies: list[float] = []
+        self.criteria: list[list] = []
+        self.frame_points: list[int] = []
+
+        # Whether the job is a scan, and the point being computed; without a scan it stays 1.
+        self.scanning = scanning
+        self.point = 1
+
+        # The structure (Å) and energy computed last. They are the job's result when it ends,
+        # also when it fails or is cancelled midway.
+        self.last_coords = start
+        self.last_energy: float | None = None
+
+    def _lists(self) -> tuple[list, ...]:
+        return self.frames, self.energies, self.criteria, self.frame_points
+
+    def clear(self) -> None:
+        """Forget the frames and empty both files; the last structure and energy stay."""
+        for values in self._lists():
+            values.clear()
+        self.trajectory.write_text("", encoding="utf-8")
+        self.criteria_file.write_text("", encoding="utf-8")
+
+    def is_last(self, coords) -> bool:
+        """Whether `coords` (Å) are the last frame's again."""
+        import numpy as np
+
+        return bool(self.frames) and np.allclose(coords, self.last_coords, atol=1e-7)
+
+    def keep_frame(self, coords, energy: float) -> None:
+        """Add a structure (Å) to the lists only; `add_frame` also writes it to the trajectory."""
+        import numpy as np
+
+        self.energies.append(energy)
+        self.frames.append(np.asarray(coords).round(6).tolist())
+        self.frame_points.append(self.point)
+        self.criteria.append([])
+
+    def add_frame(self, coords, energy: float) -> None:
+        self.keep_frame(coords, energy)
+        comment = f"cycle {len(self.energies)} energy {energy:.10f}"
+        if self.scanning:  # D220: its point, for the Inspect window
+            comment += f" point {self.point}"
+        with self.trajectory.open("a", encoding="utf-8") as fh:
+            fh.write(xyz_frame(self.symbols, coords, comment))
+
+    def keep_criteria(self, found: list) -> None:
+        """The criteria the last frame was judged by, as `record_criteria` hands them over."""
+        if not self.frames:
+            return
+        self.criteria[-1] = [
+            [name, round(value, 10), threshold, unit] for name, value, threshold, unit in found
+        ]
+        line = {"frame": len(self.frames) - 1, "criteria": self.criteria[-1]}
+        with self.criteria_file.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(line) + "\n")
+
+    def snapshot(self) -> dict:
+        """Everything recorded since the last `clear`, for `restore` to bring back."""
+        import numpy as np
+
+        return {
+            "lists": [list(values) for values in self._lists()],
+            "coords": np.asarray(self.last_coords, float).copy(),
+            "energy": self.last_energy,
+            "files": [
+                self.trajectory.read_text(encoding="utf-8"),
+                self.criteria_file.read_text(encoding="utf-8"),
+            ],
+        }
+
+    def restore(self, snapshot: dict) -> None:
+        for values, kept in zip(self._lists(), snapshot["lists"], strict=True):
+            values[:] = kept
+        trajectory, criteria = snapshot["files"]
+        self.trajectory.write_text(trajectory, encoding="utf-8")
+        self.criteria_file.write_text(criteria, encoding="utf-8")
+        self.last_coords, self.last_energy = snapshot["coords"], snapshot["energy"]
+
+
+class JobRun:
+    """One job while it runs: what job.json asks for, how far it is, and its result so far."""
+
+    def __init__(self, folder: Path):
+        """Read job.json and report the job as waiting. From here on progress.json has a
+        heartbeat, so the app sees that the worker lives."""
+        import numpy as np
+
+        self.folder = folder
+        self.job = json.loads((folder / "job.json").read_text(encoding="utf-8"))
+        self.progress = Progress(folder)
+        self.progress.update()
+        threading.Thread(target=self.progress.beat, daemon=True).start()
+        self.cancel_file = folder / "cancel"
+        self.log = open(folder / "worker.log", "a", encoding="utf-8")  # noqa: SIM115
+
+        self.method = self.job["method"]
+        self.program, self.label = METHOD_LABELS.get(self.method, (self.method, self.method))
+        self.symbols = list(self.job["elements"])
+        self.numbers = np.array([ELEMENTS.index(s) + 1 for s in self.symbols])
+        self.start = np.array(self.job["coordinates"], float)  # Å
+
+        self.result = self._new_result()
+        scanning = bool(self.job.get("scan"))
+        self.recorder = Recorder(folder, self.symbols, self.start, scanning)
+        # D318: the gradients every optimization of the job took, to calibrate time estimates.
+        self.gradients = 0
+        self.created_at = time.time()
+        # D240: when the computing began, without the wait for other jobs; None while waiting.
+        self.computing_since: float | None = None
+
+    def _new_result(self) -> dict:
+        """What result.json says of the job itself."""
+        job = self.job
+        result = {
+            "format": RESULT_FORMAT,
+            "worker_version": WORKER_VERSION,
+            "method": self.method,
+            "program": self.program,
+            "level": job.get("level") or self.label,
+            "charge": int(job.get("charge", 0)),
+            "multiplicity": int(job.get("multiplicity", 1)),
+            "constraints": job.get("constraints") or None,
+            "transition": bool(job.get("transition", False)),
+        }
+        if job.get("oniom"):
+            result["oniom"] = job["oniom"]
+        return result
+
+    def stop_if_cancelled(self) -> None:
+        if self.cancel_file.exists():
+            raise Cancelled()
+
+    def begin(self) -> None:
+        """The job's turn in the queue has come: report it as running and note the versions."""
         # A cancel sent before progress.json existed could only leave the file, and a free lock
         # never looks at it; a single point would then run to its end.
-        if cancel_file.exists():
-            raise Cancelled()
-        progress.update(state="running", started_at=now())
-        t_run = time.time()  # D240: the time computing, without the wait for other jobs
-        result["versions"] = versions(method)
-        if job.get("kind") == "conformer_search":
-            result["versions"].pop("geometric", None)
-        if job.get("gxtb_version"):
-            result["versions"]["xtb"] = job["gxtb_version"]
-        if method == "mace-omol":  # D237: the version a MACE level is read with
-            result["versions"]["mace"] = result["versions"].get("mace-torch")
-        if job.get("kind") == "single_point":
-            # D240: the energy of the structure as it is; nothing moves
-            energy = single_point_energy(job, numbers, folder, start)
-            energies.append(energy)
-            frames.append(start.round(6).tolist())
-            criteria.append([])
-            last["energy"] = energy
-            progress.update(cycle=1, energy=energy, energies=energies)
-            result["single_point"] = job["single_point"]
-            result["state"] = "converged"
-            found = sys.modules.get("psi4")  # it has no package metadata for versions()
-            if found is not None and not result["versions"].get("psi4"):
-                result["versions"]["psi4"] = str(getattr(found, "__version__", ""))
-        elif job.get("kind") == "conformer_search":
-            found = run_crest(job, symbols, start, folder, progress, cancel_file)
-            result["conformer_search"] = found
-            result["versions"]["crest"] = found.get("crest_version")
-            last["energy"] = found["lowest_energy"]
-            result["state"] = "converged"
-        elif job.get("kind") == "ts_guess":
-            calculate = make_calculator(job, numbers, folder)
-            # D238: a TS guess between two minima instead of one optimization
-            traj = folder / "trajectory.xyz"
-            traj.write_text("", encoding="utf-8")
+        self.stop_if_cancelled()
+        self.progress.update(state="running", started_at=now())
+        self.computing_since = time.time()
+        found = versions(self.method)
+        self.result["versions"] = found
+        if self.job.get("kind") == "conformer_search":
+            found.pop("geometric", None)
+        if self.job.get("gxtb_version"):
+            found["xtb"] = self.job["gxtb_version"]
+        if self.method == "mace-omol":  # D237: the version a MACE level is read with
+            found["mace"] = found.get("mace-torch")
 
-            def record(coords, energy):
-                energies.append(energy)
-                frames.append(np.asarray(coords).round(6).tolist())
-                criteria.append([])
-                with traj.open("a", encoding="utf-8") as fh:
-                    fh.write(
-                        xyz_frame(symbols, coords, f"cycle {len(energies)} energy {energy:.10f}")
-                    )
-                last["coords"], last["energy"] = np.asarray(coords), energy
-                progress.update(cycle=len(energies), energy=energy, energies=energies[-200:])
+    def finish(self) -> None:
+        """Write result.json with all there is, also after a failure or a cancel, and clean up."""
+        import numpy as np
 
-            found = ts_guess(job, calculate, symbols, folder, progress, cancel_file.exists, record)
-            last["coords"] = np.asarray(found.pop("coordinates"))
-            result["ts_guess"] = found
-            result["ts_check"] = {"end": found["mode_check"], "level": f"{label}, reacting region"}
-            result["state"] = "converged" if found["converged"] else "not_converged"
-            if job["ts_guess"].get("correct"):
-                # D239: the optional correction, kept beside the raw guess
-                single_point = None
-                if job["ts_guess"]["correct"] != "stub":
-                    single_point = correction_single_point(job, numbers, folder)
-                found["correction"] = ts_correction(
-                    job,
-                    calculate,
-                    symbols,
-                    last["coords"],
-                    found,
-                    folder,
-                    progress,
-                    cancel_file.exists,
-                    single_point,
-                )
-        else:
-            calculate = make_calculator(job, numbers, folder)
-            import geometric
-            import geometric.engine
-            import geometric.errors
-            import geometric.molecule
-            import geometric.optimize
+        result, recorder = self.result, self.recorder
+        result["cycles"] = len(recorder.energies)
+        if self.gradients:
+            result["gradients"] = self.gradients
+        result["energies"] = recorder.energies
+        result["frames"] = recorder.frames
+        result["criteria"] = recorder.criteria
+        if recorder.scanning:
+            result["frame_points"] = recorder.frame_points
+        result["energy"] = recorder.last_energy
+        result["elements"] = self.symbols
+        result["coordinates"] = np.asarray(recorder.last_coords).round(8).tolist()
+        result["elapsed_s"] = round(time.time() - self.created_at, 1)
+        if self.computing_since is not None:
+            result["run_s"] = round(time.time() - self.computing_since, 1)
+        result["finished_at"] = now()
+        self.progress.stopped.set()
+        shutil.rmtree(self.folder / "scratch", ignore_errors=True)  # Psi4's integrals and orbitals
+        shutil.rmtree(self.folder / "gxtb-run", ignore_errors=True)  # g-xTB's last run
+        write_json(self.folder / "result.json", result)
+        self.progress.update(state="finished")
+        self.log.close()
 
-            # geomeTRIC draws from numpy's global random state when its trust-radius search
-            # oscillates (step.trust_step) or an SVD fails; unseeded, the same job took a
-            # different path on each run, so a hard constrained point (a scan's) sometimes
-            # stalled until maxiter. Seeded, a job's result is reproducible.
-            np.random.seed(0)
-            traj = folder / "trajectory.xyz"
-            traj.write_text("", encoding="utf-8")
-            judged = folder / CRITERIA
-            judged.write_text("", encoding="utf-8")
 
-            def store(found: list) -> None:
-                if not frames:
-                    return
-                criteria[-1] = [[name, round(v, 10), t, unit] for name, v, t, unit in found]
-                with judged.open("a", encoding="utf-8") as fh:
-                    fh.write(
-                        json.dumps({"frame": len(frames) - 1, "criteria": criteria[-1]}) + "\n"
-                    )
-
-            record_criteria(store)
-
-            class Engine(geometric.engine.Engine):
-                def calc_new(self, coords, dirname):
-                    if cancel_file.exists():
-                        raise Cancelled()
-                    if budget["at"] is not None and time.time() > budget["at"]:
-                        raise OutOfTime()
-                    budget["gradients"] += 1
-                    x = np.asarray(coords, float).reshape(-1, 3)
-                    energy, grad = calculate(x)
-                    grad = np.asarray(grad, float).reshape(-1, 3)
-                    ang = x * BOHR_TO_ANGSTROM
-                    # D218: a scan point starts on the last one's structure; it is kept once.
-                    again = bool(frames) and np.allclose(ang, last["coords"], atol=1e-7)
-                    if not again:
-                        energies.append(energy)
-                        frames.append(ang.round(6).tolist())
-                        frame_points.append(point["index"])
-                        criteria.append([])
-                        comment = f"cycle {len(energies)} energy {energy:.10f}"
-                        if job.get("scan"):  # D220: its point, for the Inspect window
-                            comment += f" point {point['index']}"
-                        with traj.open("a", encoding="utf-8") as fh:
-                            fh.write(xyz_frame(symbols, ang, comment))
-                    last["coords"], last["energy"] = ang, energy
-                    progress.update(
-                        cycle=len(energies),
-                        energy=energy,
-                        max_gradient=float(np.abs(grad).max()),
-                        energies=energies[-200:],
-                    )
-                    return {"energy": energy, "gradient": grad.ravel()}
-
-            molecule = geometric.molecule.Molecule()
-            molecule.elem = symbols
-            molecule.xyzs = [start.copy()]
-            engine = Engine(molecule)
-            options = {
-                "customengine": engine,
-                "input": str(folder / "geometric"),
-                "maxiter": int(job.get("maxiter", 300)),
-                "convergence_set": job.get("convergence", "GAU"),
-                "transition": bool(job.get("transition", False)),
-            }
-            text = read_constraints(job)
-            if text:
-                (folder / "constraints.txt").write_text(text, encoding="utf-8")
-                options["constraints"] = str(folder / "constraints.txt")
-            if job.get("hessian"):
-                options["hessian"] = job["hessian"]
-            hessian_engine = None
-            frequency_engine = None
-            if job.get("frequencies"):
-                # D217: frequencies at the job's own level once it has converged (cheap methods
-                # only: GFN2-xTB, g-xTB), imported as a frequency calculation on the result.
-                own = _engine(method, numbers, start / BOHR_TO_ANGSTROM, job, folder, delay=False)
-
-                def frequency_engine(x, raw=own):
-                    if cancel_file.exists():
-                        raise Cancelled()
-                    return raw(x)
-
-            if job.get("transition"):
-                # D215: geomeTRIC starts the TS search from a Hessian; a cheap one (GFN2-xTB on the
-                # whole molecule, by finite differences) instead of one at the job's own level.
-                raw = _engine(
-                    job.get("ts_hessian", "gfn2"),
-                    numbers,
-                    start / BOHR_TO_ANGSTROM,
-                    job,
-                    folder,
-                    delay=False,
-                )
-
-                def hessian_engine(x, raw=raw):
-                    if cancel_file.exists():
-                        raise Cancelled()
-                    return raw(x)
-
-                x0 = start / BOHR_TO_ANGSTROM
-                first = numerical_hessian(hessian_engine, x0, progress, "Starting Hessian")
-                np.savetxt(folder / "hessian.txt", first)
-                options["hessian"] = "file:" + str(folder / "hessian.txt")
-                result["ts_hessian"] = job.get("ts_hessian_label")  # D318a: named in the result
-                result["ts_check"] = {"start": mode_check(symbols, x0, first, job.get("reacting"))}
-                result["ts_check"]["start"].pop("mode", None)  # only the final mode is shown
-                progress.update(phase=None)
-            lists = (frames, energies, criteria, frame_points)
-
-            def optimize_from(x_start) -> dict:
-                """One optimization from `x_start` (Å) with its own frames and files (D261's
-                tries, D263c's ends)."""
-                for kept in lists:
-                    kept.clear()
-                traj.write_text("", encoding="utf-8")  # the Inspect window shows this one
-                judged.write_text("", encoding="utf-8")
-                last["coords"], last["energy"] = x_start, None
-                molecule.xyzs = [x_start.copy()]
-                options["customengine"] = Engine(molecule)
-                done = True
-                try:
-                    geometric.optimize.run_optimizer(**options)
-                except geometric.errors.GeomOptNotConvergedError:
-                    done = False
-                finally:
-                    _close_geometric_logs()
-                return {
-                    "converged": done,
-                    "lists": [list(values) for values in lists],
-                    "coords": np.asarray(last["coords"], float).copy(),
-                    "energy": last["energy"],
-                    "files": [traj.read_text(encoding="utf-8"), judged.read_text("utf-8")],
-                }
-
-            converged = True
-            _redirect_geometric_log(log)
-            scan = job.get("scan")
-            if job.get("recipe") and scan:
-                # D318b: a scan path between two structures by the recipe in job.json; each try
-                # has its own frames and files, so a running job's Inspect shows the one running
-                tools = load_pathtools(folder)
-                budget["at"] = t_run + float(job["recipe"]["budget_s"])
-                points_file = folder / SCAN_POINTS
-                union = scan["coordinates"]
-
-                def measured(coords) -> list[float]:
-                    rows = _rows(symbols, coords)
-                    return [
-                        round(float(tools.measure(rows, [int(a) + 1 for a in c["atoms"]])), 6)
-                        for c in union
-                    ]
-
-                def begin_try(_number: int) -> None:
-                    for kept_values in lists:
-                        kept_values.clear()
-                    for path in (traj, judged, points_file):
-                        path.write_text("", encoding="utf-8")
-                    last["energy"] = None
-
-                def relax(x_start, held, phase: str, number: int) -> dict:
-                    """One optimization from `x_start` (Å), `held` [(kind, atoms from 0, value)]
-                    set beside the job's constraints; cut when the budget runs out."""
-                    point["index"] = number
-                    progress.update(phase=phase)
-                    text = read_constraints(job, held)
-                    if text:
-                        (folder / "constraints.txt").write_text(text, encoding="utf-8")
-                        options["constraints"] = str(folder / "constraints.txt")
-                    else:
-                        options.pop("constraints", None)
-                    first = len(frames)
-                    last["coords"] = np.asarray(x_start, float)
-                    molecule.xyzs = [np.asarray(x_start, float).copy()]
-                    options["customengine"] = Engine(molecule)
-                    done = cut = False
-                    try:
-                        geometric.optimize.run_optimizer(**options)
-                        done = True
-                    except geometric.errors.GeomOptNotConvergedError:
-                        pass
-                    except OutOfTime:
-                        cut = True
-                    finally:
-                        _close_geometric_logs()
-                    return {
-                        "coords": np.asarray(last["coords"], float).copy(),
-                        "energy": last["energy"],
-                        "converged": done,
-                        "cut": cut,
-                        "frames": [np.asarray(f, float) for f in frames[first:]],
-                        "energies": list(energies[first:]),
-                        "criteria": list(criteria[first:]),
-                    }
-
-                def energy_at(coords) -> float:
-                    if cancel_file.exists():
-                        raise Cancelled()
-                    budget["gradients"] += 1
-                    return float(calculate(np.asarray(coords, float) / BOHR_TO_ANGSTROM)[0])
-
-                def note_point(number: int, found: dict) -> None:
-                    line = {
-                        "values": measured(found["coords"]),
-                        "frame": len(frames) - 1,
-                        "energy": found["energy"],
-                        "converged": found["converged"],
-                    }
-                    with points_file.open("a", encoding="utf-8") as fh:
-                        fh.write(json.dumps(line) + "\n")  # D220: for the Inspect window
-
-                ops = types.SimpleNamespace(
-                    relax=relax,
-                    energy_at=energy_at,
-                    begin_try=begin_try,
-                    note_point=note_point,
-                    deadline=budget["at"],
-                    log=log,
-                )
-                found = run_recipe(job, symbols, tools, ops)
-                budget["at"] = None
-                path = found["path"]
-                frames[:] = [np.asarray(p["coords"], float).round(6).tolist() for p in path]
-                energies[:] = [p["energy"] for p in path]
-                criteria[:] = [p["criteria"] for p in path]
-                frame_points[:] = list(range(1, len(path) + 1))
-                result["scan"] = {
-                    **scan,
-                    "points": [
-                        {
-                            "values": measured(p["coords"]),
-                            "frame": k,
-                            "energy": p["energy"],
-                            "converged": p["converged"],
-                        }
-                        for k, p in enumerate(path)
-                    ],
-                }
-                last["coords"], last["energy"] = np.asarray(path[-1]["coords"]), path[-1]["energy"]
-                picked = found["tries"][found["picked"]]
-                gate = picked.get("gate") or {}
-                known = [e for e in energies if e is not None]
-                result["recipe"] = {
-                    "tries": found["tries"],
-                    "picked": found["picked"],
-                    "strategy": picked["strategy"],
-                    "gate": "passed" if found["passed"] else "missed",
-                    "budget_s": job["recipe"]["budget_s"],
-                    "out_of_time": found["out_of_time"],
-                }
-                # the cloud path's `path` record (D116), which the edge's chip reads
-                result["path"] = {
-                    "gate": result["recipe"]["gate"],
-                    "strategy": picked["strategy"],
-                    "reached_end": gate.get("reached"),
-                    "active_end_rmsd": gate.get("active_end_rmsd"),
-                    "end_rmsd": gate.get("end_rmsd"),
-                    "judged_on": gate.get("judged_on"),
-                    "barrier_kcal": round((max(known) - known[0]) * HARTREE_TO_KCAL, 2)
-                    if known and energies[0] is not None
-                    else None,
-                }
-                converged = found["passed"]
-                progress.update(phase=None)
-            elif scan:
-                # D218: a relaxed scan, one constrained optimization per point, each started from
-                # the one before; a point that does not converge is kept and the scan goes on.
-                values = scan_values(scan)
-                cells = [cell for _, _, cell in grid_cells(scan)] if scan.get("grid") else None
-                points = []
-                for k, value in enumerate(values):
-                    point["index"] = k + 1
-                    progress.update(phase=f"Point {k + 1} of {len(values)}")
-                    held = [
-                        (c["kind"], c["atoms"], v)
-                        for c, v in zip(scan["coordinates"], value, strict=True)
-                    ]
-                    text = read_constraints(job, held)
-                    (folder / "constraints.txt").write_text(text or "", encoding="utf-8")
-                    molecule.xyzs = [np.asarray(last["coords"], float).copy()]
-                    options["customengine"] = Engine(molecule)
-                    options["constraints"] = str(folder / "constraints.txt")
-                    done = True
-                    try:
-                        geometric.optimize.run_optimizer(**options)
-                    except geometric.errors.GeomOptNotConvergedError:
-                        done = False
-                    finally:
-                        _close_geometric_logs()
-                    points.append(
-                        {
-                            "values": [round(v, 6) for v in value],
-                            "frame": len(frames) - 1,
-                            "energy": last["energy"],
-                            "converged": done,
-                        }
-                    )
-                    if cells is not None:
-                        points[-1]["cell"] = cells[k]
-                    with (folder / SCAN_POINTS).open("a", encoding="utf-8") as fh:
-                        fh.write(json.dumps(points[-1]) + "\n")  # D220: for the Inspect window
-                    converged = converged and done
-                result["scan"] = {**scan, "points": points}
-                progress.update(phase=None)
-            elif job.get("fix_mode") and frequency_engine is not None:
-                # D261: displaced both ways along the imaginary mode, each optimized and its
-                # frequencies computed; the lower result without an imaginary mode is kept.
-                def frequencies_at(x):
-                    final = numerical_hessian(frequency_engine, x, progress, "Frequencies")
-                    freqs, modes = harmonic(symbols, x, final)
-                    return {
-                        "level": result["level"],
-                        "energy": last["energy"],
-                        "wavenumbers": freqs.round(2).tolist(),
-                        "modes": modes.round(5).tolist(),
-                    }
-
-                found = fix_mode(job["fix_mode"], start, optimize_from, frequencies_at, progress)
-                kept = found.pop("kept_state")
-                for target, values in zip(lists, kept["lists"], strict=True):
-                    target[:] = values
-                traj.write_text(kept["files"][0], encoding="utf-8")
-                judged.write_text(kept["files"][1], encoding="utf-8")
-                last["coords"], last["energy"] = kept["coords"], kept["energy"]
-                converged = kept["converged"]
-                if kept["frequencies"] is not None:
-                    result["frequencies"] = kept["frequencies"]
-                result["fix_mode"] = found
-                frequency_engine = None  # the kept try's frequencies are in already
-            elif job.get("follow_mode"):
-                # D263c, A184: displaced both ways along the TS's imaginary mode, each end
-                # relaxed for a few steps; the app matches the ends, nothing is imported.
-                options["maxiter"] = int(job["follow_mode"].get("steps", 40))
-                ends_file = folder / FOLLOW_ENDS
-                ends_file.write_text("", encoding="utf-8")
-
-                def keep_end(name, end):
-                    with ends_file.open("a", encoding="utf-8") as fh:
-                        fh.write(json.dumps({"end": name, **end}) + "\n")
-
-                found = follow_mode(job["follow_mode"], start, optimize_from, progress, keep_end)
-                for values in lists:
-                    values.clear()  # the ends keep their own frames
-                traj.write_text("", encoding="utf-8")
-                judged.write_text("", encoding="utf-8")
-                last["coords"], last["energy"] = start, None
-                converged = all(end["converged"] for end in found["ends"].values())
-                result["follow_mode"] = found
-            else:
-                try:
-                    geometric.optimize.run_optimizer(**options)
-                except geometric.errors.GeomOptNotConvergedError:
-                    converged = False
-            result["state"] = "converged" if converged else "not_converged"
-            x1 = np.asarray(last["coords"]) / BOHR_TO_ANGSTROM
-            if frequency_engine is not None and frames and converged:
-                final = numerical_hessian(frequency_engine, x1, progress, "Frequencies")
-                freqs, modes = harmonic(symbols, x1, final)
-                result["frequencies"] = {
-                    "level": result["level"],
-                    "energy": last["energy"],
-                    "wavenumbers": freqs.round(2).tolist(),
-                    "modes": modes.round(5).tolist(),
-                }
-                if hessian_engine is not None:  # the TS check is read from the same Hessian
-                    result["ts_check"]["end"] = mode_check(symbols, x1, final, job.get("reacting"))
-                    result["ts_check"]["level"] = label
-            elif hessian_engine is not None and frames:
-                final = numerical_hessian(hessian_engine, x1, progress, "Final Hessian")
-                result["ts_check"]["end"] = mode_check(symbols, x1, final, job.get("reacting"))
-                name = job.get("ts_hessian", "gfn2")
-                result["ts_check"]["level"] = (
-                    job.get("ts_hessian_label") or METHOD_LABELS.get(name, (name, name))[1]
-                )
-            progress.update(phase=None)
+def run(folder: Path, lock: Path | None) -> int:
+    """Run the job in `folder` when its turn comes; whatever happens to it goes into
+    result.json. Returns the process's exit code."""
+    work = JobRun(folder)
+    try:
+        # The queue's lock is held for as long as this variable lives: until result.json is
+        # written, so the next job starts only then.
+        queue = Queue(lock)
+        queue.wait(work.cancel_file.exists)
+        work.begin()
+        compute(work)
     except Cancelled:
-        result["state"] = "cancelled"
+        work.result["state"] = "cancelled"
     except Exception as exc:  # noqa: BLE001 - every failure goes into result.json
-        result["state"] = "failed"
-        result["error"] = f"{type(exc).__name__}: {exc}"
-        log.write(traceback.format_exc())
-    result["cycles"] = len(energies)
-    if budget["gradients"]:
-        result["gradients"] = budget["gradients"]  # D318: every try's, for the calibration
-    result["energies"] = energies
-    result["frames"] = frames
-    result["criteria"] = criteria
-    if job.get("scan"):
-        result["frame_points"] = frame_points
-    result["energy"] = last["energy"]
-    result["elements"] = symbols
-    result["coordinates"] = np.asarray(last["coords"]).round(8).tolist()
-    result["elapsed_s"] = round(time.time() - t0, 1)
-    if t_run is not None:
-        result["run_s"] = round(time.time() - t_run, 1)
-    result["finished_at"] = now()
-    progress.stopped.set()
-    shutil.rmtree(folder / "scratch", ignore_errors=True)  # Psi4's integrals and orbitals
-    shutil.rmtree(folder / "gxtb-run", ignore_errors=True)  # g-xTB's last run
-    write_json(folder / "result.json", result)
-    progress.update(state="finished")
-    log.close()
-    return 0 if result["state"] in ("converged", "not_converged") else 1
+        work.result["state"] = "failed"
+        work.result["error"] = f"{type(exc).__name__}: {exc}"
+        work.log.write(traceback.format_exc())
+    work.finish()
+    return 0 if work.result["state"] in ("converged", "not_converged") else 1
+
+
+def compute(work: JobRun) -> None:
+    """Do what the job is for: its `kind` says so, and every kind not named here optimizes."""
+    kind = work.job.get("kind")
+    if kind == "single_point":
+        compute_single_point(work)
+    elif kind == "conformer_search":
+        compute_conformer_search(work)
+    elif kind == "ts_guess":
+        compute_ts_guess(work)
+    else:
+        compute_optimization(work)
+
+
+# ---------- the kinds of job that are no optimization ----------
+
+
+def compute_single_point(work: JobRun) -> None:
+    """D240: the energy of the structure as it is; nothing moves."""
+    result, recorder = work.result, work.recorder
+    energy = single_point_energy(work.job, work.numbers, work.folder, work.start)
+    recorder.keep_frame(work.start, energy)
+    recorder.last_energy = energy
+    work.progress.update(cycle=1, energy=energy, energies=recorder.energies)
+    result["single_point"] = work.job["single_point"]
+    result["state"] = "converged"
+    psi4 = sys.modules.get("psi4")  # it has no package metadata for versions()
+    if psi4 is not None and not result["versions"].get("psi4"):
+        result["versions"]["psi4"] = str(getattr(psi4, "__version__", ""))
+
+
+def compute_conformer_search(work: JobRun) -> None:
+    """D318: CREST's conformers of the structure; its ensemble stays in the job's folder."""
+    found = run_crest(
+        work.job, work.symbols, work.start, work.folder, work.progress, work.cancel_file
+    )
+    work.result["conformer_search"] = found
+    work.result["versions"]["crest"] = found.get("crest_version")
+    work.recorder.last_energy = found["lowest_energy"]
+    work.result["state"] = "converged"
+
+
+def compute_ts_guess(work: JobRun) -> None:
+    """D238: a TS guess between two minima instead of one optimization, and D239: its optional
+    correction, kept beside the raw guess."""
+    import numpy as np
+
+    job, result, recorder, progress = work.job, work.result, work.recorder, work.progress
+    cancelled = work.cancel_file.exists
+    calculate = make_calculator(job, work.numbers, work.folder)
+    recorder.trajectory.write_text("", encoding="utf-8")
+
+    def record(coords, energy):
+        recorder.add_frame(coords, energy)
+        recorder.last_coords, recorder.last_energy = np.asarray(coords), energy
+        progress.update(
+            cycle=len(recorder.energies), energy=energy, energies=recorder.energies[-200:]
+        )
+
+    found = ts_guess(job, calculate, work.symbols, work.folder, progress, cancelled, record)
+    recorder.last_coords = np.asarray(found.pop("coordinates"))
+    result["ts_guess"] = found
+    result["ts_check"] = {"end": found["mode_check"], "level": f"{work.label}, reacting region"}
+    result["state"] = "converged" if found["converged"] else "not_converged"
+
+    correct = job["ts_guess"].get("correct")
+    if correct:
+        single_point = None  # `stub`, the tests' correction, needs none
+        if correct != "stub":
+            single_point = correction_single_point(job, work.numbers, work.folder)
+        found["correction"] = ts_correction(
+            job,
+            calculate,
+            work.symbols,
+            recorder.last_coords,
+            found,
+            work.folder,
+            progress,
+            cancelled,
+            single_point,
+        )
+
+
+# ---------- optimizations with geomeTRIC ----------
 
 
 def _redirect_geometric_log(log) -> None:
@@ -2237,10 +2012,10 @@ def _redirect_geometric_log(log) -> None:
     handler = logging.StreamHandler(log)
     handler.setFormatter(logging.Formatter("%(message)s"))
     for name in ("geometric", "geometric.nifty"):
-        lg = logging.getLogger(name)
-        lg.handlers = [handler]
-        lg.setLevel(logging.INFO)
-        lg.propagate = False
+        logger = logging.getLogger(name)
+        logger.handlers = [handler]
+        logger.setLevel(logging.INFO)
+        logger.propagate = False
 
 
 def _close_geometric_logs() -> None:
@@ -2249,11 +2024,445 @@ def _close_geometric_logs() -> None:
     import logging
 
     for name in ("", "geometric", "geometric.nifty"):
-        lg = logging.getLogger(name)
-        for handler in list(lg.handlers):
+        logger = logging.getLogger(name)
+        for handler in list(logger.handlers):
             if isinstance(handler, logging.FileHandler):
                 handler.close()
-                lg.removeHandler(handler)
+                logger.removeHandler(handler)
+
+
+def geometric_engine(molecule, energy_and_gradient):
+    """A geomeTRIC engine that asks `energy_and_gradient` about coordinates in Bohr (n x 3).
+    Its class is made here since only some tools environments have geomeTRIC to import."""
+    import geometric.engine
+    import numpy as np
+
+    class Engine(geometric.engine.Engine):
+        def calc_new(self, coords, dirname):
+            energy, gradient = energy_and_gradient(np.asarray(coords, float).reshape(-1, 3))
+            return {"energy": energy, "gradient": gradient.ravel()}
+
+    return Engine(molecule)
+
+
+class GeometricOptimizer:
+    """geomeTRIC's optimizations of one job: all with the same method and options, each step
+    kept by the job's recorder."""
+
+    def __init__(self, work: JobRun, calculate):
+        """`calculate` is the job's method (`make_calculator`)."""
+        import geometric.molecule
+        import geometric.optimize
+        import numpy as np
+
+        # geomeTRIC draws from numpy's global random state when its trust-radius search
+        # oscillates (step.trust_step) or an SVD fails; unseeded, the same job took a
+        # different path on each run, so a hard constrained point (a scan's) sometimes
+        # stalled until maxiter. Seeded, a job's result is reproducible.
+        np.random.seed(0)
+        self.work = work
+        self.calculate = calculate
+        # D318: when a scan path's time budget runs out; None for a job without one.
+        self.deadline: float | None = None
+
+        work.recorder.clear()
+        record_criteria(work.recorder.keep_criteria)
+
+        job = work.job
+        self.molecule = geometric.molecule.Molecule()
+        self.molecule.elem = work.symbols
+        self.molecule.xyzs = [work.start.copy()]
+        # What geomeTRIC's run_optimizer is called with.
+        self.options = {
+            "customengine": geometric_engine(self.molecule, self._step),
+            "input": str(work.folder / "geometric"),
+            "maxiter": int(job.get("maxiter", 300)),
+            "convergence_set": job.get("convergence", "GAU"),
+            "transition": bool(job.get("transition", False)),
+        }
+        constraints = read_constraints(job)
+        if constraints:
+            self.set_constraints(constraints)
+        if job.get("hessian"):
+            self.options["hessian"] = job["hessian"]
+
+    def set_constraints(self, text: str) -> None:
+        path = self.work.folder / "constraints.txt"
+        path.write_text(text, encoding="utf-8")
+        self.options["constraints"] = str(path)
+
+    def _step(self, x):
+        """What geomeTRIC asks at each step: the energy and gradient at `x` (Bohr, n x 3). The
+        structure is kept as a frame, and a cancel or the end of the budget stops the run."""
+        import numpy as np
+
+        self.work.stop_if_cancelled()
+        if self.deadline is not None and time.time() > self.deadline:
+            raise OutOfTime()
+        self.work.gradients += 1
+        energy, gradient = self.calculate(x)
+        gradient = np.asarray(gradient, float).reshape(-1, 3)
+
+        recorder = self.work.recorder
+        coords = x * BOHR_TO_ANGSTROM
+        # D218: a scan point starts on the last one's structure; it is kept once.
+        if not recorder.is_last(coords):
+            recorder.add_frame(coords, energy)
+        recorder.last_coords, recorder.last_energy = coords, energy
+        self.work.progress.update(
+            cycle=len(recorder.energies),
+            energy=energy,
+            max_gradient=float(np.abs(gradient).max()),
+            energies=recorder.energies[-200:],
+        )
+        return energy, gradient
+
+    def run(self) -> bool:
+        """Optimize the job's structure; False when the steps ran out before it converged.
+        geomeTRIC's log file stays open: only a next run needs it closed (`run_from`)."""
+        import geometric.errors
+        import geometric.optimize
+
+        try:
+            geometric.optimize.run_optimizer(**self.options)
+        except geometric.errors.GeomOptNotConvergedError:
+            return False
+        return True
+
+    def run_from(self, x_start) -> bool:
+        """`run` from another structure (Å), for the jobs that optimize more than once; the
+        frames add to those there are."""
+        import numpy as np
+
+        self.molecule.xyzs = [np.asarray(x_start, float).copy()]
+        self.options["customengine"] = geometric_engine(self.molecule, self._step)
+        try:
+            return self.run()
+        finally:
+            _close_geometric_logs()
+
+    def separate_run_from(self, x_start) -> dict:
+        """`run_from` with frames and files of its own, returned with how it ended: a try of a
+        fix-mode job (D261) or an end of a mode-follow (D263c)."""
+        recorder = self.work.recorder
+        recorder.clear()  # the Inspect window shows this run only
+        recorder.last_coords, recorder.last_energy = x_start, None
+        converged = self.run_from(x_start)
+        return {"converged": converged, **recorder.snapshot()}
+
+
+def compute_optimization(work: JobRun) -> None:
+    """Every job that optimizes with geomeTRIC: a minimum, a TS, a scan, a scan path, or both
+    ways along an imaginary mode; then the frequencies or the TS check at the end."""
+    job = work.job
+    optimizer = GeometricOptimizer(work, make_calculator(job, work.numbers, work.folder))
+    frequency_gradient = None
+    if job.get("frequencies"):
+        # D217: frequencies at the job's own level once it has converged (cheap methods
+        # only: GFN2-xTB, g-xTB), imported as a frequency calculation on the result.
+        frequency_gradient = gradient_for_hessian(work, work.method)
+    ts_gradient = None
+    if job.get("transition"):
+        # D215: geomeTRIC starts the TS search from a Hessian; a cheap one (GFN2-xTB on the
+        # whole molecule, by finite differences) instead of one at the job's own level.
+        ts_gradient = gradient_for_hessian(work, job.get("ts_hessian", "gfn2"))
+        start_from_hessian(work, optimizer, ts_gradient)
+    _redirect_geometric_log(work.log)
+
+    if job.get("scan") and job.get("recipe"):
+        converged = compute_scan_path(work, optimizer)
+    elif job.get("scan"):
+        converged = compute_relaxed_scan(work, optimizer)
+    elif job.get("fix_mode") and frequency_gradient is not None:
+        converged = compute_fix_mode(work, optimizer, frequency_gradient)
+        frequency_gradient = None  # the kept try's frequencies are in already
+    elif job.get("follow_mode"):
+        converged = compute_follow_mode(work, optimizer)
+    else:
+        converged = optimizer.run()
+
+    work.result["state"] = "converged" if converged else "not_converged"
+    if work.recorder.frames:
+        check_final_structure(work, converged, frequency_gradient, ts_gradient)
+    work.progress.update(phase=None)
+
+
+# ---------- Hessians before and after an optimization ----------
+
+
+def gradient_for_hessian(work: JobRun, method: str):
+    """`method` on the job's molecule, for `numerical_hessian`: its structures are no frames of
+    the job, but a cancel still stops it."""
+    start = work.start / BOHR_TO_ANGSTROM
+    calculate = _engine(method, work.numbers, start, work.job, work.folder, delay=False)
+
+    def energy_and_gradient(x):
+        work.stop_if_cancelled()
+        return calculate(x)
+
+    return energy_and_gradient
+
+
+def start_from_hessian(work: JobRun, optimizer: GeometricOptimizer, ts_gradient) -> None:
+    """D215: give the TS search the Hessian of its starting structure, and note that
+    structure's imaginary modes in the result."""
+    import numpy as np
+
+    job, result = work.job, work.result
+    x = work.start / BOHR_TO_ANGSTROM
+    hessian = numerical_hessian(ts_gradient, x, work.progress, "Starting Hessian")
+    path = work.folder / "hessian.txt"
+    np.savetxt(path, hessian)
+    optimizer.options["hessian"] = "file:" + str(path)
+    result["ts_hessian"] = job.get("ts_hessian_label")  # D318a: named in the result
+    result["ts_check"] = {"start": mode_check(work.symbols, x, hessian, job.get("reacting"))}
+    result["ts_check"]["start"].pop("mode", None)  # only the final mode is shown
+    work.progress.update(phase=None)
+
+
+def frequencies_from(work: JobRun, x, hessian) -> dict:
+    """result.json's `frequencies` of the structure computed last, `x` (Bohr)."""
+    wavenumbers, modes = harmonic(work.symbols, x, hessian)
+    return {
+        "level": work.result["level"],
+        "energy": work.recorder.last_energy,
+        "wavenumbers": wavenumbers.round(2).tolist(),
+        "modes": modes.round(5).tolist(),
+    }
+
+
+def check_final_structure(work: JobRun, converged: bool, frequency_gradient, ts_gradient) -> None:
+    """The frequencies of the converged structure when the job asks for them, and a TS search's
+    check of its imaginary mode; each gradient function is None when it is not wanted."""
+    import numpy as np
+
+    job, result = work.job, work.result
+    x = np.asarray(work.recorder.last_coords) / BOHR_TO_ANGSTROM
+    if frequency_gradient is not None and converged:
+        hessian = numerical_hessian(frequency_gradient, x, work.progress, "Frequencies")
+        result["frequencies"] = frequencies_from(work, x, hessian)
+        if ts_gradient is not None:  # the TS check is read from the same Hessian
+            result["ts_check"]["end"] = mode_check(work.symbols, x, hessian, job.get("reacting"))
+            result["ts_check"]["level"] = work.label
+    elif ts_gradient is not None:
+        hessian = numerical_hessian(ts_gradient, x, work.progress, "Final Hessian")
+        result["ts_check"]["end"] = mode_check(work.symbols, x, hessian, job.get("reacting"))
+        method = job.get("ts_hessian", "gfn2")
+        _, label = METHOD_LABELS.get(method, (method, method))
+        result["ts_check"]["level"] = job.get("ts_hessian_label") or label
+
+
+# ---------- jobs made of several optimizations ----------
+# Each returns whether the job counts as converged.
+
+
+def compute_relaxed_scan(work: JobRun, optimizer: GeometricOptimizer) -> bool:
+    """D218: a relaxed scan, one constrained optimization per point, each started from the one
+    before; a point that does not converge is kept and the scan goes on."""
+    scan, recorder = work.job["scan"], work.recorder
+    values = scan_values(scan)
+    cells = [cell for _, _, cell in grid_cells(scan)] if scan.get("grid") else None
+    points = []
+    for k, value in enumerate(values):
+        recorder.point = k + 1
+        work.progress.update(phase=f"Point {k + 1} of {len(values)}")
+        held = [
+            (coordinate["kind"], coordinate["atoms"], v)
+            for coordinate, v in zip(scan["coordinates"], value, strict=True)
+        ]
+        # Written for every point, even when empty: the last point's must not stay.
+        optimizer.set_constraints(read_constraints(work.job, held) or "")
+        converged = optimizer.run_from(recorder.last_coords)
+        point = {
+            "values": [round(v, 6) for v in value],
+            "frame": len(recorder.frames) - 1,
+            "energy": recorder.last_energy,
+            "converged": converged,
+        }
+        if cells is not None:
+            point["cell"] = cells[k]
+        points.append(point)
+        with (work.folder / SCAN_POINTS).open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(point) + "\n")  # D220: for the Inspect window
+    work.result["scan"] = {**scan, "points": points}
+    work.progress.update(phase=None)
+    return all(point["converged"] for point in points)
+
+
+def compute_fix_mode(work: JobRun, optimizer: GeometricOptimizer, frequency_gradient) -> bool:
+    """D261: displaced both ways along the imaginary mode, each optimized and its frequencies
+    computed; the lower result without an imaginary mode is kept."""
+
+    def frequencies_at(x):
+        hessian = numerical_hessian(frequency_gradient, x, work.progress, "Frequencies")
+        return frequencies_from(work, x, hessian)
+
+    found = fix_mode(
+        work.job["fix_mode"],
+        work.start,
+        optimizer.separate_run_from,
+        frequencies_at,
+        work.progress,
+    )
+    kept = found.pop("kept_state")
+    work.recorder.restore(kept)
+    if kept["frequencies"] is not None:
+        work.result["frequencies"] = kept["frequencies"]
+    work.result["fix_mode"] = found
+    return kept["converged"]
+
+
+def compute_follow_mode(work: JobRun, optimizer: GeometricOptimizer) -> bool:
+    """D263c, A184: displaced both ways along the TS's imaginary mode, each end relaxed for a
+    few steps; the app matches the ends, nothing is imported."""
+    follow, recorder = work.job["follow_mode"], work.recorder
+    optimizer.options["maxiter"] = int(follow.get("steps", 40))
+    ends_file = work.folder / FOLLOW_ENDS
+    ends_file.write_text("", encoding="utf-8")
+
+    def keep_end(name, end):
+        with ends_file.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"end": name, **end}) + "\n")
+
+    found = follow_mode(follow, work.start, optimizer.separate_run_from, work.progress, keep_end)
+    recorder.clear()  # the ends keep their own frames
+    recorder.last_coords, recorder.last_energy = work.start, None
+    work.result["follow_mode"] = found
+    return all(end["converged"] for end in found["ends"].values())
+
+
+class RecipeSteps:
+    """What `run_recipe` asks for while it tries its strategies: optimizations, energies and
+    points noted. Each try has its own frames and files, so a running job's Inspect shows the
+    one running."""
+
+    def __init__(self, work: JobRun, optimizer: GeometricOptimizer, tools):
+        self.work = work
+        self.recorder = work.recorder
+        self.optimizer = optimizer
+        self.tools = tools  # the app's pathtools
+        self.log = work.log
+        self.points_file = work.folder / SCAN_POINTS
+        # The budget counts from when the job began to compute; it also cuts an optimization.
+        self.deadline = work.computing_since + float(work.job["recipe"]["budget_s"])
+        optimizer.deadline = self.deadline
+
+    def begin_try(self, _number: int) -> None:
+        self.recorder.clear()
+        self.points_file.write_text("", encoding="utf-8")
+        self.recorder.last_energy = None
+
+    def relax(self, x_start, held, phase: str, number: int) -> dict:
+        """One optimization from `x_start` (Å), `held` [(kind, atoms from 0, value)] set beside
+        the job's constraints; cut when the budget runs out."""
+        import numpy as np
+
+        recorder, optimizer = self.recorder, self.optimizer
+        recorder.point = number
+        self.work.progress.update(phase=phase)
+        constraints = read_constraints(self.work.job, held)
+        if constraints:
+            optimizer.set_constraints(constraints)
+        else:
+            optimizer.options.pop("constraints", None)
+        first = len(recorder.frames)
+        recorder.last_coords = np.asarray(x_start, float)
+        converged = cut = False
+        try:
+            converged = optimizer.run_from(x_start)
+        except OutOfTime:
+            cut = True
+        return {
+            "coords": np.asarray(recorder.last_coords, float).copy(),
+            "energy": recorder.last_energy,
+            "converged": converged,
+            "cut": cut,
+            "frames": [np.asarray(frame, float) for frame in recorder.frames[first:]],
+            "energies": recorder.energies[first:],
+            "criteria": recorder.criteria[first:],
+        }
+
+    def energy_at(self, coords) -> float:
+        """The energy of a structure (Å) as it is; it is no frame."""
+        import numpy as np
+
+        self.work.stop_if_cancelled()
+        self.work.gradients += 1
+        energy, _ = self.optimizer.calculate(np.asarray(coords, float) / BOHR_TO_ANGSTROM)
+        return float(energy)
+
+    def note_point(self, _number: int, found: dict) -> None:
+        """D220: a point as it ends, for the Inspect window."""
+        line = self.scan_point(len(self.recorder.frames) - 1, found)
+        with self.points_file.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(line) + "\n")
+
+    def scan_point(self, frame: int, found: dict) -> dict:
+        """A structure of the path as a point of a scan, with the values its driven coordinates
+        have there."""
+        rows = _rows(self.work.symbols, found["coords"])
+        values = [
+            round(float(self.tools.measure(rows, [int(a) + 1 for a in coordinate["atoms"]])), 6)
+            for coordinate in self.work.job["scan"]["coordinates"]
+        ]
+        return {
+            "values": values,
+            "frame": frame,
+            "energy": found["energy"],
+            "converged": found["converged"],
+        }
+
+
+def compute_scan_path(work: JobRun, optimizer: GeometricOptimizer) -> bool:
+    """D318b: a scan path between two structures by the recipe in job.json. The path it settles
+    on becomes the job's frames, one per point, in the form of a scan."""
+    import numpy as np
+
+    job, result, recorder = work.job, work.result, work.recorder
+    tools = load_pathtools(work.folder)
+    steps = RecipeSteps(work, optimizer, tools)
+    found = run_recipe(job, work.symbols, tools, steps)
+
+    path = found["path"]
+    recorder.frames = [np.asarray(point["coords"], float).round(6).tolist() for point in path]
+    recorder.energies = [point["energy"] for point in path]
+    recorder.criteria = [point["criteria"] for point in path]
+    recorder.frame_points = list(range(1, len(path) + 1))
+    points = [steps.scan_point(k, point) for k, point in enumerate(path)]
+    result["scan"] = {**job["scan"], "points": points}
+    recorder.last_coords = np.asarray(path[-1]["coords"])
+    recorder.last_energy = path[-1]["energy"]
+
+    picked = found["tries"][found["picked"]]
+    result["recipe"] = {
+        "tries": found["tries"],
+        "picked": found["picked"],
+        "strategy": picked["strategy"],
+        "gate": "passed" if found["passed"] else "missed",
+        "budget_s": job["recipe"]["budget_s"],
+        "out_of_time": found["out_of_time"],
+    }
+    # the cloud path's `path` record (D116), which the edge's chip reads
+    gate = picked.get("gate") or {}
+    result["path"] = {
+        "gate": result["recipe"]["gate"],
+        "strategy": picked["strategy"],
+        "reached_end": gate.get("reached"),
+        "active_end_rmsd": gate.get("active_end_rmsd"),
+        "end_rmsd": gate.get("end_rmsd"),
+        "judged_on": gate.get("judged_on"),
+        "barrier_kcal": path_barrier(recorder.energies),
+    }
+    work.progress.update(phase=None)
+    return found["passed"]
+
+
+def path_barrier(energies: list[float | None]) -> float | None:
+    """The highest energy of a path above its first (kcal/mol); None when the first is missing."""
+    if not energies or energies[0] is None:
+        return None
+    highest = max(energy for energy in energies if energy is not None)
+    return round((highest - energies[0]) * HARTREE_TO_KCAL, 2)
 
 
 def main(argv: list[str] | None = None) -> int:
