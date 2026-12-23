@@ -14,6 +14,7 @@ geometry a file's first structure is.
 """
 
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -203,144 +204,188 @@ def _file(session: Session, staged: imports.StagedFile) -> dict[str, Any]:
     return found
 
 
-def _survey(  # noqa: C901
+ANSWER_KEY = (
+    "Energies and G in hartree, frequencies in cm-1. level: the number of its "
+    "label in levels, from 1. A file's level, formula, atoms, charge and "
+    "multiplicity are its steps' when they agree. geometry: files with "
+    "the same number end on the same structure (within the same_geometry tolerance: "
+    "a single point or restart on an optimization); renumbered: its atoms are "
+    "numbered otherwise than the first file with that number; starts_from: the "
+    "geometry numbers its first structure is (a restart or continuation); "
+    "matches_node: a node's structure within the duplicate tolerance; role: what "
+    "the import would suggest. Nothing was imported."
+)
+
+
+def _survey(
     session: Session, batch: batch_import.Batch, same_geometry: float, duplicate: float
 ) -> dict[str, Any]:
-    files: list[dict[str, Any]] = []
-    finals: list[_Shape | None] = []
-    firsts: list[_Shape | None] = []
-    seen: dict[str, str] = {}
-    imported: dict[str, list[dict[str, Any]]] = {}
-    for n, item in enumerate(batch.files):
-        staged = item.staged
-        found: dict[str, Any] = {"path": item.relative, "size": staged.size}
-        if staged.checksum in seen:
-            found["same_content_as"] = seen[staged.checksum]
-        else:
-            seen[staged.checksum] = item.relative
-        if staged.checksum not in imported:
-            imported[staged.checksum] = imports._already_imported(session, staged.checksum)
-        found["already_imported"] = [
-            {"name": i["original_name"], "nodes": i["nodes"]} for i in imported[staged.checksum]
-        ]
-        found.update(_file(session, staged))
-        files.append(_kept(found))
-        final = first = None
-        if not isinstance(staged.parsed, crest.Ensemble):
-            last = batch_import._final(staged)
-            if last is not None:
-                rows = imports._rows(last.final_geometry)
-                final = _shape(n, rows, last.charge, last.multiplicity)
-            start = next((s for s in staged.parsed.steps if s.geometries), None)
-            if start is not None:
-                rows = imports._rows(start.geometries[0])
-                first = _shape(n, rows, start.charge, start.multiplicity)
-        finals.append(final)
-        firsts.append(first)
+    files = _read_files(session, batch)
+    finals = _shapes(_final_shape(i, item.staged) for i, item in enumerate(batch.files))
+    firsts = _shapes(_first_shape(i, item.staged) for i, item in enumerate(batch.files))
+    numbers = _number_geometries(files, finals, same_geometry)
+    _mark_starts(files, firsts, finals, numbers, same_geometry)
+    _mark_nodes(session, files, finals, duplicate)
+    levels = _number_levels(files)
 
-    # Final structures numbered: the same number for the same geometry (a single point or a
-    # restart on an optimization), whatever the atom order.
-    shapes = [s for s in finals if s is not None]
-    number: dict[int, int] = {}
-    renumbered: set[int] = set()
-    count = 0
-    for shape in shapes:
-        if shape.owner in number:
-            continue
-        count += 1
-        number[shape.owner] = count
-        for other in _candidates(shape, shapes, same_geometry):
-            if other.owner in number:
-                continue
-            same = compare.same_structure(
-                shape.rows, other.rows, same_geometry, (shape.print_, other.print_)
-            )
-            if same is not None:
-                number[other.owner] = count
-                if same.mapping is not None:
-                    renumbered.add(other.owner)
-    for owner, k in number.items():
-        files[owner]["geometry"] = k
-        if owner in renumbered:
-            files[owner]["renumbered"] = True
-    sizes = Counter(number.values())
-
-    # A start where another file ended (a restart or a continuation).
-    for first in firsts:
-        if first is None:
-            continue
-        starts = set()
-        for other in _candidates(first, shapes, same_geometry):
-            if other.owner == first.owner or number[other.owner] in starts:
-                continue
-            if compare.same_structure(
-                other.rows, first.rows, same_geometry, (other.print_, first.print_)
-            ):
-                starts.add(number[other.owner])
-        if starts:
-            files[first.owner]["starts_from"] = sorted(starts)
-
-    # A node with the same structure within the duplicate tolerance (FR-IMP-09, D62).
-    nodes = [n for n in node_service.list_nodes(session) if n.geometry]
-    node_shapes = [
-        s
-        for k, n in enumerate(nodes)
-        if (s := _shape(k, [list(r) for r in n.geometry], n.charge, n.multiplicity)) is not None
-    ]
-    for shape in shapes:
-        matches = []
-        for other in node_shapes:
-            if other.key[0] != shape.key[0] or not _compatible(other.key, shape.key):
-                continue
-            if compare.lower_bound(other.print_, shape.print_) > duplicate:
-                continue
-            same = compare.same_structure(
-                other.rows, shape.rows, duplicate, (other.print_, shape.print_)
-            )
-            if same is None:
-                continue
-            node = nodes[other.owner]
-            entry: dict[str, Any] = {"node_id": node.id, "label": node.label}
-            entry["rmsd"] = round(same.rmsd, 4)
-            if same.mapping is not None:
-                entry["renumbered"] = True
-            matches.append(entry)
-        if matches:
-            files[shape.owner]["matches_node"] = sorted(matches, key=lambda m: m["rmsd"])
-
-    # Levels of theory numbered, as their labels are long and repeat.
-    levels: dict[str, int] = {}
-    for found in files:
-        for holder in [found, *found.get("steps", [])]:
-            if "level" in holder:
-                holder["level"] = levels.setdefault(holder["level"], len(levels) + 1)
-
-    roles = Counter(f["role"] for f in files if "role" in f)
+    files_per_geometry = Counter(numbers.values())
     return _kept(
         {
             "folder": batch.place,
             "outputs": len(files),
             "other_files": batch.other_count,
             "unreadable": batch.unreadable,
-            "roles": dict(roles),
-            "geometries": count,
-            "shared_geometries": sum(1 for v in sizes.values() if v > 1),
+            "roles": dict(Counter(found["role"] for found in files if "role" in found)),
+            "geometries": len(files_per_geometry),
+            "shared_geometries": sum(count > 1 for count in files_per_geometry.values()),
             "tolerances": {"same_geometry": same_geometry, "duplicate": duplicate},
-            "levels": list(levels),
-            "key": (
-                "Energies and G in hartree, frequencies in cm-1. level: the number of its "
-                "label in levels, from 1. A file's level, formula, atoms, charge and "
-                "multiplicity are its steps' when they agree. geometry: files with "
-                "the same number end on the same structure (within the same_geometry tolerance: "
-                "a single point or restart on an optimization); renumbered: its atoms are "
-                "numbered otherwise than the first file with that number; starts_from: the "
-                "geometry numbers its first structure is (a restart or continuation); "
-                "matches_node: a node's structure within the duplicate tolerance; role: what "
-                "the import would suggest. Nothing was imported."
-            ),
+            "levels": levels,
+            "key": ANSWER_KEY,
             "files": files,
         }
     )
+
+
+def _read_files(session: Session, batch: batch_import.Batch) -> list[dict[str, Any]]:
+    """What each file is by itself, whether an earlier one of the folder has the same content,
+    and what was imported from that content before."""
+    files: list[dict[str, Any]] = []
+    first_with: dict[str, str] = {}  # checksum → the first file with that content
+    imported: dict[str, list[dict[str, Any]]] = {}  # by checksum
+    for item in batch.files:
+        checksum = item.staged.checksum
+        found: dict[str, Any] = {"path": item.relative, "size": item.staged.size}
+        if checksum in first_with:
+            found["same_content_as"] = first_with[checksum]
+        else:
+            first_with[checksum] = item.relative
+            imported[checksum] = [
+                {"name": earlier["original_name"], "nodes": earlier["nodes"]}
+                for earlier in imports._already_imported(session, checksum)
+            ]
+        found["already_imported"] = imported[checksum]
+        found.update(_file(session, item.staged))
+        files.append(_kept(found))
+    return files
+
+
+def _shapes(shapes: Iterable[_Shape | None]) -> list[_Shape]:
+    return [shape for shape in shapes if shape is not None]
+
+
+def _final_shape(position: int, staged: imports.StagedFile) -> _Shape | None:
+    """The structure the file at this position ends on; None for a conformer ensemble."""
+    if isinstance(staged.parsed, crest.Ensemble):
+        return None
+    last = batch_import._final(staged)
+    if last is None:
+        return None
+    rows = imports._rows(last.final_geometry)
+    return _shape(position, rows, last.charge, last.multiplicity)
+
+
+def _first_shape(position: int, staged: imports.StagedFile) -> _Shape | None:
+    """The structure the file at this position starts from; None for a conformer ensemble."""
+    if isinstance(staged.parsed, crest.Ensemble):
+        return None
+    start = next((step for step in staged.parsed.steps if step.geometries), None)
+    if start is None:
+        return None
+    return _shape(position, imports._rows(start.geometries[0]), start.charge, start.multiplicity)
+
+
+def _number_geometries(
+    files: list[dict[str, Any]], finals: list[_Shape], tolerance: float
+) -> dict[int, int]:
+    """Number the final structures from 1: the same number for the same geometry (a single
+    point or a restart on an optimization), whatever the atom order. Returns the number by
+    file position."""
+    numbers: dict[int, int] = {}
+    latest = 0
+    for shape in finals:
+        if shape.owner in numbers:
+            continue
+        latest += 1
+        numbers[shape.owner] = files[shape.owner]["geometry"] = latest
+        for other in _candidates(shape, finals, tolerance):
+            if other.owner in numbers:
+                continue
+            same = compare.same_structure(
+                shape.rows, other.rows, tolerance, (shape.print_, other.print_)
+            )
+            if same is None:
+                continue
+            numbers[other.owner] = files[other.owner]["geometry"] = latest
+            if same.mapping is not None:
+                files[other.owner]["renumbered"] = True
+    return numbers
+
+
+def _mark_starts(
+    files: list[dict[str, Any]],
+    firsts: list[_Shape],
+    finals: list[_Shape],
+    numbers: dict[int, int],
+    tolerance: float,
+) -> None:
+    """Mark the files that start where another file ended (a restart or a continuation)."""
+    for first in firsts:
+        starts: set[int] = set()
+        for other in _candidates(first, finals, tolerance):
+            if other.owner == first.owner or numbers[other.owner] in starts:
+                continue
+            if compare.same_structure(
+                other.rows, first.rows, tolerance, (other.print_, first.print_)
+            ):
+                starts.add(numbers[other.owner])
+        if starts:
+            files[first.owner]["starts_from"] = sorted(starts)
+
+
+def _mark_nodes(
+    session: Session, files: list[dict[str, Any]], finals: list[_Shape], tolerance: float
+) -> None:
+    """Mark the files that end on a node's structure within the duplicate tolerance
+    (FR-IMP-09, D62), the nearest node first."""
+    nodes = [node for node in node_service.list_nodes(session) if node.geometry]
+    node_shapes = _shapes(
+        _shape(i, [list(row) for row in node.geometry], node.charge, node.multiplicity)
+        for i, node in enumerate(nodes)
+    )
+    for shape in finals:
+        matches = []
+        for other in node_shapes:
+            same = _same_as_node(shape, other, tolerance)
+            if same is None:
+                continue
+            node = nodes[other.owner]
+            match = {"node_id": node.id, "label": node.label, "rmsd": round(same.rmsd, 4)}
+            if same.mapping is not None:
+                match["renumbered"] = True
+            matches.append(match)
+        if matches:
+            files[shape.owner]["matches_node"] = sorted(matches, key=lambda match: match["rmsd"])
+
+
+def _same_as_node(shape: _Shape, node: _Shape, tolerance: float) -> compare.Same | None:
+    """How a file's structure is the node's, or None. Unlike between two files, a charge or
+    multiplicity the node does not give fits any."""
+    if node.key[0] != shape.key[0] or not _compatible(node.key, shape.key):
+        return None
+    if compare.lower_bound(node.print_, shape.print_) > tolerance:
+        return None
+    return compare.same_structure(node.rows, shape.rows, tolerance, (node.print_, shape.print_))
+
+
+def _number_levels(files: list[dict[str, Any]]) -> list[str]:
+    """Replace the levels of theory, whose labels are long and repeat, by their numbers from 1
+    in the list returned."""
+    numbers: dict[str, int] = {}
+    for found in files:
+        for holder in [found, *found.get("steps", [])]:
+            if "level" in holder:
+                holder["level"] = numbers.setdefault(holder["level"], len(numbers) + 1)
+    return list(numbers)
 
 
 def _compatible(a: tuple, b: tuple) -> bool:

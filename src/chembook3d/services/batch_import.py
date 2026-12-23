@@ -40,6 +40,7 @@ from chembook3d.models import (
     new_id,
 )
 from chembook3d.parsers import cml, crest, gaussian, orca, xtb
+from chembook3d.parsers.common import ParsedStep
 from chembook3d.services import geometry, history, imports, irc_ends, thermo_settings
 from chembook3d.services import nodes as node_service
 from chembook3d.services.layout import COLUMN_WIDTH, ROW_HEIGHT
@@ -452,63 +453,35 @@ def _is_irc(staged: imports.StagedFile) -> bool:
     )
 
 
-def _made_by_file(
-    session: Session, other: str, created: dict[str, str], by_id: dict[str, BatchFile]
-) -> tuple[Node | None, list[str]]:
-    """The node another file of the batch created or finished (a row's "file:<id>" target),
-    or why there is none."""
-    if other in created:
-        return session.get(Node, created[other]), []
-    if other in by_id:
-        return None, [f"It goes to the node {by_id[other].relative} makes, which is not imported"]
-    return None, ["The file chosen for it is not in this batch"]
-
-
 def _order(batch: Batch, ends: Collection[str] = ()) -> list[BatchFile]:
     """Files with an optimization first, so the files that create or finish nodes come before
     the files that attach to them (D97), IRCs last, after the TSs they go to (D134), and the
     optimizations of an IRC's end after their IRC (`ends`, A192); then by path."""
-    return sorted(
-        batch.files,
-        key=lambda f: (
-            2 if f.id in ends else 1 if _is_irc(f.staged) else 0,
-            0 if _has_optimization(f.staged) else 1,
-            isinstance(f.staged.parsed, crest.Ensemble),
-            f.relative.lower(),
-        ),
-    )
+
+    def sort_key(item: BatchFile) -> tuple:
+        if item.id in ends:
+            stage = 2
+        elif _is_irc(item.staged):
+            stage = 1
+        else:
+            stage = 0
+        return (
+            stage,
+            not _has_optimization(item.staged),
+            isinstance(item.staged.parsed, crest.Ensemble),
+            item.relative.lower(),
+        )
+
+    return sorted(batch.files, key=sort_key)
 
 
-def _irc_end_target(
-    session: Session,
-    folder: Path,
-    item: BatchFile,
-    ends: dict[str, irc_ends.BatchEnd],
-    created: dict[str, str],
-    ts_ircs: list | None,
-    tolerance: float,
-) -> tuple[tuple[Node, str] | None, list | None]:
-    """A192: the TS node and IRC direction a file is plainly the end point's job of: an IRC of
-    the batch it was run from (once that IRC has gone into its TS), else an IRC a TS node
-    holds already (an IRC of the batch skipped as imported before); and the TS nodes' IRCs,
-    read at most once per batch."""
-    found = ends.get(item.id)
-    if found is not None and found.irc_file_id in created:
-        node = session.get(Node, created[found.irc_file_id])
-        if node is not None and node.role == Role.TRANSITION_STATE:
-            return (node, found.direction), ts_ircs
-    steps = getattr(item.staged.parsed, "steps", None)
-    if not steps or irc_ends.stem(item.staged.original_name) is None:
-        return None, ts_ircs
-    if ts_ircs is None:
-        ts_ircs = irc_ends.ts_ircs(session, folder)
-    return irc_ends.node_end(item.staged.original_name, steps, ts_ircs, tolerance), ts_ircs
+# ---------- the run ----------
 
-
+# How `imports.plan` asks for a custom name; the batch asks once for all its files instead.
 NAME_BLOCKERS = ("Give the custom basis set a name", "Give the custom dispersion a name")
 
 
-def run(  # noqa: C901
+def run(
     session: Session,
     folder: Path,
     batch: Batch,
@@ -518,459 +491,632 @@ def run(  # noqa: C901
     """Plan and import the batch in the caller's transaction. A dry run (the preview) writes
     the same records but copies no file; the caller rolls it back. A real run raises
     imports.ImportBlocked, having removed every copied file, when anything is still needed."""
-    settings = app_settings.load()
-    suffixes = options.suffixes if options.suffixes is not None else settings.batch_suffixes
-    device = (
-        options.origin_device
-        if options.origin_device is not None
-        else batch.device or settings.last_device
-    ).strip()
-    skipped = _skipped(session, batch)
-    duplicate = thermo_settings.settings(session).duplicate_tolerance
-    # A192: an IRC end's optimization in the batch goes into its TS's IRC, after its IRC.
-    ends = irc_ends.batch_ends(batch.files, duplicate)
-    ordered = _order(batch, ends)
-    ts_ircs: list | None = None  # the IRCs imported before, read once when needed
-    by_id = {f.id: f for f in batch.files}
+    return _BatchRun(session, folder, batch, options, dry_run).run()
 
-    def choice(item: BatchFile) -> RowChoice:
-        return options.rows.get(item.id) or RowChoice()
 
-    def basis_for(item: BatchFile) -> str | None:
-        """D104: the file's own basis set if given, else the batch's."""
-        own = (choice(item).basis or "").strip()
-        return own or (options.missing_basis or "").strip() or None
+@dataclass
+class _Target:
+    """Where one file goes, how that was found, and what stands in the way of importing it."""
 
-    def included(item: BatchFile) -> bool:
-        chosen = choice(item).included
-        return chosen if chosen is not None else item.id not in skipped
+    node: Node | None = None  # None: a new node, unless a blocker says what is missing
+    match: str = "new"  # as in RowPlan.match
+    candidates: list[Node] = field(default_factory=list)  # nodes its name fits equally
+    blockers: list[str] = field(default_factory=list)
+    # A192: set for the job of an IRC's end point, which goes into the IRC of `node`, its TS
+    irc_direction: str | None = None
 
-    rows: dict[str, RowPlan] = {}
-    created: dict[str, str] = {}  # file id → the node it created or finished
-    made_by: dict[str, str] = {}  # node id → the file whose import created it
-    names: dict[str, dict[str, Any]] = {}
-    basis_names = dict(options.basis_names)
-    dispersion_names = dict(options.dispersion_names)
-    tolerance = thermo_settings.tolerance(session, settings)  # D252
-    x0, y0 = imports.free_spot(session, options.canvas_id, 2)
-    slot = 0
-    copied: list[str] = []
-    written: list[dict[str, Any]] = []
-    queue = deque(item for item in ordered if included(item))
-    deferred: set[str] = set()
-    position = 0
 
-    def describe(node_id: str | None, label: str | None) -> dict[str, Any] | None:
-        if node_id is None:
+class _BatchRun:
+    """Imports the files of a batch one after another.
+
+    Each file is matched against the investigation as the files before it left it, so what the
+    run keeps track of, in `__init__`, is mostly what those files did. `_import_file` takes one
+    file from its target to its row in the preview; the `_…_target` methods find the target."""
+
+    def __init__(
+        self, session: Session, folder: Path, batch: Batch, options: BatchOptions, dry_run: bool
+    ):
+        self.session = session
+        self.folder = folder
+        self.batch = batch
+        self.options = options
+        self.dry_run = dry_run
+
+        self.settings = app_settings.load()
+        self.suffixes = (
+            options.suffixes if options.suffixes is not None else self.settings.batch_suffixes
+        )
+        device = options.origin_device
+        if device is None:
+            device = batch.device or self.settings.last_device
+        self.device = device.strip()
+
+        self.skipped = _skipped(session, batch)
+        self.duplicate_tolerance = thermo_settings.settings(session).duplicate_tolerance
+        # A192: the optimizations run from the end of an IRC of this batch, by file id. Each
+        # goes into the IRC of that IRC's TS, so it is imported after the IRC.
+        self.end_jobs = irc_ends.batch_ends(batch.files, self.duplicate_tolerance)
+        self.ordered = _order(batch, self.end_jobs)
+        self.files = {item.id: item for item in batch.files}
+        self.tolerance = thermo_settings.tolerance(session, self.settings)  # D252
+
+        # The new nodes' grid: its first place, and how many places are taken.
+        self.grid_x, self.grid_y = imports.free_spot(session, options.canvas_id, 2)
+        self.places_taken = 0
+
+        # The files still to import, and those put back once to wait for another file.
+        self.queue = deque(item for item in self.ordered if self._is_included(item))
+        self.put_back: set[str] = set()
+        self.position = 0  # of the file being imported, from 1
+
+        self.rows: dict[str, RowPlan] = {}  # by file id
+        self.created: dict[str, str] = {}  # file id → the node it created or finished
+        self.made_by: dict[str, str] = {}  # node id → the file whose import created it
+
+        # The custom basis sets and dispersions the files hold that have no recognised name, by
+        # definition key; and the names to import with, which a dry run fills up with
+        # placeholders.
+        self.names_asked: dict[str, dict[str, Any]] = {}
+        self.basis_names = dict(options.basis_names)
+        self.dispersion_names = dict(options.dispersion_names)
+
+        # The IRCs the TS nodes hold, read from their files at most once, when first needed.
+        self.ts_ircs: list | None = None
+
+        self.copied: list[str] = []  # the source file ids whose copies a failure removes
+        self.written: list[dict[str, Any]] = []  # per imported file, for the history
+
+    def run(self) -> tuple[BatchPlan, BatchResult | None]:
+        try:
+            while self.queue:
+                item = self.queue.popleft()
+                if not self._waits_for_another(item):
+                    self.position += 1
+                    self._import_file(item)
+            for item in self.ordered:
+                if item.id not in self.rows:
+                    self.rows[item.id] = self._row_left_out(item)
+            blockers = self._batch_blockers()
+            result = None if self.dry_run else self._finish(blockers)
+        except BaseException:
+            if not self.dry_run:
+                for source_id in self.copied:
+                    shutil.rmtree(self.folder / FILES_DIR / source_id, ignore_errors=True)
+            raise
+        return self._batch_plan(blockers), result
+
+    def _import_file(self, item: BatchFile) -> None:
+        """Import one file, unless something is still needed for it, and add its row."""
+        # Held until the file is in: the session forgets a node nothing refers to, and planning
+        # and importing would read it from the database again.
+        nodes = node_service.list_nodes(self.session)
+        target = self._find_target(item, nodes)
+        options = self._import_options(item, target)
+        plan: imports.Plan | None = None
+        if not target.blockers:
+            plan = self._plan(item.staged, options, target.blockers)
+        if plan is not None:
+            target.blockers += _file_blockers(plan)
+            if target.node is None and plan.mode != "new":
+                target.match = "duplicate"  # attached to a possible duplicate, as chosen
+            unnamed = any(blocker.startswith(NAME_BLOCKERS) for blocker in plan.blockers)
+            if not target.blockers and not unnamed:
+                self._commit(item, options, plan, target.blockers)
+        self.rows[item.id] = self._row_planned(item, target, options, plan)
+
+    # ---------- what was chosen for a file ----------
+
+    def _choice(self, item: BatchFile) -> RowChoice:
+        return self.options.rows.get(item.id) or RowChoice()
+
+    def _wanted(self, item: BatchFile) -> str:
+        """The target chosen for the file, as `RowChoice.target` writes it."""
+        return self._choice(item).target or "auto"
+
+    def _is_included(self, item: BatchFile) -> bool:
+        chosen = self._choice(item).included
+        return chosen if chosen is not None else item.id not in self.skipped
+
+    def _basis_for(self, item: BatchFile) -> str | None:
+        """D104: the basis set given for a file that names none: its own, else the batch's."""
+        own = (self._choice(item).basis or "").strip()
+        return own or (self.options.missing_basis or "").strip() or None
+
+    def _waits_for_another(self, item: BatchFile) -> bool:
+        """A file sent to the node another file makes waits until that file is imported: it is
+        put back into the queue right behind it, once."""
+        wanted = self._wanted(item)
+        if not wanted.startswith("file:") or item.id in self.put_back:
+            return False
+        maker = wanted.removeprefix("file:")
+        places = [i for i, queued in enumerate(self.queue) if queued.id == maker]
+        if maker in self.created or not places:
+            return False
+        self.put_back.add(item.id)
+        self.queue.insert(places[0] + 1, item)
+        return True
+
+    # ---------- the target of a file ----------
+
+    def _find_target(self, item: BatchFile, nodes: list[Node]) -> _Target:
+        """What was chosen for the file, else the node of `nodes`, all there are, that it fits."""
+        wanted = self._wanted(item)
+        if isinstance(item.staged.parsed, crest.Ensemble):
+            return _Target()
+        if _is_irc(item.staged):
+            return self._irc_target(item.staged, wanted)
+        if wanted == "new":
+            return _Target(match="chosen")
+        if wanted.startswith(("node:", "file:")):
+            return self._chosen_target(wanted)
+        irc_end = self._irc_end_target(item) if wanted == "auto" else None
+        return irc_end or self._matched_target(item, nodes)
+
+    def _chosen_target(self, wanted: str) -> _Target:
+        """The node chosen in the preview: "node:<node id>" or "file:<file id>"."""
+        kind, _, chosen_id = wanted.partition(":")
+        if kind == "file":
+            node, blockers = self._made_by_file(chosen_id)
+        else:
+            node, blockers = self.session.get(Node, chosen_id), []
+            if node is None:
+                blockers = ["The node chosen for it no longer exists"]
+        return _Target(node, "chosen", blockers=blockers)
+
+    def _made_by_file(self, file_id: str) -> tuple[Node | None, list[str]]:
+        """The node another file of the batch created or finished, or why there is none."""
+        if file_id in self.created:
+            return self.session.get(Node, self.created[file_id]), []
+        if file_id in self.files:
+            maker = self.files[file_id].relative
+            return None, [f"It goes to the node {maker} makes, which is not imported"]
+        return None, ["The file chosen for it is not in this batch"]
+
+    def _irc_target(self, staged: imports.StagedFile, wanted: str) -> _Target:
+        """D134: an IRC goes into the IRC of the TS it starts from, or of the one chosen, which
+        may be the TS another file of the batch makes (A187)."""
+        if wanted.startswith(("node:", "file:")):
+            target = self._chosen_target(wanted)
+            if target.node is None and wanted.startswith("file:"):
+                target.match = "none"
+            return target
+        if wanted != "auto":
+            return _Target(
+                match="none", blockers=["An IRC goes into the IRC of its TS: choose the TS"]
+            )
+        nearest_first = imports.irc_targets(
+            self.session, staged.parsed, self.settings.duplicate_tolerance
+        )
+        node = self.session.get(Node, nearest_first[0]["node_id"]) if nearest_first else None
+        if node is not None:
+            return _Target(node, "irc")
+        return _Target(
+            match="none",
+            blockers=[
+                "It is an IRC, and no transition state starts where it does: "
+                "choose its TS, or untick it"
+            ],
+        )
+
+    def _irc_end_target(self, item: BatchFile) -> _Target | None:
+        """A192: the TS whose IRC the file is plainly the end point's job of: an IRC of the
+        batch it was run from (once that IRC has gone into its TS), else an IRC a TS node holds
+        already (an IRC of the batch skipped as imported before)."""
+        end = self.end_jobs.get(item.id)
+        if end is not None and end.irc_file_id in self.created:
+            node = self.session.get(Node, self.created[end.irc_file_id])
+            if node is not None and node.role == Role.TRANSITION_STATE:
+                return _Target(node, "irc_end", irc_direction=end.direction)
+        name, steps = item.staged.original_name, item.staged.parsed.steps
+        if not steps or irc_ends.stem(name) is None:
             return None
-        if node_id in made_by:
-            source = by_id[made_by[node_id]]
-            return {
-                "kind": "file",
-                "file_id": source.id,
-                "node_id": None,
-                "label": label or "",
-                "file": source.relative,
-            }
-        return {"kind": "node", "node_id": node_id, "file_id": None, "label": label or ""}
+        if self.ts_ircs is None:
+            self.ts_ircs = irc_ends.ts_ircs(self.session, self.folder)
+        held = irc_ends.node_end(name, steps, self.ts_ircs, self.duplicate_tolerance)
+        if held is None:
+            return None
+        node, direction = held
+        return _Target(node, "irc_end", irc_direction=direction)
 
-    def unnamed(plan_: imports.Plan) -> bool:
-        """Note the custom names still missing; a dry run stands in a placeholder so the
-        files after it are planned as they will be once named."""
+    def _matched_target(self, item: BatchFile, nodes: list[Node]) -> _Target:
+        """The node the file fits, by the rules at the top of this module (D97)."""
+        final = _final(item.staged)
+        if final is not None:
+            node = _closest(nodes, imports._rows(final.final_geometry), final, self.tolerance)
+            if node is not None:
+                return _Target(node, "geometry")
+            node = self._node_started_from(item, final, nodes)
+            if node is not None:
+                return _Target(node, "first_geometry")
+
+        stem = PurePath(item.staged.original_name).stem
+        how, named = match_name(stem, self.suffixes, nodes)
+        if len(named) == 1:
+            return _Target(named[0], "name" if how == "exact" else "name_close")
+        if named:
+            labels = ", ".join(f"“{node.label}”" for node in named)
+            return _Target(
+                match="none",
+                candidates=named,
+                blockers=[f"Its name fits {labels}: choose one"],
+            )
+        if final is None:
+            return _Target(
+                match="none",
+                blockers=["It prints no coordinates: choose the node it was run on, or untick it"],
+            )
+        return _Target()
+
+    def _node_started_from(
+        self, item: BatchFile, final: ParsedStep, nodes: list[Node]
+    ) -> Node | None:
+        """The node whose guess is the file's first geometry (ID-6), or whose pre-optimization
+        the file continues (D100). `final`: the file's last step with a geometry."""
+        calculated = set(
+            self.session.scalars(
+                select(Calculation.node_id).where(Calculation.irc_part.is_(None)).distinct()
+            )
+        )
+        planned = [node for node in nodes if node.id not in calculated]
+        guess = _closest(planned, _first_geometry(item.staged), final, self.tolerance)
+        if guess is not None:
+            return guess
+        names_so_far = imports.ImportOptions(
+            basis_names=self.basis_names,
+            dispersion_names=self.dispersion_names,
+            missing_basis=self._basis_for(item),
+        )
+        possible = [
+            node
+            for node in nodes
+            if node.id in calculated and _compatible(node, final.charge, final.multiplicity)
+        ]
+        for node in imports.continuation_candidates(self.session, item.staged, possible):
+            if imports.continues(self.session, item.staged, node, names_so_far, self.tolerance):
+                return node
+        return None
+
+    # ---------- planning ----------
+
+    def _import_options(self, item: BatchFile, target: _Target) -> imports.ImportOptions:
+        """The options of a single import that put this file where the batch wants it."""
+        chosen = self._choice(item)
+        duplicate_action = chosen.duplicate_action
+        if not duplicate_action and self._wanted(item) == "new":
+            duplicate_action = "new"  # choosing "new node" answers the duplicate question too
+        irc_part = None
+        if _is_irc(item.staged):
+            irc_part = "path"
+        elif target.irc_direction is not None:
+            irc_part = "end"
+        grid_row, grid_column = divmod(self.places_taken, GRID_COLUMNS)
+        return imports.ImportOptions(
+            target_node_id=target.node.id if target.node else None,
+            duplicate_action=duplicate_action or None,
+            basis_names=self.basis_names,
+            dispersion_names=self.dispersion_names,
+            missing_basis=self._basis_for(item),
+            label=chosen.label if (chosen.label or "").strip() else None,
+            origin_device=self.device,
+            pos_x=self.grid_x + grid_column * COLUMN_WIDTH,
+            pos_y=self.grid_y + grid_row * ROW_HEIGHT,
+            canvas_id=self.options.canvas_id,
+            irc_part=irc_part,
+            irc_direction=target.irc_direction,
+        )
+
+    def _plan(
+        self, staged: imports.StagedFile, options: imports.ImportOptions, blockers: list[str]
+    ) -> imports.Plan | None:
+        """The plan of the file's import; why it cannot be planned is added to `blockers`."""
+        plan: imports.Plan | None = None
+        try:
+            plan = imports.plan(self.session, staged, options)
+            if self._ask_names(plan):
+                plan = imports.plan(self.session, staged, options)
+        except imports.ImportFailed as exc:
+            blockers.append(str(exc))
+        return plan
+
+    def _ask_names(self, plan: imports.Plan) -> bool:
+        """Note the custom names still missing. A dry run stands in a placeholder, so the files
+        after it are planned as they will be once named; True when it added one, which changes
+        this file's plan too."""
         added = False
-        for request in plan_.names:
+        for request in plan.names:
             if request.recognised:
                 continue
-            names.setdefault(request.key, asdict(request))
-            target = basis_names if request.kind == "basis" else dispersion_names
-            if not (target.get(request.key) or "").strip() and dry_run:
-                what = "basis set" if request.kind == "basis" else "dispersion"
-                target[request.key] = f"(unnamed {what} {len(names)})"
+            self.names_asked.setdefault(request.key, asdict(request))
+            names = self.basis_names if request.kind == "basis" else self.dispersion_names
+            if self.dry_run and not (names.get(request.key) or "").strip():
+                number = len(self.names_asked)
+                names[request.key] = f"(unnamed {_what_to_name(request.kind)} {number})"
                 added = True
         return added
 
-    try:
-        while queue:
-            item = queue.popleft()
-            chosen = choice(item)
-            target_text = chosen.target or "auto"
-            # A file sent to the node another file makes waits until that file is imported.
-            if target_text.startswith("file:"):
-                other = target_text[5:]
-                waiting = [i for i, q in enumerate(queue) if q.id == other]
-                if other not in created and waiting and item.id not in deferred:
-                    deferred.add(item.id)
-                    queue.insert(waiting[0] + 1, item)
-                    continue
-            position += 1
-            staged = item.staged
-            is_ensemble = isinstance(staged.parsed, crest.Ensemble)
-            is_irc = _is_irc(staged)
-            final = None if is_ensemble else _final(staged)
-            final_rows = imports._rows(final.final_geometry) if final else None
-            blockers: list[str] = []
-            candidates: list[Node] = []
-            target: Node | None = None
-            match = "new"
-            nodes = node_service.list_nodes(session)
+    # ---------- importing ----------
 
-            end_of: tuple[Node, str] | None = None
-            if not is_ensemble and not is_irc and target_text == "auto":
-                end_of, ts_ircs = _irc_end_target(
-                    session, folder, item, ends, created, ts_ircs, duplicate
-                )
-            if end_of is not None:
-                target, match = end_of[0], "irc_end"
-            elif is_ensemble:
-                match = "new"
-            elif is_irc:
-                # D134: an IRC goes into the IRC of the TS it starts from, or of the one chosen.
-                if target_text.startswith("node:"):
-                    target = session.get(Node, target_text[5:])
-                    match = "chosen"
-                    if target is None:
-                        blockers.append("The node chosen for it no longer exists")
-                elif target_text == "auto":
-                    found = imports.irc_targets(
-                        session, staged.parsed, settings.duplicate_tolerance
-                    )
-                    target = session.get(Node, found[0]["node_id"]) if found else None
-                    match = "irc" if target is not None else "none"
-                    if target is None:
-                        blockers.append(
-                            "It is an IRC, and no transition state starts where it does: "
-                            "choose its TS, or untick it"
-                        )
-                elif target_text.startswith("file:"):
-                    # The TS another file of the batch makes, as the plan names it (A187).
-                    target, why = _made_by_file(session, target_text[5:], created, by_id)
-                    match = "chosen" if target is not None else "none"
-                    blockers += why
-                else:
-                    match = "none"
-                    blockers.append("An IRC goes into the IRC of its TS: choose the TS")
-            elif target_text == "new":
-                match = "chosen"
-            elif target_text.startswith("node:"):
-                target = session.get(Node, target_text[5:])
-                match = "chosen"
-                if target is None:
-                    blockers.append("The node chosen for it no longer exists")
-            elif target_text.startswith("file:"):
-                match = "chosen"
-                target, why = _made_by_file(session, target_text[5:], created, by_id)
-                blockers += why
-            else:
-                target = _closest(nodes, final_rows, final, tolerance)
-                if target is not None:
-                    match = "geometry"
-                if target is None and final is not None:
-                    calculated = set(
-                        session.scalars(
-                            select(Calculation.node_id)
-                            .where(Calculation.irc_part.is_(None))
-                            .distinct()
-                        )
-                    )
-                    planned = [n for n in nodes if n.id not in calculated]
-                    target = _closest(planned, _first_geometry(staged), final, tolerance)
-                    if target is None:
-                        # D100: an optimization continuing a node's pre-optimization.
-                        names_so_far = imports.ImportOptions(
-                            basis_names=basis_names,
-                            dispersion_names=dispersion_names,
-                            missing_basis=basis_for(item),
-                        )
-                        possible = [
-                            n
-                            for n in nodes
-                            if n.id in calculated
-                            and _compatible(n, final.charge, final.multiplicity)
-                        ]
-                        target = next(
-                            (
-                                n
-                                for n in imports.continuation_candidates(session, staged, possible)
-                                if imports.continues(session, staged, n, names_so_far, tolerance)
-                            ),
-                            None,
-                        )
-                    if target is not None:
-                        match = "first_geometry"
-                if target is None:
-                    how, found = match_name(PurePath(staged.original_name).stem, suffixes, nodes)
-                    if len(found) == 1:
-                        target, match = found[0], "name" if how == "exact" else "name_close"
-                    elif found:
-                        match, candidates = "none", found
-                        blockers.append(
-                            "Its name fits "
-                            + ", ".join(f"“{n.label}”" for n in found)
-                            + ": choose one"
-                        )
-                if target is None and not candidates and final is None:
-                    match = "none"
-                    blockers.append(
-                        "It prints no coordinates: choose the node it was run on, or untick it"
-                    )
-
-            pos = (
-                x0 + (slot % GRID_COLUMNS) * COLUMN_WIDTH,
-                y0 + (slot // GRID_COLUMNS) * ROW_HEIGHT,
+    def _commit(
+        self,
+        item: BatchFile,
+        options: imports.ImportOptions,
+        plan: imports.Plan,
+        blockers: list[str],
+    ) -> None:
+        """Import the file; why it could not be is added to `blockers`."""
+        try:
+            result = imports.commit(
+                self.session, self.folder, item.staged, options, dry_run=self.dry_run
             )
-            single = imports.ImportOptions(
-                target_node_id=target.id if target else None,
-                # Choosing "new node" answers the duplicate question too.
-                duplicate_action=chosen.duplicate_action
-                or ("new" if target_text == "new" else None),
-                basis_names=basis_names,
-                dispersion_names=dispersion_names,
-                missing_basis=basis_for(item),
-                label=chosen.label if chosen.label is not None and chosen.label.strip() else None,
-                origin_device=device,
-                pos_x=pos[0],
-                pos_y=pos[1],
-                canvas_id=options.canvas_id,
-                irc_part="path" if is_irc else "end" if end_of is not None else None,
-                irc_direction=end_of[1] if end_of is not None else None,
-            )
-            plan_: imports.Plan | None = None
-            if not blockers:
-                try:
-                    plan_ = imports.plan(session, staged, single)
-                    if unnamed(plan_):
-                        plan_ = imports.plan(session, staged, single)
-                except imports.ImportFailed as exc:
-                    blockers.append(str(exc))
-            if plan_ is not None:
-                for blocker in plan_.blockers:
-                    if blocker.startswith(NAME_BLOCKERS):
-                        continue  # asked once for the whole batch
-                    if plan_.duplicates and blocker.startswith("This geometry is a possible"):
-                        closest = plan_.duplicates[0]
-                        blocker = (
-                            f"Possible duplicate of “{closest['label']}” (RMSD "
-                            f"{closest['rmsd']:.3f} Å"
-                            + (", its atoms numbered otherwise" if closest["renumbered"] else "")
-                            + "): attach it there or make a new node"
-                        )
-                    blockers.append(blocker)
-                if target is None and plan_.mode != "new":
-                    match = "duplicate"  # attached to a possible duplicate, as chosen
+        except imports.ImportBlocked as exc:
+            blockers += [text for text in exc.blockers if not text.startswith(NAME_BLOCKERS)]
+        except imports.ImportFailed as exc:
+            blockers.append(str(exc))
+        else:
+            self._record_import(item, plan, result)
 
-            result: imports.CommitResult | None = None
-            commit_ok = (
-                plan_ is not None
-                and not blockers
-                and not any(b.startswith(NAME_BLOCKERS) for b in plan_.blockers)
-            )
-            if commit_ok:
-                try:
-                    result = imports.commit(session, folder, staged, single, dry_run=dry_run)
-                except imports.ImportBlocked as exc:
-                    blockers.extend(b for b in exc.blockers if not b.startswith(NAME_BLOCKERS))
-                except imports.ImportFailed as exc:
-                    blockers.append(str(exc))
-            if result is not None:
-                # Calculations are added by node id, so a node loaded before still lists none;
-                # the files after this one must see them (planned or not, ID-6).
-                session.expire_all()
-                copied.append(result.source_file_id)
-                if plan_.mode == "new" and plan_.kind != "ensemble":
-                    slot += 1
-                    made_by[result.node_id] = item.id
-                if plan_.kind == "ensemble":
-                    slot += 1
-                if result.derived_node_id:
-                    made_by[result.derived_node_id] = item.id
-                if result.node_id:
-                    created[item.id] = result.derived_node_id or result.node_id
-                node = session.get(Node, created[item.id]) if item.id in created else None
-                group = session.get(GroupNode, result.group_id) if result.group_id else None
-                written.append(
-                    {
-                        "file": item.relative,
-                        "how": "group"
-                        if group
-                        else "irc"
-                        if plan_.kind == "irc"
-                        else "derived"
-                        if result.derived_node_id
-                        else plan_.mode,
-                        "node_id": node.id if node else None,
-                        "group_id": group.id if group else None,
-                        "label": (group.label if group else node.label if node else "") or "",
-                        "calculations": len(result.calculation_ids),
-                        # D102: so the batch can be undone file by file
-                        "source_file_id": result.source_file_id,
-                    }
-                )
+    def _record_import(
+        self, item: BatchFile, plan: imports.Plan, result: imports.CommitResult
+    ) -> None:
+        """Keep what the import wrote, for the files after it and for the history."""
+        # Calculations are added by node id, so a node loaded before still lists none;
+        # the files after this one must see them (planned or not, ID-6).
+        self.session.expire_all()
+        self.copied.append(result.source_file_id)
+        if plan.kind == "ensemble":
+            self.places_taken += 1
+        elif plan.mode == "new":
+            self.places_taken += 1
+            self.made_by[result.node_id] = item.id
+        if result.derived_node_id:
+            self.made_by[result.derived_node_id] = item.id
+        node = group = None
+        if result.node_id:
+            self.created[item.id] = result.derived_node_id or result.node_id
+            node = self.session.get(Node, self.created[item.id])
+        if result.group_id:
+            group = self.session.get(GroupNode, result.group_id)
 
-            described: dict[str, Any] | None = None
-            if plan_ is not None and plan_.mode == "new":
-                described = {
-                    "kind": "group" if is_ensemble else "new",
-                    "node_id": None,
-                    "file_id": None,
-                    "label": single.label or plan_.suggested["label"],
+        if group:
+            how = "group"
+        elif plan.kind == "irc":
+            how = "irc"
+        elif result.derived_node_id:
+            how = "derived"
+        else:
+            how = plan.mode
+        holder = group or node
+        self.written.append(
+            {
+                "file": item.relative,
+                "how": how,
+                "node_id": node.id if node else None,
+                "group_id": group.id if group else None,
+                "label": (holder.label if holder else "") or "",
+                "calculations": len(result.calculation_ids),
+                # D102: so the batch can be undone file by file
+                "source_file_id": result.source_file_id,
+            }
+        )
+
+    # ---------- the rows of the preview ----------
+
+    def _row_left_out(self, item: BatchFile) -> RowPlan:
+        """The row of a file that is not imported: what the file is, and nothing planned."""
+        staged = item.staged
+        skipped, skipped_detail = self.skipped.get(item.id, (None, None))
+        return RowPlan(
+            id=item.id,
+            path=item.relative,
+            name=staged.original_name,
+            program=staged.parsed.program,
+            version=getattr(staged.parsed, "version", None),
+            size=staged.size,
+            kind="ensemble" if isinstance(staged.parsed, crest.Ensemble) else "steps",
+            included=False,
+            skipped=skipped,
+            skipped_detail=skipped_detail,
+            order=None,
+            match="none",
+            target=None,
+            mode=None,
+            derived=False,
+            candidates=[],
+            duplicates=[],
+            duplicate_action=None,
+            label=None,
+            jobs=_jobs(staged),
+            level_label=None,
+            termination=_termination(staged),
+            atom_count=_atom_count(staged),
+            steps=[],
+            warnings=[],
+            blockers=[],
+            basis_missing=_basis_missing(staged),
+        )
+
+    def _row_planned(
+        self,
+        item: BatchFile,
+        target: _Target,
+        options: imports.ImportOptions,
+        plan: imports.Plan | None,
+    ) -> RowPlan:
+        """The row of a file that is imported, or would be but for its blockers."""
+        row = self._row_left_out(item)
+        row.included = True
+        if _is_irc(item.staged):
+            row.kind = "irc"
+        row.order = self.position
+        row.match = target.match
+        row.target = self._shown_target(item, target, options, plan)
+        if row.target and row.target["kind"] in ("new", "group"):
+            row.label = row.target["label"]
+        row.candidates = [{"node_id": node.id, "label": node.label} for node in target.candidates]
+        row.duplicate_action = self._choice(item).duplicate_action
+        row.blockers = target.blockers
+        if row.basis_missing:
+            row.basis_given = self._basis_for(item)
+        if plan is not None:
+            row.mode = plan.mode
+            row.derived = bool(plan.derived_offered)
+            row.duplicates = [
+                {
+                    **self._shown_node(duplicate["node_id"], duplicate["label"]),
+                    "rmsd": duplicate["rmsd"],
+                    "renumbered": duplicate["renumbered"],
                 }
-            elif plan_ is not None and plan_.target_node_id:
-                described = describe(plan_.target_node_id, plan_.target_label)
-            elif target is not None:
-                described = describe(target.id, target.label)
-            steps = [] if plan_ is None else plan_.steps
-            level_label = None
-            if plan_ is not None and plan_.ensemble:
-                level_label = plan_.ensemble["level_label"]
-            elif steps:
-                shown = next((s for s in steps if s.index == plan_.chosen_step), steps[-1])
-                level_label = shown.level_label
-            rows[item.id] = RowPlan(
-                id=item.id,
-                path=item.relative,
-                name=staged.original_name,
-                program=staged.parsed.program,
-                version=getattr(staged.parsed, "version", None),
-                size=staged.size,
-                kind="ensemble" if is_ensemble else "irc" if is_irc else "steps",
-                included=True,
-                skipped=skipped.get(item.id, (None, None))[0],
-                skipped_detail=skipped.get(item.id, (None, None))[1],
-                order=position,
-                match=match,
-                target=described,
-                mode=plan_.mode if plan_ else None,
-                derived=bool(plan_ and plan_.derived_offered),
-                candidates=[{"node_id": n.id, "label": n.label} for n in candidates],
-                duplicates=[
-                    {
-                        **(describe(d["node_id"], d["label"]) or {}),
-                        "rmsd": d["rmsd"],
-                        "renumbered": d["renumbered"],
-                    }
-                    for d in (plan_.duplicates if plan_ else [])
-                ],
-                duplicate_action=chosen.duplicate_action,
-                label=described["label"]
-                if described and described["kind"] in ("new", "group")
-                else None,
-                jobs=_jobs(staged),
-                level_label=level_label,
-                termination=_termination(staged),
-                atom_count=_atom_count(staged),
-                steps=[
-                    {
-                        "index": s.index,
-                        "type": s.type,
-                        "level_label": s.level_label,
-                        "geometry_level_label": s.geometry_level_label,
-                        "termination": s.termination,
-                        "optimization_converged": s.optimization_converged,
-                        "energy": s.energy,
-                        "assignment": s.assignment,
-                    }
-                    for s in steps
-                ],
-                warnings=[] if plan_ is None else plan_.warnings,
-                blockers=blockers,
-                basis_missing=_basis_missing(staged),
-                basis_given=basis_for(item) if _basis_missing(staged) else None,
-            )
+                for duplicate in plan.duplicates
+            ]
+            row.level_label = _shown_level(plan)
+            row.steps = [_shown_step(step) for step in plan.steps]
+            row.warnings = plan.warnings
+        return row
 
-        for item in ordered:
-            if item.id in rows:
-                continue
-            staged = item.staged
-            rows[item.id] = RowPlan(
-                id=item.id,
-                path=item.relative,
-                name=staged.original_name,
-                program=staged.parsed.program,
-                version=getattr(staged.parsed, "version", None),
-                size=staged.size,
-                kind="ensemble" if isinstance(staged.parsed, crest.Ensemble) else "steps",
-                included=False,
-                skipped=skipped.get(item.id, (None, None))[0],
-                skipped_detail=skipped.get(item.id, (None, None))[1],
-                order=None,
-                match="none",
-                target=None,
-                mode=None,
-                derived=False,
-                candidates=[],
-                duplicates=[],
-                duplicate_action=None,
-                label=None,
-                jobs=_jobs(staged),
-                level_label=None,
-                termination=_termination(staged),
-                atom_count=_atom_count(staged),
-                steps=[],
-                warnings=[],
-                blockers=[],
-                basis_missing=_basis_missing(staged),
-            )
+    def _shown_target(
+        self,
+        item: BatchFile,
+        target: _Target,
+        options: imports.ImportOptions,
+        plan: imports.Plan | None,
+    ) -> dict[str, Any] | None:
+        """`RowPlan.target`: where the plan puts the file, else the node found for it."""
+        if plan is not None and plan.mode == "new":
+            return {
+                "kind": "group" if isinstance(item.staged.parsed, crest.Ensemble) else "new",
+                "node_id": None,
+                "file_id": None,
+                "label": options.label or plan.suggested["label"],
+            }
+        if plan is not None and plan.target_node_id:
+            return self._shown_node(plan.target_node_id, plan.target_label)
+        if target.node is not None:
+            return self._shown_node(target.node.id, target.node.label)
+        return None
 
-        batch_blockers: list[str] = []
-        for key, request in names.items():
-            given = (
-                options.basis_names if request["kind"] == "basis" else options.dispersion_names
-            ).get(key) or ""
-            request["name"] = given.strip() or None
+    def _shown_node(self, node_id: str, label: str | None) -> dict[str, Any]:
+        """A node as a row names it: by the file that makes it, when that is in this batch."""
+        if node_id not in self.made_by:
+            return {"kind": "node", "node_id": node_id, "file_id": None, "label": label or ""}
+        maker = self.files[self.made_by[node_id]]
+        return {
+            "kind": "file",
+            "file_id": maker.id,
+            "node_id": None,
+            "label": label or "",
+            "file": maker.relative,
+        }
+
+    # ---------- the batch as a whole ----------
+
+    def _batch_blockers(self) -> list[str]:
+        """Everything still needed before the batch can be imported. The names asked for get
+        the name given for them, never a dry run's placeholder."""
+        blockers: list[str] = []
+        for key, request in self.names_asked.items():
+            is_basis = request["kind"] == "basis"
+            given = self.options.basis_names if is_basis else self.options.dispersion_names
+            request["name"] = (given.get(key) or "").strip() or None
             if not request["name"]:
-                what = "basis set" if request["kind"] == "basis" else "dispersion"
-                batch_blockers.append(f"Give the custom {what} a name")
-        for row in rows.values():
-            for blocker in row.blockers:
-                batch_blockers.append(f"{row.path}: {blocker}")
-        if not any(r.included for r in rows.values()):
-            batch_blockers.append("Tick at least one file to import")
+                blockers.append(f"Give the custom {_what_to_name(request['kind'])} a name")
+        for row in self.rows.values():
+            blockers += [f"{row.path}: {blocker}" for blocker in row.blockers]
+        if not any(row.included for row in self.rows.values()):
+            blockers.append("Tick at least one file to import")
+        return blockers
 
-        result_out: BatchResult | None = None
-        if not dry_run:
-            if batch_blockers:
-                raise imports.ImportBlocked(batch_blockers)
-            entry_id = new_id()
-            history.record(
-                session,
-                "batch_import",
-                entry_id,
-                "create",
-                new={"folder": batch.place, "count": len(written), "files": written},
-                source="import",
+    def _finish(self, blockers: list[str]) -> BatchResult:
+        """End a real run: refuse it when anything is still needed, else write its history
+        entry."""
+        if blockers:
+            raise imports.ImportBlocked(blockers)
+        entry_id = new_id()
+        history.record(
+            self.session,
+            "batch_import",
+            entry_id,
+            "create",
+            new={"folder": self.batch.place, "count": len(self.written), "files": self.written},
+            source="import",
+        )
+        self.session.flush()
+        return BatchResult(imported=len(self.written), files=self.written, history_id=entry_id)
+
+    def _batch_plan(self, blockers: list[str]) -> BatchPlan:
+        """The rows in the order of import, the files left out after them by path."""
+        rows = sorted(
+            self.rows.values(), key=lambda row: (row.order is None, row.order or 0, row.path)
+        )
+        return BatchPlan(
+            token=self.batch.token,
+            folder=self.batch.place,
+            recursive=self.batch.recursive,
+            suffixes=list(self.suffixes),
+            origin_device=self.device,
+            rows=rows,
+            other_count=self.batch.other_count,
+            unreadable=self.batch.unreadable,
+            names=list(self.names_asked.values()),
+            blockers=blockers,
+            counts=_counts(rows),
+            missing_basis=(self.options.missing_basis or "").strip(),
+        )
+
+
+def _what_to_name(kind: str) -> str:
+    """A `NameRequest.kind` in the words of the blockers."""
+    return "basis set" if kind == "basis" else "dispersion"
+
+
+def _file_blockers(plan: imports.Plan) -> list[str]:
+    """What the plan still needs for this file alone, the possible duplicate worded for a row;
+    a missing custom name is asked once for the whole batch instead."""
+    blockers = []
+    for blocker in plan.blockers:
+        if blocker.startswith(NAME_BLOCKERS):
+            continue
+        if plan.duplicates and blocker.startswith("This geometry is a possible"):
+            closest = plan.duplicates[0]
+            renumbered = ", its atoms numbered otherwise" if closest["renumbered"] else ""
+            blocker = (
+                f"Possible duplicate of “{closest['label']}” (RMSD {closest['rmsd']:.3f} Å"
+                f"{renumbered}): attach it there or make a new node"
             )
-            session.flush()
-            result_out = BatchResult(imported=len(written), files=written, history_id=entry_id)
-    except BaseException:
-        if not dry_run:
-            for source_id in copied:
-                shutil.rmtree(folder / FILES_DIR / source_id, ignore_errors=True)
-        raise
+        blockers.append(blocker)
+    return blockers
 
-    in_order = sorted(rows.values(), key=lambda r: (r.order is None, r.order or 0, r.path))
-    counts = {
-        "files": len(rows),
-        "included": sum(r.included for r in in_order),
-        "new": sum(r.included and r.mode == "new" for r in in_order),
-        "attached": sum(r.included and r.mode == "onto" for r in in_order),
-        "finished": sum(r.included and r.mode == "planned" for r in in_order),
-        "skipped": sum(r.skipped is not None for r in in_order),
-        "basis_missing": sum(r.included and r.basis_missing for r in in_order),
+
+def _shown_level(plan: imports.Plan) -> str | None:
+    """The level of theory a row shows: the chosen step's, else the last step's."""
+    if plan.ensemble:
+        return plan.ensemble["level_label"]
+    if not plan.steps:
+        return None
+    chosen = [step for step in plan.steps if step.index == plan.chosen_step]
+    return (chosen[0] if chosen else plan.steps[-1]).level_label
+
+
+def _shown_step(step: imports.StepPlan) -> dict[str, Any]:
+    return {
+        "index": step.index,
+        "type": step.type,
+        "level_label": step.level_label,
+        "geometry_level_label": step.geometry_level_label,
+        "termination": step.termination,
+        "optimization_converged": step.optimization_converged,
+        "energy": step.energy,
+        "assignment": step.assignment,
     }
-    return (
-        BatchPlan(
-            token=batch.token,
-            folder=batch.place,
-            recursive=batch.recursive,
-            suffixes=list(suffixes),
-            origin_device=device,
-            rows=in_order,
-            other_count=batch.other_count,
-            unreadable=batch.unreadable,
-            names=list(names.values()),
-            blockers=batch_blockers,
-            counts=counts,
-            missing_basis=(options.missing_basis or "").strip(),
-        ),
-        result_out,
-    )
+
+
+def _counts(rows: list[RowPlan]) -> dict[str, int]:
+    included = [row for row in rows if row.included]
+    return {
+        "files": len(rows),
+        "included": len(included),
+        "new": sum(row.mode == "new" for row in included),
+        "attached": sum(row.mode == "onto" for row in included),
+        "finished": sum(row.mode == "planned" for row in included),
+        "skipped": sum(row.skipped is not None for row in rows),
+        "basis_missing": sum(row.basis_missing for row in included),
+    }

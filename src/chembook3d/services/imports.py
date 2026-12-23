@@ -1028,46 +1028,42 @@ def _names(
 ) -> list[NameRequest]:
     """Names for custom basis sets and dispersions, asked once per definition (FR-CALC-03,
     D59); a missing or conflicting one is added to `blockers`."""
-    names: dict[str, NameRequest] = {}
+    # By definition key: the request, and the first step that uses the definition.
+    asked: dict[str, tuple[NameRequest, ParsedStep]] = {}
     for step in written:
         for request in resolved[step.index].names:
-            names.setdefault(request.key, request)
-    for request in names.values():
+            asked.setdefault(request.key, (request, step))
+    for request, step in asked.values():
         if not request.name:
             what = "basis set" if request.kind == "basis" else "dispersion"
             blockers.append(f"Give the custom {what} a name")
         elif not request.recognised:
             try:
-                if request.kind == "basis":
-                    step = next(
-                        s
-                        for s in written
-                        if any(r.key == request.key for r in resolved[s.index].names)
-                    )
-                    definition = step.resolved_basis_definition or {}
-                    prints = gaussian.basis_fingerprints(definition)
-                    if store_names:
-                        levels.register_basis(session, request.name, definition, prints)
-                    else:
-                        levels.check_basis_name(session, request.name, prints)
-                else:
-                    route = next(
-                        s.route
-                        for s in written
-                        if any(r.key == request.key for r in resolved[s.index].names)
-                    )
-                    iops = gaussian.dispersion_iops(route.iops, route.dispersion)
-                    if store_names:
-                        levels.register_dispersion(
-                            session, request.name, route.dispersion or "", iops
-                        )
-                    else:
-                        levels.check_dispersion_name(
-                            session, request.name, route.dispersion or "", iops
-                        )
-            except levels.NameConflict as exc:
-                blockers.append(str(exc))
-    return list(names.values())
+                _check_new_name(session, request, step, store_names)
+            except levels.NameConflict as conflict:
+                blockers.append(str(conflict))
+    return [request for request, _ in asked.values()]
+
+
+def _check_new_name(
+    session: Session, request: NameRequest, step: ParsedStep, store_names: bool
+) -> None:
+    """Raise `levels.NameConflict` when the name given to the custom basis set or dispersion of
+    `step` already stands for another one; with `store_names`, keep the name as well."""
+    if request.kind == "basis":
+        definition = step.resolved_basis_definition or {}
+        prints = gaussian.basis_fingerprints(definition)
+        if store_names:
+            levels.register_basis(session, request.name, definition, prints)
+        else:
+            levels.check_basis_name(session, request.name, prints)
+        return
+    base = step.route.dispersion or ""
+    iops = gaussian.dispersion_iops(step.route.iops, step.route.dispersion)
+    if store_names:
+        levels.register_dispersion(session, request.name, base, iops)
+    else:
+        levels.check_dispersion_name(session, request.name, base, iops)
 
 
 def plan(
@@ -1114,548 +1110,701 @@ def irc_targets(session: Session, parsed: ParsedFile, tolerance: float) -> list[
     return sorted(found, key=lambda t: t["rmsd"])
 
 
-def _plan_steps(  # noqa: C901
+class _Planner:
+    """What the previews of an ordinary import (`_StepsPlanner`) and of an IRC part
+    (`_IrcPlanner`) have in common: the file, the choices made in the dialog, and the blockers
+    and warnings collected on the way."""
+
+    def __init__(
+        self,
+        session: Session,
+        staged: StagedFile,
+        options: ImportOptions,
+        settings: Any,
+        store_names: bool,
+    ):
+        """`store_names`: keep the names given to custom basis sets and dispersions (the import
+        itself) rather than only check them (its preview)."""
+        self.session = session
+        self.staged = staged
+        self.options = options
+        self.settings = settings
+        self.store_names = store_names
+        self.steps: list[ParsedStep] = staged.parsed.steps
+        # What stops the import, and what the user should know about it, in the order shown.
+        self.blockers: list[str] = []
+        self.warnings: list[dict[str, Any]] = []
+        # Each step's level of theory, by step number.
+        self.resolved: dict[int, _Resolved] = {}
+
+    def _block(self, message: str) -> None:
+        self.blockers.append(message)
+
+    def _warn(self, code: str, message: str) -> None:
+        self.warnings.append({"code": code, "message": message})
+
+    def _warn_if_not_terminated(self, step: ParsedStep) -> None:
+        if step.termination != "normal":
+            self._warn("W-TERM", f"Step {step.index} did not terminate normally.")
+
+    def _warn_if_incomplete(self, step_plan: StepPlan) -> None:
+        if step_plan.missing:
+            missing = ", ".join(step_plan.missing)
+            self._warn("W-PARSE", f"Step {step_plan.index}: not read from the file: {missing}")
+
+    def _resolve_levels(self) -> None:
+        program = self.staged.parsed.program
+        self.resolved = {
+            step.index: _resolve_level(self.session, program, step, self.options)
+            for step in self.steps
+        }
+
+    def _step_plan(
+        self,
+        step: ParsedStep,
+        assignment: str,
+        node_rows: list[Any] | None,
+        prepares: int | None = None,
+    ) -> StepPlan:
+        """The preview's line for one step. `node_rows`: the geometry it is compared with."""
+        resolved = self.resolved[step.index]
+        rows = _rows(step.final_geometry)
+        return StepPlan(
+            index=step.index,
+            type=step.job_type,
+            title=step.title,
+            route=step.route.text if step.route else None,
+            level=resolved.fields,
+            level_label=_level_label(resolved.fields, step),
+            geometry_level_label=None,
+            termination=step.termination,
+            optimization_converged=step.optimization_converged,
+            energy=step.scf_energy,
+            charge=step.charge,
+            multiplicity=step.multiplicity,
+            atom_count=len(step.final_geometry or []),
+            geometry_count=len(step.geometries),
+            frequency_count=len(step.frequencies),
+            imaginary_count=step.imaginary_count if step.frequencies else None,
+            lowest_frequencies=step.frequencies[:6],
+            thermo={
+                name: value for name, value in step.thermo.items() if not isinstance(value, list)
+            },
+            rmsd_to_node=geometry.aligned_rmsd(rows, node_rows) if rows and node_rows else None,
+            assignment=assignment,
+            missing=_still_missing(step, resolved),
+            basis_given=resolved.basis_given,
+            prepares=prepares,
+        )
+
+
+def _in_another_state(target: Node, step: ParsedStep) -> bool:
+    """Whether the step's charge or multiplicity differs from the node's (where both say)."""
+    return (
+        target.charge is not None
+        and step.charge is not None
+        and (target.charge, target.multiplicity) != (step.charge, step.multiplicity)
+    )
+
+
+def _plan_steps(
     session: Session,
     staged: StagedFile,
     options: ImportOptions,
     settings: Any,
     store_names: bool,
 ) -> Plan:
-    steps = staged.parsed.steps
-    blockers: list[str] = []
-    warnings: list[dict[str, Any]] = []
+    """The preview of an ordinary import: which steps of the file go onto which node."""
+    return _StepsPlanner(session, staged, options, settings, store_names).plan()
 
-    target: Node | None = None
-    if options.target_node_id:
-        target = session.get(Node, options.target_node_id)
-        if target is None:
-            raise ImportFailed("The node to import onto no longer exists")
 
-    with_geometry = [s for s in steps if s.final_geometry]
-    # A15: a file that prints no coordinates is taken to be at the geometry of the node it is
-    # imported onto.
-    no_coordinates = not with_geometry and target is not None and bool(target.geometry)
-    chosen: ParsedStep | None = None
-    if options.step is not None:
-        chosen = next((s for s in with_geometry if s.index == options.step), None)
-        if chosen is None:
-            blockers.append(f"Step {options.step} has no geometry to use")
-    elif with_geometry:
-        chosen = with_geometry[-1]
-    if not with_geometry and not no_coordinates:
-        blockers.append(
-            "No geometry was found in the file. If the program does not print one (xTB single "
-            "points and frequency jobs), choose the node it was run on"
-        )
-    if no_coordinates:
-        warnings.append(
-            {
-                "code": "NO-COORD",
-                "message": (
-                    "The file prints no coordinates. Its results are attached to "
-                    f"'{target.label}' and taken to be at that node's geometry."
-                ),
-            }
-        )
-    chosen_rows = _rows(chosen.final_geometry) if chosen else None
+class _StepsPlanner(_Planner):
+    """Works out the preview of an ordinary import.
 
-    duplicates: list[dict[str, Any]] = []
-    atom_map: list[int] | None = None
-    if target is None and chosen_rows:
-        duplicates = _duplicates(
-            session,
-            chosen_rows,
-            chosen.charge,
-            chosen.multiplicity,
-            set(),
-            settings.duplicate_tolerance,
+    One step of the file is chosen (by default the last with a geometry). Its geometry becomes a
+    new or planned node's; on a node with calculations it is compared with the geometries that
+    node holds, and `_place_new_geometry` decides what happens when it is none of them. The other
+    steps then follow their own geometry: onto the node, onto the derived node, or listed in the
+    preview only."""
+
+    def __init__(
+        self,
+        session: Session,
+        staged: StagedFile,
+        options: ImportOptions,
+        settings: Any,
+        store_names: bool,
+    ):
+        super().__init__(session, staged, options, settings, store_names)
+        self.tolerance: float = settings.geometry_tolerance
+
+        # The node imported onto (None: a new one), and how: "new", "planned" (it has no
+        # calculations yet) or "onto" (it has).
+        self.target: Node | None = None
+        self.mode = "new"
+        # The step whose geometry counts for the node, and that geometry.
+        self.chosen: ParsedStep | None = None
+        self.chosen_rows: list[Any] | None = None
+        # A15: a file that prints no coordinates is taken to be at the geometry of the node it is
+        # imported onto.
+        self.no_coordinates = False
+
+        # The nodes a new geometry may duplicate, and the atom map to one it is attached to.
+        self.duplicates: list[dict[str, Any]] = []
+        self.atom_map: list[int] | None = None
+
+        # The node's geometry as it will be after the import.
+        self.node_rows: list[Any] | None = None
+        # D246: the node's other geometries, where its optimizations at other levels ended (added
+        # beside its geometry, or its pre-optimizations); steps on any of them attach to the node.
+        self.other_rows: list[Any] = []
+
+        # What can happen to a chosen geometry the node does not hold; `Plan` explains each.
+        self.continues_from: dict[str, Any] | None = None
+        self.beside: dict[str, Any] | None = None
+        self.replace: dict[str, Any] | None = None
+        self.held_step: ParsedStep | None = None
+        self.derived_offered = False
+
+        self.step_plans: list[StepPlan] = []
+        # The steps that will be written, each with its line of the preview.
+        self.written: list[tuple[ParsedStep, StepPlan]] = []
+
+    def plan(self) -> Plan:
+        self._find_target()
+        self._choose_step()
+        self._look_for_duplicates()
+        self._choose_mode()
+        self._resolve_levels()
+        self._compare_with_node()
+        self._assign_steps()
+        self._warn_about_setup_steps()
+        self._leave_out_steps_on_node()
+        self._collect_written()
+        names = self._name_custom_levels()
+        self._find_geometry_levels()
+        for step, step_plan in self.written:
+            self._warn_about_step(step, step_plan)
+        self._warn_about_duplicates()
+        return self._finished_plan(names)
+
+    # ---------- the node and the chosen step ----------
+
+    def _find_target(self) -> None:
+        if self.options.target_node_id:
+            self.target = self.session.get(Node, self.options.target_node_id)
+            if self.target is None:
+                raise ImportFailed("The node to import onto no longer exists")
+
+    def _choose_step(self) -> None:
+        with_geometry = [step for step in self.steps if step.final_geometry]
+        wanted = self.options.step
+        if wanted is not None:
+            self.chosen = next((step for step in with_geometry if step.index == wanted), None)
+            if self.chosen is None:
+                self._block(f"Step {wanted} has no geometry to use")
+        elif with_geometry:
+            self.chosen = with_geometry[-1]
+        self.chosen_rows = _rows(self.chosen.final_geometry) if self.chosen else None
+
+        if with_geometry:
+            return
+        if self.target is not None and self.target.geometry:
+            self.no_coordinates = True
+            self._warn(
+                "NO-COORD",
+                "The file prints no coordinates. Its results are attached to "
+                f"'{self.target.label}' and taken to be at that node's geometry.",
+            )
+        else:
+            self._block(
+                "No geometry was found in the file. If the program does not print one (xTB single "
+                "points and frequency jobs), choose the node it was run on"
+            )
+
+    def _look_for_duplicates(self) -> None:
+        """A geometry without a node may be one the investigation already has; the user then
+        says whether to attach the file to that node or to make a new one."""
+        if self.target is not None or not self.chosen_rows:
+            return
+        self.duplicates = self._possible_duplicates(exclude=set())
+        if not self.duplicates:
+            return
+        if self.options.duplicate_action == "attach":
+            self._attach_to_duplicate()
+        elif self.options.duplicate_action != "new":
+            self._block(
+                "This geometry is a possible duplicate: attach it to the existing node "
+                "or create a new node"
+            )
+
+    def _possible_duplicates(self, exclude: set[str]) -> list[dict[str, Any]]:
+        return _duplicates(
+            self.session,
+            self.chosen_rows,
+            self.chosen.charge,
+            self.chosen.multiplicity,
+            exclude,
+            self.settings.duplicate_tolerance,
         )
-        if duplicates:
-            if options.duplicate_action == "attach":
-                node_id = options.duplicate_node_id or duplicates[0]["node_id"]
-                target = session.get(Node, node_id)
-                crossed = _role_conflict(target, steps)
-                if crossed:
-                    blockers.append(crossed)
-                chosen_duplicate = next((d for d in duplicates if d["node_id"] == node_id), None)
-                if target is not None and chosen_duplicate and chosen_duplicate["atom_map"]:
-                    # D263: a duplicate numbered otherwise is attached in the node's numbering,
-                    # every step read through the map (as a merged calculation's, D262c).
-                    atom_map = chosen_duplicate["atom_map"]
-                    steps = [atom_maps.mapped_step(s, atom_map) for s in steps]
-                    with_geometry = [s for s in steps if s.final_geometry]
-                    chosen = next(s for s in with_geometry if s.index == chosen.index)
-                    chosen_rows = _rows(chosen.final_geometry)
-            elif options.duplicate_action != "new":
-                blockers.append(
-                    "This geometry is a possible duplicate: attach it to the existing node "
-                    "or create a new node"
+
+    def _attach_to_duplicate(self) -> None:
+        node_id = self.options.duplicate_node_id or self.duplicates[0]["node_id"]
+        self.target = self.session.get(Node, node_id)
+        crossed = _role_conflict(self.target, self.steps)
+        if crossed:
+            self._block(crossed)
+        duplicate = next((found for found in self.duplicates if found["node_id"] == node_id), None)
+        if self.target is not None and duplicate and duplicate["atom_map"]:
+            # D263: a duplicate numbered otherwise is attached in the node's numbering,
+            # every step read through the map (as a merged calculation's, D262c).
+            self.atom_map = duplicate["atom_map"]
+            self.steps = [atom_maps.mapped_step(step, self.atom_map) for step in self.steps]
+            self.chosen = _step(self.steps, self.chosen.index)
+            self.chosen_rows = _rows(self.chosen.final_geometry)
+
+    def _choose_mode(self) -> None:
+        if self.target is None:
+            self.mode, self.node_rows = "new", self.chosen_rows
+        elif self.no_coordinates or self.target.calculations:
+            self.mode, self.node_rows = "onto", self.target.geometry
+        else:
+            self.mode, self.node_rows = "planned", self.chosen_rows  # ID-6: the guess is replaced
+
+    # ---------- where the chosen geometry goes ----------
+
+    def _on_node(self, rows: list[Any] | None) -> bool:
+        """Whether `rows` are the node's geometry or another geometry the node holds."""
+        return geometry.matches(rows, self.node_rows, self.tolerance) or any(
+            geometry.matches(rows, other, self.tolerance) for other in self.other_rows
+        )
+
+    def _compare_with_node(self) -> None:
+        """Only a node with calculations keeps geometries that the chosen one can differ from."""
+        if self.mode != "onto":
+            return
+        # D253: by the shared rule, so on a node without optimizations its frequency jobs' (D204).
+        self.other_rows = levels.Sources(self.target, lambda calculation: calculation).geometries()
+        if self.chosen_rows and not self._on_node(self.chosen_rows):
+            self._place_new_geometry()
+
+    def _place_new_geometry(self) -> None:
+        """What happens to a chosen geometry that the node does not hold: the first of these that
+        applies.
+
+        - It is added beside the node's geometry, at a level of its own (D246).
+        - It continues an optimization on the node, whose geometry becomes this one (D100).
+        - It replaces the node's geometry at the same level, when the user asked (D260).
+        - It is kept beside the node's geometry, as the end of a Saga job (D277, D305).
+        - It goes to a derived node."""
+        continued = self._continued()
+        self.beside = _beside(
+            self.session,
+            self.target,
+            self.chosen,
+            self.steps,
+            self.resolved,
+            self.chosen_rows,
+            continued,
+            self.options,
+            self.tolerance,
+        )
+        if self.beside is not None and self.beside["chosen"]:
+            self._add_beside()
+            return
+        if continued is not None:
+            level = self.resolved[continued["step"]].identity
+            if level not in _levels_on(self.target):
+                self._continue_from(continued)
+                return
+            # D246: the node already has this level at another geometry, so the file does not
+            # continue its optimization: a derived node, unless it replaces that geometry.
+        self.replace = _replace(
+            self.session,
+            self.target,
+            self.steps,
+            self.resolved,
+            self.chosen_rows,
+            self.options,
+            self.tolerance,
+        )
+        if self.replace is not None and self.replace["chosen"]:
+            self._replace_geometry()
+            return
+        self.held_step = self._step_to_hold()
+        if self.held_step is not None:
+            self._hold_beside()
+        else:
+            self._offer_derived_node()
+
+    def _continued(self) -> dict[str, Any] | None:
+        """The calculation on the node that the file's optimization starts from."""
+        continued = continued_optimization(
+            self.target, self.steps, self.resolved, self.chosen_rows, self.tolerance
+        )
+        if continued is None and self.options.continues_scan is not None:
+            continued = continued_scan(
+                self.target,
+                self.steps,
+                self.chosen_rows,
+                self.options.continues_scan,
+                self.tolerance,
+            )
+        return continued
+
+    def _add_beside(self) -> None:
+        self.other_rows.append(self.chosen_rows)
+        self._warn(
+            "BESIDE",
+            f"Step {self.beside['step']} at {self.beside['level_label']} is added to "
+            f"'{self.target.label}' beside its geometry, which the node keeps: its "
+            "energies are at that level's own geometry (D246).",
+        )
+
+    def _continue_from(self, continued: dict[str, Any]) -> None:
+        self.continues_from = continued
+        self.node_rows = self.chosen_rows
+        if continued.get("beside"):
+            start = f"a geometry '{self.target.label}' holds beside its own (D305)"
+        else:
+            start = f"the geometry of '{self.target.label}'"
+        self._warn(
+            "PRE-OPT",
+            f"Step {continued['step']} starts from {start}, optimized at "
+            f"{continued['level_label']}. That optimization is kept as a pre-optimization, and "
+            f"the node's geometry becomes the result of step {continued['step']}.",
+        )
+
+    def _replace_geometry(self) -> None:
+        moves_node = self.replace["node_geometry"]
+        blocked = bool(self.replace["blockers"])
+        if blocked:
+            self.blockers.extend(self.replace["blockers"])
+        elif moves_node:
+            self.node_rows = self.chosen_rows
+        else:
+            self.other_rows.append(self.chosen_rows)
+        gone = ", ".join(
+            f"the {removed['type'].replace('_', ' ')} at {removed['level']}"
+            for removed in self.replace["removes"]
+        )
+        self._warn(
+            "REPLACE",
+            f"Step {self.replace['step']} replaces the {self.replace['level_label']} geometry "
+            f"of '{self.target.label}'"
+            + ("; the node's coordinates move to it" if moves_node else "")
+            + f". Removed for good: {gone} (D260).",
+        )
+        if blocked:  # the geometry still differs from the node's
+            self._offer_derived_node()
+
+    def _step_to_hold(self) -> ParsedStep | None:
+        """D277, A203: a Saga relaxed scan of this node is kept on it, beside its geometry;
+        D305: so is a Saga constrained parent's optimization, with its frequency job."""
+        if self.options.scan_beside and self.chosen.scan == "relaxed":
+            return self.chosen
+        if not self.options.constrained_beside:
+            return None
+        return next(
+            (
+                step
+                for step in reversed(self.steps)
+                if step.job_type in OPTIMIZATION_TYPES
+                and step.constrained
+                and geometry.matches(_rows(step.final_geometry), self.chosen_rows, self.tolerance)
+            ),
+            None,
+        )
+
+    def _hold_beside(self) -> None:
+        self.other_rows.append(self.chosen_rows)
+        if self.held_step.scan == "relaxed":
+            message = (
+                f"The relaxed scan of step {self.held_step.index} is added to "
+                f"'{self.target.label}' beside its geometry, which the node keeps (D277, A203)."
+            )
+        else:
+            message = (
+                f"The constrained optimization of step {self.held_step.index} is a TS guess, "
+                f"kept on '{self.target.label}' beside its geometry, which the node keeps (D305)."
+            )
+        self._warn("BESIDE", message)
+
+    def _offer_derived_node(self) -> None:
+        self.derived_offered = True
+        difference = ""
+        if self.target.geometry and not _same_molecule(self.target, self.chosen, self.chosen_rows):
+            difference = ", which has other atoms or another charge or multiplicity"  # D326
+        if self.options.create_derived:
+            consequence = "they go to a new derived node."
+        else:
+            consequence = "no derived node will be created."
+        self._warn(
+            "W-GEOM",
+            f"The geometry of step {self.chosen.index} differs from the node "
+            f"'{self.target.label}'{difference}. Its results cannot be attached to that node; "
+            f"{consequence}",
+        )
+
+    # ---------- which steps are written, and where ----------
+
+    def _assign_steps(self) -> None:
+        prepares = self._setup_steps()
+        for step in self.steps:
+            # D307: a step that prepares a later optimization of this file is listed only.
+            assignment = "preview" if step.index in prepares else self._assignment(step)
+            self.step_plans.append(
+                self._step_plan(step, assignment, self.node_rows, prepares.get(step.index))
+            )
+
+    def _setup_steps(self) -> dict[int, int]:
+        """The steps that only prepare a later one, and which (`setup_steps`), except a step at
+        the geometry chosen for the node from this file (by default its last): that one stays."""
+        return {
+            index: prepared
+            for index, prepared in setup_steps(self.steps, self.tolerance).items()
+            if not geometry.matches(
+                _rows(_step(self.steps, index).final_geometry), self.chosen_rows, self.tolerance
+            )
+        }
+
+    def _assignment(self, step: ParsedStep) -> str:
+        rows = _rows(step.final_geometry)
+        if self._on_node(rows) or (self.no_coordinates and not rows):
+            return "node"
+        if (
+            self.derived_offered
+            and self.options.create_derived
+            and geometry.matches(rows, self.chosen_rows, self.tolerance)
+        ):
+            return "derived"
+        return "preview"
+
+    def _warn_about_setup_steps(self) -> None:
+        """D307: only where the step would otherwise have gone onto the node (its start geometry
+        is one the node holds); on a new node such steps were never written."""
+        if self.target is None:
+            return
+        kept_out = [
+            step_plan
+            for step, step_plan in zip(self.steps, self.step_plans, strict=True)
+            if step_plan.prepares is not None and self._on_node(_rows(step.final_geometry))
+        ]
+        if not kept_out:
+            return
+        numbers = ", ".join(str(step_plan.index) for step_plan in kept_out)
+        if len(kept_out) > 1:
+            subject = f"Steps {numbers} only prepare"
+        else:
+            subject = f"Step {numbers} only prepares"
+        prepared = ", ".join(sorted({str(step_plan.prepares) for step_plan in kept_out}))
+        self._warn(
+            "SETUP",
+            f"{subject} the optimization in step {prepared} "
+            "(SCF guess, single point or stability check at its start geometry). "
+            f"They are listed here, not added to '{self.target.label}' (D307).",
+        )
+
+    def _leave_out_steps_on_node(self) -> None:
+        """D304: a step of this very file (checksum and step number) that is on the target node,
+        or on a node derived from it, is not written again; the rest of the file is."""
+        if self.target is None:
+            return
+        on_node = _held_steps(self.session, self.target, self.staged.checksum)
+        for step_plan in self.step_plans:
+            if step_plan.assignment != "preview" and step_plan.index in on_node:
+                step_plan.assignment = "preview"
+                step_plan.already = True
+                self._warn(
+                    "ALREADY",
+                    f"Step {step_plan.index} is already on '{self.target.label}' from this "
+                    "file; it is not imported again (D304).",
                 )
 
-    if target is None:
-        mode, node_rows = "new", chosen_rows
-    elif no_coordinates:
-        mode, node_rows = "onto", target.geometry
-    elif not target.calculations:
-        mode, node_rows = "planned", chosen_rows  # ID-6: the guess is replaced
-    else:
-        mode, node_rows = "onto", target.geometry
-
-    tolerance = settings.geometry_tolerance
-    resolved = {s.index: _resolve_level(session, staged.parsed.program, s, options) for s in steps}
-    continues_from = None
-    beside = None
-    replace = None
-    # D246: the node's other geometries, where its optimizations at other levels ended (added
-    # beside its geometry, or its pre-optimizations); steps on any of them attach to the node.
-    # D253: by the shared rule, so on a node without optimizations its frequency jobs' (D204).
-    others = levels.Sources(target, lambda c: c).geometries() if mode == "onto" else []
-    elsewhere = bool(
-        mode == "onto"
-        and chosen_rows
-        and not geometry.matches(chosen_rows, node_rows, tolerance)
-        and not any(geometry.matches(chosen_rows, other, tolerance) for other in others)
-    )
-    if elsewhere:
-        continues_from = continued_optimization(target, steps, resolved, chosen_rows, tolerance)
-        if continues_from is None and options.continues_scan is not None:
-            continues_from = continued_scan(
-                target, steps, chosen_rows, options.continues_scan, tolerance
-            )
-        beside = _beside(
-            session,
-            target,
-            chosen,
-            steps,
-            resolved,
-            chosen_rows,
-            continues_from,
-            options,
-            tolerance,
-        )
-        if beside is not None and beside["chosen"]:
-            continues_from = None
-            others.append(chosen_rows)
-            warnings.append(
-                {
-                    "code": "BESIDE",
-                    "message": (
-                        f"Step {beside['step']} at {beside['level_label']} is added to "
-                        f"'{target.label}' beside its geometry, which the node keeps: its "
-                        "energies are at that level's own geometry (D246)."
-                    ),
-                }
-            )
-        elif continues_from is not None and resolved[continues_from["step"]].identity in _levels_on(
-            target
-        ):
-            # D246: the node already has this level at another geometry: a derived node.
-            continues_from = None
-        if continues_from is None and not (beside is not None and beside["chosen"]):
-            # D260: or, when asked, it replaces the node's geometry at that level.
-            replace = _replace(session, target, steps, resolved, chosen_rows, options, tolerance)
-        if replace is not None and replace["chosen"]:
-            if replace["blockers"]:
-                blockers.extend(replace["blockers"])
-            elif replace["node_geometry"]:
-                node_rows = chosen_rows
-            else:
-                others.append(chosen_rows)
-            gone = ", ".join(
-                f"the {c['type'].replace('_', ' ')} at {c['level']}" for c in replace["removes"]
-            )
-            warnings.append(
-                {
-                    "code": "REPLACE",
-                    "message": (
-                        f"Step {replace['step']} replaces the {replace['level_label']} geometry "
-                        f"of '{target.label}'"
-                        + (
-                            "; the node's coordinates move to it"
-                            if replace["node_geometry"]
-                            else ""
-                        )
-                        + f". Removed for good: {gone} (D260)."
-                    ),
-                }
-            )
-    if continues_from is not None:
-        node_rows = chosen_rows
-        warnings.append(
-            {
-                "code": "PRE-OPT",
-                "message": (
-                    f"Step {continues_from['step']} starts from "
-                    + (
-                        f"a geometry '{target.label}' holds beside its own (D305)"
-                        if continues_from.get("beside")
-                        else f"the geometry of '{target.label}'"
-                    )
-                    + f", optimized at {continues_from['level_label']}. That "
-                    "optimization is kept as a pre-optimization, and the node's geometry "
-                    f"becomes the result of step {continues_from['step']}."
-                ),
-            }
-        )
-    held_step: ParsedStep | None = None
-    if (
-        elsewhere
-        and continues_from is None
-        and chosen is not None
-        and not (beside is not None and beside["chosen"])
-        and not (replace is not None and replace["chosen"])
-    ):
-        if options.scan_beside and chosen.scan == "relaxed":
-            held_step = chosen
-        elif options.constrained_beside:
-            held_step = next(
-                (
-                    s
-                    for s in reversed(steps)
-                    if s.job_type in OPTIMIZATION_TYPES
-                    and s.constrained
-                    and geometry.matches(_rows(s.final_geometry), chosen_rows, tolerance)
-                ),
-                None,
-            )
-    held_beside = held_step is not None
-    if held_step is not None:
-        # D277, A203: a Saga relaxed scan of this node is kept on it, beside its geometry;
-        # D305: so is a Saga constrained parent's optimization, with its frequency job.
-        others.append(chosen_rows)
-        warnings.append(
-            {
-                "code": "BESIDE",
-                "message": (
-                    f"The relaxed scan of step {held_step.index} is added to '{target.label}' "
-                    "beside its geometry, which the node keeps (D277, A203)."
-                    if held_step.scan == "relaxed"
-                    else f"The constrained optimization of step {held_step.index} is a TS "
-                    f"guess, kept on '{target.label}' beside its geometry, which the node "
-                    "keeps (D305)."
-                ),
-            }
-        )
-    derived_offered = bool(
-        elsewhere
-        and not held_beside
-        and not geometry.matches(chosen_rows, node_rows, tolerance)
-        and not (beside is not None and beside["chosen"])
-        and not (replace is not None and replace["chosen"] and not replace["blockers"])
-    )
-    if derived_offered:
-        warnings.append(
-            {
-                "code": "W-GEOM",
-                "message": (
-                    f"The geometry of step {chosen.index} differs from the node "
-                    f"'{target.label}'"
-                    + (
-                        ""
-                        if not target.geometry or _same_molecule(target, chosen, chosen_rows)
-                        else ", which has other atoms or another charge or multiplicity"  # D326
-                    )
-                    + ". Its results cannot be attached to that node"
-                    + (
-                        "; they go to a new derived node."
-                        if options.create_derived
-                        else "; no derived node will be created."
-                    )
-                ),
-            }
-        )
-
-    setup = {
-        index: prepared
-        for index, prepared in setup_steps(steps, tolerance).items()
-        if not (  # the geometry chosen for the node from this file (by default its last) stays
-            chosen_rows
-            and geometry.matches(_rows(_step(steps, index).final_geometry), chosen_rows, tolerance)
-        )
-    }
-    step_plans: list[StepPlan] = []
-    for step in steps:
-        rows = _rows(step.final_geometry)
-        if step.index in setup:
-            assignment = "preview"  # D307: it prepares a later optimization of this file
-        elif rows and (
-            geometry.matches(rows, node_rows, tolerance)
-            or any(geometry.matches(rows, other, tolerance) for other in others)
-        ):
-            assignment = "node"
-        elif no_coordinates and not rows:
-            assignment = "node"
-        elif (
-            derived_offered
-            and options.create_derived
-            and rows
-            and geometry.matches(rows, chosen_rows, tolerance)
-        ):
-            assignment = "derived"
-        else:
-            assignment = "preview"
-        step_plans.append(
-            StepPlan(
-                index=step.index,
-                type=step.job_type,
-                title=step.title,
-                route=step.route.text if step.route else None,
-                level=resolved[step.index].fields,
-                level_label=_level_label(resolved[step.index].fields, step),
-                geometry_level_label=None,
-                termination=step.termination,
-                optimization_converged=step.optimization_converged,
-                energy=step.scf_energy,
-                charge=step.charge,
-                multiplicity=step.multiplicity,
-                atom_count=len(step.final_geometry or []),
-                geometry_count=len(step.geometries),
-                frequency_count=len(step.frequencies),
-                imaginary_count=step.imaginary_count if step.frequencies else None,
-                lowest_frequencies=step.frequencies[:6],
-                thermo={k: v for k, v in step.thermo.items() if not isinstance(v, list)},
-                rmsd_to_node=geometry.aligned_rmsd(rows, node_rows) if rows and node_rows else None,
-                assignment=assignment,
-                missing=_still_missing(step, resolved[step.index]),
-                basis_given=resolved[step.index].basis_given,
-                prepares=setup.get(step.index),
-            )
-        )
-    kept_out = [
-        p
-        for p in step_plans
-        if p.prepares is not None
-        and target is not None
-        and (rows := _rows(_step(steps, p.index).final_geometry))
-        and (
-            geometry.matches(rows, node_rows, tolerance)
-            or any(geometry.matches(rows, other, tolerance) for other in others)
-        )
-    ]
-    if kept_out:
-        # D307: only where the step would otherwise have gone onto the node (its start geometry
-        # is one the node holds); on a new node such steps were never written.
-        named = ", ".join(str(p.index) for p in kept_out)
-        prepared = ", ".join(sorted({str(p.prepares) for p in kept_out}))
-        warnings.append(
-            {
-                "code": "SETUP",
-                "message": (
-                    f"Step{'s' if len(kept_out) > 1 else ''} {named} only prepare"
-                    f"{'' if len(kept_out) > 1 else 's'} the optimization in step {prepared} "
-                    "(SCF guess, single point or stability check at its start geometry). "
-                    f"They are listed here, not added to '{target.label}' (D307)."
-                ),
-            }
-        )
-
-    # D304: a step of this very file (checksum and step number) that is on the target node, or
-    # on a node derived from it, is not written again; the rest of the file is.
-    held = _held_steps(session, target, staged.checksum) if target is not None else set()
-    for step_plan in step_plans:
-        if step_plan.assignment != "preview" and step_plan.index in held:
-            step_plan.assignment, step_plan.already = "preview", True
-            warnings.append(
-                {
-                    "code": "ALREADY",
-                    "message": (
-                        f"Step {step_plan.index} is already on '{target.label}' from this "
-                        "file; it is not imported again (D304)."
-                    ),
-                }
-            )
-
-    written = [s for s, p in zip(steps, step_plans, strict=True) if p.assignment != "preview"]
-    if not written and not blockers:
-        if any(p.already for p in step_plans):
-            blockers.append(
-                f"The steps of this file are all on '{target.label}' already (D304); "
+    def _collect_written(self) -> None:
+        self.written = [
+            (step, step_plan)
+            for step, step_plan in zip(self.steps, self.step_plans, strict=True)
+            if step_plan.assignment != "preview"
+        ]
+        if self.written or self.blockers:
+            return
+        if any(step_plan.already for step_plan in self.step_plans):
+            self._block(
+                f"The steps of this file are all on '{self.target.label}' already (D304); "
                 "nothing new would be imported"
             )
         else:
-            blockers.append("Nothing would be imported: no step matches the node's geometry")
+            self._block("Nothing would be imported: no step matches the node's geometry")
 
-    names = _names(session, written, resolved, store_names, blockers)
-    for step in written:
-        fields = resolved[step.index].fields
-        if step.basis_fingerprints and fields is not None and not fields["basis"]:
-            # D137: the definition is not in the file, so it cannot be named here.
-            blockers.append(
-                "The custom basis set of this joined scan is not known in this investigation: "
-                "import one of the scan's own output files first, which names it"
+    # ---------- levels ----------
+
+    def _name_custom_levels(self) -> list[NameRequest]:
+        written_steps = [step for step, _ in self.written]
+        names = _names(self.session, written_steps, self.resolved, self.store_names, self.blockers)
+        for step in written_steps:
+            fields = self.resolved[step.index].fields
+            if step.basis_fingerprints and fields is not None and not fields["basis"]:
+                # D137: the definition is not in the file, so it cannot be named here.
+                self._block(
+                    "The custom basis set of this joined scan is not known in this investigation: "
+                    "import one of the scan's own output files first, which names it"
+                )
+        return names
+
+    def _find_geometry_levels(self) -> None:
+        """D100, D253: a single point or frequency job takes the level of the optimization that
+        ended on its geometry, among the node's own and those in this file before it (never a
+        constrained one, D157; the node's frequency jobs on a node with none, D204), by the rule
+        the commit and energies use (levels.Sources)."""
+        for destination in ("node", "derived"):
+            # Each optimization's level (to compare) and its label (to show).
+            sources: levels.Sources[tuple[Any, str]] = levels.Sources(
+                self.target if destination == "node" and self.mode == "onto" else None,
+                lambda calculation: (
+                    levels.fields_of(calculation.level),
+                    levels.label(calculation.level),
+                ),
+            )
+            for step, step_plan in self.written:
+                if step_plan.assignment != destination:
+                    continue
+                if step.job_type not in OPTIMIZATION_TYPES:
+                    self._find_geometry_level(step, step_plan, sources)
+                elif not step.constrained:
+                    level = (self.resolved[step.index].identity, step_plan.level_label)
+                    sources.add(_rows(step.final_geometry), level)
+
+    def _find_geometry_level(
+        self,
+        step: ParsedStep,
+        step_plan: StepPlan,
+        sources: levels.Sources[tuple[Any, str]],
+    ) -> None:
+        if _at_held(step, self.held_step, self.tolerance):
+            # D305: at the held optimization kept beside the node's geometry, never at the
+            # node's geometry level.
+            held = self.resolved[self.held_step.index]
+            source = (held.identity, _level_label(held.fields, self.held_step))
+        else:
+            source = sources.source(
+                step.job_type, _rows(step.final_geometry), self.node_rows, self.tolerance
+            )
+        if source is None:
+            if step.job_type == CalculationType.SINGLE_POINT and sources.entries:
+                self._warn(
+                    "SP-GEOM",
+                    f"Step {step.index} is a single point on a geometry that none "
+                    "of the node's optimizations ended on. Set its geometry level "
+                    "by hand in the calculation's details.",
+                )
+            return
+        geometry_level, geometry_level_label = source
+        if geometry_level == self.resolved[step.index].identity:
+            return
+        if step.job_type == CalculationType.SINGLE_POINT:
+            step_plan.geometry_level_label = geometry_level_label
+        elif step.job_type == CalculationType.FREQUENCY:
+            self._warn(
+                "FREQ-LEVEL",
+                f"Step {step.index} is a frequency job at {step_plan.level_label}, but the "
+                f"geometry was optimized at {geometry_level_label}. G at the geometry level uses "
+                "a frequency job at that level (EN-4).",
             )
 
-    # D100, D253: a single point or frequency job takes the level of the optimization that
-    # ended on its geometry, among the node's own and those in this file before it (never a
-    # constrained one, D157; the node's frequency jobs on a node with none, D204), by the rule
-    # the commit and energies use (levels.Sources).
-    for destination in ("node", "derived"):
-        sources: levels.Sources[tuple[Any, str]] = levels.Sources(
-            target if destination == "node" and mode == "onto" else None,
-            lambda c: (levels.fields_of(c.level), levels.label(c.level)),
-        )
-        for step, step_plan in zip(steps, step_plans, strict=True):
-            if step_plan.assignment != destination:
-                continue
-            identity = resolved[step.index].identity
-            rows = _rows(step.final_geometry)
-            if step.job_type in OPTIMIZATION_TYPES:
-                if not step.constrained:
-                    sources.add(rows, (identity, step_plan.level_label))
-                continue
-            source = sources.source(step.job_type, rows, node_rows, tolerance)
-            if _at_held(step, held_step, tolerance):
-                # D305: at the held optimization kept beside the node's geometry, never at the
-                # node's geometry level.
-                held = resolved[held_step.index]
-                source = (held.identity, _level_label(held.fields, held_step))
-            if step.job_type == CalculationType.SINGLE_POINT:
-                if source is None and sources.entries:
-                    warnings.append(
-                        {
-                            "code": "SP-GEOM",
-                            "message": (
-                                f"Step {step.index} is a single point on a geometry that none "
-                                "of the node's optimizations ended on. Set its geometry level "
-                                "by hand in the calculation's details."
-                            ),
-                        }
-                    )
-                elif source is not None and source[0] != identity:
-                    step_plan.geometry_level_label = source[1]
-            elif step.job_type == CalculationType.FREQUENCY:
-                if source is not None and source[0] != identity:
-                    warnings.append(
-                        {
-                            "code": "FREQ-LEVEL",
-                            "message": (
-                                f"Step {step.index} is a frequency job at "
-                                f"{step_plan.level_label}, but the geometry was optimized at "
-                                f"{source[1]}. G at the geometry level uses a frequency job at "
-                                "that level (EN-4)."
-                            ),
-                        }
-                    )
+    # ---------- warnings about what is written ----------
 
-    for step, step_plan in zip(steps, step_plans, strict=True):
-        if step_plan.assignment == "preview":
-            continue
-        if step.termination != "normal":
-            warnings.append(
-                {"code": "W-TERM", "message": f"Step {step.index} did not terminate normally."}
-            )
+    def _warn_about_step(self, step: ParsedStep, step_plan: StepPlan) -> None:
+        self._warn_if_not_terminated(step)
         if step.optimization_converged is False:
-            warnings.append(
-                {
-                    "code": "W-OPT-INC",
-                    "message": (
-                        f"The optimization in step {step.index} did not finish. Its last "
-                        f"geometry is used and the node is tagged {OPTIMIZATION_INCOMPLETE}."
-                    ),
-                }
+            self._warn(
+                "W-OPT-INC",
+                f"The optimization in step {step.index} did not finish. Its last "
+                f"geometry is used and the node is tagged {OPTIMIZATION_INCOMPLETE}.",
             )
         if NOT_STATIONARY in step.printed:
-            warnings.append(
-                {
-                    "code": "W-FREQ-NONSTAT",
-                    "message": (
-                        f"The frequency job in step {step.index} is not at a stationary point: "
-                        f"{step.printed[NOT_STATIONARY]} (D158)."
-                    ),
-                }
+            self._warn(
+                "W-FREQ-NONSTAT",
+                f"The frequency job in step {step.index} is not at a stationary point: "
+                f"{step.printed[NOT_STATIONARY]} (D158).",
             )
-        contaminated = spin.read(step.printed, step.multiplicity)
-        if contaminated is not None and contaminated.contaminated:
-            warnings.append(
-                {
-                    "code": "W-SPIN",
-                    "message": f"Step {step.index}: {spin.message(contaminated)} (D162).",
-                }
-            )
-        if step_plan.missing:
-            warnings.append(
-                {
-                    "code": "W-PARSE",
-                    "message": f"Step {step.index}: not read from the file: "
-                    + ", ".join(step_plan.missing),
-                }
-            )
+        spin_state = spin.read(step.printed, step.multiplicity)
+        if spin_state is not None and spin_state.contaminated:
+            self._warn("W-SPIN", f"Step {step.index}: {spin.message(spin_state)} (D162).")
+        self._warn_if_incomplete(step_plan)
         if step.constrained:
-            warnings.append({"code": "W-CONSTRAINED", "message": constrained_message(step)})
+            self._warn("W-CONSTRAINED", constrained_message(step))
         if (
-            mode == "onto"
+            self.mode == "onto"
             and step_plan.assignment == "node"
-            and target.charge is not None
-            and step.charge is not None
-            and (target.charge, target.multiplicity) != (step.charge, step.multiplicity)
+            and _in_another_state(self.target, step)
         ):
-            warnings.append(
-                {
-                    "code": "W-CHG",
-                    "message": (
-                        f"Step {step.index} has charge {step.charge} and multiplicity "
-                        f"{step.multiplicity}; the node has {target.charge} and "
-                        f"{target.multiplicity}. Another state gives none of this node's "
-                        "energies (D155): import it as a new node to use them."
-                    ),
-                }
+            self._warn(
+                "W-CHG",
+                f"Step {step.index} has charge {step.charge} and multiplicity "
+                f"{step.multiplicity}; the node has {self.target.charge} and "
+                f"{self.target.multiplicity}. Another state gives none of this node's "
+                "energies (D155): import it as a new node to use them.",
             )
 
-    # A node created or re-shaped by this import may duplicate another one (W-DUP).
-    if chosen_rows and mode in ("planned", "onto") and (mode == "planned" or derived_offered):
-        exclude = {target.id} if target else set()
-        for duplicate in _duplicates(
-            session,
-            chosen_rows,
-            chosen.charge,
-            chosen.multiplicity,
-            exclude,
-            settings.duplicate_tolerance,
-        ):
-            warnings.append({"code": "W-DUP", "message": _duplicate_message(duplicate)})
-    if mode == "new" and duplicates:
+    def _warn_about_duplicates(self) -> None:
+        """W-DUP: a node created or re-shaped by this import may duplicate another one."""
+        duplicates: list[dict[str, Any]] = []
+        if self.mode == "new":
+            duplicates = self.duplicates
+        elif self.chosen_rows and (self.mode == "planned" or self.derived_offered):
+            duplicates = self._possible_duplicates(exclude={self.target.id})
         for duplicate in duplicates:
-            warnings.append({"code": "W-DUP", "message": _duplicate_message(duplicate)})
+            self._warn("W-DUP", _duplicate_message(duplicate))
 
-    stem = PurePath(staged.original_name).stem
-    role = _suggested_role(written)
-    if mode == "planned" and target.role != Role.UNSPECIFIED:
-        role = target.role
-    status = Status.DONE if written and all(_finished(s) for s in written) else Status.FAILED
-    suggested = {
-        "label": target.label if mode == "planned" and target.label else stem,
-        "role": role,
-        "status": status,
-    }
-    origin = _origin(staged, options, settings)
+    # ---------- the plan ----------
 
-    return Plan(
-        token=staged.token,
-        program=staged.parsed.program,
-        program_version=staged.parsed.version,
-        original_name=staged.original_name,
-        size=staged.size,
-        checksum=staged.checksum,
-        mode=mode,
-        target_node_id=target.id if target else None,
-        target_label=target.label if target else None,
-        chosen_step=chosen.index if chosen else None,
-        steps=step_plans,
-        xyz=xyz.format_xyz(chosen.final_geometry, comment=stem) if chosen else None,
-        derived_offered=derived_offered,
-        duplicates=_shown(duplicates),
-        already_imported=_already_imported(session, staged.checksum),
-        names=names,
-        warnings=warnings,
-        suggested=suggested,
-        origin=origin,
-        blockers=blockers,
-        continues_from=continues_from,
-        beside=beside,
-        replace=replace,
-        atom_map=atom_map,
-        held_beside={"step": held_step.index} if held_step is not None else None,
-    )
+    def _suggested(self, stem: str) -> dict[str, Any]:
+        """The label, role and status the dialog starts with. `stem`: the file's name without its
+        extension. A planned node keeps the label and role it was given."""
+        written_steps = [step for step, _ in self.written]
+        label, role = stem, _suggested_role(written_steps)
+        if self.mode == "planned":
+            label = self.target.label or stem
+            if self.target.role != Role.UNSPECIFIED:
+                role = self.target.role
+        finished = bool(written_steps) and all(_finished(step) for step in written_steps)
+        return {
+            "label": label,
+            "role": role,
+            "status": Status.DONE if finished else Status.FAILED,
+        }
+
+    def _finished_plan(self, names: list[NameRequest]) -> Plan:
+        staged, target, chosen = self.staged, self.target, self.chosen
+        stem = PurePath(staged.original_name).stem
+        return Plan(
+            token=staged.token,
+            program=staged.parsed.program,
+            program_version=staged.parsed.version,
+            original_name=staged.original_name,
+            size=staged.size,
+            checksum=staged.checksum,
+            mode=self.mode,
+            target_node_id=target.id if target else None,
+            target_label=target.label if target else None,
+            chosen_step=chosen.index if chosen else None,
+            steps=self.step_plans,
+            xyz=xyz.format_xyz(chosen.final_geometry, comment=stem) if chosen else None,
+            derived_offered=self.derived_offered,
+            duplicates=_shown(self.duplicates),
+            already_imported=_already_imported(self.session, staged.checksum),
+            names=names,
+            warnings=self.warnings,
+            suggested=self._suggested(stem),
+            origin=_origin(staged, self.options, self.settings),
+            blockers=self.blockers,
+            continues_from=self.continues_from,
+            beside=self.beside,
+            replace=self.replace,
+            atom_map=self.atom_map,
+            held_beside={"step": self.held_step.index} if self.held_step is not None else None,
+        )
 
 
 def _at_held(step: ParsedStep, held: ParsedStep | None, tolerance: float) -> bool:
@@ -1720,7 +1869,7 @@ def _irc_basis(
     )
 
 
-def _plan_irc(  # noqa: C901
+def _plan_irc(
     session: Session,
     staged: StagedFile,
     options: ImportOptions,
@@ -1729,179 +1878,167 @@ def _plan_irc(  # noqa: C901
 ) -> Plan:
     """D131: the preview of an IRC part added to a TS node. Nothing about the node changes: the
     file's steps become IRC parts, which never give the node an energy or a geometry."""
-    part = options.irc_part
-    if part not in ("path", "end"):
-        raise ImportFailed(f"unknown IRC part '{part}'")
+    if options.irc_part not in ("path", "end"):
+        raise ImportFailed(f"unknown IRC part '{options.irc_part}'")
     target = session.get(Node, options.target_node_id) if options.target_node_id else None
     if target is None:
         raise ImportFailed("An IRC is imported onto the TS node it was run from")
     if isinstance(staged.parsed, crest.Ensemble):
         raise ImportFailed("A conformer ensemble is not an IRC calculation")
-    if part == "end" and options.irc_direction not in IRC_DIRECTIONS:
+    if options.irc_part == "end" and options.irc_direction not in IRC_DIRECTIONS:
         raise ImportFailed("Say which end of the IRC this job was run on: forward or reverse")
-    steps = staged.parsed.steps
-    blockers: list[str] = []
-    warnings: list[dict[str, Any]] = []
-    options, basis_note = _irc_basis(target, staged.parsed.program, steps, options)
-    if basis_note:
-        warnings.append({"code": "IRC-BASIS", "message": basis_note})
-    if target.role != Role.TRANSITION_STATE:
-        blockers.append("IRC calculations go on a node whose role is transition state")
+    return _IrcPlanner(session, staged, options, settings, store_names, target).plan()
 
-    chosen = [s for s in steps if irc_part_of(s, part)]
-    if not chosen and part == "path":
-        blockers.append("No IRC was found in this file")
-    elif not chosen:
-        blockers.append("No optimization or frequency job was found in this file")
-    direction = options.irc_direction if part == "end" else None
-    if part == "path" and chosen:
-        directions = {s.irc.requested for s in chosen}
-        direction = directions.pop() if len(directions) == 1 else "both"
 
-    tolerance = settings.duplicate_tolerance
-    for step in chosen:
-        run = step.irc
-        if run is not None and run.missing:
-            blockers.append(
-                f"{staged.parsed.program} wrote this IRC's points to "
-                + " and ".join(run.missing)
-                + ", which were not beside the file. Pick the output in the folder where "
-                f"{staged.parsed.program} wrote them, so they are read and copied with it."
-            )
-        if run is not None:
-            start = next((p for p in run.points if p.number == 0), None)
-            rows = _rows(step.geometries[start.structure if start else 0])
-            distance = geometry.aligned_rmsd(rows, target.geometry) if target.geometry else None
-            if distance is not None and distance > tolerance:
-                warnings.append(
-                    {
-                        "code": "IRC-START",
-                        "message": (
-                            f"The IRC starts {distance:.3f} Å from the structure of "
-                            f"'{target.label}' (over {tolerance} Å): it was run from another "
-                            "structure, such as an earlier TS or one at another level."
-                        ),
-                    }
-                )
-            for path, ending in sorted(run.endings.items()):
-                if ending in _ENDINGS:
-                    limit = f" ({run.max_points})" if run.max_points else ""
-                    side = run.directions.get(path, run.requested)
-                    warnings.append(
-                        {
-                            "code": "IRC-END",
-                            "message": f"The {side} path "
-                            + _ENDINGS[ending].format(limit=limit)
-                            + ".",
-                        }
-                    )
-        if step.termination != "normal":
-            warnings.append(
-                {"code": "W-TERM", "message": f"Step {step.index} did not terminate normally."}
-            )
-        if step.optimization_converged is False:
-            warnings.append(
-                {
-                    "code": "W-OPT-INC",
-                    "message": f"The optimization in step {step.index} did not finish.",
-                }
-            )
-        if part == "end" and step.frequencies and step.imaginary_count:
-            warnings.append(
-                {
-                    "code": "IRC-IMAG",
-                    "message": (
-                        f"Step {step.index} has {step.imaginary_count} imaginary "
-                        "frequenc"
-                        + ("y" if step.imaginary_count == 1 else "ies")
-                        + ": the end point is not a minimum."
-                    ),
-                }
-            )
-        if (
-            target.charge is not None
-            and step.charge is not None
-            and (target.charge, target.multiplicity) != (step.charge, step.multiplicity)
-        ):
-            warnings.append(
-                {
-                    "code": "W-CHG",
-                    "message": (
-                        f"Step {step.index} has charge {step.charge} and multiplicity "
-                        f"{step.multiplicity}; the TS has {target.charge} and "
-                        f"{target.multiplicity}."
-                    ),
-                }
-            )
+class _IrcPlanner(_Planner):
+    """Works out the preview of an IRC part: the IRC itself ("path"), or an optimization or
+    frequency job on one of its end points ("end")."""
 
-    resolved = {s.index: _resolve_level(session, staged.parsed.program, s, options) for s in steps}
-    names = _names(session, chosen, resolved, store_names, blockers)
-    step_plans = []
-    for step in steps:
-        rows = _rows(step.final_geometry)
-        step_plans.append(
-            StepPlan(
-                index=step.index,
-                type=step.job_type,
-                title=step.title,
-                route=step.route.text if step.route else None,
-                level=resolved[step.index].fields,
-                level_label=_level_label(resolved[step.index].fields, step),
-                geometry_level_label=None,
-                termination=step.termination,
-                optimization_converged=step.optimization_converged,
-                energy=step.scf_energy,
-                charge=step.charge,
-                multiplicity=step.multiplicity,
-                atom_count=len(step.final_geometry or []),
-                geometry_count=len(step.geometries),
-                frequency_count=len(step.frequencies),
-                imaginary_count=step.imaginary_count if step.frequencies else None,
-                lowest_frequencies=step.frequencies[:6],
-                thermo={k: v for k, v in step.thermo.items() if not isinstance(v, list)},
-                rmsd_to_node=geometry.aligned_rmsd(rows, target.geometry)
-                if rows and target.geometry
-                else None,
-                assignment="node" if step in chosen else "preview",
-                missing=_still_missing(step, resolved[step.index]),
-                basis_given=resolved[step.index].basis_given,
-            )
+    def __init__(
+        self,
+        session: Session,
+        staged: StagedFile,
+        options: ImportOptions,
+        settings: Any,
+        store_names: bool,
+        target: Node,
+    ):
+        super().__init__(session, staged, options, settings, store_names)
+        self.target = target
+        self.part = options.irc_part
+        # The steps that become IRC parts; the others are listed in the preview only.
+        self.chosen = [step for step in self.steps if irc_part_of(step, self.part)]
+
+    def plan(self) -> Plan:
+        self._take_basis_of_ts()
+        if self.target.role != Role.TRANSITION_STATE:
+            self._block("IRC calculations go on a node whose role is transition state")
+        if not self.chosen and self.part == "path":
+            self._block("No IRC was found in this file")
+        elif not self.chosen:
+            self._block("No optimization or frequency job was found in this file")
+        for step in self.chosen:
+            self._check_step(step)
+        self._resolve_levels()
+        names = _names(self.session, self.chosen, self.resolved, self.store_names, self.blockers)
+        return self._finished_plan(names, self._plan_each_step())
+
+    def _take_basis_of_ts(self) -> None:
+        self.options, note = _irc_basis(
+            self.target, self.staged.parsed.program, self.steps, self.options
         )
-        if step in chosen and step_plans[-1].missing:
-            warnings.append(
-                {
-                    "code": "W-PARSE",
-                    "message": f"Step {step.index}: not read from the file: "
-                    + ", ".join(step_plans[-1].missing),
-                }
+        if note:
+            self._warn("IRC-BASIS", note)
+
+    def _check_step(self, step: ParsedStep) -> None:
+        if step.irc is not None:
+            self._check_points_read(step)
+            self._check_start(step)
+            self._check_endings(step)
+        self._warn_if_not_terminated(step)
+        if step.optimization_converged is False:
+            self._warn("W-OPT-INC", f"The optimization in step {step.index} did not finish.")
+        if self.part == "end" and step.frequencies and step.imaginary_count:
+            frequencies = "frequency" if step.imaginary_count == 1 else "frequencies"
+            self._warn(
+                "IRC-IMAG",
+                f"Step {step.index} has {step.imaginary_count} imaginary {frequencies}: "
+                "the end point is not a minimum.",
             )
-    last = chosen[-1] if chosen else None
-    return Plan(
-        token=staged.token,
-        program=staged.parsed.program,
-        program_version=staged.parsed.version,
-        original_name=staged.original_name,
-        size=staged.size,
-        checksum=staged.checksum,
-        mode="onto",
-        target_node_id=target.id,
-        target_label=target.label,
-        chosen_step=last.index if last else None,
-        steps=step_plans,
-        xyz=xyz.format_xyz(last.final_geometry, comment=PurePath(staged.original_name).stem)
-        if last and last.final_geometry
-        else None,
-        derived_offered=False,
-        duplicates=[],
-        already_imported=_already_imported(session, staged.checksum),
-        names=names,
-        warnings=warnings,
-        suggested={"label": target.label, "role": target.role, "status": target.status},
-        origin=_origin(staged, options, settings),
-        blockers=blockers,
-        kind="irc",
-        irc={"part": part, "direction": direction},
-    )
+        if _in_another_state(self.target, step):
+            self._warn(
+                "W-CHG",
+                f"Step {step.index} has charge {step.charge} and multiplicity "
+                f"{step.multiplicity}; the TS has {self.target.charge} and "
+                f"{self.target.multiplicity}.",
+            )
+
+    def _check_points_read(self, step: ParsedStep) -> None:
+        if step.irc.missing:
+            program = self.staged.parsed.program
+            self._block(
+                f"{program} wrote this IRC's points to "
+                + " and ".join(step.irc.missing)
+                + ", which were not beside the file. Pick the output in the folder where "
+                f"{program} wrote them, so they are read and copied with it."
+            )
+
+    def _check_start(self, step: ParsedStep) -> None:
+        """The IRC should start at the structure of the TS node."""
+        start = next((point for point in step.irc.points if point.number == 0), None)
+        rows = _rows(step.geometries[start.structure if start else 0])
+        if not self.target.geometry:
+            return
+        distance = geometry.aligned_rmsd(rows, self.target.geometry)
+        tolerance = self.settings.duplicate_tolerance
+        if distance is not None and distance > tolerance:
+            self._warn(
+                "IRC-START",
+                f"The IRC starts {distance:.3f} Å from the structure of "
+                f"'{self.target.label}' (over {tolerance} Å): it was run from another "
+                "structure, such as an earlier TS or one at another level.",
+            )
+
+    def _check_endings(self, step: ParsedStep) -> None:
+        """Say why a path ended, where it did not end at a minimum."""
+        run = step.irc
+        limit = f" ({run.max_points})" if run.max_points else ""
+        for path, ending in sorted(run.endings.items()):
+            if ending in _ENDINGS:
+                side = run.directions.get(path, run.requested)
+                reason = _ENDINGS[ending].format(limit=limit)
+                self._warn("IRC-END", f"The {side} path {reason}.")
+
+    def _plan_each_step(self) -> list[StepPlan]:
+        step_plans = []
+        for step in self.steps:
+            chosen = step in self.chosen
+            step_plan = self._step_plan(step, "node" if chosen else "preview", self.target.geometry)
+            step_plans.append(step_plan)
+            if chosen:
+                self._warn_if_incomplete(step_plan)
+        return step_plans
+
+    def _direction(self) -> str | None:
+        """The end the job was run on, or the direction the file's IRC says it follows."""
+        if self.part == "end":
+            return self.options.irc_direction
+        requested = {step.irc.requested for step in self.chosen}
+        if not requested:
+            return None
+        return requested.pop() if len(requested) == 1 else "both"
+
+    def _finished_plan(self, names: list[NameRequest], step_plans: list[StepPlan]) -> Plan:
+        staged, target = self.staged, self.target
+        last = self.chosen[-1] if self.chosen else None
+        structure = None
+        if last and last.final_geometry:
+            stem = PurePath(staged.original_name).stem
+            structure = xyz.format_xyz(last.final_geometry, comment=stem)
+        return Plan(
+            token=staged.token,
+            program=staged.parsed.program,
+            program_version=staged.parsed.version,
+            original_name=staged.original_name,
+            size=staged.size,
+            checksum=staged.checksum,
+            mode="onto",
+            target_node_id=target.id,
+            target_label=target.label,
+            chosen_step=last.index if last else None,
+            steps=step_plans,
+            xyz=structure,
+            derived_offered=False,
+            duplicates=[],
+            already_imported=_already_imported(self.session, staged.checksum),
+            names=names,
+            warnings=self.warnings,
+            suggested={"label": target.label, "role": target.role, "status": target.status},
+            origin=_origin(staged, self.options, self.settings),
+            blockers=self.blockers,
+            kind="irc",
+            irc={"part": self.part, "direction": self._direction()},
+        )
 
 
 def _commit_irc(
@@ -1927,15 +2064,7 @@ def _commit_irc(
                     target = folder / FILES_DIR / source_id / name
                     if not target.exists():
                         target.write_bytes(data)
-        source = SourceFile(
-            id=source_id,
-            stored_path=stored,
-            original_name=origin["name"],
-            origin_device=origin["device"].strip(),
-            origin_path=origin["path"].strip(),
-            checksum=staged.checksum,
-            size=staged.size,
-        )
+        source = _source_file(staged, origin, source_id, stored)
         session.add(source)
         calculation_ids = []
         for step_plan in plan_.steps:
@@ -2087,15 +2216,7 @@ def _commit_ensemble(
     source_id = new_id()
     stored = _copy_into(folder, staged, source_id, _stored_name(origin["name"]), dry_run)
     try:
-        source = SourceFile(
-            id=source_id,
-            stored_path=stored,
-            original_name=origin["name"],
-            origin_device=origin["device"].strip(),
-            origin_path=origin["path"].strip(),
-            checksum=staged.checksum,
-            size=staged.size,
-        )
+        source = _source_file(staged, origin, source_id, stored)
         session.add(source)
         canvas_id = _canvas(session, options.canvas_id)
         pos_x, pos_y = _position(session, options, canvas_id)
@@ -2395,7 +2516,22 @@ def _position(
     return free_spot(session, canvas_id) if x is None or y is None else (x, y)
 
 
-def commit(  # noqa: C901
+def _source_file(
+    staged: StagedFile, origin: dict[str, str], source_id: str, stored: str
+) -> SourceFile:
+    """The record of the imported file. `stored`: the path of its copy in the investigation."""
+    return SourceFile(
+        id=source_id,
+        stored_path=stored,
+        original_name=origin["name"],
+        origin_device=origin["device"].strip(),
+        origin_path=origin["path"].strip(),
+        checksum=staged.checksum,
+        size=staged.size,
+    )
+
+
+def commit(
     session: Session,
     folder: Path,
     staged: StagedFile,
@@ -2412,121 +2548,170 @@ def commit(  # noqa: C901
         return _commit_ensemble(session, folder, staged, plan_, options, dry_run)
     if plan_.kind == "irc":
         return _commit_irc(session, folder, staged, plan_, options, dry_run)
-    fields = _node_fields(session, plan_, options)
-    # D263: a duplicate numbered otherwise is attached in its node's numbering.
-    steps = {s.index: atom_maps.mapped_step(s, plan_.atom_map) for s in staged.parsed.steps}
-    chosen = steps[plan_.chosen_step] if plan_.chosen_step is not None else None
-    chosen_rows = _rows(chosen.final_geometry) if chosen else None
 
+    writer = _StepsWriter(session, staged, plan_, options)
     origin = plan_.origin
     source_id = new_id()
     stored = _copy_into(folder, staged, source_id, _stored_name(origin["name"]), dry_run)
     try:
-        source = SourceFile(
-            id=source_id,
-            stored_path=stored,
-            original_name=origin["name"],
-            origin_device=origin["device"].strip(),
-            origin_path=origin["path"].strip(),
-            checksum=staged.checksum,
-            size=staged.size,
-        )
-        session.add(source)
-
-        target = session.get(Node, plan_.target_node_id) if plan_.target_node_id else None
-        removed_copies: list[str] = []
-        replacing = plan_.replace is not None and plan_.replace["chosen"]
-        if replacing and target is not None:
-            # D260: the replaced optimizations and what sits on them go first, so the history
-            # has their removal before the import's own entries (import_undo reads those).
-            removal = calculation_removal.plan_many(
-                session, [session.get(Calculation, i) for i in plan_.replace["calculation_ids"]]
-            )
-            removed_copies = calculation_removal.apply(session, removal)
-        if plan_.mode == "new":
-            node = _new_node(session, fields, chosen_rows, chosen, None)
-        elif plan_.mode == "planned":
-            node = target
-            _set(session, node, "geometry", chosen_rows)  # ID-6: history keeps the guess
-            for name in ("charge", "multiplicity"):
-                _set(session, node, name, getattr(chosen, name))
-            for name in ("label", "role", "status"):
-                _set(session, node, name, fields[name])
-        else:
-            node = target
-            if options.status is not None:
-                _set(session, node, "status", options.status)
-            if replacing and plan_.replace["node_geometry"]:
-                _set(session, node, "geometry", chosen_rows)  # D260; the history keeps the old
-            if plan_.continues_from is not None:
-                _set(session, node, "geometry", chosen_rows)  # D100; the history keeps the old
-                if all(
-                    steps[s.index].optimization_converged is not False
-                    for s in plan_.steps
-                    if s.assignment == "node"
-                ):
-                    _remove_tag(session, node, OPTIMIZATION_INCOMPLETE)
-
-        derived = None
-        if any(p.assignment == "derived" for p in plan_.steps):
-            derived = _new_node(session, fields, chosen_rows, chosen, target)
-
-        calculation_ids = []
-        tolerance = thermo_settings.tolerance(session)  # D252
-        for destination, owner in (("node", node), ("derived", derived)):
-            if owner is None:
-                continue
-            # D100, D253: a single point's geometry level is the optimization that ended on
-            # its geometry; one that prints no coordinates is at the node's geometry (A15). The
-            # rule is the preview's and energies' (levels.Sources).
-            # D255: the calculation it is at is stored with it (`geometry_source`).
-            sources: levels.Sources[Calculation] = levels.Sources(
-                owner if owner is target else None, lambda c: c
-            )
-            chosen_source = _chosen_source(owner, options, sources, tolerance)
-            held: Calculation | None = None  # D305: the one kept beside the node's geometry
-            for step_plan in plan_.steps:
-                if step_plan.assignment != destination:
-                    continue
-                step = steps[step_plan.index]
-                at: Calculation | None = None
-                if step.job_type in levels.LINKED_TYPES:
-                    rows = _rows(step.final_geometry)
-                    at = chosen_source(rows) or sources.source(
-                        step.job_type, rows, owner.geometry, tolerance
-                    )
-                    if held is not None and geometry.matches(rows, held.geometry, tolerance):
-                        at = held
-                calculation = _create_calculation(
-                    session, owner, step, step_plan, staged, source, at.level if at else None
-                )
-                calculation.geometry_source = at
-                calculation.atom_map = plan_.atom_map  # D262c
-                calculation_ids.append(calculation.id)
-                if calculation.type in OPTIMIZATION_TYPES and not calculation.constraints:
-                    sources.add(calculation.geometry, calculation)  # D157
-                if plan_.held_beside and step.index == plan_.held_beside["step"]:
-                    held = calculation
-                if step.optimization_converged is False:
-                    _add_tag(session, owner, OPTIMIZATION_INCOMPLETE)
-        session.flush()
-        if node.on_edge_only:
-            from chembook3d.services import scan_edges  # it reads paths with this module
-
-            scan_edges.after_import(session, node)  # D121: a TS calculation brings the box back
+        result = writer.write(_source_file(staged, origin, source_id, stored))
     except BaseException:
         shutil.rmtree(folder / FILES_DIR / source_id, ignore_errors=True)
         raise
-
     if not dry_run and staged.origin_device is None:
         _remember_device(origin["device"])
-    return CommitResult(
-        node_id=node.id,
-        derived_node_id=derived.id if derived else None,
-        calculation_ids=calculation_ids,
-        source_file_id=source_id,
-        removed_copies=removed_copies,
-    )
+    return result
+
+
+class _StepsWriter:
+    """Writes the records of an ordinary import as its plan says.
+
+    The order of the writes matters: the history keeps it, and undoing the import reads it
+    back (import_undo)."""
+
+    def __init__(self, session: Session, staged: StagedFile, plan_: Plan, options: ImportOptions):
+        self.session = session
+        self.staged = staged
+        self.plan = plan_
+        self.options = options
+        # The label, role, status and place of a node this import makes or finishes.
+        self.fields = _node_fields(session, plan_, options)
+        # The file's steps by number. D263: a duplicate numbered otherwise is attached in its
+        # node's numbering.
+        self.steps = {
+            step.index: atom_maps.mapped_step(step, plan_.atom_map) for step in staged.parsed.steps
+        }
+        # The step whose geometry the plan takes for the node, and that geometry.
+        self.chosen = self.steps[plan_.chosen_step] if plan_.chosen_step is not None else None
+        self.chosen_rows = _rows(self.chosen.final_geometry) if self.chosen else None
+        # Whether the file's geometry replaces the node's at the same level (D260).
+        self.replacing = plan_.replace is not None and plan_.replace["chosen"]
+
+        # Known once `write` runs: the file's record and the node imported onto, if any.
+        self.source: SourceFile | None = None
+        self.target: Node | None = None
+        self.calculation_ids: list[str] = []
+
+    def write(self, source: SourceFile) -> CommitResult:
+        self.source = source
+        self.session.add(source)
+        if self.plan.target_node_id:
+            self.target = self.session.get(Node, self.plan.target_node_id)
+        removed_copies = self._remove_replaced()
+        node = self._write_node()
+        derived = self._write_derived_node()
+
+        tolerance = thermo_settings.tolerance(self.session)  # D252
+        self._write_calculations("node", node, tolerance)
+        if derived is not None:
+            self._write_calculations("derived", derived, tolerance)
+        self.session.flush()
+        if node.on_edge_only:
+            from chembook3d.services import scan_edges  # it reads paths with this module
+
+            # D121: a TS calculation brings the box back
+            scan_edges.after_import(self.session, node)
+        return CommitResult(
+            node_id=node.id,
+            derived_node_id=derived.id if derived else None,
+            calculation_ids=self.calculation_ids,
+            source_file_id=source.id,
+            removed_copies=removed_copies,
+        )
+
+    def _remove_replaced(self) -> list[str]:
+        """D260: the replaced optimizations and what sits on them go first, so the history has
+        their removal before the import's own entries (import_undo reads those). Returns the
+        stored copies nothing uses any more."""
+        if not self.replacing or self.target is None:
+            return []
+        replaced = [
+            self.session.get(Calculation, calculation_id)
+            for calculation_id in self.plan.replace["calculation_ids"]
+        ]
+        removal = calculation_removal.plan_many(self.session, replaced)
+        return calculation_removal.apply(self.session, removal)
+
+    def _write_node(self) -> Node:
+        """The node the import makes, finishes (a planned one) or adds to."""
+        if self.plan.mode == "new":
+            return _new_node(self.session, self.fields, self.chosen_rows, self.chosen, None)
+        if self.plan.mode == "planned":
+            self._finish_planned_node(self.target)
+        else:
+            self._update_node(self.target)
+        return self.target
+
+    def _finish_planned_node(self, node: Node) -> None:
+        _set(self.session, node, "geometry", self.chosen_rows)  # ID-6: history keeps the guess
+        for name in ("charge", "multiplicity"):
+            _set(self.session, node, name, getattr(self.chosen, name))
+        for name in ("label", "role", "status"):
+            _set(self.session, node, name, self.fields[name])
+
+    def _update_node(self, node: Node) -> None:
+        if self.options.status is not None:
+            _set(self.session, node, "status", self.options.status)
+        if self.replacing and self.plan.replace["node_geometry"]:
+            # D260; the history keeps the old
+            _set(self.session, node, "geometry", self.chosen_rows)
+        if self.plan.continues_from is not None:
+            # D100; the history keeps the old
+            _set(self.session, node, "geometry", self.chosen_rows)
+            if all(
+                self.steps[step_plan.index].optimization_converged is not False
+                for step_plan in self.plan.steps
+                if step_plan.assignment == "node"
+            ):
+                _remove_tag(self.session, node, OPTIMIZATION_INCOMPLETE)
+
+    def _write_derived_node(self) -> Node | None:
+        if any(step_plan.assignment == "derived" for step_plan in self.plan.steps):
+            return _new_node(self.session, self.fields, self.chosen_rows, self.chosen, self.target)
+        return None
+
+    def _write_calculations(self, destination: str, owner: Node, tolerance: float) -> None:
+        """Write the steps assigned to `destination` ("node" or "derived") onto `owner`.
+
+        D100, D253: a single point's geometry level is the optimization that ended on its
+        geometry; one that prints no coordinates is at the node's geometry (A15). The rule is
+        the preview's and energies' (levels.Sources).
+        D255: the calculation it is at is stored with it (`geometry_source`)."""
+        sources: levels.Sources[Calculation] = levels.Sources(
+            owner if owner is self.target else None, lambda calculation: calculation
+        )
+        chosen_source = _chosen_source(owner, self.options, sources, tolerance)
+        held: Calculation | None = None  # D305: the one kept beside the node's geometry
+        for step_plan in self.plan.steps:
+            if step_plan.assignment != destination:
+                continue
+            step = self.steps[step_plan.index]
+            at: Calculation | None = None  # the calculation whose geometry this step is at
+            if step.job_type in levels.LINKED_TYPES:
+                rows = _rows(step.final_geometry)
+                at = chosen_source(rows) or sources.source(
+                    step.job_type, rows, owner.geometry, tolerance
+                )
+                if held is not None and geometry.matches(rows, held.geometry, tolerance):
+                    at = held
+            calculation = _create_calculation(
+                self.session,
+                owner,
+                step,
+                step_plan,
+                self.staged,
+                self.source,
+                at.level if at else None,
+            )
+            calculation.geometry_source = at
+            calculation.atom_map = self.plan.atom_map  # D262c
+            self.calculation_ids.append(calculation.id)
+            if calculation.type in OPTIMIZATION_TYPES and not calculation.constraints:
+                sources.add(calculation.geometry, calculation)  # D157
+            if self.plan.held_beside and step.index == self.plan.held_beside["step"]:
+                held = calculation
+            if step.optimization_converged is False:
+                _add_tag(self.session, owner, OPTIMIZATION_INCOMPLETE)
 
 
 def _chosen_source(
