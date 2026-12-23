@@ -5,7 +5,6 @@ import {
   HISTORY_PAGE,
   ApiError,
   setInvestigationIdentity,
-  energyTypeName,
   SYNC_PROBLEMS,
   syncMessage,
   type Canvas,
@@ -32,11 +31,13 @@ import {
   type ViewState,
 } from './api'
 import { pathwayLabels, pathwayLegend } from './profileStyle'
+import { AppBar } from './components/AppBar'
 import { AppDialogs } from './components/AppDialogs'
+import { CanvasBar } from './components/CanvasBar'
+import { InspectorPane } from './components/InspectorPane'
 import { useDialogs, type LockPrompt } from './dialogs'
-import { NO_FILTERS, openProposals, type Filters, type Selection, type ViewMode } from './canvasView'
-import { SubInspector } from './components/SubInvestigations'
-import { canvasOf, chainOf, subName, subsOf, transitionCanvas, visibleCanvases } from './subCanvas'
+import { NO_FILTERS, type Filters, type Selection, type ViewMode } from './canvasView'
+import { canvasOf, subsOf, transitionCanvas, visibleCanvases } from './subCanvas'
 import { useScanPathImports } from './cloudJobs'
 import { UndoNodeMergeDialog } from './components/MergeNodesDialog'
 import { scanText, tsCheckText, useLocalJobs } from './localJobs'
@@ -44,10 +45,8 @@ import { CanvasPane, type CanvasEnergy, type CanvasContextMenu, type TidySides }
 import { EnergyDrawer, type DrawerPath, type DrawerView } from './components/EnergyDrawer'
 import { downloadBlob, errorText } from './util'
 import { SavedPositions, withPositions } from './savedPositions'
-import { FilterMenu } from './components/FilterMenu'
 import { BuildMechanismDialog } from './components/BuildMechanism'
 import type { BuildRun } from './components/ClaudePanel'
-import { GModelBadge } from './components/GModelBadge'
 import { HistoryList } from './components/HistoryList'
 import { UndoImportDialog } from './components/UndoImportDialog'
 import { UndoArchiveDialog } from './components/ArchiveWindow'
@@ -61,16 +60,13 @@ import {
   NewPlaygroundDialog,
   PlaygroundBand,
 } from './components/Playgrounds'
-import { NodeInspector } from './components/NodeInspector'
 import { Outline } from './components/Outline'
-import { Overview } from './components/Overview'
 import { AnalysesView } from './components/Analyses'
 import { SidePanel, type SideTab } from './components/SidePanel'
-import { HPC, hpcLabel } from './hpc'
 import { LaunchNotices, ShutDownDialog } from './components/ShutDown'
 import { isShuttingDown } from './lifecycle'
 import { StartPage } from './components/StartPage'
-import { Menu, type MenuItem } from './components/MoreMenu'
+import type { MenuItem } from './components/MoreMenu'
 import type { Positions, TidyBox, TidyLink } from './tidy'
 import { ContextMenu } from './components/ContextMenu'
 import { CommandPalette, KeyListener, ShortcutsDialog } from './components/CommandPalette'
@@ -78,26 +74,16 @@ import {
   dialogOpen,
   isPaletteKey,
   MAC,
-  PALETTE_KEY,
   request,
   typingIn,
   type Request,
 } from './commands'
-import { Icon } from './icons'
 import { useLive } from './live'
 import { usePageCommands, type PageResult } from './pageCommands'
 import type { HydrogenMode } from './chem'
 import { nodeName, recordNames } from './names'
 import { HydrogenDisplay, StericColourSetting, type StericColours } from './display'
 import { setTheme } from './theme'
-import { EnergyNotes } from './components/EnergyNotes'
-import { SyncChip } from './components/SyncDialogs'
-import {
-  BranchInspector,
-  GroupInspector,
-  SelectionInspector,
-  TransitionInspector,
-} from './components/PathwayInspectors'
 import { useStable } from './stable'
 import {
   investigationItems,
@@ -1785,290 +1771,25 @@ function App() {
       else if (letter === 'p') run(() => setDrawerOpen(!drawerOpen))
     }
   }
-  let inspector
-  if (multiNodes.length + multiGroups.length >= 2) {
-    inspector = (
-      <SelectionInspector
-        nodes={multiNodes}
-        groups={multiGroups}
-        canvas={canvas}
-        onChanged={reload}
-        onGroupCreated={(group) => {
-          choose({ kind: 'group', id: group.id })
-          reload()
-        }}
-        onSelectivity={() => newSelectivity(multiNodes, multiGroups)}
-        onEquilibrium={() => newEquilibrium(multiNodes, multiGroups)}
-        onSinglePoint={(ids) => show('singlePoint', ids)}
-        onMerge={(pair) => show('nodeMerge', pair)}
-        onRenumbered={(node, derived) => {
-          choose({ kind: 'node', id: node.id })
-          reload()
-          setNotice(
-            derived
-              ? `“${nodeName(node)}” is a new node with the matched atom order; the node it came from keeps its calculations.`
-              : `“${nodeName(node)}” now has the matched atom order.`,
-          )
-        }}
-        onLocalScanPath={(job) => {
-          localJobs.refresh()
-          setNotice(
-            `A scan path from “${job.scan_path?.start_label ?? job.node_label}” to “${job.scan_path?.end_label ?? ''}” is running with ${job.level} on this computer; Local jobs shows how it goes, and it is put on the edge when it finishes.`,
-          )
-        }}
-        onTsGuess={(job) => {
-          localJobs.refresh()
-          setNotice(
-            `A TS guess between “${job.ts_guess?.start_label ?? job.node_label}” and “${job.ts_guess?.end_label ?? ''}” is running with ${job.level} on this computer; Local jobs shows how it goes.`,
-          )
-        }}
-        onSettings={() => {
-          show('settings', { section: 'local' })
-        }}
-        asked={asked}
-      />
-    )
-  } else if (selectedNode) {
-    inspector = (
-      <NodeInspector
-        key={selectedNode.id}
-        node={selectedNode}
-        canvas={canvas}
-        refreshKey={refreshKey}
-        onChanged={(node, message) => savedInInspector(selectedNode.id, node, message)}
-        onSelect={(id) => selectNode(id, true)}
-        onSelectGroup={selectGroup}
-        onSelectBranch={selectBranch}
-        onSelectTransition={selectEdge}
-        onDeleted={cleared}
-        onImport={() => show('importRequest', { targetId: selectedNode.id, files: [], position: null })}
-        onDropFiles={(files) => show('importRequest', { targetId: selectedNode.id, files, position: null })}
-        onRefresh={fetchRecords}
-        isReference={referenceId === selectedNode.id}
-        onUseAsReference={() => setReferenceId(selectedNode.id)}
-        onEditNote={(noteId) => show('noteEditing', noteId ? { noteId } : { nodeId: selectedNode.id })}
-        settings={settings}
-        servers={remote?.enabled ? remote.servers.filter((s) => s.connected) : []}
-        onIrc={() => show('ircNode', selectedNode.id)}
-        onRefine={() => show('refineNode', selectedNode.id)}
-        onMerge={selectedNode.kind === 'species' ? () => show('nodeMerge', [selectedNode, null]) : undefined}
-        onFixMode={(job) => {
-          localJobs.refresh()
-          setNotice(
-            `Fixing the imaginary mode of “${job.node_label}” with ${job.level} on this computer; Local jobs shows how it goes and offers Replace when it ends.`,
-          )
-        }}
-        onSinglePoint={() => show('singlePoint', [selectedNode.id])}
-        onConformerSearch={() => show('conformerNode', selectedNode.id)}
-        onEditStructure={() => show('editingNode', selectedNode.id)}
-        energy={canvasEnergy}
-        levelLabel={levelLabel}
-        asked={asked}
-      />
-    )
-  } else if (selectedGroup) {
-    inspector = (
-      <GroupInspector
-        key={selectedGroup.id}
-        group={selectedGroup}
-        canvas={canvas}
-        onChanged={reload}
-        onRemoved={cleared}
-        onSelectNode={(id) => selectNode(id, true)}
-        onSelectBranch={selectBranch}
-        energy={{ view: shownView, typeName: shownType, settings }}
-        onSinglePoint={(ids) => show('singlePoint', ids)}
-        asked={asked}
-      />
-    )
-  } else if (selectedSub) {
-    inspector = (
-      <SubInspector
-        key={selectedSub.id}
-        sub={selectedSub}
-        canvas={canvas}
-        expanded={expanded.has(selectedSub.id)}
-        onChanged={reload}
-        onRemoved={cleared}
-        onOpen={setCanvasId}
-        onToggle={toggleGroup}
-        onSelect={goTo}
-        onMoveTo={(ids) => show('subDialog', { kind: 'move', ids })}
-        asked={asked}
-      />
-    )
-  } else if (selectedEdge) {
-    inspector = (
-      <TransitionInspector
-        key={selectedEdge.id}
-        transition={selectedEdge}
-        canvas={canvas}
-        settings={settings}
-        refreshKey={refreshKey}
-        onChanged={reload}
-        onNotice={(text) => {
-          reload()
-          if (text) setNotice(text)
-        }}
-        onDeleted={cleared}
-        onSelectNode={(id) => selectNode(id, true)}
-        onSelectGroup={selectGroup}
-        asked={asked}
-      />
-    )
-  } else if (selectedBranch) {
-    inspector = (
-      <BranchInspector
-        key={selectedBranch.id}
-        branch={selectedBranch}
-        canvas={canvas}
-        onChanged={reload}
-        onDeleted={cleared}
-        onSelectNode={(id) => selectNode(id, true)}
-        onSelectBranch={selectBranch}
-        onArranged={() => {
-          reload()
-          const first = canvas.nodes.find((n) => n.branch_id === selectedBranch.id)
-          if (first) focusOn(first.id)
-        }}
-      />
-    )
-  } else {
-    // WF-10: with nothing selected, the side panel shows the resume overview.
-    inspector = (
-      <Overview
-        canvas={canvas}
-        refreshKey={refreshKey}
-        labels={labels}
-        names={names}
-        onSelectNode={(id) => (canvas.groups.some((g) => g.id === id) ? selectGroup(id) : selectNode(id, true))}
-        onSelectTransition={(id) => {
-          selectEdge(id)
-          const edge = canvas.transitions.find((t) => t.id === id)
-          const source = edge && canvas.nodes.find((n) => n.id === edge.source_id)
-          if (edge) focusOn(source?.group_id ?? edge.source_id)
-        }}
-        onSelectBranch={selectBranch}
-      />
-    )
-  }
-
   return (
     <Displays hydrogens={settings?.hydrogens ?? 'all'} sterics={stericColours} scanEditor={openScanEditor}>
       <div className="app">
-        {/* D180 (UI2): one app bar. The investigation's commands are in the menu on its name;
-            the view tabs; then tools, the side-panel toggles, the sync chip and Settings. */}
-        <header className="topbar appbar">
-          <strong className="brand">
-            <Icon name="hexagon" />
-            Chembook3D
-          </strong>
-          <Menu
-            label="Investigation"
-            heading={investigation.name}
-            className="investigation-menu"
-            buttonClass="investigation"
-            buttonLabel={`${investigation.name}, investigation menu`}
-            title={investigation.folder}
-            items={investigationItems(menuContext)}
-          >
-            <span className="investigation-name">{investigation.name}</span>
-            <Icon name="chevron" />
-          </Menu>
-          <span className="vsep" />
-          <nav className="tabs" aria-label="Views">
-            <button aria-pressed={view === 'canvas'} onClick={() => setView('canvas')}>
-              Canvas
-            </button>
-            <button aria-pressed={view === 'history'} onClick={() => setView('history')}>
-              History
-            </button>
-            <button
-              aria-pressed={view === 'analyses'}
-              title="Selectivities, turnovers and conformer equilibria"
-              onClick={() => setView('analyses')}
-            >
-              Analyses
-            </button>
-          </nav>
-          {/* D184: the command palette, also opened by Ctrl K (⌘ K). Its name is its visible
-              label, "Search…" (WCAG 2.5.3); the title describes it and aria-keyshortcuts
-              gives the key, so the key's own text is left out of the name. */}
-          <button
-            className="command-search"
-            onClick={() => show('palette', true)}
-            title={`Search nodes, branches, steps and commands (${PALETTE_KEY})`}
-            aria-keyshortcuts={MAC ? 'Meta+K' : 'Control+K'}
-          >
-            <Icon name="search" />
-            <span className="tb-label">Search…</span>
-            <kbd aria-hidden="true">{PALETTE_KEY}</kbd>
-          </button>
-          <span className="spacer" />
-          <button
-            className="quiet"
-            onClick={() => openScanEditor([])}
-            title="Put several scans together into one path, without importing them (D135)"
-          >
-            <Icon name="wave" />
-            <span className="tb-label">Scan editor</span>
-          </button>
-          {!investigation.playground && (
-            <button
-              className="quiet"
-              onClick={() => show('jobs', true)}
-              title="Calculations handed to Claude Code cloud sessions (D93, D115)"
-            >
-              <Icon name="cloud" />
-              <span className="tb-label">Cloud jobs</span>
-            </button>
-          )}
-          <button
-            className="quiet"
-            onClick={() => show('localJobs', true)}
-            title="Calculations run on this computer, such as Refine geometry (D213)"
-          >
-            <Icon name="flask" />
-            <span className="tb-label">{runningLocal ? `Local jobs · ${runningLocal} running` : 'Local jobs'}</span>
-          </button>
-          <span className="vsep" />
-          <button
-            className="quiet"
-            aria-pressed={sideTab === 'claude'}
-            onClick={() => setSideTab(sideTab === 'claude' ? null : 'claude')}
-            title="Claude Code in a panel beside the notebook (D92)"
-          >
-            <Icon name="spark" />
-            <span className="tb-label">Claude</span>
-          </button>
-          {remote?.enabled && (
-            <button
-              className="quiet"
-              aria-pressed={sideTab !== null && sideTab !== 'claude'}
-              onClick={() => {
-                const first = remote.servers.find((s) => s.connected)
-                setSideTab(sideTab !== null && sideTab !== 'claude' ? null : (first?.id ?? HPC))
-              }}
-              title="Log in to a cluster such as Saga: a terminal there, with files to and from its current directory (D122, D127)"
-            >
-              <Icon name="terminal" />
-              <span className="tb-label">{hpcLabel(remote.servers)}</span>
-            </button>
-          )}
-          <span className="vsep" />
-          {!investigation.playground && (
-            <SyncChip
-              linked={investigation.linked}
-              status={sync}
-              busy={syncing}
-              onSync={syncNow}
-              onLink={() => show('linking', true)}
-            />
-          )}
-          <button className="quiet icon-only" aria-label="Settings" title="Settings" onClick={() => openSettings()}>
-            <Icon name="sliders" />
-          </button>
-        </header>
+        <AppBar
+          investigation={investigation}
+          view={view}
+          menuItems={investigationItems(menuContext)}
+          runningLocal={runningLocal}
+          sideTab={sideTab}
+          remote={remote}
+          sync={sync}
+          syncing={syncing}
+          show={show}
+          setView={setView}
+          openScanEditor={openScanEditor}
+          setSideTab={setSideTab}
+          syncNow={syncNow}
+          openSettings={openSettings}
+        />
         {investigation.playground && (
           <PlaygroundBand
             playground={investigation.playground}
@@ -2095,125 +1816,30 @@ function App() {
           />
         )}
         {view === 'canvas' && workReady && (
-          // D180: the canvas's own controls, in one row under the app bar.
-          <div className="canvasbar">
-            {openCanvas !== null && (
-              // D193: where the open canvas is; each part opens that canvas.
-              <>
-                <nav className="crumbs" aria-label="Canvas">
-                  <button className="quiet" onClick={() => setCanvasId(null)}>
-                    Main canvas
-                  </button>
-                  {chainOf(subs, openCanvas).map((b) => (
-                    <span key={b.id} className="crumb">
-                      <Icon name="chevronright" />
-                      <button
-                        className="quiet"
-                        aria-current={b.id === openCanvas ? 'location' : undefined}
-                        onClick={() => setCanvasId(b.id)}
-                      >
-                        {subName(b)}
-                      </button>
-                    </span>
-                  ))}
-                </nav>
-                <span className="vsep" />
-              </>
-            )}
-            <div className="segmented" role="group" aria-label="Node view">
-              <button aria-pressed={mode === 'compact'} onClick={() => chooseMode('compact')}>
-                Compact
-              </button>
-              <button aria-pressed={mode === 'energy'} onClick={() => chooseMode('energy')}>
-                Energy
-              </button>
-              <button aria-pressed={mode === 'structure'} onClick={() => chooseMode('structure')}>
-                Structure
-              </button>
-            </div>
-            <FilterMenu canvas={canvas} filters={filters} onChange={setFilters} />
-            {(openProposals(canvas) > 0 || filters.review) && (
-              <button
-                className="quiet"
-                aria-pressed={!!filters.review}
-                title="Show only the edges Claude proposed that you have not accepted yet, and their nodes (D264)"
-                onClick={() => setFilters({ ...filters, review: !filters.review })}
-              >
-                To review ({openProposals(canvas)})
-              </button>
-            )}
-            <span className="vsep" />
-            <div className="energy-select" role="group" aria-label="Energy view">
-              <span className="lbl">Energies</span>
-              <select
-                aria-label="Level of theory"
-                value={levelKey ?? ''}
-                disabled={!levelOption}
-                onChange={(event) => setEnergyLevel(event.target.value)}
-              >
-                {!levelOption && <option value="">No energies yet</option>}
-                {energyOptions?.levels.map((l) => (
-                  <option key={l.key} value={l.key}>
-                    {l.label}
-                  </option>
-                ))}
-              </select>
-              <select
-                aria-label="Energy type"
-                value={shownType}
-                disabled={!levelOption}
-                onChange={(event) => setEnergyType(event.target.value as EnergyType)}
-              >
-                {(levelOption?.types ?? []).map((t) => (
-                  <option key={t} value={t}>
-                    {energyTypeName(
-                      t,
-                      energyOptions?.temperature,
-                      energyOptions?.cutoff,
-                      energyOptions?.standard_state,
-                      levelOption?.job_temperatures,
-                    )}
-                  </option>
-                ))}
-              </select>
-              {shownType === 'G' && <GModelBadge models={levelOption?.g_models} />}
-              {energyOptions?.standard_state === '1 M' && (shownType === 'G' || shownType === 'G_qh') && (
-                <span
-                  className="badge"
-                  title="Free energies are at the 1 M standard state: each node and free species includes RT ln(V_m / 1 L mol⁻¹) (Settings)"
-                >
-                  1 M
-                </span>
-              )}
-              {levelOption?.bsse && (
-                <label
-                  className="check"
-                  title="Add the BSSE of each node's counterpoise job at this level (the counterpoise correction, D161). Nodes without one are unchanged."
-                >
-                  <input type="checkbox" checked={withBsse} onChange={(event) => setWithBsse(event.target.checked)} />
-                  <span>With BSSE</span>
-                </label>
-              )}
-              {/* D160: W-TEMP and W-STDSTATE of the values shown */}
-              <EnergyNotes notes={shownView?.notes} badges />
-              <label className="check" title="Show ΔX on the arrows between nodes (FR-CAN-03)">
-                <input
-                  type="checkbox"
-                  checked={edgeEnergies}
-                  onChange={(event) => setEdgeEnergies(event.target.checked)}
-                />
-                <span>Show on arrows</span>
-              </label>
-            </div>
-            <span className="spacer" />
-            {/* Fit and Export: drawn here by the canvas (CanvasPane's tools) */}
-            <div className="canvasbar-tools" ref={setCanvasTools} />
-            <span className="vsep" />
-            <button className="quiet" aria-pressed={drawerOpen} onClick={() => setDrawerOpen(!drawerOpen)}>
-              <Icon name="bottompanel" />
-              <span className="tb-label">Profile and table</span>
-            </button>
-          </div>
+          <CanvasBar
+            canvas={canvas}
+            subs={subs}
+            openCanvas={openCanvas}
+            mode={mode}
+            filters={filters}
+            energyOptions={energyOptions}
+            levelOption={levelOption}
+            levelKey={levelKey}
+            shownType={shownType}
+            shownView={shownView}
+            withBsse={withBsse}
+            edgeEnergies={edgeEnergies}
+            drawerOpen={drawerOpen}
+            setCanvasId={setCanvasId}
+            chooseMode={chooseMode}
+            setFilters={setFilters}
+            setEnergyLevel={setEnergyLevel}
+            setEnergyType={setEnergyType}
+            setWithBsse={setWithBsse}
+            setEdgeEnergies={setEdgeEnergies}
+            setCanvasTools={setCanvasTools}
+            setDrawerOpen={setDrawerOpen}
+          />
         )}
         {windows.shuttingDown && <ShutDownDialog onClose={() => hide('shuttingDown')} />}
         <LaunchNotices />
@@ -2326,7 +1952,47 @@ function App() {
                 onPointerUp={() => (resizing.current = null)}
               />
               <main className="side" style={{ width: inspectorWidth }}>
-                {inspector}
+                <InspectorPane
+                  canvas={canvas}
+                  multiNodes={multiNodes}
+                  multiGroups={multiGroups}
+                  selectedNode={selectedNode}
+                  selectedGroup={selectedGroup}
+                  selectedSub={selectedSub}
+                  selectedEdge={selectedEdge}
+                  selectedBranch={selectedBranch}
+                  expanded={expanded}
+                  referenceId={referenceId}
+                  settings={settings}
+                  remote={remote}
+                  localJobs={localJobs}
+                  canvasEnergy={canvasEnergy}
+                  shownView={shownView}
+                  shownType={shownType}
+                  levelLabel={levelLabel}
+                  labels={labels}
+                  names={names}
+                  refreshKey={refreshKey}
+                  asked={asked}
+                  show={show}
+                  reload={reload}
+                  fetchRecords={fetchRecords}
+                  setNotice={setNotice}
+                  choose={choose}
+                  selectNode={selectNode}
+                  selectGroup={selectGroup}
+                  selectBranch={selectBranch}
+                  selectEdge={selectEdge}
+                  goTo={goTo}
+                  focusOn={focusOn}
+                  setCanvasId={setCanvasId}
+                  toggleGroup={toggleGroup}
+                  setReferenceId={setReferenceId}
+                  savedInInspector={savedInInspector}
+                  cleared={cleared}
+                  newSelectivity={newSelectivity}
+                  newEquilibrium={newEquilibrium}
+                />
               </main>
             </div>
             <div hidden={!drawerOpen}>
