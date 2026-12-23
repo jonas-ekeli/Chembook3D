@@ -280,7 +280,7 @@ def edit(body: EditIn):
     )
 
 
-def _apply(structure: builder.Structure, picks: list[int], body: EditIn) -> builder.Edited:
+def _apply(structure: builder.Structure, picks: list[int], body: EditIn) -> builder.Edited:  # noqa: C901
     """One tool of the window on the picked atoms (0-based)."""
     if body.tool == "distance":
         done = builder.set_distance(structure, picks, _value(body), body.move)

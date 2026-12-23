@@ -1300,7 +1300,7 @@ def check_salvage(result, request: dict) -> None:
         raise ValueError("The second salvage snapshot is not of the grown output.")
 
 
-async def node_job(
+async def node_job(  # noqa: C901
     connection, root: str, policy: NodePolicy, request: dict, by: dict | None = None
 ) -> dict:
     """Sign only a submission of a prepared node attempt with its fixed resources, the

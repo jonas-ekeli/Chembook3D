@@ -167,7 +167,7 @@ def _verify_sp(
     return verdict
 
 
-def verify(
+def verify(  # noqa: C901
     record: dict,
     data: bytes,
     bonds: list[dict] | None = None,

@@ -1114,7 +1114,7 @@ def irc_targets(session: Session, parsed: ParsedFile, tolerance: float) -> list[
     return sorted(found, key=lambda t: t["rmsd"])
 
 
-def _plan_steps(
+def _plan_steps(  # noqa: C901
     session: Session,
     staged: StagedFile,
     options: ImportOptions,
@@ -1720,7 +1720,7 @@ def _irc_basis(
     )
 
 
-def _plan_irc(
+def _plan_irc(  # noqa: C901
     session: Session,
     staged: StagedFile,
     options: ImportOptions,
@@ -2395,7 +2395,7 @@ def _position(
     return free_spot(session, canvas_id) if x is None or y is None else (x, y)
 
 
-def commit(
+def commit(  # noqa: C901
     session: Session,
     folder: Path,
     staged: StagedFile,

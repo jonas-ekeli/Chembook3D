@@ -508,7 +508,7 @@ def _irc_end_target(
 NAME_BLOCKERS = ("Give the custom basis set a name", "Give the custom dispersion a name")
 
 
-def run(
+def run(  # noqa: C901
     session: Session,
     folder: Path,
     batch: Batch,

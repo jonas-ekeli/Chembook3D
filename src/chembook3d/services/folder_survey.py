@@ -203,7 +203,7 @@ def _file(session: Session, staged: imports.StagedFile) -> dict[str, Any]:
     return found
 
 
-def _survey(
+def _survey(  # noqa: C901
     session: Session, batch: batch_import.Batch, same_geometry: float, duplicate: float
 ) -> dict[str, Any]:
     files: list[dict[str, Any]] = []

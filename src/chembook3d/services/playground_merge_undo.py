@@ -389,7 +389,7 @@ def _updated_columns(merge: _Merge, plan: _Plan, table: str, key: Key, before: d
         plan.kept.append((record, name))
 
 
-def _owned_rows(merge: _Merge, plan: _Plan) -> None:
+def _owned_rows(merge: _Merge, plan: _Plan) -> None:  # noqa: C901
     """Rule 2 for the rows records the merge kept own (an edge's species, a selectivity's
     outcomes): one field of the record, put back whole unless changed since."""
     groups: dict[tuple[Kind, Key, str], dict[str, list]] = defaultdict(

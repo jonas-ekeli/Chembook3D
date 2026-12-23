@@ -1708,7 +1708,7 @@ def run_crest(job: dict, symbols, start, folder: Path, progress, cancel_file: Pa
     }
 
 
-def run(folder: Path, lock: Path | None) -> int:
+def run(folder: Path, lock: Path | None) -> int:  # noqa: C901
     import numpy as np
 
     job = json.loads((folder / "job.json").read_text(encoding="utf-8"))

@@ -87,7 +87,7 @@ def _inside(path: str, folder: str) -> bool:
     return path == folder or path.startswith(folder.rstrip("/") + "/")
 
 
-def collect(session: Session, server_id: str, run_id: int | None = None) -> Listing:
+def collect(session: Session, server_id: str, run_id: int | None = None) -> Listing:  # noqa: C901
     """The files a delete script for `server_id` (one run, or every run on it) lists."""
     query = select(ArchiveRun).where(
         ArchiveRun.server_id == server_id, ArchiveRun.script_path != ""

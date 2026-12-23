@@ -21,6 +21,7 @@ This file is loaded into every session, so keep it short. Detail belongs in `doc
 - `tests/`: pytest, with public sample outputs in `tests/fixtures/`. `frontend/tests/`: Node unit tests. `frontend/e2e/`: Playwright UI tests against the real backend. `scripts/`: the frontend build, the demo and showcase investigations, and the local-tools lock files.
 
 ## Rules for every change
+- Write code a person can read (Jonas, 2026-12-23): short functions that do one thing, names that are words, plain docstrings. The rules are in `docs/architecture.md` "Readable code"; `ruff` refuses a function with more than 20 branches. Never add a `noqa: C901`.
 - Never add Jonas's own research outputs: the repository is public. Fixtures are public samples, with sources and licences in `tests/fixtures/README.md`; `tests/gaussian_text.py` writes synthetic outputs for cases the samples lack.
 - Colours (D174): every colour is a token on `:root` in `frontend/src/index.css`, named for its use; add or reuse a token, never a colour literal. Buttons, fields and icons follow the system described under "Look of the interface" in `docs/code-map.md`.
 - A new HTTP route needs an MCP tool in `mcp_tools.py` or an entry in `tests/test_mcp.py`'s NOT_OFFERED.

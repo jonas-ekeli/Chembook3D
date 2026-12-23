@@ -828,7 +828,7 @@ class Keeper:
         finally:
             _QUIET.reset(token)
 
-    async def dispatch(self, op: str, msg: dict) -> dict:
+    async def dispatch(self, op: str, msg: dict) -> dict:  # noqa: C901
         if op == "ping":
             return {
                 "ok": True,
@@ -1097,7 +1097,7 @@ class Keeper:
             _use(session)
         return reply
 
-    async def _saga_node(self, op: str, msg: dict) -> dict:
+    async def _saga_node(self, op: str, msg: dict) -> dict:  # noqa: C901
         """D271: a parent the agent prepares for one node request, and its signed submission;
         D303c-e: a read of a running job's output, its signed snapshot and its stop to salvage;
         D312e: the person's signed Pause and Resume of every submission; D320c-d: each
@@ -1408,7 +1408,7 @@ class Keeper:
             return {"ok": True, "path": target, "sent": True, "exists": True}
         return {"ok": False, "error": f"No free name like {posixpath.basename(path)}."}
 
-    async def _write(self, session: Session, path: object, text: object, based_on: object) -> dict:
+    async def _write(self, session: Session, path: object, text: object, based_on: object) -> dict:  # noqa: C901
         """D126: a new text file for Claude in the shell's current directory or below, with any
         new folders on the way, only while the user allows it. A file that is there already
         (a link too) is never opened: SFTP's exclusive create refuses it, so nothing is

@@ -395,7 +395,7 @@ def _atoms(session: Session, node: Node, balance: species_service.Balance) -> Co
     return +atoms
 
 
-def _next_step(
+def _next_step(  # noqa: C901
     session: Session,
     equilibrium: ConformerEquilibrium,
     energies: Energies,
@@ -549,7 +549,7 @@ def _next_step(
     return found
 
 
-def result(
+def result(  # noqa: C901
     session: Session,
     equilibrium: ConformerEquilibrium,
     settings: app_settings.Settings | None = None,

@@ -377,7 +377,7 @@ def _predicted(rows: Rows, mode: Any) -> dict[str, dict[str, list[str]]]:
     return out
 
 
-def find(
+def find(  # noqa: C901
     ts: compare.Structure,
     candidates: list[Candidate],
     species: list[Candidate],

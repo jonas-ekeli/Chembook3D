@@ -67,6 +67,30 @@ flowchart LR
 | 9. Checks | `services/warnings.py`, `services/spin.py`, `services/energies.py` | W-* codes travel in each value's `check`; they never change a value or a status (D154, D19). |
 | 10. Analyses | `services/pathways.py`, `turnover.py`, `selectivity.py`, `equilibrium.py`, `group_populations.py` | Profiles, energetic span, selectivity, populations. |
 
+## Readable code
+
+The code is written for a person who opens the file for the first time.
+
+- A function does one thing, and its name says what. When a function has steps, it reads as the
+  list of them, and each step is a function of its own. `ruff` refuses a function with more than
+  20 branches (C901); aim for about 10, and for a length that fits on a screen or two. The
+  functions from before this rule carry a `noqa: C901`, which goes when they are split.
+- A loop over the lines of a file, or anything else where many variables change together, is a
+  small class: what it keeps track of is named and explained in `__init__`, and each method
+  handles one subject. `_StepReader` in `cb/parsers/gaussian.py` is the example to follow.
+- Names are words: `energy`, `frame`, `criterion`, not `e`, `f`, `c`. An `i` for an index and the
+  chemistry's own symbols (T, G) are fine.
+- A docstring says what the function is for and what it returns, in plain English, wherever the
+  name does not already say it. A comment says why, not what, and makes sense without looking up
+  the decision it cites: "D153: the method's own total, never its SCF reference's", not "D153".
+- Plain statements rather than clever ones: no assignment that does two unrelated things, no
+  conditional expression inside another.
+- Do not split for its own sake. A helper used once that only moves three lines away makes the
+  reader jump; a table of cases is fine as a table.
+
+`cb/remote/saga_prepare.py` stays one file and is changed only when its behaviour must: Saga knows
+it by its checksum, so any edit means installing it there again.
+
 ## Tests
 
 `tests/` (pytest, fixtures in `tests/fixtures/` with sources in its README), `frontend/tests/`

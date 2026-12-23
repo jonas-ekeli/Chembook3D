@@ -414,7 +414,7 @@ def _excess(selectivity: Selectivity, outcomes: list[dict[str, Any]]) -> dict | 
     }
 
 
-def result(
+def result(  # noqa: C901
     session: Session, selectivity: Selectivity, settings: app_settings.Settings | None = None
 ) -> dict[str, Any]:
     settings = settings or thermo_settings.settings(session)  # D159: the investigation's

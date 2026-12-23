@@ -324,7 +324,7 @@ def _embed(new: Chem.Mol, atoms: list[int], held: dict[int, np.ndarray]) -> np.n
     return coords
 
 
-def from_drawing(structure: Structure, molfile: str) -> Edited:
+def from_drawing(structure: Structure, molfile: str) -> Edited:  # noqa: C901
     """Put the drawing onto the structure (see the module)."""
     if not structure.rows:
         raise BuildError("There is no structure to draw onto; use Draw… to add the drawing")

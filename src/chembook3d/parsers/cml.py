@@ -70,6 +70,16 @@ def _template(element: ET.Element) -> str:
     return element.get(TEMPLATE) or ""
 
 
+def _modules(parent: ET.Element, template: str) -> list[ET.Element]:
+    """The modules anywhere inside `parent` made by one of ioChem-BD's templates, which are
+    named after the Gaussian link whose output they hold (`l502.footer`)."""
+    return [module for module in parent.iter(CML + "module") if _template(module) == template]
+
+
+def _scalars(parent: ET.Element, ref: str) -> list[ET.Element]:
+    return [scalar for scalar in parent.iter(CML + "scalar") if _ref(scalar) == ref]
+
+
 def _values(element: ET.Element | None) -> list[str]:
     if element is None or not element.text:
         return []
@@ -131,9 +141,8 @@ def _route(initialization: ET.Element | None) -> str | None:
     return f"{prefix} " + " ".join(words)
 
 
-def _basis(job: ET.Element) -> tuple[dict[int, str], dict[int, str]]:
-    """The GFInput basis set ({center: shells}) and pseudopotentials ({center: terms}), as
-    `gaussian._read_general_basis` and `_read_pseudopotentials` key them."""
+def _basis(job: ET.Element) -> dict[int, str]:
+    """The GFInput basis set, {center: shells}, as `gaussian._read_general_basis` keys it."""
     basis: dict[int, str] = {}
     for module in job.iter(CML + "module"):
         if _template(module) not in ("l301.basis2", "l302.basis2"):
@@ -142,48 +151,55 @@ def _basis(job: ET.Element) -> tuple[dict[int, str], dict[int, str]]:
         for centers in module:
             if _template(centers) != "centers":
                 continue
-            numbers = [int(n) for n in _values(_first(centers, "cc:atomcount"))]
+            numbers = [int(number) for number in _values(_first(centers, "cc:atomcount"))]
             lines = []
             for shell in centers:
-                if _template(shell) != "shell":
-                    continue
-                kind, count, scale = (
-                    _text(shell, ref) or "" for ref in ("x:itype", "x:ngauss", "x:scale")
-                )
-                lines.append(f"{kind} {count} {scale}")
-                exponents = _values(_first(shell, "x:exponent"))
-                coefficients = [_values(c) for c in shell.iter() if _ref(c) == "x:coeficient"]
-                for n, exponent in enumerate(exponents):
-                    lines.append(" ".join([exponent, *(c[n] for c in coefficients if n < len(c))]))
+                if _template(shell) == "shell":
+                    lines += _shell_lines(shell)
             text = f"{header}\n" + "\n".join(lines)
             for number in numbers:
                 basis[number] = text
-    ecp: dict[int, str] = {}
-    for module in job.iter(CML + "module"):
-        if _template(module) != "pseudopot":
-            continue
+    return basis
+
+
+def _shell_lines(shell: ET.Element) -> list[str]:
+    """One shell as Gaussian prints it: its type, number of primitives and scale factor, then
+    each primitive's exponent and coefficients (two for an SP shell)."""
+    title = [_text(shell, ref) or "" for ref in ("x:itype", "x:ngauss", "x:scale")]
+    lines = [" ".join(title)]
+    columns = [_values(column) for column in shell.iter() if _ref(column) == "x:coeficient"]
+    for i, exponent in enumerate(_values(_first(shell, "x:exponent"))):
+        coefficients = [column[i] for column in columns if i < len(column)]
+        lines.append(" ".join([exponent, *coefficients]))
+    return lines
+
+
+def _pseudopotentials(job: ET.Element) -> dict[int, str]:
+    """The pseudopotentials GFInput prints, {center: terms}, as
+    `gaussian._read_pseudopotentials` keys them."""
+    found: dict[int, str] = {}
+    for module in _modules(job, "pseudopot"):
         for atom in module:
             serial = _text(atom, "cc:serial")
             if serial is None:
                 continue
             if _first(atom, "cc:nopseudo") is not None:
-                ecp[int(serial)] = "No pseudopotential on this center."
+                found[int(serial)] = "No pseudopotential on this center."
                 continue
             lines = [_text(atom, "x:valelectrons") or ""]
-            for params in atom.iter(CML + "module"):
-                if _template(params) != "params":
-                    continue
+            for params in _modules(atom, "params"):
                 lines.append(_text(params, "cc:angmomentum") or "")
                 columns = [
                     _values(_first(params, ref))
                     for ref in ("g:powerofr", "cc:basisexponent", "cc:expcoeff", "g:socoeff")
                 ]
                 lines += [" ".join(row) for row in zip(*columns, strict=False)]
-            ecp[int(serial)] = "\n".join(line for line in lines if line)
-    return basis, ecp
+            found[int(serial)] = "\n".join(line for line in lines if line)
+    return found
 
 
 def _criteria(table: ET.Element) -> tuple[list[Criterion], list[tuple[str, bool]]]:
+    """The convergence table's rows as criteria, and as text with whether each was met."""
     names = table.findtext(f".//{CML}array[@dictRef='g:item']") or ""
     items = [i.strip() for i in names.split("|") if i.strip()]
     values = _values(table.find(f".//{CML}array[@dictRef='g:value']"))
@@ -275,114 +291,154 @@ def _step(job: ET.Element, index: int) -> ParsedStep:
     initialization = _section(job, "cc:initialization")
     calculation = _section(job, "cc:calculation")
     finalization = _section(job, "cc:finalization")
+    # Written only when a job ends normally.
+    archive = next(iter(_modules(job, "l9999.archive")), None)
+    final_molecule = finalization.find(CML + "molecule") if finalization is not None else None
+
     route = _route(initialization)
     if route:
         step.route = gaussian.parse_route(route)
-    titles = [
-        s.text.strip()
-        for m in job.iter(CML + "module")
-        if _template(m) == "l101.title"
-        for s in m.iter(CML + "scalar")
-        if s.text
-    ]
-    step.title = titles[0] if titles else None
+    step.title = _title(job)
+    _charge(initialization, final_molecule, step)
 
-    if initialization is not None:
-        charge = _text(initialization, "g:charge")
-        multiplicity = _text(initialization, "g:mult")
-        if charge is not None and multiplicity is not None:
-            step.charge, step.multiplicity = int(charge), int(multiplicity)
-    final = finalization.find(CML + "molecule") if finalization is not None else None
-    if step.charge is None and final is not None and final.get("formalCharge") is not None:
-        step.charge = int(final.get("formalCharge"))
-        step.multiplicity = int(final.get("spinMultiplicity") or 1)
-
-    # The job's first orientation, then the final structure (ioChem-BD keeps no others).
-    first = None
-    for part in (initialization, calculation):
-        if part is None or first is not None:
-            continue
-        for molecule in part.iter(CML + "molecule"):
-            atoms = _atoms(molecule)
-            if atoms:
-                first = atoms
-                break
-    energies = [
-        _float(s.text)
-        for m in job.iter(CML + "module")
-        if _template(m) == "l502.footer"
-        for s in m.iter(CML + "scalar")
-        if _ref(s) == "g:rbhflyp"
-    ]
-    energies = [e for e in energies if e is not None]
-    archive = next((m for m in job.iter(CML + "module") if _template(m) == "l9999.archive"), None)
-    last_atoms = _atoms(final) if final is not None else []
-    if first:
-        step.geometries.append(first)
-        step.geometry_energies.append(energies[0] if energies else None)
-    if last_atoms and last_atoms != first:
-        step.geometries.append(last_atoms)
-        step.geometry_energies.append(energies[-1] if energies else None)
-    step.geometry_points = [None] * len(step.geometries)
+    energies = _scf_energies(job)
+    first_atoms = _first_structure(initialization, calculation)
+    final_atoms = _atoms(final_molecule) if final_molecule is not None else []
+    _add_structures(first_atoms, final_atoms, energies, step)
     step.scf_energy = energies[-1] if energies else _float(_text(archive, "cc:hfenergy"))
 
-    # Convergence: the optimizer's tables (the last is the final structure's) and its verdict.
-    tables = [m for m in job.iter(CML + "module") if _template(m) == "l103.itemconverge"]
-    said = [
-        (s.text or "").strip()
-        for s in job.iter(CML + "scalar")
-        if _ref(s) == "g:optimization" and s.text
-    ]
-    stationary = any("Stationary point found" in s or "Optimization completed" in s for s in said)
-    lines: list[tuple[str, bool]] = []
-    if tables:
-        found, lines = _criteria(tables[-1])
-        predicted = _float(
-            next((s.text for s in job.iter(CML + "scalar") if _ref(s) == "g:predchange"), None)
-        )
-        if predicted is not None:
-            found.append(Criterion("Predicted energy change", predicted, None, None, "Eh"))
-        if step.geometries:
-            step.geometry_criteria = [[] for _ in step.geometries]
-            step.geometry_criteria[-1] = found
-    if step.job_type in ("optimization", "ts_optimization"):
-        step.optimization_converged = stationary
-        if stationary and step.geometries:
-            step.converged_geometries = [len(step.geometries) - 1]
-    if step.job_type == "frequency" and lines and not stationary:
-        unmet = [text for text, met in lines if not met]
-        step.printed[NOT_STATIONARY] = "; ".join(unmet) or "no stationary point found"
+    _convergence(job, step)
     _held(job, step)
-
-    basis, ecp = _basis(job)
+    basis, pseudopotentials = _basis(job), _pseudopotentials(job)
     if basis and step.geometries:
-        step.basis_definition = gaussian._element_basis(step.geometries[0], basis, ecp)
+        step.basis_definition = gaussian._element_basis(step.geometries[0], basis, pseudopotentials)
     if finalization is not None:
         _frequencies(finalization, step)
         _thermochemistry(finalization, step)
     if archive is not None:
         step.termination = "normal"
-        s2, after = _text(archive, "x:S2"), _text(archive, "x:S2A")
-        if s2 is not None:
-            step.printed[S2] = s2
-            if after is not None:
-                step.printed[S2_AFTER] = after
+        _spin(archive, step)
+    _drop_energy_of_another_kind(step)
+    return step
 
-    method = step.route.method if step.route else None
-    if gaussian.correlated_total_of(method) is not None:
+
+def _title(job: ET.Element) -> str | None:
+    for module in _modules(job, "l101.title"):
+        for scalar in module.iter(CML + "scalar"):
+            if scalar.text:
+                return scalar.text.strip()
+    return None
+
+
+def _charge(
+    initialization: ET.Element | None, final_molecule: ET.Element | None, step: ParsedStep
+) -> None:
+    """The charge and multiplicity as the job starts, else those of its final structure."""
+    if initialization is not None:
+        charge = _text(initialization, "g:charge")
+        multiplicity = _text(initialization, "g:mult")
+        if charge is not None and multiplicity is not None:
+            step.charge, step.multiplicity = int(charge), int(multiplicity)
+    if step.charge is None and final_molecule is not None:
+        charge = final_molecule.get("formalCharge")
+        if charge is not None:
+            step.charge = int(charge)
+            step.multiplicity = int(final_molecule.get("spinMultiplicity") or 1)
+
+
+def _scf_energies(job: ET.Element) -> list[float]:
+    """Every SCF energy of the job, in order; "rbhflyp" is its name whatever the method."""
+    found = []
+    for module in _modules(job, "l502.footer"):
+        for scalar in _scalars(module, "g:rbhflyp"):
+            energy = _float(scalar.text)
+            if energy is not None:
+                found.append(energy)
+    return found
+
+
+def _first_structure(*sections: ET.Element | None) -> list[Atom]:
+    """The job's first orientation, from the first of its sections that has one."""
+    for section in sections:
+        if section is None:
+            continue
+        for molecule in section.iter(CML + "molecule"):
+            atoms = _atoms(molecule)
+            if atoms:
+                return atoms
+    return []
+
+
+def _add_structures(
+    first: list[Atom], final: list[Atom], energies: list[float], step: ParsedStep
+) -> None:
+    """The job's first structure, then its final one if that is another (ioChem-BD keeps no
+    others), with the first and the last SCF energy."""
+    if first:
+        step.geometries.append(first)
+        step.geometry_energies.append(energies[0] if energies else None)
+    if final and final != first:
+        step.geometries.append(final)
+        step.geometry_energies.append(energies[-1] if energies else None)
+    step.geometry_points = [None] * len(step.geometries)
+
+
+def _convergence(job: ET.Element, step: ParsedStep) -> None:
+    """The optimizer's convergence tables (the last is the final structure's) and its verdict,
+    which after a frequency job says whether the structure is a stationary point."""
+    said = [(scalar.text or "").strip() for scalar in _scalars(job, "g:optimization")]
+    stationary = any(
+        "Stationary point found" in text or "Optimization completed" in text for text in said
+    )
+    if step.job_type in ("optimization", "ts_optimization"):
+        step.optimization_converged = stationary
+        if stationary and step.geometries:
+            step.converged_geometries = [len(step.geometries) - 1]
+
+    tables = _modules(job, "l103.itemconverge")
+    if not tables:
+        return
+    criteria, rows = _criteria(tables[-1])
+    changes = _scalars(job, "g:predchange")
+    predicted = _float(changes[0].text) if changes else None
+    if predicted is not None:
+        criteria.append(Criterion("Predicted energy change", predicted, None, None, "Eh"))
+    if step.geometries:
+        step.geometry_criteria = [[] for _ in step.geometries]
+        step.geometry_criteria[-1] = criteria
+    if step.job_type == "frequency" and rows and not stationary:
+        unmet = [text for text, met in rows if not met]
+        step.printed[NOT_STATIONARY] = "; ".join(unmet) or "no stationary point found"
+
+
+def _spin(archive: ET.Element, step: ParsedStep) -> None:
+    """D162: ⟨S²⟩, and its value after annihilation of the first spin contaminant."""
+    before, after = _text(archive, "x:S2"), _text(archive, "x:S2A")
+    if before is not None:
+        step.printed[S2] = before
+        if after is not None:
+            step.printed[S2_AFTER] = after
+
+
+def _drop_energy_of_another_kind(step: ParsedStep) -> None:
+    """The CML keeps only SCF energies. Where the step's own energy is another total, it has
+    none, and says what is missing."""
+    route = step.route
+    if route is None:
+        return
+    if gaussian.correlated_total_of(route.method) is not None:
         step.scf_energy, step.correlated_missing = None, True  # D153: never the reference's
-    elif step.route is not None and step.route.excited:
+    elif route.excited:
         # D327: the energies kept are the ground state's.
         step.scf_energy = None
         step.geometry_energies = [None] * len(step.geometry_energies)
         step.energy_missing = "excited-state energy (not kept in the CML)"
-    elif step.route is not None and step.route.counterpoise:
+    elif route.counterpoise:
         step.scf_energy = None
         step.energy_missing = "counterpoise-corrected energy (not kept in the CML)"
-    elif gaussian.is_oniom(method):
+    elif gaussian.is_oniom(route.method):
         step.scf_energy = None
         step.energy_missing = "ONIOM extrapolated energy (not kept in the CML)"
-    return step
 
 
 def _version(root: ET.Element) -> str | None:

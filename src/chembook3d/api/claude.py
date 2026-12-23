@@ -497,7 +497,7 @@ def _typed(data: str) -> bool:
 
 
 @router.websocket("/terminal")
-async def terminal(websocket: WebSocket) -> None:
+async def terminal(websocket: WebSocket) -> None:  # noqa: C901
     """Messages from the page: {"type": "input", "data": text} and
     {"type": "resize", "rows": n, "cols": n}. To the page: {"type": "output", "data": text},
     then {"type": "exit", "code": n} when Claude Code has ended."""

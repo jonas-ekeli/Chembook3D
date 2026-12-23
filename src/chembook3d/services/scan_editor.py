@@ -666,7 +666,7 @@ def check_pieces(scans: dict[str, Scan], pieces: list[Piece]) -> None:
             raise ScanEditorError(f"A piece of {_name(scan)} runs past its {size} points.")
 
 
-def join(scans: dict[str, Scan], pieces: list[Piece]) -> Joined:
+def join(scans: dict[str, Scan], pieces: list[Piece]) -> Joined:  # noqa: C901
     check_pieces(scans, pieces)
     if not pieces:
         return Joined([], "coordinate", [], "", "", [], [], None, None, "", [])

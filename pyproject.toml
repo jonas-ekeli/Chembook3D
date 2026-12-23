@@ -70,4 +70,15 @@ target-version = "py311"
 extend-exclude = ["docs"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B"]
+# C901 keeps functions short enough to read (docs/architecture.md, "Readable code"). Functions
+# from before the rule carry a `noqa: C901`; RUF100 asks for it back once one has been split.
+select = ["E", "F", "I", "UP", "B", "C901", "RUF100"]
+# Not checked here, but the code says with a `noqa` where it goes against them on purpose.
+external = ["A", "BLE", "N", "PLW", "S", "SIM"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 20
+
+[tool.ruff.lint.per-file-ignores]
+# Installed on Saga by its checksum: any edit, even a comment, means installing it again.
+"src/chembook3d/remote/saga_prepare.py" = ["C901"]

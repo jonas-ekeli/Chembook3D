@@ -13,6 +13,7 @@ hartree exactly as printed.
 import contextlib
 import hashlib
 import re
+from dataclasses import dataclass, field
 from typing import Any
 
 from chembook3d.parsers.common import (
@@ -202,77 +203,94 @@ def _excited_state(name: str, options: list[str]) -> str:
 
 
 def parse_route(text: str) -> Route:
+    """The level of theory and the kind of job that a route section (`# opt B3LYP/def2SVP …`)
+    asks for."""
     route = Route(text=text)
     words = split_route_words(text)
-    keywords: dict[str, list[str]] = {}
-    for word in words:
-        name, options = keyword_of(word)
-        if name == "SCRF" and name in keywords:
-            keywords[name] = keywords[name] + options  # D327: scrf=(solvent=thf) scrf=smd
-        keywords.setdefault(name, options)
-        if name == "IOP":
-            for option in options:
-                key, _, value = option.partition("=")
-                route.iops[key.strip()] = value.strip()
+    keywords = _route_keywords(words)
+    route.iops = _iops(words)
 
-    oniom = next((word for word in words if _ONIOM_WORD.match(word)), None)
-    if oniom is not None:
-        # D161: the layers as written are the method, each with its own basis set; options
-        # such as EmbedCharge change the energy and stay part of it.
-        route.method = _basis_spelling(re.sub(r"\s+", "", oniom).upper())
-    else:
-        for word in words:
-            slash = word.find("/")
-            if _BASIS_WORD.match(word[:slash].upper()):
-                continue  # D327: a basis set and its fitting set, def2SVP/W06
-            if slash > 0 and (
-                not re.search(r"[=(]", word[:slash]) or _METHOD_WITH_OPTIONS.match(word[:slash])
-            ):
-                route.method, route.basis = word[:slash].upper(), word[slash + 1 :].upper()
-                break
-        else:
-            for i, word in enumerate(words):
-                if _BASIS_WORD.match(word.upper()):
-                    method = _beside(words, i)
-                    route.method, route.basis = method and method.upper(), word.upper()
-                    break
-    if route.basis:
-        route.basis = _basis_spelling(route.basis)
-    counterpoise = next((o for k, o in keywords.items() if k.startswith("COUNTERPOISE")), None)
+    route.method, route.basis = _method_and_basis(words)
+    counterpoise = next(
+        (options for name, options in keywords.items() if name.startswith("COUNTERPOISE")), None
+    )
     if counterpoise and counterpoise[0].isdigit():
         route.counterpoise = int(counterpoise[0])  # D161
     route.frequency_scale = _scale_in_route(keywords)  # D163
-
-    if "OPT" in keywords:
-        opt = keywords["OPT"]
-        is_ts = any(o in ("TS", "QST2", "QST3") for o in opt)
-        route.job_type = "ts_optimization" if is_ts else "optimization"
-        route.compound_freq = "FREQ" in keywords
-    elif "FREQ" in keywords:
-        route.job_type = "frequency"
-    elif OTHER_JOB_KEYWORDS & keywords.keys():
-        route.job_type = "other"
-        if "IRC" in keywords:
-            route.irc = keywords["IRC"]
-    else:
-        route.job_type = "single_point"
-
-    if "EMPIRICALDISPERSION" in keywords and keywords["EMPIRICALDISPERSION"]:
+    if keywords.get("EMPIRICALDISPERSION"):
         route.dispersion = keywords["EMPIRICALDISPERSION"][0]
-
-    if "SCRF" in keywords and "CHECK" in keywords["SCRF"]:
+    if "CHECK" in keywords.get("SCRF", []):
         # SCRF=Check (a compound job's frequency step) reads the solvation model from the
         # checkpoint; _carry_forward takes it from the step before.
         route.solvation_model = _FROM_CHECKPOINT
     elif "SCRF" in keywords:
         route.solvation_model, route.solvent = _solvation(keywords["SCRF"])
 
-    excited = next((k for k in _EXCITED_KEYWORDS if k in keywords), None)
+    route.job_type = _job_type(keywords)
+    route.compound_freq = "OPT" in keywords and "FREQ" in keywords
+    if route.job_type == "other":
+        route.irc = keywords.get("IRC")
+    excited = next((name for name in _EXCITED_KEYWORDS if name in keywords), None)
     if excited and _ON_SURFACE & keywords.keys():
         route.excited = _excited_state(excited, keywords[excited])  # D327
     elif excited:
         route.vertical = True
     return route
+
+
+def _route_keywords(words: list[str]) -> dict[str, list[str]]:
+    """Each keyword's options. The first mention of a keyword counts, but SCRF's add up:
+    `scrf=(solvent=thf) scrf=smd` (D327)."""
+    keywords: dict[str, list[str]] = {}
+    for word in words:
+        name, options = keyword_of(word)
+        if name == "SCRF" and name in keywords:
+            keywords[name] = keywords[name] + options
+        keywords.setdefault(name, options)
+    return keywords
+
+
+def _iops(words: list[str]) -> dict[str, str]:
+    """Every IOp of the route, {overlay/option: value}; the last mention counts."""
+    iops: dict[str, str] = {}
+    for name, options in map(keyword_of, words):
+        if name == "IOP":
+            for option in options:
+                key, _, value = option.partition("=")
+                iops[key.strip()] = value.strip()
+    return iops
+
+
+def _job_type(keywords: dict[str, list[str]]) -> str:
+    if "OPT" in keywords:
+        is_ts = any(option in ("TS", "QST2", "QST3") for option in keywords["OPT"])
+        return "ts_optimization" if is_ts else "optimization"
+    if "FREQ" in keywords:
+        return "frequency"
+    if OTHER_JOB_KEYWORDS & keywords.keys():
+        return "other"
+    return "single_point"
+
+
+def _method_and_basis(words: list[str]) -> tuple[str | None, str | None]:
+    """The method and basis set, written `method/basis` or as two words side by side."""
+    oniom = next((word for word in words if _ONIOM_WORD.match(word)), None)
+    if oniom is not None:
+        # D161: the layers as written are the method, each with its own basis set; options
+        # such as EmbedCharge change the energy and stay part of it.
+        return _basis_spelling(re.sub(r"\s+", "", oniom).upper()), None
+    for word in words:
+        method, slash, basis = word.partition("/")
+        if not slash or not method or _BASIS_WORD.match(method.upper()):
+            continue  # def2SVP/W06 (D327) is a basis set and its fitting set, not a method
+        # `scrf=(smd,read=a/b)` holds a slash too, but only a method may have options.
+        if not re.search(r"[=(]", method) or _METHOD_WITH_OPTIONS.match(method):
+            return method.upper(), _basis_spelling(basis.upper())
+    for i, word in enumerate(words):
+        if _BASIS_WORD.match(word.upper()):
+            method = _beside(words, i)
+            return method.upper() if method else None, _basis_spelling(word.upper())
+    return None, None
 
 
 def dispersion_iops(iops: dict[str, str], dispersion: str | None) -> dict[str, str]:
@@ -564,8 +582,31 @@ def _read_checkpoint_structure(lines: list[str], start: int) -> list[Atom]:
     return atoms
 
 
+@dataclass
+class _Structures:
+    """The structures a step prints in one orientation and, for each of them, what the lines
+    after it say about it (D101)."""
+
+    atoms: list[list[Atom]] = field(default_factory=list)
+    energies: list[float | None] = field(default_factory=list)
+    scan_points: list[int | None] = field(default_factory=list)
+    criteria: list[list[Criterion]] = field(default_factory=list)
+    converged: list[int] = field(default_factory=list)  # indexes of the converged structures
+
+    def add(self, atoms: list[Atom], energy: float | None = None) -> None:
+        self.atoms.append(atoms)
+        self.energies.append(energy)
+        self.scan_points.append(None)
+        self.criteria.append([])
+
+    def mark_last_converged(self) -> None:
+        last = len(self.atoms) - 1
+        if last >= 0 and last not in self.converged:
+            self.converged.append(last)
+
+
 class _IrcReader:
-    """D131: reads an IRC job step's points as `_parse_step` meets their lines. A point's
+    """D131: reads an IRC job step's points as `_StepReader` meets their lines. A point's
     structure is the "CURRENT STRUCTURE" printed after it (the corrected point of Gaussian's
     default integrator), else the last structure read (LQA and other predictor-only steps). The
     TS (point 0) of a job reading its geometry from a checkpoint is printed only as the structure
@@ -587,17 +628,9 @@ class _IrcReader:
         self.points: dict[tuple[int, int], list[Any]] = {}
         self.last: tuple[int, int] | None = None
 
-    def read(
-        self,
-        lines: list[str],
-        i: int,
-        orientations: dict[str, list[list[Atom]]],
-        energies: dict[str, list[float | None]],
-        points: dict[str, list[int | None]],
-        criteria: dict[str, list[list[Criterion]]],
-    ) -> bool:
-        """Reads lines[i] if it is one of the IRC's (a structure it adds lengthens every
-        per-structure list). Returns whether the line was the IRC's."""
+    def read(self, lines: list[str], i: int, structures: dict[str, _Structures]) -> bool:
+        """Reads lines[i] if it is one of the IRC's, adding the structure it finds to
+        `structures` (by orientation). Returns whether the line was the IRC's."""
         line = lines[i]
         if (match := _IRC_POINT_RE.match(line)) is not None:
             number, path = int(match.group(1)), int(match.group(2))
@@ -608,12 +641,14 @@ class _IrcReader:
             if i + 1 < len(lines) and lines[i + 1].strip() == "CURRENT STRUCTURE":
                 atoms = _read_current_structure(lines, i + 1)
             if atoms:
-                for name in [n for n in _ORIENTATIONS if orientations[n]] or [_ORIENTATIONS[0]]:
-                    orientations[name].append(atoms)
-                    energies[name].append(self.corrected)
-                    points[name].append(None)
-                    criteria[name].append([])
-            last = {n: len(orientations[n]) - 1 for n in _ORIENTATIONS if orientations[n]}
+                printed = [name for name in _ORIENTATIONS if structures[name].atoms]
+                for name in printed or [_ORIENTATIONS[0]]:
+                    structures[name].add(atoms, self.corrected)
+            last = {
+                name: len(structures[name].atoms) - 1
+                for name in _ORIENTATIONS
+                if structures[name].atoms
+            }
             structure: dict[str, int] | None = last or None  # None: the checkpoint's TS
             self.corrected = None
             self.points[(path, number)] = [structure, None]
@@ -758,312 +793,470 @@ def _excited_missing(route: Route, counterpoise: bool, oniom: bool) -> str | Non
     return None
 
 
-def _parse_step(
-    lines: list[str], index: int, before: Route | None = None
-) -> tuple[ParsedStep, list[Atom] | None]:
-    """`before`: the route of the step this internal step of a compound job follows. Returns
-    the step, and the standard orientation its normal modes are printed in (the last one
-    before them, D325) when the step's geometry is another one's; None when it is not."""
-    step = ParsedStep(index=index)
-    route_text, step.title = _read_route_and_title(lines)
-    if route_text:
-        step.route = parse_route(route_text)
-        _with_epsilon(step.route, lines)
+def _fortran_float(text: str) -> float:
+    """A number as Gaussian prints it, with D for the exponent of a double."""
+    return float(text.replace("D", "E"))
+
+
+class _StepReader:
+    """Reads one job step of an output, line by line.
+
+    `read` shows each line to the `_read_…` methods in the order of `_LINE_READERS`; the first
+    one that knows the line keeps what it says and returns True. A method that reads a whole
+    table moves `self.next_line` past it. Gaussian prints a structure first and then its energy,
+    its scan point and its convergence, so those belong to the last structure read. When the
+    lines run out, the `_settle_…` methods decide what the step's own energy, geometry and
+    constraints are."""
+
+    def __init__(self, lines: list[str], index: int, before: Route | None = None):
+        """`before`: the route of the step this internal step of a compound job follows."""
+        self.lines = lines
+        self.next_line = 0
+        self.step = ParsedStep(index=index)
+        route_text, self.step.title = _read_route_and_title(lines)
+        if route_text:
+            self.step.route = self._read_route(route_text, before)
+        route = self.step.route
+
+        self.structures = {name: _Structures() for name in _ORIENTATIONS}
+        self.irc = _IrcReader(route) if route and route.irc is not None else None
+
+        # The printed totals that can be the step's energy instead of the SCF energy;
+        # `_settle_energy` says which one counts.
+        # D327: on an excited state's surface, that state's total, never the SCF's.
+        self.excited = route.excited if route else None
+        self.excited_total: float | None = None
+        # D153: a correlated method's own total, by the name Gaussian prints it under.
+        self.correlated_name = (
+            correlated_total_of(route.method) if route and not self.excited else None
+        )
+        self.correlated_total: float | None = None
+        # D161: a counterpoise job's corrected total. While a fragment's own calculation is
+        # being read, its structure and energies are not the complex's.
+        self.counterpoise = route.counterpoise if route else None
+        self.in_fragment = False
+        self.corrected_total: float | None = None
+        # D161: an ONIOM job's extrapolated total.
+        self.oniom = route is not None and is_oniom(route.method)
+        self.oniom_total: float | None = None
+
+        # D158: the last convergence table printed (each line, whether it was met) and whether
+        # Gaussian then said "Stationary point found": after a frequency job it judges the
+        # structure with the Hessian just computed.
+        self.convergence_table: list[tuple[str, bool]] = []
+        self.stationary = False
+        # The structure, in the standard orientation, that the normal modes were printed for.
+        self.modes_structure: list[Atom] | None = None
+
+        # D135, D157: the scanned coordinates and everything held in place, from the parameter
+        # table Gaussian prints, else from the ModRedundant input it echoes; and the number of
+        # frozen atoms (-1 in the molecule specification).
+        self.scanned_in_table: list[list[int]] = []
+        self.scanned_in_input: list[list[int]] = []
+        self.held_in_table: list[str] = []
+        self.held_in_input: list[str] = []
+        self.frozen_atoms = 0
+
+        self.basis: dict[int, str] = {}
+        self.pseudopotentials: dict[int, str] = {}
+
+    def _read_route(self, text: str, before: Route | None) -> Route:
+        route = parse_route(text)
+        _with_epsilon(route, self.lines)
         if (
             before is not None
             and before.excited
-            and not step.route.excited
-            and any(line.startswith(_EXCITED_TOTAL) for line in lines)
+            and not route.excited
+            and any(line.startswith(_EXCITED_TOTAL) for line in self.lines)
         ):
-            step.route.excited = before.excited  # D327: its own route need not repeat TD
+            route.excited = before.excited  # D327: its own route need not repeat TD
+        return route
 
-    orientations: dict[str, list[list[Atom]]] = {name: [] for name in _ORIENTATIONS}
-    # D101: per orientation, the energy and scan point of each structure and the converged ones.
-    energies: dict[str, list[float | None]] = {name: [] for name in _ORIENTATIONS}
-    points: dict[str, list[int | None]] = {name: [] for name in _ORIENTATIONS}
-    converged: dict[str, list[int]] = {name: [] for name in _ORIENTATIONS}
-    criteria: dict[str, list[list[Criterion]]] = {name: [] for name in _ORIENTATIONS}
-    basis: dict[int, str] = {}
-    ecp: dict[int, str] = {}
-    frequencies: list[float] = []
-    standard: list[Atom] | None = None
-    irc = _IrcReader(step.route) if step.route and step.route.irc is not None else None
-    scanned_table: list[list[int]] = []
-    scanned_input: list[list[int]] = []
-    # D157: scanned and frozen coordinates from the parameter table, else the ModRedundant
-    # input, and the number of frozen atoms (-1 in the molecule specification).
-    held_table: list[str] = []
-    held_input: list[str] = []
-    frozen_atoms = 0
-    # D327: on an excited state's surface, that state's total, never the SCF's.
-    excited = step.route.excited if step.route else None
-    excited_total: float | None = None
-    wanted = correlated_total_of(step.route.method) if step.route and not excited else None
-    correlated: float | None = None
-    # D161: a counterpoise job's corrected total and whether a fragment's own calculation is
-    # being read (its structure and energies are not the complex's); an ONIOM job's total.
-    counterpoise = step.route.counterpoise if step.route else None
-    in_fragment = False
-    corrected: float | None = None
-    oniom = step.route is not None and is_oniom(step.route.method)
-    extrapolated: float | None = None
-    # D158: the last convergence table printed (each line, whether it was met) and whether
-    # Gaussian then said "Stationary point found": after a frequency job it judges the
-    # structure with the Hessian just computed.
-    table: list[tuple[str, bool]] = []
-    stationary = False
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        if irc is not None and irc.read(lines, i, orientations, energies, points, criteria):
-            pass
-        elif line.startswith(_COUNTERPOISE_FRAGMENT):
-            in_fragment = True
-            counterpoise = counterpoise or 2
-        elif in_fragment and line.strip() in _ORIENTATIONS:
-            i = _read_orientation(lines, i)[1]  # a fragment's structure, ghost atoms left out
-            continue
-        elif in_fragment and (
-            line.startswith((" SCF Done:", " <Sx>=", " S**2 before annihilation"))
-            or (wanted and _correlated_total(line, wanted))
-        ):
-            pass  # a fragment's energy and spin (D161)
-        elif (match := _COUNTERPOISE_RE.match(line)) is not None:
-            in_fragment = False
-            corrected, step.printed["energy"] = (
-                float(match.group(1).replace("D", "E")),
-                line.strip(),
+    def read(self) -> tuple[ParsedStep, list[Atom] | None]:
+        """The step, and the standard orientation its normal modes are printed in (the last one
+        before them, D325) when the step's geometry is another one's; None when it is not."""
+        while self.next_line < len(self.lines):
+            line = self.lines[self.next_line]
+            self.next_line += 1
+            for read_line in self._LINE_READERS:
+                if read_line(self, line):
+                    break
+
+        self._settle_stationary()
+        self._settle_energy()
+        orientation = self._settle_geometries()
+        self._settle_scan_and_constraints()
+        self._settle_convergence()
+        if self.basis and self.step.geometries:
+            self.step.basis_definition = _element_basis(
+                self.step.geometries[0], self.basis, self.pseudopotentials
             )
-            for name in _ORIENTATIONS:
-                if energies[name]:
-                    energies[name][-1] = corrected
-        elif (match := _BSSE_RE.match(line)) is not None:
-            step.printed[BSSE] = match.group(1).replace("D", "E")
-        elif oniom and (match := _ONIOM_RE.match(line)) is not None:
-            extrapolated, step.printed["energy"] = (
-                float(match.group(1).replace("D", "E")),
-                line.strip(),
-            )
-            for name in _ORIENTATIONS:
-                if energies[name]:
-                    energies[name][-1] = extrapolated
-        elif step.charge is None and (match := _CHARGE_RE.match(line)):
-            step.charge, step.multiplicity = int(match.group(1)), int(match.group(2))
-        elif line.strip() in _ORIENTATIONS:
-            atoms, i = _read_orientation(lines, i)
-            if atoms:
-                orientations[line.strip()].append(atoms)
-                energies[line.strip()].append(None)
-                points[line.strip()].append(None)
-                criteria[line.strip()].append([])
-            continue
-        elif line.startswith(" SCF Done:") and len(line.split()) > 4:
-            step.scf_energy = float(line.split()[4])
+        return self.step, self.modes_structure if orientation != _STANDARD else None
+
+    # ---------- one line at a time ----------
+
+    @property
+    def _this_line(self) -> int:
+        """The index of the line being read; `next_line` is already past it."""
+        return self.next_line - 1
+
+    def _printed_so_far(self) -> list[_Structures]:
+        """The orientations that hold a structure for a line to say something about."""
+        return [found for found in self.structures.values() if found.atoms]
+
+    def _set_last_energy(self, energy: float | None) -> None:
+        for found in self._printed_so_far():
+            found.energies[-1] = energy
+
+    def _read_irc_line(self, line: str) -> bool:
+        return self.irc is not None and self.irc.read(self.lines, self._this_line, self.structures)
+
+    def _read_fragment_line(self, line: str) -> bool:
+        """D161: a counterpoise fragment's structure, energy and spin are passed over."""
+        if line.startswith(_COUNTERPOISE_FRAGMENT):
+            self.in_fragment = True
+            self.counterpoise = self.counterpoise or 2
+            return True
+        if not self.in_fragment:
+            return False
+        if line.strip() in _ORIENTATIONS:  # ghost atoms are left out of it
+            self.next_line = _read_orientation(self.lines, self._this_line)[1]
+            return True
+        return line.startswith((" SCF Done:", " <Sx>=", " S**2 before annihilation")) or bool(
+            self.correlated_name and _correlated_total(line, self.correlated_name)
+        )
+
+    def _read_combined_energy(self, line: str) -> bool:
+        """D161: the total of a job made up of several calculations: counterpoise or ONIOM."""
+        if match := _COUNTERPOISE_RE.match(line):
+            self.in_fragment = False
+            self.corrected_total = _fortran_float(match.group(1))
+            self.step.printed["energy"] = line.strip()
+            self._set_last_energy(self.corrected_total)
+        elif match := _BSSE_RE.match(line):
+            self.step.printed[BSSE] = match.group(1).replace("D", "E")
+        elif self.oniom and (match := _ONIOM_RE.match(line)):
+            self.oniom_total = _fortran_float(match.group(1))
+            self.step.printed["energy"] = line.strip()
+            self._set_last_energy(self.oniom_total)
+        else:
+            return False
+        return True
+
+    def _read_charge(self, line: str) -> bool:
+        if self.step.charge is None and (match := _CHARGE_RE.match(line)):
+            self.step.charge, self.step.multiplicity = int(match.group(1)), int(match.group(2))
+            return True
+        return False
+
+    def _read_structure(self, line: str) -> bool:
+        orientation = line.strip()
+        if orientation not in _ORIENTATIONS:
+            return False
+        atoms, self.next_line = _read_orientation(self.lines, self._this_line)
+        if atoms:
+            self.structures[orientation].add(atoms)
+        return True
+
+    def _read_energy(self, line: str) -> bool:
+        if line.startswith(" SCF Done:") and len(line.split()) > 4:
+            self.step.scf_energy = float(line.split()[4])
             # D161: a new structure's (or layer's) SCF: its own total is still to come.
-            corrected = extrapolated = None
-            for name in _ORIENTATIONS:
-                if energies[name] and not excited:
-                    energies[name][-1] = step.scf_energy
-        elif excited and (match := _EXCITED_RE.match(line)) is not None:
-            excited_total = float(match.group(2).replace("D", "E"))
-            step.energy_label, step.printed["energy"] = match.group(1), line.strip()
-            for name in _ORIENTATIONS:
-                if energies[name]:
-                    energies[name][-1] = excited_total
-        elif wanted and (total := _correlated_total(line, wanted)) is not None:
-            (step.energy_label, correlated), step.printed["energy"] = total, line.strip()
-            for name in _ORIENTATIONS:
-                if energies[name]:
-                    energies[name][-1] = correlated
-        elif (match := _ANNIHILATION_RE.match(line)) is not None:
-            # D162: the last one of the step counts, as the step's energy does.
-            step.printed[S2], step.printed[S2_AFTER] = match.group(1), match.group(2)
-        elif line.startswith(" <Sx>=") and (match := _S2_RE.search(line)) is not None:
-            step.printed[S2] = match.group(1)
-            step.printed.pop(S2_AFTER, None)  # its own annihilation line follows, if any
-        elif "Optimization completed." in line or "-- Stationary point found." in line:
-            step.optimization_converged = True
-            stationary = True
-            for name in _ORIENTATIONS:
-                last = len(orientations[name]) - 1
-                if last >= 0 and last not in converged[name]:
-                    converged[name].append(last)
+            self.corrected_total = self.oniom_total = None
+            if not self.excited:
+                self._set_last_energy(self.step.scf_energy)
+        elif self.excited and (match := _EXCITED_RE.match(line)):
+            self.excited_total = _fortran_float(match.group(2))
+            self.step.energy_label = match.group(1)
+            self.step.printed["energy"] = line.strip()
+            self._set_last_energy(self.excited_total)
+        elif self.correlated_name and (total := _correlated_total(line, self.correlated_name)):
+            self.step.energy_label, self.correlated_total = total
+            self.step.printed["energy"] = line.strip()
+            self._set_last_energy(self.correlated_total)
+        else:
+            return False
+        return True
+
+    def _read_spin(self, line: str) -> bool:
+        """D162: the last value of the step counts, as the step's energy does."""
+        printed = self.step.printed
+        if match := _ANNIHILATION_RE.match(line):
+            printed[S2], printed[S2_AFTER] = match.group(1), match.group(2)
+        elif line.startswith(" <Sx>=") and (match := _S2_RE.search(line)):
+            printed[S2] = match.group(1)
+            printed.pop(S2_AFTER, None)  # its own annihilation line follows, if any
+        else:
+            return False
+        return True
+
+    def _read_convergence(self, line: str) -> bool:
+        """The optimizer's convergence table, which belongs to the structure the forces were
+        computed on: the last one (D123b)."""
+        if "Optimization completed." in line or "-- Stationary point found." in line:
+            self.step.optimization_converged = True
+            self.stationary = True
+            for found in self.structures.values():
+                found.mark_last_converged()
         elif line.split() == ["Item", "Value", "Threshold", "Converged?"]:
-            table, stationary = [], False
-        elif (match := _CRITERION_RE.match(line)) is not None:
-            # The table belongs to the structure the forces were computed on: the last one.
-            size, kind = match.group(1), match.group(2)
-            table.append((" ".join(line.split()), match.group(5) == "YES"))
-            try:
-                value, threshold = (float(match.group(k).replace("D", "E")) for k in (3, 4))
-            except ValueError:  # ******** for a value too large to print
-                pass
-            else:
-                found = Criterion(
-                    f"{size} {kind.lower()}",
-                    value,
-                    threshold,
-                    match.group(5) == "YES",
-                    _UNITS[kind],
+            self.convergence_table, self.stationary = [], False
+        elif match := _CRITERION_RE.match(line):
+            size, kind, value, threshold, answer = match.groups()
+            met = answer == "YES"
+            self.convergence_table.append((" ".join(line.split()), met))
+            with contextlib.suppress(ValueError):  # ******** for a value too large to print
+                self._add_criterion(
+                    Criterion(
+                        f"{size} {kind.lower()}",
+                        _fortran_float(value),
+                        _fortran_float(threshold),
+                        met,
+                        _UNITS[kind],
+                    )
                 )
-                for name in _ORIENTATIONS:
-                    if criteria[name]:
-                        criteria[name][-1].append(found)
-        elif (match := _PREDICTED_RE.match(line)) is not None:
-            try:
-                value = float(match.group(1).replace("D", "E"))
-            except ValueError:
-                pass
-            else:
-                found = Criterion("Predicted energy change", value, None, None, "Eh")
-                for name in _ORIENTATIONS:
-                    if criteria[name]:
-                        criteria[name][-1].append(found)
-        elif (match := _SCAN_PARAMETER_RE.match(line)) is not None:
-            atoms = [int(a) for a in match.group(1).split(",")]
-            if atoms not in scanned_table:
-                scanned_table.append(atoms)
-            held_table.append(f"scan {line.split()[2]}")
-        elif (match := _FROZEN_PARAMETER_RE.match(line)) is not None:
-            held_table.append(f"frozen {match.group(1)}")
+        elif match := _PREDICTED_RE.match(line):
+            with contextlib.suppress(ValueError):
+                change = _fortran_float(match.group(1))
+                self._add_criterion(Criterion("Predicted energy change", change, None, None, "Eh"))
+        else:
+            return False
+        return True
+
+    def _add_criterion(self, criterion: Criterion) -> None:
+        for found in self._printed_so_far():
+            found.criteria[-1].append(criterion)
+
+    def _read_held_coordinates(self, line: str) -> bool:
+        """D135, D157: the coordinates a scan drives and whatever else is held in place."""
+        if match := _SCAN_PARAMETER_RE.match(line):
+            _add_new(self.scanned_in_table, [int(atom) for atom in match.group(1).split(",")])
+            self.held_in_table.append(f"scan {line.split()[2]}")
+        elif match := _FROZEN_PARAMETER_RE.match(line):
+            self.held_in_table.append(f"frozen {match.group(1)}")
         elif line.startswith(_MODREDUNDANT):
-            held_input += _held_in_modredundant(lines, i + 1)
-        elif (match := _FROZEN_ATOMS_RE.search(line)) is not None:
-            frozen_atoms = max(frozen_atoms, int(match.group(1)) + int(match.group(2)))
-        elif (match := _SCAN_LINE_RE.match(line)) is not None:
-            atoms = [int(a) for a in match.group(1).split()]
-            if atoms not in scanned_input:
-                scanned_input.append(atoms)
-        elif (match := _SCAN_POINT_RE.match(line)) is not None:
-            step.scan = "relaxed"
-            for name in _ORIENTATIONS:
-                if points[name]:
-                    points[name][-1] = int(match.group(1))
+            self.held_in_input += _held_in_modredundant(self.lines, self.next_line)
+        elif match := _FROZEN_ATOMS_RE.search(line):
+            count = int(match.group(1)) + int(match.group(2))
+            self.frozen_atoms = max(self.frozen_atoms, count)
+        elif match := _SCAN_LINE_RE.match(line):
+            _add_new(self.scanned_in_input, [int(atom) for atom in match.group(1).split()])
+        else:
+            return False
+        return True
+
+    def _read_scan_progress(self, line: str) -> bool:
+        if match := _SCAN_POINT_RE.match(line):
+            self.step.scan = "relaxed"
+            for found in self._printed_so_far():
+                found.scan_points[-1] = int(match.group(1))
         elif line.startswith(" Summary of the potential surface scan"):
-            step.scan = "rigid"
-        elif line.startswith(" General basis read from cards"):
-            basis = _read_general_basis(lines, i)
+            self.step.scan = "rigid"
+        else:
+            return False
+        return True
+
+    def _read_basis(self, line: str) -> bool:
+        if line.startswith(" General basis read from cards"):
+            self.basis = _read_general_basis(self.lines, self._this_line)
         elif line.strip() == "Pseudopotential Parameters":
-            ecp = _read_pseudopotentials(lines, i)
-        elif re.match(r"^ Frequencies --\s", line):  # HPModes blocks use '---' and are skipped
-            values = [float(v) for v in line.split()[2:]]
-            frequencies += values
-            standard = orientations[_STANDARD][-1] if orientations[_STANDARD] else None
-            i = _read_mode_block(lines, i, len(values), step)
-            continue
-        elif (match := _SCALED_BY_RE.search(line)) is not None:
-            step.printed[FREQUENCY_SCALE] = match.group(1)  # D163
-        elif (match := _TEMPERATURE_RE.match(line)) is not None:
-            step.thermo["temperature"] = float(match.group(1))
-            step.thermo["pressure"] = float(match.group(2))
-            step.printed["temperature"] = line.strip()
-        elif line.startswith(" Rotational symmetry number"):
-            step.thermo["symmetry_number"] = int(line.split()[3].split(".")[0])
+            self.pseudopotentials = _read_pseudopotentials(self.lines, self._this_line)
+        else:
+            return False
+        return True
+
+    def _read_frequencies(self, line: str) -> bool:
+        if re.match(r"^ Frequencies --\s", line):  # HPModes blocks use '---' and are skipped
+            values = [float(value) for value in line.split()[2:]]
+            self.step.frequencies += values
+            standard = self.structures[_STANDARD].atoms
+            self.modes_structure = standard[-1] if standard else None
+            self.next_line = _read_mode_block(self.lines, self._this_line, len(values), self.step)
+        elif match := _SCALED_BY_RE.search(line):
+            self.step.printed[FREQUENCY_SCALE] = match.group(1)  # D163
+        else:
+            return False
+        return True
+
+    def _read_rotation(self, line: str) -> bool:
+        """What the rigid-rotor part of the thermochemistry is computed from."""
+        thermo = self.step.thermo
+        if line.startswith(" Rotational symmetry number"):
+            thermo["symmetry_number"] = int(line.split()[3].split(".")[0])
         elif line.startswith(" Rotational temperature"):
             values = line.split(")", 1)[-1].split()
             try:
-                step.thermo["rotational_temperatures"] = [float(v) for v in values]
+                thermo["rotational_temperatures"] = [float(value) for value in values]
             except ValueError:
-                step.thermo["rotational_temperatures"] = None  # '*****' for linear molecules
+                thermo["rotational_temperatures"] = None  # '*****' for linear molecules
         elif line.startswith(" Rotational constants (GHZ):"):
-            try:
-                step.thermo["rotational_constants"] = [float(v) for v in line.split()[3:]]
-            except ValueError:
-                pass
+            with contextlib.suppress(ValueError):
+                thermo["rotational_constants"] = [float(value) for value in line.split()[3:]]
         elif line.startswith(" Full point group"):
-            step.thermo["point_group"] = line.split()[3]
-        elif line.startswith(" Normal termination of Gaussian"):
-            step.termination = "normal"
-        elif _SCF_FAILED_RE.search(line):
-            step.scf_failed = True  # D272f: the SCF did not converge
+            thermo["point_group"] = line.split()[3]
         else:
-            for key, pattern in _THERMO_RE.items():
-                if (match := pattern.match(line)) is not None:
-                    step.thermo[key] = float(match.group(1).replace("D", "E"))
-                    step.printed[key] = line.strip()
-                    break
-        i += 1
+            return False
+        return True
 
-    step.frequencies = frequencies
-    if step.job_type == "frequency" and table and not stationary:
-        # D158: W-FREQ-NONSTAT, kept with the printed lines as the criteria not met.
-        unmet = [text for text, met in table if not met]
-        step.printed[NOT_STATIONARY] = "; ".join(unmet) or "no stationary point found"
-    if wanted is not None:
-        # D153: the step's energy is the method's own total; never its SCF reference's.
-        step.scf_energy = correlated
-        step.correlated_missing = correlated is None
-    if counterpoise:
-        # D161: the counterpoise-corrected total, never a fragment's energy; the BSSE is kept.
-        step.scf_energy, step.correlated_missing = corrected, False
+    def _read_thermochemistry(self, line: str) -> bool:
+        thermo, printed = self.step.thermo, self.step.printed
+        if match := _TEMPERATURE_RE.match(line):
+            thermo["temperature"] = float(match.group(1))
+            thermo["pressure"] = float(match.group(2))
+            printed["temperature"] = line.strip()
+            return True
+        for key, pattern in _THERMO_RE.items():
+            if match := pattern.match(line):
+                thermo[key] = _fortran_float(match.group(1))
+                printed[key] = line.strip()
+                return True
+        return False
+
+    def _read_ending(self, line: str) -> bool:
+        if line.startswith(" Normal termination of Gaussian"):
+            self.step.termination = "normal"
+        elif _SCF_FAILED_RE.search(line):
+            self.step.scf_failed = True  # D272f: the SCF did not converge
+        else:
+            return False
+        return True
+
+    # The order matters: an IRC's points and a counterpoise fragment's results look like the
+    # step's own, so their readers come first.
+    _LINE_READERS = (
+        _read_irc_line,
+        _read_fragment_line,
+        _read_combined_energy,
+        _read_charge,
+        _read_structure,
+        _read_energy,
+        _read_spin,
+        _read_convergence,
+        _read_held_coordinates,
+        _read_scan_progress,
+        _read_basis,
+        _read_frequencies,
+        _read_rotation,
+        _read_thermochemistry,
+        _read_ending,
+    )
+
+    # ---------- when every line has been read ----------
+
+    def _settle_stationary(self) -> None:
+        """D158: W-FREQ-NONSTAT, kept with the printed lines as the criteria not met."""
+        table = self.convergence_table
+        if self.step.job_type == "frequency" and table and not self.stationary:
+            unmet = [text for text, met in table if not met]
+            self.step.printed[NOT_STATIONARY] = "; ".join(unmet) or "no stationary point found"
+
+    def _settle_energy(self) -> None:
+        """Makes the step's energy the total its method defines. When the output does not print
+        that total the step has no energy, and says what is missing."""
+        step = self.step
+        if self.correlated_name is not None:
+            # D153: the step's energy is the method's own total; never its SCF reference's.
+            step.scf_energy = self.correlated_total
+            step.correlated_missing = self.correlated_total is None
+        if self.counterpoise:
+            self._settle_counterpoise_energy()
+        elif self.oniom:
+            self._settle_oniom_energy()
+        elif step.route is not None and step.route.vertical and self.correlated_name is None:
+            # D327: excitations at one structure; the ground state's energy stays the step's.
+            step.energy_label = "E(SCF), ground state"
+        if self.excited:
+            self._settle_excited_energy()
+
+    def _settle_counterpoise_energy(self) -> None:
+        """D161: the counterpoise-corrected total, never a fragment's energy; the BSSE is
+        kept."""
+        step = self.step
+        step.scf_energy, step.correlated_missing = self.corrected_total, False
         step.energy_label = "E(counterpoise)"
-        if corrected is None:
+        if self.corrected_total is None:
             step.printed.pop(BSSE, None)
             step.printed.pop("energy", None)
             step.energy_missing = (
-                f"counterpoise-corrected energy (Counterpoise={counterpoise}: not printed, the "
-                "job may have been cut off; the complex and fragment energies are not used)"
+                f"counterpoise-corrected energy (Counterpoise={self.counterpoise}: not printed, "
+                "the job may have been cut off; the complex and fragment energies are not used)"
             )
-    elif oniom:
-        # D161: the ONIOM extrapolated total, never one layer's energy.
-        step.scf_energy, step.correlated_missing = extrapolated, False
+
+    def _settle_oniom_energy(self) -> None:
+        """D161: the ONIOM extrapolated total, never one layer's energy."""
+        step = self.step
+        step.scf_energy, step.correlated_missing = self.oniom_total, False
         step.energy_label = "E(ONIOM)"
-        if extrapolated is None:
+        if self.oniom_total is None:
             step.printed.pop("energy", None)
             step.energy_missing = (
                 "ONIOM extrapolated energy (not printed, the job may have been cut off; the "
                 "layer energies are not used)"
             )
-    elif step.route is not None and step.route.vertical and wanted is None:
-        # D327: excitations at one structure; the ground state's energy stays the step's.
-        step.energy_label = "E(SCF), ground state"
-    if excited:
-        # D327: the total of the state the job follows, never the ground state's SCF energy.
-        step.scf_energy, step.correlated_missing = excited_total, False
-        unusable = _excited_missing(step.route, bool(counterpoise), oniom)
-        if unusable or excited_total is None:
+
+    def _settle_excited_energy(self) -> None:
+        """D327: the total of the state the job follows, never the ground state's SCF energy."""
+        step = self.step
+        step.scf_energy, step.correlated_missing = self.excited_total, False
+        unusable = _excited_missing(step.route, bool(self.counterpoise), self.oniom)
+        if unusable or self.excited_total is None:
+            reason = unusable or "E(TD-HF/TD-DFT) or E(CIS/TDA) not printed"
             step.scf_energy = step.energy_label = None
-            step.printed = {k: v for k, v in step.printed.items() if k not in ("energy", BSSE)}
+            step.printed.pop("energy", None)
+            step.printed.pop(BSSE, None)
             step.energy_missing = (
-                f"excited-state energy ({excited}: "
-                + (unusable or "E(TD-HF/TD-DFT) or E(CIS/TDA) not printed")
-                + "; the ground state's SCF energy is not used)"
+                f"excited-state energy ({self.excited}: {reason}; the ground state's SCF energy "
+                "is not used)"
             )
         if unusable:
-            energies = {name: [None] * len(found) for name, found in energies.items()}
-    if not frequencies and orientations[_STANDARD]:
-        standard = orientations[_STANDARD][-1]
-    chosen = None
-    for name in _ORIENTATIONS:
-        if orientations[name]:
-            chosen = name
-            step.geometries = orientations[name]
-            step.geometry_energies = energies[name]
-            step.geometry_points = points[name]
-            step.converged_geometries = converged[name]
-            if any(criteria[name]):
-                step.geometry_criteria = criteria[name]
-            break
-    if irc is not None:
-        irc.finish(step, chosen)
-    if step.scan == "rigid":  # every structure of a rigid scan is one of its points
-        step.geometry_points = list(range(1, len(step.geometries) + 1))
-        step.converged_geometries = list(range(len(step.geometries)))
-    if step.scan:
-        step.scan_coordinates = scanned_table or scanned_input
-    for held in held_table or held_input:
-        add_constraint(step, held)
-    if frozen_atoms:
-        add_constraint(step, f"{frozen_atoms} frozen atom{'s' if frozen_atoms > 1 else ''}")
-    if step.scan and not any(c.startswith("scan") for c in step.constraints):
-        add_constraint(step, f"{step.scan} scan")
-    if step.job_type in ("optimization", "ts_optimization") and not step.optimization_converged:
-        step.optimization_converged = False
-    elif step.job_type not in ("optimization", "ts_optimization"):
-        step.optimization_converged = None
-    if basis and step.geometries:
-        step.basis_definition = _element_basis(step.geometries[0], basis, ecp)
-    return step, standard if chosen != _STANDARD else None
+            for found in self.structures.values():
+                found.energies = [None] * len(found.energies)
+
+    def _settle_geometries(self) -> str | None:
+        """Takes the step's structures from the first orientation that has any, and returns
+        that orientation's name."""
+        step = self.step
+        standard = self.structures[_STANDARD].atoms
+        if not step.frequencies and standard:
+            self.modes_structure = standard[-1]
+        chosen = next((name for name in _ORIENTATIONS if self.structures[name].atoms), None)
+        if chosen is not None:
+            found = self.structures[chosen]
+            step.geometries = found.atoms
+            step.geometry_energies = found.energies
+            step.geometry_points = found.scan_points
+            step.converged_geometries = found.converged
+            if any(found.criteria):
+                step.geometry_criteria = found.criteria
+        if self.irc is not None:
+            self.irc.finish(step, chosen)
+        return chosen
+
+    def _settle_scan_and_constraints(self) -> None:
+        step = self.step
+        if step.scan == "rigid":  # every structure of a rigid scan is one of its points
+            step.geometry_points = list(range(1, len(step.geometries) + 1))
+            step.converged_geometries = list(range(len(step.geometries)))
+        if step.scan:
+            step.scan_coordinates = self.scanned_in_table or self.scanned_in_input
+        for held in self.held_in_table or self.held_in_input:
+            add_constraint(step, held)
+        if self.frozen_atoms:
+            plural = "s" if self.frozen_atoms > 1 else ""
+            add_constraint(step, f"{self.frozen_atoms} frozen atom{plural}")
+        if step.scan and not any(held.startswith("scan") for held in step.constraints):
+            add_constraint(step, f"{step.scan} scan")
+
+    def _settle_convergence(self) -> None:
+        """An optimization that never said it converged did not; any other step has no answer."""
+        if self.step.job_type not in ("optimization", "ts_optimization"):
+            self.step.optimization_converged = None
+        elif not self.step.optimization_converged:
+            self.step.optimization_converged = False
+
+
+def _add_new(found: list[list[int]], atoms: list[int]) -> None:
+    if atoms not in found:
+        found.append(atoms)
 
 
 def _read_mode_block(lines: list[str], start: int, count: int, step: ParsedStep) -> int:
@@ -1132,7 +1325,7 @@ def parse(text: str) -> ParsedFile:
     frames = []
     for n, (chunk, internal_next) in enumerate(chunks, start=1):
         continues = n > 1 and chunks[n - 2][1]
-        step, standard = _parse_step(chunk, n, steps[-1].route if continues else None)
+        step, standard = _StepReader(chunk, n, steps[-1].route if continues else None).read()
         frames.append(standard)
         if internal_next and step.termination != "normal":
             # A compound route's first step has no termination line of its own; the next
