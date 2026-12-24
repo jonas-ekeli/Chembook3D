@@ -1023,7 +1023,7 @@ The cloud brief these once fed ended with D318c; the local recipe uses the same 
   `tests/test_saga_watch.py` and `test_saga_watcher_follows_the_agents_node_jobs` in
   `tests/test_remote.py`.
 - Verifying a Saga node TS or minimum and its single point (D272d–f, FR-SSH-28):
-  `remote/saga_verify.py` `verify` judges an output's bytes (steps from `parsers/gaussian.py`,
+  `remote/saga_verify.py` `verify` (class `_OutputCheck`) judges an output's bytes (steps from `parsers/gaussian.py`,
   the mode from `preopt_modes._frequency_evidence`, the displaced geometry from `_displaced`;
   D302d: `frozen` lists the held coordinates and the verdict reports every frozen bond, at
   least one meeting the D269 floor; each bond's `rule` is `D269` or, for a further bond with a direction, `direction` with
