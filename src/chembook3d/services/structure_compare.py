@@ -724,7 +724,7 @@ def _formula_difference(a: Structure, b: Structure) -> str:
     return "; ".join(parts) or "the same atoms"
 
 
-def compare(  # noqa: C901
+def compare(
     a: Structure,
     b: Structure,
     ts: Structure | None = None,
@@ -736,201 +736,272 @@ def compare(  # noqa: C901
     `tolerance` is the investigation's duplicate tolerance (D62). `mappings`: B's and the TS's
     atom for each of A's, when already known (a TS search's, through the TS, A187), so Match
     atoms is not run again."""
-    out: dict[str, Any] = {"a": a.describe(), "b": b.describe()}
     notes: list[str] = []
-    out["notes"] = notes
-    if not same_atoms(a.rows, b.rows):
-        out["same_atoms"] = False
+    out: dict[str, Any] = {"a": a.describe(), "b": b.describe(), "notes": notes}
+    out["same_atoms"] = same_atoms(a.rows, b.rows)
+    if not out["same_atoms"]:
         out["difference"] = _formula_difference(a, b)
         notes.append(
             f"A is {a.formula} and B is {b.formula} ({out['difference']}): they are not the "
             "same atoms, so no atoms are matched. Add the missing species to a side as a list."
         )
         return out
-    out["same_atoms"] = True
+    b_mapping, ts_mapping = mappings if mappings is not None else (None, None)
+    pair = _MatchedPair(a, b, b_mapping, count_weak)
+    out.update(pair.bond_changes())
+    out["largest_changes"] = pair.largest_changes()
+    out.update(pair.verdict(tolerance))
+    notes += _state_notes(a, b) + pair.notes(tolerance)
+    along_mode = pair.along_mode()
+    if along_mode is not None:
+        out["mode"], mode_notes = along_mode
+        notes += mode_notes
+    if ts is not None:
+        changed = pair.formed + pair.broken
+        out["ts_check"] = _links(
+            a, b, ts, pair.mapping, pair.b_rows, changed, count_weak, ts_mapping
+        )
+        notes.append(out["ts_check"]["summary"])
+    return out
+
+
+def _state_notes(a: Structure, b: Structure) -> list[str]:
+    """What A and B differ in besides their coordinates: charge and multiplicity."""
+    notes = []
     if None not in (a.charge, b.charge) and a.charge != b.charge:
         notes.append(f"A has charge {a.charge} and B {b.charge}.")
     if None not in (a.multiplicity, b.multiplicity) and a.multiplicity != b.multiplicity:
         notes.append(f"A has multiplicity {a.multiplicity} and B {b.multiplicity}.")
-    if mappings is not None:
-        match = atom_matching.assessed(a.rows, b.rows, mappings[0])
-    else:
-        match = atom_matching.match(a.rows, b.rows)
-    mapping = match.mapping
-    formed, broken, weak_formed, weak_broken = split(
-        a.rows, b.rows, mapping, match.formed, match.broken
-    )
-    if count_weak:
-        formed, broken = formed + weak_formed, broken + weak_broken
-        weak_formed, weak_broken = [], []
-    b_in_a = [b.rows[j] for j in mapping]
-    d_a, d_b = _distances(a.rows), _distances(b_in_a)
-    apart_a, apart_b = _apart(a), _apart(b, mapping)
-    summed_side = a.parts > 1 or b.parts > 1
-    rmsd = None if summed_side else match.rmsd
+    return notes
 
-    def distance(d: np.ndarray, apart: np.ndarray | None, i: int, j: int) -> float | str | None:
-        if apart is not None and apart[i, j]:
-            return "separate species"
-        return _round(d[i, j])
 
-    def bond_rows(pairs: list[tuple[int, int]]) -> list[dict[str, Any]]:
+def _shown_distance(
+    distances: np.ndarray, apart: np.ndarray | None, i: int, j: int
+) -> float | str | None:
+    """Two atoms' distance, unless they are in two species of a sum (`apart`)."""
+    if apart is not None and apart[i, j]:
+        return "separate species"
+    return _round(distances[i, j])
+
+
+_SIDE_WORDS = {  # what `_side` answers
+    "+": "on its + side.",
+    "−": "on its − side.",
+    "mixed": "neither way clearly (its active distances change both ways).",
+    "none": "where the active distances are as in the TS.",
+}
+
+
+class _MatchedPair:
+    """A and B, of the same atoms, with B's atoms matched to A's: what differs between them, as
+    parts of `compare`'s answer and in words. Atoms are A's, from 0; the answer numbers them
+    from 1."""
+
+    def __init__(self, a: Structure, b: Structure, mapping: list[int] | None, count_weak: bool):
+        """`mapping`: B's atom for each of A's, when known; None runs Match atoms."""
+        self.a = a
+        self.b = b
+        if mapping is not None:
+            match = atom_matching.assessed(a.rows, b.rows, mapping)
+        else:
+            match = atom_matching.match(a.rows, b.rows)
+        self.mapping = match.mapping
+        self.renumbered = not all(i == j for i, j in enumerate(match.mapping))
+        self.doubts = match.doubts  # why the match may be wrong
+
+        # The bonds that form and break from A to B, and the weak contacts that do, between
+        # 1.2 × and 1.5 × the covalent radii (A181), which count as bonds only when asked for.
+        self.formed, self.broken, self.weak_formed, self.weak_broken = split(
+            a.rows, b.rows, match.mapping, match.formed, match.broken
+        )
+        if count_weak:
+            self.formed, self.weak_formed = self.formed + self.weak_formed, []
+            self.broken, self.weak_broken = self.broken + self.weak_broken, []
+
+        self.b_rows = [b.rows[j] for j in match.mapping]  # in A's order
+        self.distances_a = _distances(a.rows)
+        self.distances_b = _distances(self.b_rows)
+
+        # The species of a sum stand at made-up places, so the distance between two of them
+        # (these pairs of atoms) means nothing, and the sum has no RMSD.
+        self.apart_a = _apart(a)
+        self.apart_b = _apart(b, match.mapping)
+        self.is_sum = a.parts > 1 or b.parts > 1
+        self.rmsd = None if self.is_sum else match.rmsd
+
+    @property
+    def same_molecule(self) -> bool:
+        return not self.formed and not self.broken
+
+    def _same_conformer(self, tolerance: float) -> bool:
+        return self.same_molecule and self.rmsd is not None and self.rmsd <= tolerance
+
+    # ---------- the parts of the answer ----------
+
+    def bond_changes(self) -> dict[str, Any]:
+        """How the atoms match and which bonds change."""
+        out: dict[str, Any] = {
+            "mapping": [j + 1 for j in self.mapping],
+            "renumbered": self.renumbered,
+            "rmsd": _round(self.rmsd),
+            "formed": self._bond_rows(self.formed),
+            "broken": self._bond_rows(self.broken),
+        }
+        weak = [{**row, "change": "formed"} for row in self._bond_rows(self.weak_formed)]
+        weak += [{**row, "change": "broken"} for row in self._bond_rows(self.weak_broken)]
+        if weak:
+            out["weak"] = weak
+        return out
+
+    def _bond_rows(self, pairs: list[tuple[int, int]]) -> list[dict[str, Any]]:
         return [
             {
                 "atoms": [i + 1, j + 1],
-                "bond": _bond(a.rows, i, j),
-                "a": distance(d_a, apart_a, i, j),
-                "b": distance(d_b, apart_b, i, j),
+                "bond": _bond(self.a.rows, i, j),
+                "a": _shown_distance(self.distances_a, self.apart_a, i, j),
+                "b": _shown_distance(self.distances_b, self.apart_b, i, j),
             }
             for i, j in pairs
         ]
 
-    renumbered = not all(i == j for i, j in enumerate(mapping))
-    out.update(
-        {
-            "mapping": [j + 1 for j in mapping],
-            "renumbered": renumbered,
-            "rmsd": _round(rmsd),
-            "formed": bond_rows(formed),
-            "broken": bond_rows(broken),
+    def largest_changes(self) -> list[dict[str, Any]]:
+        """The distances that change most, among pairs within reach of a bond in either
+        structure."""
+        reach = _reach(self.a.rows)
+        within = (self.distances_a < reach) | (self.distances_b < reach)
+        for apart in (self.apart_a, self.apart_b):
+            if apart is not None:
+                within &= ~apart
+        change = self.distances_b - self.distances_a
+        size = np.where(np.triu(within, k=1), np.abs(change), 0.0)
+        order = np.dstack(np.unravel_index(np.argsort(-size, axis=None), size.shape))[0]
+        largest = []
+        for i, j in order[:TOP_CHANGES]:
+            if size[i, j] < 0.05:  # Å: too little to list, and so are the rest
+                break
+            largest.append(
+                {
+                    "bond": _bond(self.a.rows, int(i), int(j)),
+                    "a": _round(self.distances_a[i, j]),
+                    "b": _round(self.distances_b[i, j]),
+                    "change": _round(change[i, j]),
+                }
+            )
+        return largest
+
+    def verdict(self, tolerance: float) -> dict[str, Any]:
+        """Whether A and B are the same molecule, and how close in shape."""
+        out: dict[str, Any] = {
+            "same_molecule": self.same_molecule,
+            "same_conformer": self._same_conformer(tolerance),
         }
-    )
-    if weak_formed or weak_broken:
-        out["weak"] = [{**r, "change": "formed"} for r in bond_rows(weak_formed)] + [
-            {**r, "change": "broken"} for r in bond_rows(weak_broken)
-        ]
+        if self.rmsd is not None:  # A184: close enough to be the end of an IRC or a mode-follow
+            out["end_match"] = self.same_molecule and self.rmsd < END_RMSD
+        if self.doubts:
+            out["doubts"] = self.doubts
+        return out
 
-    # The distances that change most, among pairs within reach in either structure.
-    reach = _reach(a.rows)
-    within = (d_a < reach) | (d_b < reach)
-    for apart in (apart_a, apart_b):
-        if apart is not None:
-            within &= ~apart
-    delta = np.where(np.triu(within, k=1), np.abs(d_b - d_a), 0.0)
-    order = np.dstack(np.unravel_index(np.argsort(-delta, axis=None), delta.shape))[0]
-    largest = []
-    for i, j in order[:TOP_CHANGES]:
-        if delta[i, j] < 0.05:
-            break
-        largest.append(
-            {
-                "bond": _bond(a.rows, int(i), int(j)),
-                "a": _round(d_a[i, j]),
-                "b": _round(d_b[i, j]),
-                "change": _round(d_b[i, j] - d_a[i, j]),
-            }
-        )
-    out["largest_changes"] = largest
+    def along_mode(self) -> tuple[dict[str, Any], list[str]] | None:
+        """When A, or else B, is a TS: how the other lies along its imaginary mode, with the
+        same in words. None when neither is one."""
+        mode = _active(self.a)
+        if mode is not None:
+            side, pairs = _side(mode, self.a.rows, self.b_rows, self.apart_b)
+            return self._mode_answer("A", self.a, "B", mode, side, pairs)
+        mode = _active(self.b, self.mapping)
+        if mode is not None:
+            side, pairs = _side(mode, self.b_rows, self.a.rows, self.apart_a)
+            return self._mode_answer("B", self.b, "A", mode, side, pairs)
+        return None
 
-    same_molecule = not formed and not broken
-    out["same_molecule"] = same_molecule
-    out["same_conformer"] = bool(same_molecule and rmsd is not None and rmsd <= tolerance)
-    if rmsd is not None:
-        out["end_match"] = bool(same_molecule and rmsd < END_RMSD)  # A184
-    if match.doubts:
-        out["doubts"] = match.doubts
-
-    # Words.
-    if renumbered:
-        notes.append("B numbers its atoms otherwise; `mapping` gives B's atom for each of A's.")
-    if same_molecule:
-        if out["same_conformer"]:
-            notes.append(
-                f"Same bonds and {rmsd:.3f} Å apart after matching atoms: a duplicate (within "
-                f"the duplicate tolerance of {tolerance} Å)."
-            )
-        elif rmsd is not None:
-            notes.append(
-                f"Same bonds, {rmsd:.3f} Å apart after matching atoms: "
-                + (
-                    "the same molecule in another conformation."
-                    if rmsd >= END_RMSD
-                    else "the same molecule, close in shape (an IRC end would match it, A184)."
-                )
-            )
-        else:
-            notes.append("Same bonds.")
-    else:
-        changed = []
-        if formed:
-            changed.append(f"{_pairs_text(a.rows, formed)} formed")
-        if broken:
-            changed.append(f"{_pairs_text(a.rows, broken)} broken")
-        notes.append(
-            f"From A to B: {'; '.join(changed)} (A181: within 1.2 × the covalent radii on "
-            "one side, beyond 1.5 × on the other)."
-        )
-    if out.get("weak"):
-        notes.append(
-            f"{len(out['weak'])} weak contact(s) change between 1.2 × and 1.5 × the covalent "
-            "radii (such as a metal–olefin contact); they are not counted as bond changes"
-            + (" here" if not count_weak else "")
-            + "."
-        )
-    if summed_side:
-        notes.append("No RMSD: a sum of species has no shape of its own.")
-
-    # The TS's mode, when A or B is one.
-    for name, structure, other_rows, order, apart in (
-        ("A", a, b_in_a, None, apart_b),
-        ("B", b, a.rows, mapping, apart_a),
-    ):
-        mode = _active(structure, order)
-        if mode is None:
-            continue
-        ts_rows = a.rows if name == "A" else b_in_a
-        side_name, pairs = _side(mode, ts_rows, other_rows, apart)
-        active = {(i, j) for i, j, _ in mode.active}
+    def _mode_answer(
+        self,
+        ts_name: str,
+        ts: Structure,
+        other_name: str,
+        mode: _Mode,
+        side: str,
+        pairs: list[dict[str, Any]],
+    ) -> tuple[dict[str, Any], list[str]]:
+        rows = self.a.rows
         # A TS's forming and breaking bonds are partial, so weak changes count here too.
-        changed = formed + broken + weak_formed + weak_broken
-        along = all(p in active for p in changed) if changed else None
-        other = "B" if name == "A" else "A"
-        out["mode"] = {
-            "ts": name,
+        changed = self.formed + self.broken + self.weak_formed + self.weak_broken
+        active = {(i, j) for i, j, _ in mode.active}
+        off_mode = [bond for bond in changed if bond not in active]
+        out = {
+            "ts": ts_name,
             "wavenumber": _round(mode.wavenumber, 1),
             "active": [
-                {"bond": _bond(a.rows, i, j), "share": round(s, 2)} for i, j, s in mode.active
+                {"bond": _bond(rows, i, j), "share": round(share, 2)} for i, j, share in mode.active
             ],
-            "side": side_name,
+            "side": side,
             "pairs": pairs,
-            "changes_along_mode": along,
+            "changes_along_mode": not off_mode if changed else None,
         }
-        if len(structure.imaginary) > 1:
+
+        notes = []
+        if len(ts.imaginary) > 1:
             notes.append(
-                f"{name} has {len(structure.imaginary)} imaginary frequencies; the lowest is used."
+                f"{ts_name} has {len(ts.imaginary)} imaginary frequencies; the lowest is used."
             )
         notes.append(
-            f"{name}'s imaginary mode ({mode.wavenumber:.0f} cm⁻¹) moves mostly "
-            f"{', '.join(_bond(a.rows, i, j) for i, j, _ in mode.active[:4])}; {other} lies "
-            + {
-                "+": "on its + side.",
-                "−": "on its − side.",
-                "mixed": "neither way clearly (its active distances change both ways).",
-                "none": "where the active distances are as in the TS.",
-            }[side_name]
+            f"{ts_name}'s imaginary mode ({mode.wavenumber:.0f} cm⁻¹) moves mostly "
+            f"{', '.join(_bond(rows, i, j) for i, j, _ in mode.active[:4])}; {other_name} lies "
+            f"{_SIDE_WORDS[side]}"
         )
-        if along is True:
+        if off_mode:
+            notes.append(f"{_pairs_text(rows, off_mode)} change(s) but not along the mode.")
+        elif changed:
             notes.append(
                 "Every bond that changes between A and B (weak ones included) lies along the mode."
             )
-        elif along is False:
-            off = [p for p in changed if p not in active]
-            notes.append(f"{_pairs_text(a.rows, off)} change(s) but not along the mode.")
-        break
+        return out, notes
 
-    if ts is not None:
-        out["ts_check"] = _links(
-            a,
-            b,
-            ts,
-            mapping,
-            b_in_a,
-            formed + broken,
-            count_weak,
-            mappings[1] if mappings is not None else None,
+    # ---------- in words ----------
+
+    def notes(self, tolerance: float) -> list[str]:
+        """What `bond_changes` and `verdict` say, in words."""
+        notes = []
+        if self.renumbered:
+            notes.append("B numbers its atoms otherwise; `mapping` gives B's atom for each of A's.")
+        notes.append(
+            self._shape_note(tolerance) if self.same_molecule else self._changed_bonds_note()
         )
-        notes.append(out["ts_check"]["summary"])
-    return out
+        weak = len(self.weak_formed) + len(self.weak_broken)
+        if weak:
+            notes.append(
+                f"{weak} weak contact(s) change between 1.2 × and 1.5 × the covalent "
+                "radii (such as a metal–olefin contact); they are not counted as bond changes "
+                "here."
+            )
+        if self.is_sum:
+            notes.append("No RMSD: a sum of species has no shape of its own.")
+        return notes
+
+    def _shape_note(self, tolerance: float) -> str:
+        """How far apart two structures of the same molecule are."""
+        if self.rmsd is None:
+            return "Same bonds."
+        if self._same_conformer(tolerance):
+            return (
+                f"Same bonds and {self.rmsd:.3f} Å apart after matching atoms: a duplicate (within "
+                f"the duplicate tolerance of {tolerance} Å)."
+            )
+        apart = f"Same bonds, {self.rmsd:.3f} Å apart after matching atoms: "
+        if self.rmsd >= END_RMSD:
+            return apart + "the same molecule in another conformation."
+        return apart + "the same molecule, close in shape (an IRC end would match it, A184)."
+
+    def _changed_bonds_note(self) -> str:
+        changed = []
+        if self.formed:
+            changed.append(f"{_pairs_text(self.a.rows, self.formed)} formed")
+        if self.broken:
+            changed.append(f"{_pairs_text(self.a.rows, self.broken)} broken")
+        return (
+            f"From A to B: {'; '.join(changed)} (A181: within 1.2 × the covalent radii on "
+            "one side, beyond 1.5 × on the other)."
+        )
 
 
 def _links(
