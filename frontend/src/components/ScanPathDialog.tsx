@@ -8,23 +8,71 @@ import { SpeciesSection } from './ScanPathSpecies'
 import { Modal } from './Modal'
 import { errorText } from '../util'
 
-type Held = { end: 'start' | 'end'; atoms: number[]; ticked: boolean; why: string; start_value: number; end_value: number; kind: string }
+type End = 'start' | 'end'
+
+/** A distance, angle or dihedral between atoms (numbered as in the start), with its value at
+ * each end. */
+type Coordinate = { atoms: number[]; kind: string; start_value: number; end_value: number }
+
+/** A coordinate held at a TS end, when ticked; `why` says where the suggestion came from. */
+type HeldCoordinate = Coordinate & { end: End; ticked: boolean; why: string }
 
 /** D119: one of the user's own coordinates to drive, from and to as typed. */
-type Drive = { atoms: number[]; kind: string; start_value: number; end_value: number; from: string; to: string }
+type DrivenCoordinate = Coordinate & { from: string; to: string }
 
 /** D196: a coordinate kept fixed along the whole path, at the value typed. */
-type Constrain = { atoms: number[]; kind: string; start_value: number; end_value: number; value: string }
+type FixedCoordinate = Coordinate & { value: string }
 
-const wrap = (degrees: number) => ((((degrees + 180) % 360) + 360) % 360) - 180
+type Atoms = ReturnType<typeof parseXyz>
+
+/** The atoms of the start and of the end, both in the start's numbering. */
+type EndAtoms = { start: Atoms; end: Atoms }
+
+type ScanPathTool = NonNullable<LocalTools['scan_path']>
+type Method = ScanPathTool['methods'][number]
+
+/** The same angle, between -180° and 180°. */
+const wrapDegrees = (degrees: number) => ((((degrees + 180) % 360) + 360) % 360) - 180
 /** Where a coordinate ends: a dihedral the short way round from its start value. */
-const shortTo = (kind: string, from: number, end: number) => (kind === 'dihedral' ? from + wrap(end - from) : end)
-const fixed = (kind: string, value: number) => value.toFixed(kind === 'distance' ? 3 : 1)
-const sameAtoms = (a: number[], b: number[]) => a.join('-') === b.join('-') || a.join('-') === [...b].reverse().join('-')
-const number = (text: string) => (text.trim() === '' ? Number.NaN : Number(text))
+const shortWayEnd = (kind: string, from: number, end: number) => (kind === 'dihedral' ? from + wrapDegrees(end - from) : end)
+/** A value as it is filled into a field: three decimals for a distance, one for an angle. */
+const fieldText = (kind: string, value: number) => value.toFixed(kind === 'distance' ? 3 : 1)
+const unit = (kind: string) => (kind === 'distance' ? 'Å' : '°')
+const withUnit = (kind: string, value: number) => `${fieldText(kind, value)} ${unit(kind)}`
+/** The number typed in a field; NaN for an empty one, which `Number` would read as 0. */
+const typedNumber = (text: string) => (text.trim() === '' ? Number.NaN : Number(text))
+/** Whether two atom lists name the same coordinate, which reads the same backwards. */
+const sameAtoms = (first: number[], second: number[]) =>
+  first.join('-') === second.join('-') || first.join('-') === [...second].reverse().join('-')
+/** A coordinate as messages and labels call it, e.g. "distance 1–2". */
+const coordinateName = (kind: string, atoms: number[]) => `${kind} ${atoms.join('–')}`
+/** The atoms with their elements, e.g. "C1–H2". */
+const atomNames = (atoms: number[], startAtoms: Atoms) => atoms.map((atom) => `${startAtoms[atom - 1]?.element ?? ''}${atom}`).join('–')
 /** Whether a value is off another by more than `pathtools.py check` allows (0.1 Å or 5°). */
-const differs = (kind: string, a: number, b: number) =>
-  kind === 'distance' ? Math.abs(a - b) > 0.1 : Math.abs(kind === 'dihedral' ? wrap(a - b) : a - b) > 5
+const differsBeyondCheck = (kind: string, first: number, second: number) => {
+  if (kind === 'distance') return Math.abs(first - second) > 0.1
+  return Math.abs(kind === 'dihedral' ? wrapDegrees(first - second) : first - second) > 5
+}
+
+/** The coordinate these atoms make, measured at both ends; null if it cannot be measured. */
+function measureAtEnds(atoms: number[], endAtoms: EndAtoms) {
+  const start = measure(atoms.map((atom) => endAtoms.start[atom - 1]))
+  const end = measure(atoms.map((atom) => endAtoms.end[atom - 1]))
+  if (!start || !end) return null
+  return { kind: start.kind, start_value: start.value, end_value: end.value }
+}
+
+/** The atom numbers typed, or null unless they are 2 to 4 different atoms of the structure. */
+function parseAtoms(text: string, atomCount: number): number[] | null {
+  const atoms = text
+    .split(/[\s,–-]+/)
+    .filter(Boolean)
+    .map((token) => Number.parseInt(token, 10))
+  if (atoms.length < 2 || atoms.length > 4) return null
+  if (atoms.some((atom) => !(atom >= 1 && atom <= atomCount))) return null
+  if (new Set(atoms).size !== atoms.length) return null
+  return atoms
+}
 
 const PAIRS_KEY = 'chembook3d.scanPathPairs'
 /** D297: on this computer a scan path drives at most this many coordinates of the user's own. */
@@ -52,9 +100,6 @@ function savePairs(start: string, end: string, pairs: [number, number][]) {
   }
 }
 
-const unit = (kind: string) => (kind === 'distance' ? 'Å' : '°')
-const format = (kind: string, value: number) => `${value.toFixed(kind === 'distance' ? 3 : 1)} ${unit(kind)}`
-
 function tsHeading(ts: ScanPathTsEnd): string {
   if (ts.guess) {
     return `“${ts.label}” is a TS guess with no imaginary mode to read: tick the coordinates that make it a TS.`
@@ -62,52 +107,144 @@ function tsHeading(ts: ScanPathTsEnd): string {
   return `“${ts.label}” is a TS (imaginary mode ${Math.abs(ts.imaginary ?? 0).toFixed(0)}i cm⁻¹): these are held at its values.`
 }
 
+/** A driven row measured again after the atom match changed. A value still at its old default
+ * follows the new match; a typed one stays. */
+function remeasureDriven(row: DrivenCoordinate, endAtoms: EndAtoms): DrivenCoordinate[] {
+  const measured = measureAtEnds(row.atoms, endAtoms)
+  if (!measured) return []
+  const { start_value, end_value } = measured
+  const oldFrom = fieldText(row.kind, row.start_value)
+  const oldTo = fieldText(row.kind, shortWayEnd(row.kind, row.start_value, row.end_value))
+  const from = row.from === oldFrom ? fieldText(row.kind, start_value) : row.from
+  const to = row.to === oldTo ? fieldText(row.kind, shortWayEnd(row.kind, start_value, end_value)) : row.to
+  return [{ ...row, start_value, end_value, from, to }]
+}
 
-/** D114, D318b: a scan path between two nodes joined by an edge, run on this computer by a
- * fixed recipe with GFN2-xTB, g-xTB or MACE-OMOL-0 (A233). The dialog shows the atom match
- * (D113, reviewed when doubtful), the coordinates held at a TS end, the user's own coordinates
- * to drive (D119), the ones to keep fixed (D196), the method, the points and the time at most,
- * and starts the job. */
-export function ScanPathDialog({
-  startId,
-  endId,
-  onClose,
-  onStarted,
-  onSettings,
-}: {
-  startId: string
-  endId: string
-  onClose: () => void
-  /** D297: a scan path started on this computer */
-  onStarted?: (job: LocalJob) => void
-  /** Settings › Local calculations, where g-xTB and MACE-OMOL-0 are installed */
-  onSettings?: () => void
-}) {
+/** As `remeasureDriven`, for a row kept fixed. */
+function remeasureFixed(row: FixedCoordinate, endAtoms: EndAtoms): FixedCoordinate[] {
+  const measured = measureAtEnds(row.atoms, endAtoms)
+  if (!measured) return []
+  const { start_value, end_value } = measured
+  const value = row.value === fieldText(row.kind, row.start_value) ? fieldText(row.kind, start_value) : row.value
+  return [{ ...row, start_value, end_value, value }]
+}
+
+/** Why these atoms cannot be added to the coordinates to drive, or null if they can. */
+function whyNotDrivable(
+  name: string,
+  atoms: number[],
+  others: { held: HeldCoordinate[]; driven: DrivenCoordinate[]; fixed: FixedCoordinate[] },
+): string | null {
+  if (others.held.some((row) => sameAtoms(row.atoms, atoms))) {
+    return `${name} is held at the TS, so it is driven to the other end's value already.`
+  }
+  if (others.driven.some((row) => sameAtoms(row.atoms, atoms))) return `${name} is listed already.`
+  if (others.fixed.some((row) => sameAtoms(row.atoms, atoms))) return `${name} is kept fixed below, so it cannot be driven.`
+  return null
+}
+
+/** Why these atoms cannot be added to the coordinates kept fixed, or null if they can. */
+function whyNotFixable(
+  name: string,
+  atoms: number[],
+  others: { held: HeldCoordinate[]; driven: DrivenCoordinate[]; fixed: FixedCoordinate[]; match: ScanPathPlan['match'] },
+): string | null {
+  if (others.held.some((row) => sameAtoms(row.atoms, atoms))) {
+    return `${name} is held at the TS and driven to the other end's value, so it cannot stay fixed.`
+  }
+  if (others.driven.some((row) => sameAtoms(row.atoms, atoms))) return `${name} is driven above, so it cannot stay fixed.`
+  if ([...others.match.formed, ...others.match.broken].some((pair) => sameAtoms(pair, atoms))) {
+    return `${name} forms or breaks along the path, so it cannot stay fixed.`
+  }
+  if (others.fixed.some((row) => sameAtoms(row.atoms, atoms))) return `${name} is listed already.`
+  return null
+}
+
+type Driven = { kind: string; atoms: number[]; from: number; to: number }
+
+/** D318b: what the run on this computer drives: the user's own coordinates, else the ones held
+ * at a TS and the bonds that form or break, from the start's values to the end's. */
+function drivenOnThisComputer(
+  plan: ScanPathPlan,
+  own: DrivenCoordinate[],
+  heldTicked: HeldCoordinate[],
+  endAtoms: EndAtoms,
+): Driven[] {
+  if (own.length) {
+    return own.map((row) => ({ kind: row.kind, atoms: row.atoms, from: typedNumber(row.from), to: typedNumber(row.to) }))
+  }
+  const driven: Driven[] = []
+  const add = (kind: string, atoms: number[], from: number, to: number) => {
+    const moves = Math.abs(from - to) > 1e-3
+    if (moves && !driven.some((other) => sameAtoms(other.atoms, atoms))) driven.push({ kind, atoms, from, to })
+  }
+  for (const row of heldTicked) add(row.kind, row.atoms, row.start_value, shortWayEnd(row.kind, row.start_value, row.end_value))
+  for (const pair of [...plan.match.formed, ...plan.match.broken]) {
+    const measured = measureAtEnds(pair, endAtoms)
+    if (measured) add('distance', [...pair], measured.start_value, measured.end_value)
+  }
+  return driven
+}
+
+/** Why this scan path cannot run on this computer, or null if it can. */
+function localRefusalReason(plan: ScanPathPlan | null, ownCount: number): string | null {
+  if (!plan) return null
+  if (plan.species) {
+    return 'A species joining or leaving cannot run on this computer: both ends need the same atoms, and this edge has a species.'
+  }
+  if (ownCount > MAX_LOCAL) {
+    return `On this computer at most ${MAX_LOCAL} coordinates are driven; this would drive ${ownCount}. Pick up to ${MAX_LOCAL} under Drive these.`
+  }
+  return null
+}
+
+/** The time at most: the downhill run stays as it is, each scan stage scales with the points. */
+function secondsAtMost(estimate: NonNullable<Method['estimate']>, pointCount: number): number {
+  const total = estimate.strategies.reduce(
+    (sum, strategy) =>
+      sum + (strategy.strategy === 'downhill' ? strategy.seconds : (strategy.seconds * pointCount) / estimate.points),
+    0,
+  )
+  return Math.min(estimate.budget_s, total)
+}
+
+/** The three lists of coordinates, and how they follow the plan. */
+function useCoordinateRows() {
+  const [held, setHeld] = useState<HeldCoordinate[]>([])
+  const [driven, setDriven] = useState<DrivenCoordinate[]>([])
+  const [fixed, setFixed] = useState<FixedCoordinate[]>([])
+
+  /** A new plan suggests the held coordinates afresh. A fixed pair moves the end's atoms: the
+   * user's own rows keep their atoms and are measured again. */
+  const followPlan = (plan: ScanPathPlan) => {
+    setHeld(plan.ts_ends.flatMap((ts) => ts.suggested.map((suggestion) => ({ ...suggestion, end: ts.end }))))
+    const endAtoms = { start: parseXyz(plan.match.start_xyz), end: parseXyz(plan.match.renumbered_xyz) }
+    setDriven((rows) => rows.flatMap((row) => remeasureDriven(row, endAtoms)))
+    setFixed((rows) => rows.flatMap((row) => remeasureFixed(row, endAtoms)))
+  }
+
+  /** The user's own rows are numbered in the start's atoms, so another start drops them. */
+  const forgetOwnRows = () => {
+    setDriven([])
+    setFixed([])
+  }
+
+  return { held, setHeld, driven, setDriven, fixed, setFixed, followPlan, forgetOwnRows }
+}
+
+type CoordinateRows = ReturnType<typeof useCoordinateRows>
+
+/** Which two structures are scanned and how their atoms are matched, and the server's plan for
+ * that, asked for again whenever one of these changes. */
+function useScanPathPlan(startId: string, endId: string, rows: CoordinateRows) {
   const [ends, setEnds] = useState({ start: startId, end: endId })
   const [members, setMembers] = useState<{ start: string | null; end: string | null }>({ start: null, end: null })
   const [pairs, setPairs] = useState<[number, number][] | null>(null)
-  const [answer, setAnswer] = useState<{ key: string; plan: ScanPathPlan | null; error: string | null } | null>(null)
-  const [held, setHeld] = useState<Held[]>([])
-  const [reviewing, setReviewing] = useState<boolean | null>(null)
-  const [typed, setTyped] = useState<{ end: 'start' | 'end'; text: string }>({ end: 'end', text: '' })
-  const [typedError, setTypedError] = useState<string | null>(null)
-  const [drive, setDrive] = useState<Drive[]>([])
-  const [driveOrder, setDriveOrder] = useState<'together' | 'staged'>('together')
-  const [driveText, setDriveText] = useState('')
-  const [driveError, setDriveError] = useState<string | null>(null)
-  const [constrain, setConstrain] = useState<Constrain[]>([])
-  const [constrainText, setConstrainText] = useState('')
-  const [constrainError, setConstrainError] = useState<string | null>(null)
-  const [sending, setSending] = useState(false)
-  const [sendError, setSendError] = useState<string | null>(null)
-  const [method, setMethod] = useState<string | null>(null)
-  const [points, setPoints] = useState('15')
-  const [tools, setTools] = useState<LocalTools | null>(null)
-
   const [clearance, setClearance] = useState(4)
+  const [reviewing, setReviewing] = useState<boolean | null>(null)
+  const [answer, setAnswer] = useState<{ key: string; plan: ScanPathPlan | null; error: string | null } | null>(null)
   const key = JSON.stringify([ends, members, pairs, clearance])
   const plan = answer?.plan ?? null
-  const busy = answer?.key !== key
 
   useEffect(() => {
     let cancelled = false
@@ -130,278 +267,831 @@ export function ScanPathDialog({
             return
           }
           setAnswer({ key, plan: result, error: null })
-          setHeld(result.ts_ends.flatMap((ts) => ts.suggested.map((s) => ({ ...s, end: ts.end }))))
-          // A fixed pair moves the end's atoms: the rows keep their atoms, and a value still at
-          // its old default follows the new match.
-          const a = parseXyz(result.match.start_xyz)
-          const b = parseXyz(result.match.renumbered_xyz)
-          setDrive((rows) =>
-            rows.flatMap((row) => {
-              const start = measure(row.atoms.map((n) => a[n - 1]))
-              const end = measure(row.atoms.map((n) => b[n - 1]))
-              if (!start || !end) return []
-              const oldTo = fixed(row.kind, shortTo(row.kind, row.start_value, row.end_value))
-              return [
-                {
-                  ...row,
-                  start_value: start.value,
-                  end_value: end.value,
-                  from: row.from === fixed(row.kind, row.start_value) ? fixed(row.kind, start.value) : row.from,
-                  to: row.to === oldTo ? fixed(row.kind, shortTo(row.kind, start.value, end.value)) : row.to,
-                },
-              ]
-            }),
-          )
-          setConstrain((rows) =>
-            rows.flatMap((row) => {
-              const start = measure(row.atoms.map((n) => a[n - 1]))
-              const end = measure(row.atoms.map((n) => b[n - 1]))
-              if (!start || !end) return []
-              const value = row.value === fixed(row.kind, row.start_value) ? fixed(row.kind, start.value) : row.value
-              return [{ ...row, start_value: start.value, end_value: end.value, value }]
-            }),
-          )
+          rows.followPlan(result)
         },
         (err: unknown) => !cancelled && setAnswer({ key, plan: null, error: errorText(err) }),
       )
     return () => {
       cancelled = true
     }
-    // `key` stands for the ends, members and pairs.
+    // `key` stands for the ends, members, pairs and clearance.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
 
-  const startAtoms = useMemo(() => (plan ? parseXyz(plan.match.start_xyz) : []), [plan])
-  const endAtoms = useMemo(() => (plan ? parseXyz(plan.match.renumbered_xyz) : []), [plan])
-  const count = startAtoms.length
+  const fixPairs = (next: [number, number][]) => {
+    if (plan) savePairs(plan.start.node_id, plan.end.node_id, next)
+    setPairs(next)
+  }
+
+  const swapEnds = () => {
+    setEnds({ start: ends.end, end: ends.start })
+    setMembers({ start: members.end, end: members.start })
+    setPairs(null)
+    setReviewing(null)
+    rows.forgetOwnRows()
+  }
+
+  const pickMember = (which: End, memberId: string) => {
+    setMembers({ ...members, [which]: memberId })
+    setPairs(null)
+    if (which === 'start') rows.forgetOwnRows()
+  }
+
+  // The match is opened for review when it is doubtful, until the user says otherwise.
+  const review = reviewing ?? (plan ? !plan.match.confident : false)
+
+  return {
+    ends,
+    members,
+    pairs,
+    clearance,
+    setClearance,
+    plan,
+    error: answer?.error,
+    busy: answer?.key !== key,
+    review,
+    toggleReview: () => setReviewing(!review),
+    fixPairs,
+    swapEnds,
+    pickMember,
+  }
+}
+
+function useEndAtoms(plan: ScanPathPlan | null): EndAtoms {
+  const start = useMemo(() => (plan ? parseXyz(plan.match.start_xyz) : []), [plan])
+  const end = useMemo(() => (plan ? parseXyz(plan.match.renumbered_xyz) : []), [plan])
+  return { start, end }
+}
+
+/** How the job runs: what this computer offers for a structure of this size, the method picked
+ * and the number of points. */
+function useJobSettings(atomCount: number) {
+  const [tools, setTools] = useState<LocalTools | null>(null)
+  const [method, setMethod] = useState<string | null>(null)
+  const [points, setPoints] = useState('15')
+
   useEffect(() => {
-    if (!count) return
+    if (!atomCount) return
     let cancelled = false
-    api.localTools(count).then(
+    api.localTools(atomCount).then(
       (result) => !cancelled && setTools(result),
       () => undefined,
     )
     return () => {
       cancelled = true
     }
-  }, [count])
-  const review = reviewing ?? (plan ? !plan.match.confident : false)
-  const missing = plan?.ts_ends.filter((ts) => ts.guess && !held.some((h) => h.end === ts.end && h.ticked)) ?? []
-  // The end a typed coordinate is held at: the one picked, if it is a TS, else the first TS end
-  // (the TS may be the start, and swapping the ends changes which one it is).
-  const typedEnd = plan?.ts_ends.some((ts) => ts.end === typed.end) ? typed.end : (plan?.ts_ends[0]?.end ?? typed.end)
+  }, [atomCount])
 
-  const fix = (next: [number, number][]) => {
-    if (plan) savePairs(plan.start.node_id, plan.end.node_id, next)
-    setPairs(next)
-  }
-
-  const swap = () => {
-    setEnds({ start: ends.end, end: ends.start })
-    setMembers({ start: members.end, end: members.start })
-    setPairs(null)
-    setReviewing(null)
-    setDrive([]) // numbered in the start's atoms, which are now the other end's
-    setConstrain([])
-  }
-
-  const atomsOf = (text: string): number[] | null => {
-    const atoms = text
-      .split(/[\s,–-]+/)
-      .filter(Boolean)
-      .map((t) => Number.parseInt(t, 10))
-    if (atoms.length < 2 || atoms.length > 4 || atoms.some((a) => !(a >= 1 && a <= startAtoms.length)) || new Set(atoms).size !== atoms.length) {
-      return null
-    }
-    return atoms
-  }
-
-  const addTyped = () => {
-    const atoms = atomsOf(typed.text)
-    if (!atoms) {
-      setTypedError(`Give 2 to 4 different atom numbers from 1 to ${startAtoms.length}.`)
-      return
-    }
-    const a = measure(atoms.map((n) => startAtoms[n - 1]))
-    const b = measure(atoms.map((n) => endAtoms[n - 1]))
-    if (!a || !b) return
-    // A coordinate already listed (in either direction) is ticked rather than listed twice.
-    const same = (h: Held) => h.end === typedEnd && [atoms, [...atoms].reverse()].some((order) => order.join('-') === h.atoms.join('-'))
-    if (held.some(same)) {
-      setHeld(held.map((h) => (same(h) ? { ...h, ticked: true } : h)))
-    } else {
-      setHeld([...held, { end: typedEnd, atoms, ticked: true, why: 'added by hand', kind: a.kind, start_value: a.value, end_value: b.value }])
-    }
-    setTyped({ ...typed, text: '' })
-    setTypedError(null)
-  }
-
-  const heldDriven = held.filter((h) => h.ticked)
-
-  const addDrive = () => {
-    const atoms = atomsOf(driveText)
-    if (!atoms) {
-      setDriveError(`Give 2 to 4 different atom numbers from 1 to ${startAtoms.length}.`)
-      return
-    }
-    const a = measure(atoms.map((n) => startAtoms[n - 1]))
-    const b = measure(atoms.map((n) => endAtoms[n - 1]))
-    if (!a || !b) return
-    const name = `${a.kind} ${atoms.join('–')}`
-    if (heldDriven.some((h) => sameAtoms(h.atoms, atoms))) {
-      setDriveError(`${name} is held at the TS, so it is driven to the other end's value already.`)
-      return
-    }
-    if (drive.some((d) => sameAtoms(d.atoms, atoms))) {
-      setDriveError(`${name} is listed already.`)
-      return
-    }
-    if (constrain.some((c) => sameAtoms(c.atoms, atoms))) {
-      setDriveError(`${name} is kept fixed below, so it cannot be driven.`)
-      return
-    }
-    const row = {
-      atoms,
-      kind: a.kind,
-      start_value: a.value,
-      end_value: b.value,
-      from: fixed(a.kind, a.value),
-      to: fixed(a.kind, shortTo(a.kind, a.value, b.value)),
-    }
-    setDrive([...drive, row])
-    setDriveText('')
-    setDriveError(null)
-  }
-
-  const changeDrive = (index: number, change: Partial<Drive>) => setDrive(drive.map((d, i) => (i === index ? { ...d, ...change } : d)))
-  const driveBad = drive.find((d) => !Number.isFinite(number(d.from)) || !Number.isFinite(number(d.to)))
-
-  // D196: a coordinate kept at one value along the whole path, in every strategy.
-  const addConstrain = () => {
-    if (!plan) return
-    const atoms = atomsOf(constrainText)
-    if (!atoms) {
-      setConstrainError(`Give 2 to 4 different atom numbers from 1 to ${startAtoms.length}.`)
-      return
-    }
-    const a = measure(atoms.map((n) => startAtoms[n - 1]))
-    const b = measure(atoms.map((n) => endAtoms[n - 1]))
-    if (!a || !b) return
-    const name = `${a.kind} ${atoms.join('–')}`
-    let why: string | null = null
-    if (heldDriven.some((h) => sameAtoms(h.atoms, atoms))) why = `${name} is held at the TS and driven to the other end's value, so it cannot stay fixed.`
-    else if (drive.some((d) => sameAtoms(d.atoms, atoms))) why = `${name} is driven above, so it cannot stay fixed.`
-    else if ([...plan.match.formed, ...plan.match.broken].some((pair) => sameAtoms(pair, atoms))) {
-      why = `${name} forms or breaks along the path, so it cannot stay fixed.`
-    } else if (constrain.some((c) => sameAtoms(c.atoms, atoms))) why = `${name} is listed already.`
-    if (why) {
-      setConstrainError(why)
-      return
-    }
-    setConstrain([...constrain, { atoms, kind: a.kind, start_value: a.value, end_value: b.value, value: fixed(a.kind, a.value) }])
-    setConstrainText('')
-    setConstrainError(null)
-  }
-
-  const constrainBad = constrain.find((c) => !Number.isFinite(number(c.value)))
-
-  // D318b: on this computer by the recipe, driving the user's coordinates, else the ones held
-  // at a TS and the bonds that form or break, from the start's values to the end's.
   const scanPath = tools?.scan_path ?? null
   const methods = scanPath?.methods ?? []
-  const methodValue =
-    method ??
-    (methods.find((m) => m.value === scanPath?.default)?.available ? scanPath?.default : methods.find((m) => m.available)?.value) ??
-    scanPath?.default ??
-    'gfn2'
-  const chosen = methods.find((m) => m.value === methodValue)
+  // Unless the user picked one: the default method if it is installed, else the first that is.
+  const defaultAvailable = methods.find((option) => option.value === scanPath?.default)?.available
+  const suggested = defaultAvailable ? scanPath?.default : methods.find((option) => option.available)?.value
+  const methodValue = method ?? suggested ?? scanPath?.default ?? 'gfn2'
+  const chosen = methods.find((option) => option.value === methodValue)
   const unavailable = chosen && !chosen.available ? chosen : null
   const pointCount = Number.parseInt(points, 10)
   const maxPoints = scanPath?.max_points ?? 100
   const pointsBad = !(pointCount >= 2 && pointCount <= maxPoints) || String(pointCount) !== points.trim()
-  const localDriven: { kind: string; atoms: number[]; from: number; to: number }[] = []
-  if (plan && drive.length) {
-    for (const d of drive) localDriven.push({ kind: d.kind, atoms: d.atoms, from: number(d.from), to: number(d.to) })
-  } else if (plan) {
-    const add = (kind: string, atoms: number[], from: number, to: number) => {
-      if (Math.abs(from - to) > 1e-3 && !localDriven.some((o) => sameAtoms(o.atoms, atoms))) localDriven.push({ kind, atoms, from, to })
-    }
-    for (const h of heldDriven) add(h.kind, h.atoms, h.start_value, shortTo(h.kind, h.start_value, h.end_value))
-    for (const pair of [...plan.match.formed, ...plan.match.broken]) {
-      const a = measure(pair.map((n) => startAtoms[n - 1]))
-      const b = measure(pair.map((n) => endAtoms[n - 1]))
-      if (a && b) add('distance', [...pair], a.value, b.value)
-    }
-  }
-  const localRefusal = !plan
-    ? null
-    : plan.species
-      ? 'A species joining or leaving cannot run on this computer: both ends need the same atoms, and this edge has a species.'
-      : drive.length > MAX_LOCAL
-        ? `On this computer at most ${MAX_LOCAL} coordinates are driven; this would drive ${drive.length}. Pick up to ${MAX_LOCAL} under Drive these.`
-        : null
-  // The time at most: the downhill run stays as it is, each scan stage scales with the points.
-  const estimate = chosen?.estimate ?? null
-  const localSeconds =
-    estimate && !pointsBad
-      ? Math.min(
-          estimate.budget_s,
-          estimate.strategies.reduce((sum, t) => sum + (t.strategy === 'downhill' ? t.seconds : (t.seconds * pointCount) / estimate.points), 0),
-        )
-      : null
-  const budgetMinutes = Math.round((scanPath?.budget_s ?? 3600) / 60)
 
-  const startLocal = () => {
+  return {
+    tools,
+    scanPath,
+    methods,
+    methodValue,
+    setMethod,
+    chosen,
+    unavailable,
+    points,
+    setPoints,
+    pointCount,
+    maxPoints,
+    pointsBad,
+  }
+}
+
+type JobSettings = ReturnType<typeof useJobSettings>
+
+/** A field where a coordinate is added by typing its atom numbers, with its error message. */
+function useAtomEntry(atomCount: number) {
+  const [text, setText] = useState('')
+  const [error, setError] = useState<string | null>(null)
+
+  /** The atoms typed; null, with the reason shown, if they make no coordinate. */
+  const readAtoms = () => {
+    const atoms = parseAtoms(text, atomCount)
+    if (!atoms) setError(`Give 2 to 4 different atom numbers from 1 to ${atomCount}.`)
+    return atoms
+  }
+  const clear = () => {
+    setText('')
+    setError(null)
+  }
+
+  return { text, setText, error, setError, readAtoms, clear }
+}
+
+type AtomEntry = ReturnType<typeof useAtomEntry>
+
+/** The coordinates held at a TS end: the suggested ones and those added by hand. */
+function useHeldCoordinates(plan: ScanPathPlan | null, endAtoms: EndAtoms, rows: CoordinateRows) {
+  const { held, setHeld } = rows
+  const [pickedEnd, setPickedEnd] = useState<End>('end')
+  const entry = useAtomEntry(endAtoms.start.length)
+  // The end a typed coordinate is held at: the one picked, if it is a TS, else the first TS end
+  // (the TS may be the start, and swapping the ends changes which one it is).
+  const typedEnd = plan?.ts_ends.some((ts) => ts.end === pickedEnd) ? pickedEnd : (plan?.ts_ends[0]?.end ?? pickedEnd)
+  const ticked = held.filter((row) => row.ticked)
+  /** TS guesses with nothing ticked yet: the job cannot start until each has a coordinate. */
+  const unheldGuesses = plan?.ts_ends.filter((ts) => ts.guess && !ticked.some((row) => row.end === ts.end)) ?? []
+
+  const add = () => {
+    const atoms = entry.readAtoms()
+    if (!atoms) return
+    const measured = measureAtEnds(atoms, endAtoms)
+    if (!measured) return
+    // A coordinate already listed (in either direction) is ticked rather than listed twice.
+    const isListed = (row: HeldCoordinate) => row.end === typedEnd && sameAtoms(row.atoms, atoms)
+    if (held.some(isListed)) {
+      setHeld(held.map((row) => (isListed(row) ? { ...row, ticked: true } : row)))
+    } else {
+      setHeld([...held, { end: typedEnd, atoms, ticked: true, why: 'added by hand', ...measured }])
+    }
+    entry.clear()
+  }
+
+  const setTicked = (index: number, value: boolean) =>
+    setHeld(held.map((row, i) => (i === index ? { ...row, ticked: value } : row)))
+
+  return { rows: held, ticked, unheldGuesses, typedEnd, setPickedEnd, entry, add, setTicked }
+}
+
+type Holding = ReturnType<typeof useHeldCoordinates>
+
+/** The user's own coordinates to drive, and whether to drive them together or one by one. */
+function useDrivenCoordinates(endAtoms: EndAtoms, rows: CoordinateRows, heldTicked: HeldCoordinate[]) {
+  const { driven, setDriven } = rows
+  const [order, setOrder] = useState<'together' | 'staged'>('together')
+  const entry = useAtomEntry(endAtoms.start.length)
+  const incomplete = driven.find((row) => !Number.isFinite(typedNumber(row.from)) || !Number.isFinite(typedNumber(row.to)))
+
+  const add = () => {
+    const atoms = entry.readAtoms()
+    if (!atoms) return
+    const measured = measureAtEnds(atoms, endAtoms)
+    if (!measured) return
+    const { kind, start_value, end_value } = measured
+    const why = whyNotDrivable(coordinateName(kind, atoms), atoms, { held: heldTicked, driven, fixed: rows.fixed })
+    if (why) {
+      entry.setError(why)
+      return
+    }
+    const from = fieldText(kind, start_value)
+    const to = fieldText(kind, shortWayEnd(kind, start_value, end_value))
+    setDriven([...driven, { atoms, ...measured, from, to }])
+    entry.clear()
+  }
+
+  const change = (index: number, edit: Partial<DrivenCoordinate>) =>
+    setDriven(driven.map((row, i) => (i === index ? { ...row, ...edit } : row)))
+  const moveUp = (index: number) =>
+    setDriven([...driven.slice(0, index - 1), driven[index], driven[index - 1], ...driven.slice(index + 1)])
+  const remove = (index: number) => setDriven(driven.filter((_, i) => i !== index))
+
+  return { rows: driven, order, setOrder, entry, incomplete, add, change, moveUp, remove }
+}
+
+type Driving = ReturnType<typeof useDrivenCoordinates>
+
+/** D196: the coordinates kept at one value along the whole path, in every strategy. */
+function useFixedCoordinates(
+  plan: ScanPathPlan | null,
+  endAtoms: EndAtoms,
+  rows: CoordinateRows,
+  heldTicked: HeldCoordinate[],
+) {
+  const { fixed, setFixed } = rows
+  const entry = useAtomEntry(endAtoms.start.length)
+  const incomplete = fixed.find((row) => !Number.isFinite(typedNumber(row.value)))
+
+  const add = () => {
     if (!plan) return
-    setSending(true)
-    setSendError(null)
-    api
-      .startLocalScanPath({
-        start_id: ends.start,
-        end_id: ends.end,
-        pairs: pairs ?? [],
-        start_member_id: members.start,
-        end_member_id: members.end,
-        held: held.filter((h) => h.ticked).map((h) => ({ end: h.end, atoms: h.atoms })),
-        drive: drive.map((d) => ({ atoms: d.atoms, from: number(d.from), to: number(d.to) })),
-        drive_order: driveOrder,
-        constrain: constrain.map((c) => ({ atoms: c.atoms, value: number(c.value) })),
-        points: pointCount,
-        method: methodValue,
-      })
-      .then(
-        (job) => {
-          setSending(false)
-          onStarted?.(job)
-          onClose()
-        },
-        (err: unknown) => {
-          setSending(false)
-          setSendError(errorText(err))
-        },
-      )
+    const atoms = entry.readAtoms()
+    if (!atoms) return
+    const measured = measureAtEnds(atoms, endAtoms)
+    if (!measured) return
+    const others = { held: heldTicked, driven: rows.driven, fixed, match: plan.match }
+    const why = whyNotFixable(coordinateName(measured.kind, atoms), atoms, others)
+    if (why) {
+      entry.setError(why)
+      return
+    }
+    setFixed([...fixed, { atoms, ...measured, value: fieldText(measured.kind, measured.start_value) }])
+    entry.clear()
   }
 
-  const row = (h: Held, index: number) => (
-    <tr key={`${h.end}:${h.atoms.join('-')}`}>
+  const setValue = (index: number, value: string) => setFixed(fixed.map((row, i) => (i === index ? { ...row, value } : row)))
+  const remove = (index: number) => setFixed(fixed.filter((_, i) => i !== index))
+
+  return { rows: fixed, entry, incomplete, add, setValue, remove }
+}
+
+type Fixing = ReturnType<typeof useFixedCoordinates>
+
+/** Sends the job to this computer, and closes the dialog once it has started. */
+function useStartJob(onClose: () => void, onStarted?: (job: LocalJob) => void) {
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const start = (request: Parameters<typeof api.startLocalScanPath>[0]) => {
+    setSending(true)
+    setError(null)
+    api.startLocalScanPath(request).then(
+      (job) => {
+        setSending(false)
+        onStarted?.(job)
+        onClose()
+      },
+      (err: unknown) => {
+        setSending(false)
+        setError(errorText(err))
+      },
+    )
+  }
+
+  return { sending, error, start }
+}
+
+/** What stands in the way of starting, each shown to the user as the Start button's title. */
+type StartBlockers = {
+  unavailable: Method | null
+  localRefusal: string | null
+  unheldGuesses: ScanPathTsEnd[]
+  incompleteDriven: DrivenCoordinate | undefined
+  incompleteFixed: FixedCoordinate | undefined
+}
+
+function startTitle({ unavailable, localRefusal, unheldGuesses, incompleteDriven, incompleteFixed }: StartBlockers): string {
+  if (unavailable) return unavailable.reason ?? `${unavailable.label} is not available`
+  if (localRefusal) return localRefusal
+  if (unheldGuesses.length) return `Tick the coordinates that make “${unheldGuesses[0].label}” a TS`
+  if (incompleteDriven) return `Give numbers for ${coordinateName(incompleteDriven.kind, incompleteDriven.atoms)}`
+  if (incompleteFixed) return `Give a number for ${coordinateName(incompleteFixed.kind, incompleteFixed.atoms)}`
+  return 'Start the scan path on this computer (D318)'
+}
+
+/** The Start button, disabled while something is missing. */
+function StartButton({
+  notReady,
+  sending,
+  blockers,
+  onStart,
+}: {
+  notReady: boolean
+  sending: boolean
+  blockers: StartBlockers
+  onStart: () => void
+}) {
+  const blocked =
+    blockers.unheldGuesses.length > 0 ||
+    blockers.incompleteDriven !== undefined ||
+    blockers.incompleteFixed !== undefined ||
+    blockers.unavailable !== null ||
+    blockers.localRefusal !== null
+  return (
+    <button className="primary" disabled={notReady || sending || blocked} onClick={onStart} title={startTitle(blockers)}>
+      {sending ? 'Starting…' : 'Start'}
+    </button>
+  )
+}
+
+/** The method picker, with the reason and a way to Settings when the method is not installed. */
+function MethodField({ settings, onSettings }: { settings: JobSettings; onSettings?: () => void }) {
+  const { methods, methodValue, chosen, unavailable } = settings
+  return (
+    <>
+      <label className="field">
+        <span>Method</span>
+        <select aria-label="Method" value={methodValue} onChange={(event) => settings.setMethod(event.target.value)}>
+          {methods.map((option) => (
+            <option
+              key={option.value}
+              value={option.value}
+              disabled={!option.available}
+              title={option.available ? undefined : (option.reason ?? undefined)}
+            >
+              {option.label}
+              {option.available ? '' : ' (not available)'}
+            </option>
+          ))}
+          {!chosen && <option value={methodValue}>{methodValue}</option>}
+        </select>
+      </label>
+      {unavailable && (
+        <div className="notice warn" role="status" aria-label="Method not available">
+          {unavailable.reason}{' '}
+          {onSettings && (
+            <button className="small" onClick={onSettings}>
+              Open Settings
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  )
+}
+
+/** For an end that is a group of structures: which member of it to use. */
+function MemberFields({ plan, onPick }: { plan: ScanPathPlan; onPick: (which: End, memberId: string) => void }) {
+  return (
+    <>
+      {(['start', 'end'] as const).map(
+        (which) =>
+          plan[which].members.length > 1 && (
+            <label className="field" key={which}>
+              <span>
+                {which === 'start' ? 'Start' : 'End'}: member of “{plan[which].group_label}”
+              </span>
+              <select
+                aria-label={`${which === 'start' ? 'Start' : 'End'} member`}
+                value={plan[which].node_id}
+                onChange={(event) => onPick(which, event.target.value)}
+              >
+                {plan[which].members.map((member) => (
+                  <option key={member.id} value={member.id}>
+                    {member.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ),
+      )}
+    </>
+  )
+}
+
+/** How the atoms of the two ends are matched, any doubts about it, and the review where pairs
+ * can be fixed by hand. */
+function AtomMatchSection({
+  plan,
+  review,
+  onToggleReview,
+  onFix,
+}: {
+  plan: ScanPathPlan
+  review: boolean
+  onToggleReview: () => void
+  onFix: (pairs: [number, number][]) => void
+}) {
+  return (
+    <section className="scan-path-section" aria-label="Atom match">
+      <p aria-label="Match summary">
+        {describeMatch(plan.match)}{' '}
+        <button className="small" onClick={onToggleReview}>
+          {review ? 'Hide the match' : 'Review'}
+        </button>
+      </p>
+      {plan.warnings.map((warning) => (
+        <div key={warning} className="notice warn" role="status" aria-label="Scan path warning">
+          {warning}
+        </div>
+      ))}
+      {plan.match.doubts.length > 0 && (
+        <div className="notice warn" role="status" aria-label="Doubts">
+          Check this match: {plan.match.doubts.join('; ')}.
+        </div>
+      )}
+      {review && (
+        <AtomMatchReview
+          key={`${plan.match.start_id}:${plan.match.end_id}:${JSON.stringify(plan.match.fixed)}`}
+          match={plan.match}
+          startName={plan.start.label}
+          endName={plan.end.label}
+          onFix={onFix}
+        />
+      )}
+    </section>
+  )
+}
+
+/** The input and Add button for a coordinate, and why the last one typed was not added. */
+function AtomEntryFields({
+  entry,
+  label,
+  placeholder,
+  buttonLabel,
+  onAdd,
+}: {
+  entry: AtomEntry
+  label: string
+  placeholder: string
+  buttonLabel?: string
+  onAdd: () => void
+}) {
+  return (
+    <>
+      <input
+        aria-label={label}
+        placeholder={placeholder}
+        value={entry.text}
+        onChange={(event) => entry.setText(event.target.value)}
+        onKeyDown={(event) => event.key === 'Enter' && onAdd()}
+      />
+      <button className="small" aria-label={buttonLabel} onClick={onAdd}>
+        Add
+      </button>
+      {entry.error && <span role="alert">{entry.error}</span>}
+    </>
+  )
+}
+
+/** One held coordinate with its tick box and its values at both ends. */
+function HeldRow({ row, startAtoms, onTick }: { row: HeldCoordinate; startAtoms: Atoms; onTick: (ticked: boolean) => void }) {
+  return (
+    <tr>
       <td>
         <input
           type="checkbox"
-          aria-label={`Hold ${h.kind} ${h.atoms.join('–')}`}
-          checked={h.ticked}
-          onChange={(event) => setHeld(held.map((x, i) => (i === index ? { ...x, ticked: event.target.checked } : x)))}
+          aria-label={`Hold ${coordinateName(row.kind, row.atoms)}`}
+          checked={row.ticked}
+          onChange={(event) => onTick(event.target.checked)}
         />
       </td>
       <td>
-        {h.kind} {h.atoms.map((a) => `${startAtoms[a - 1]?.element ?? ''}${a}`).join('–')}
+        {row.kind} {atomNames(row.atoms, startAtoms)}
       </td>
-      <td className="num">{format(h.kind, h.start_value)}</td>
-      <td className="num">{format(h.kind, h.end_value)}</td>
-      <td className="muted small">{h.why}</td>
+      <td className="num">{withUnit(row.kind, row.start_value)}</td>
+      <td className="num">{withUnit(row.kind, row.end_value)}</td>
+      <td className="muted small">{row.why}</td>
     </tr>
   )
+}
 
-  const endName = (which: 'start' | 'end') => (plan ? plan[which].label : '')
+/** For each end that is a TS, the coordinates that can be held there, and a field to add more. */
+function HeldSections({ plan, holding, startAtoms }: { plan: ScanPathPlan; holding: Holding; startAtoms: Atoms }) {
+  return (
+    <>
+      {plan.ts_ends.map((ts) => (
+        <section className="scan-path-section" key={ts.end} aria-label={`Held at ${ts.end === 'start' ? 'the start' : 'the end'}`}>
+          <p className={ts.guess ? 'notice warn' : undefined}>{tsHeading(ts)}</p>
+          <table className="scan-path-held">
+            <thead>
+              <tr>
+                <th>Hold</th>
+                <th>Coordinate (start's numbering)</th>
+                <th>At “{plan.start.label}”</th>
+                <th>At “{plan.end.label}”</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {holding.rows.map((row, i) =>
+                row.end === ts.end ? (
+                  <HeldRow
+                    key={`${row.end}:${row.atoms.join('-')}`}
+                    row={row}
+                    startAtoms={startAtoms}
+                    onTick={(ticked) => holding.setTicked(i, ticked)}
+                  />
+                ) : null,
+              )}
+            </tbody>
+          </table>
+        </section>
+      ))}
+      {plan.ts_ends.length > 0 && (
+        <div className="scan-path-add">
+          <span className="small">Hold another coordinate at</span>
+          <select aria-label="Held at" value={holding.typedEnd} onChange={(event) => holding.setPickedEnd(event.target.value as End)}>
+            {plan.ts_ends.map((ts) => (
+              <option key={ts.end} value={ts.end}>
+                {ts.label}
+              </option>
+            ))}
+          </select>
+          <AtomEntryFields entry={holding.entry} label="Atoms to hold" placeholder="atoms, e.g. 3 7" onAdd={holding.add} />
+        </div>
+      )}
+      {plan.ts_ends.length === 0 && <p className="muted small">Neither end is a TS, so no coordinate is held.</p>}
+    </>
+  )
+}
+
+/** One of the user's coordinates to drive, with its from and to fields. */
+function DrivenRow({
+  driving,
+  row,
+  index,
+  startAtoms,
+}: {
+  driving: Driving
+  row: DrivenCoordinate
+  index: number
+  startAtoms: Atoms
+}) {
+  const name = coordinateName(row.kind, row.atoms)
+  const from = typedNumber(row.from)
+  const staged = driving.order === 'staged'
+  const otherWayRound = () => {
+    const to = typedNumber(row.to)
+    driving.change(index, { to: fieldText(row.kind, to > from ? to - 360 : to + 360) })
+  }
+  return (
+    <tr aria-label={`Drive ${name}`}>
+      <td>
+        {staged && `${index + 1}. `}
+        {row.kind} {atomNames(row.atoms, startAtoms)}
+      </td>
+      <td className="num">
+        <input
+          className="drive-value"
+          aria-label={`From ${name}`}
+          value={row.from}
+          onChange={(event) => driving.change(index, { from: event.target.value })}
+        />{' '}
+        {unit(row.kind)}
+      </td>
+      <td className="num">
+        <input
+          className="drive-value"
+          aria-label={`To ${name}`}
+          value={row.to}
+          onChange={(event) => driving.change(index, { to: event.target.value })}
+        />{' '}
+        {unit(row.kind)}
+      </td>
+      <td>
+        {row.kind === 'dihedral' && Number.isFinite(from) && Number.isFinite(typedNumber(row.to)) && (
+          <button className="small" title="Turn the other way round: xTB scans a dihedral as written, past ±180° too" onClick={otherWayRound}>
+            Other way round
+          </button>
+        )}{' '}
+        {staged && index > 0 && (
+          <button className="small" aria-label={`Move ${name} up`} onClick={() => driving.moveUp(index)}>
+            ↑
+          </button>
+        )}{' '}
+        <button className="small" aria-label={`Remove ${name}`} onClick={() => driving.remove(index)}>
+          Remove
+        </button>
+      </td>
+    </tr>
+  )
+}
+
+/** The coordinates driven with their from and to: the ticked TS ones, then the user's own. */
+function DrivenTable({ driving, heldTicked, startAtoms }: { driving: Driving; heldTicked: HeldCoordinate[]; startAtoms: Atoms }) {
+  return (
+    <table className="scan-path-held">
+      <thead>
+        <tr>
+          <th>Coordinate (start's numbering)</th>
+          <th>From</th>
+          <th>To</th>
+          <th />
+        </tr>
+      </thead>
+      <tbody>
+        {heldTicked.map((row) => (
+          <tr
+            key={`held:${row.end}:${row.atoms.join('-')}`}
+            className="held-driven"
+            aria-label={`Held ${coordinateName(row.kind, row.atoms)}`}
+          >
+            <td>
+              {row.kind} {atomNames(row.atoms, startAtoms)}
+            </td>
+            <td className="num">{withUnit(row.kind, row.start_value)}</td>
+            <td className="num">{withUnit(row.kind, row.end_value)}</td>
+            <td className="small">held at the TS, so driven with these</td>
+          </tr>
+        ))}
+        {driving.rows.map((row, i) => (
+          <DrivenRow key={row.atoms.join('-')} driving={driving} row={row} index={i} startAtoms={startAtoms} />
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
+/** Whether to try all the coordinates at once first, or one stage for each row. */
+function DriveOrderChoice({ driving }: { driving: Driving }) {
+  return (
+    <div className="scan-path-add" role="radiogroup" aria-label="Drive them">
+      <label>
+        <input type="radio" name="drive-order" checked={driving.order === 'together'} onChange={() => driving.setOrder('together')} /> concerted
+        first (all together)
+      </label>
+      <label>
+        <input type="radio" name="drive-order" checked={driving.order === 'staged'} onChange={() => driving.setOrder('staged')} /> staged first
+        (one stage per row, in this order)
+      </label>
+    </div>
+  )
+}
+
+/** "Drive these": the user's own coordinates, or what is driven when they give none. */
+function DriveSection({
+  driving,
+  heldTicked,
+  driven,
+  startAtoms,
+}: {
+  driving: Driving
+  heldTicked: HeldCoordinate[]
+  driven: Driven[]
+  startAtoms: Atoms
+}) {
+  const ownCount = driving.rows.length
+  const summary = driven
+    .map((row) => `${row.kind} ${atomNames(row.atoms, startAtoms)} ${withUnit(row.kind, row.from)} → ${withUnit(row.kind, row.to)}`)
+    .join('; ')
+  return (
+    <section className="scan-path-section" aria-label="Drive these">
+      <p>
+        <strong>Drive these (optional)</strong>{' '}
+        <span className="muted small">
+          {`Empty, the bonds that form or break and the coordinates held at a TS are driven. Given, yours are driven instead, as given, at most ${MAX_LOCAL}.`}
+        </span>
+      </p>
+      {(ownCount > 0 || heldTicked.length > 0) && (
+        <DrivenTable driving={driving} heldTicked={heldTicked} startAtoms={startAtoms} />
+      )}
+      <div className="scan-path-add">
+        <AtomEntryFields
+          entry={driving.entry}
+          label="Atoms to drive"
+          placeholder="atoms, e.g. 2 1 6 3"
+          buttonLabel="Add a coordinate to drive"
+          onAdd={driving.add}
+        />
+      </div>
+      {ownCount === 0 && driven.length > 0 && (
+        <p className="small" aria-label="Driven on this computer">
+          Driven:{' '}
+          {summary}
+        </p>
+      )}
+      {ownCount + heldTicked.length > 1 && ownCount > 0 && <DriveOrderChoice driving={driving} />}
+    </section>
+  )
+}
+
+/** One coordinate kept fixed, with the value to keep it at. */
+function FixedRow({ fixing, row, index, startAtoms }: { fixing: Fixing; row: FixedCoordinate; index: number; startAtoms: Atoms }) {
+  const name = coordinateName(row.kind, row.atoms)
+  const kept = typedNumber(row.value)
+  const offEnd = Number.isFinite(kept) && differsBeyondCheck(row.kind, kept, row.end_value)
+  return (
+    <tr aria-label={`Constrain ${name}`}>
+      <td>
+        {row.kind} {atomNames(row.atoms, startAtoms)}
+      </td>
+      <td className="num">{withUnit(row.kind, row.start_value)}</td>
+      <td className="num">{withUnit(row.kind, row.end_value)}</td>
+      <td className="num">
+        <input
+          className="drive-value"
+          aria-label={`Keep ${name} at`}
+          value={row.value}
+          onChange={(event) => fixing.setValue(index, event.target.value)}
+        />{' '}
+        {unit(row.kind)}
+      </td>
+      <td>
+        {offEnd && (
+          <span className="muted small" role="note">
+            the end differs here, so the path cannot match it{' '}
+          </span>
+        )}
+        <button className="small" aria-label={`Remove ${name} from the fixed`} onClick={() => fixing.remove(index)}>
+          Remove
+        </button>
+      </td>
+    </tr>
+  )
+}
+
+/** "Constrain these": coordinates kept at one value along the whole path. */
+function ConstrainSection({ plan, fixing, startAtoms }: { plan: ScanPathPlan; fixing: Fixing; startAtoms: Atoms }) {
+  return (
+    <section className="scan-path-section" aria-label="Constrain these">
+      <p>
+        <strong>Constrain these (optional)</strong>{' '}
+        <span className="muted small">
+          Kept fixed at one value at every point of every scan.{' '}
+          A bond that forms or breaks, or a coordinate that is driven, cannot be kept fixed.
+        </span>
+      </p>
+      {fixing.rows.length > 0 && (
+        <table className="scan-path-held">
+          <thead>
+            <tr>
+              <th>Coordinate (start's numbering)</th>
+              <th>At “{plan.start.label}”</th>
+              <th>At “{plan.end.label}”</th>
+              <th>Keep at</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {fixing.rows.map((row, i) => (
+              <FixedRow key={row.atoms.join('-')} fixing={fixing} row={row} index={i} startAtoms={startAtoms} />
+            ))}
+          </tbody>
+        </table>
+      )}
+      <div className="scan-path-add">
+        <AtomEntryFields
+          entry={fixing.entry}
+          label="Atoms to constrain"
+          placeholder="atoms, e.g. 2 6 10 11"
+          buttonLabel="Add a coordinate to constrain"
+          onAdd={fixing.add}
+        />
+      </div>
+    </section>
+  )
+}
+
+/** The sentence under Points: how long the job takes at most and what it tries. */
+function estimateText(settings: JobSettings, atomCount: number): string {
+  const { tools, scanPath, chosen, pointCount, maxPoints, pointsBad } = settings
+  if (pointsBad) return `Give 2 to ${maxPoints} points.`
+  let time = ''
+  if (chosen?.estimate && tools) {
+    const seconds = secondsAtMost(chosen.estimate, pointCount)
+    time = `: up to about ${duration(seconds)} for ${atomCount} atoms on ${tools.cores} core${tools.cores === 1 ? '' : 's'}`
+  }
+  const budgetMinutes = Math.round((scanPath?.budget_s ?? 3600) / 60)
+  return `A relaxed scan of ${pointCount} points a stage, in the gas phase${time}. The recipe tries at most ${scanPath?.max_strategies ?? 4} strategies within ${budgetMinutes} minutes (downhill from a TS end first, then concerted, staged, reversed) and stops at the first path that passes the check. Local jobs shows how it goes.`
+}
+
+/** The number of points of each scan stage, and the estimate that follows from it. */
+function PointsField({ settings, atomCount }: { settings: JobSettings; atomCount: number }) {
+  return (
+    <>
+      <label className="field">
+        <span>Points</span>
+        <input aria-label="Points" value={settings.points} onChange={(event) => settings.setPoints(event.target.value)} />
+      </label>
+      <p className="muted small" aria-label="Scan path estimate">
+        {estimateText(settings, atomCount)}
+      </p>
+    </>
+  )
+}
+
+/** D114, D318b: a scan path between two nodes joined by an edge, run on this computer by a
+ * fixed recipe with GFN2-xTB, g-xTB or MACE-OMOL-0 (A233). The dialog shows the atom match
+ * (D113, reviewed when doubtful), the coordinates held at a TS end, the user's own coordinates
+ * to drive (D119), the ones to keep fixed (D196), the method, the points and the time at most,
+ * and starts the job. */
+export function ScanPathDialog({
+  startId,
+  endId,
+  onClose,
+  onStarted,
+  onSettings,
+}: {
+  startId: string
+  endId: string
+  onClose: () => void
+  /** D297: a scan path started on this computer */
+  onStarted?: (job: LocalJob) => void
+  /** Settings › Local calculations, where g-xTB and MACE-OMOL-0 are installed */
+  onSettings?: () => void
+}) {
+  const rows = useCoordinateRows()
+  const scan = useScanPathPlan(startId, endId, rows)
+  const { plan } = scan
+  const endAtoms = useEndAtoms(plan)
+  const atomCount = endAtoms.start.length
+  const settings = useJobSettings(atomCount)
+  const holding = useHeldCoordinates(plan, endAtoms, rows)
+  const driving = useDrivenCoordinates(endAtoms, rows, holding.ticked)
+  const fixing = useFixedCoordinates(plan, endAtoms, rows, holding.ticked)
+  const job = useStartJob(onClose, onStarted)
+
+  const driven = plan ? drivenOnThisComputer(plan, driving.rows, holding.ticked, endAtoms) : []
+  const localRefusal = localRefusalReason(plan, driving.rows.length)
+
+  const startJob = () => {
+    if (!plan) return
+    job.start({
+      start_id: scan.ends.start,
+      end_id: scan.ends.end,
+      pairs: scan.pairs ?? [],
+      start_member_id: scan.members.start,
+      end_member_id: scan.members.end,
+      held: holding.ticked.map((row) => ({ end: row.end, atoms: row.atoms })),
+      drive: driving.rows.map((row) => ({ atoms: row.atoms, from: typedNumber(row.from), to: typedNumber(row.to) })),
+      drive_order: driving.order,
+      constrain: fixing.rows.map((row) => ({ atoms: row.atoms, value: typedNumber(row.value) })),
+      points: settings.pointCount,
+      method: settings.methodValue,
+    })
+  }
 
   return (
     <Modal
@@ -410,392 +1100,51 @@ export function ScanPathDialog({
       onClose={onClose}
       actions={
         <>
-          <button onClick={swap} title="Run the path the other way">
+          <button onClick={scan.swapEnds} title="Run the path the other way">
             Swap ends
           </button>
           <button onClick={onClose}>Cancel</button>
-          <button
-            className="primary"
-            disabled={
-              !plan ||
-              busy ||
-              sending ||
-              missing.length > 0 ||
-              driveBad !== undefined ||
-              constrainBad !== undefined ||
-              !scanPath ||
-              unavailable !== null ||
-              localRefusal !== null ||
-              pointsBad
-            }
-            onClick={startLocal}
-            title={
-              unavailable
-                ? unavailable.reason ?? `${unavailable.label} is not available`
-                : localRefusal
-                  ? localRefusal
-                  : missing.length
-                ? `Tick the coordinates that make “${missing[0].label}” a TS`
-                : driveBad
-                  ? `Give numbers for ${driveBad.kind} ${driveBad.atoms.join('–')}`
-                  : constrainBad
-                    ? `Give a number for ${constrainBad.kind} ${constrainBad.atoms.join('–')}`
-                    : 'Start the scan path on this computer (D318)'
-            }
-          >
-            {sending ? 'Starting…' : 'Start'}
-          </button>
+          <StartButton
+            notReady={!plan || scan.busy || !settings.scanPath || settings.pointsBad}
+            sending={job.sending}
+            blockers={{
+              unavailable: settings.unavailable,
+              localRefusal,
+              unheldGuesses: holding.unheldGuesses,
+              incompleteDriven: driving.incomplete,
+              incompleteFixed: fixing.incomplete,
+            }}
+            onStart={startJob}
+          />
         </>
       }
     >
-      {answer?.error && <p role="alert">{answer.error}</p>}
+      {scan.error && <p role="alert">{scan.error}</p>}
       {plan && (
-        <div aria-label="Scan path plan" aria-busy={busy}>
+        <div aria-label="Scan path plan" aria-busy={scan.busy}>
           <p>
             From “{plan.start.label}” to “{plan.end.label}”, charge {plan.charge}, multiplicity {plan.multiplicity}, on this computer. The
             path comes back as a path on the edge; its energies are for finding the top, not for comparing with DFT.
           </p>
-          <label className="field">
-            <span>Method</span>
-            <select aria-label="Method" value={methodValue} onChange={(event) => setMethod(event.target.value)}>
-              {methods.map((m) => (
-                <option key={m.value} value={m.value} disabled={!m.available} title={m.available ? undefined : (m.reason ?? undefined)}>
-                  {m.label}
-                  {m.available ? '' : ' (not available)'}
-                </option>
-              ))}
-              {!chosen && <option value={methodValue}>{methodValue}</option>}
-            </select>
-          </label>
-          {unavailable && (
-            <div className="notice warn" role="status" aria-label="Method not available">
-              {unavailable.reason}{' '}
-              {onSettings && (
-                <button className="small" onClick={onSettings}>
-                  Open Settings
-                </button>
-              )}
-            </div>
-          )}
+          <MethodField settings={settings} onSettings={onSettings} />
           {localRefusal && (
             <div className="notice warn" role="status" aria-label="Local scan path refused">
               {localRefusal}
             </div>
           )}
-          {(['start', 'end'] as const).map(
-            (which) =>
-              plan[which].members.length > 1 && (
-                <label className="field" key={which}>
-                  <span>
-                    {which === 'start' ? 'Start' : 'End'}: member of “{plan[which].group_label}”
-                  </span>
-                  <select
-                    aria-label={`${which === 'start' ? 'Start' : 'End'} member`}
-                    value={plan[which].node_id}
-                    onChange={(event) => {
-                      setMembers({ ...members, [which]: event.target.value })
-                      setPairs(null)
-                      if (which === 'start') {
-                        setDrive([])
-                        setConstrain([])
-                      }
-                    }}
-                  >
-                    {plan[which].members.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ),
+          <MemberFields plan={plan} onPick={scan.pickMember} />
+          <AtomMatchSection plan={plan} review={scan.review} onToggleReview={scan.toggleReview} onFix={scan.fixPairs} />
+          {plan.species && (
+            <SpeciesSection species={plan.species} plan={plan} clearance={scan.clearance} onClearance={scan.setClearance} />
           )}
-          <section className="scan-path-section" aria-label="Atom match">
-            <p aria-label="Match summary">
-              {describeMatch(plan.match)}{' '}
-              <button className="small" onClick={() => setReviewing(!review)}>
-                {review ? 'Hide the match' : 'Review'}
-              </button>
-            </p>
-            {plan.warnings.map((w) => (
-              <div key={w} className="notice warn" role="status" aria-label="Scan path warning">
-                {w}
-              </div>
-            ))}
-            {plan.match.doubts.length > 0 && (
-              <div className="notice warn" role="status" aria-label="Doubts">
-                Check this match: {plan.match.doubts.join('; ')}.
-              </div>
-            )}
-            {review && (
-              <AtomMatchReview
-                key={`${plan.match.start_id}:${plan.match.end_id}:${JSON.stringify(plan.match.fixed)}`}
-                match={plan.match}
-                startName={endName('start')}
-                endName={endName('end')}
-                onFix={fix}
-              />
-            )}
-          </section>
-          {plan.species && <SpeciesSection species={plan.species} plan={plan} clearance={clearance} onClearance={setClearance} />}
-          {plan.ts_ends.map((ts) => (
-            <section className="scan-path-section" key={ts.end} aria-label={`Held at ${ts.end === 'start' ? 'the start' : 'the end'}`}>
-              <p className={ts.guess ? 'notice warn' : undefined}>{tsHeading(ts)}</p>
-              <table className="scan-path-held">
-                <thead>
-                  <tr>
-                    <th>Hold</th>
-                    <th>Coordinate (start's numbering)</th>
-                    <th>At “{plan.start.label}”</th>
-                    <th>At “{plan.end.label}”</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>{held.map((h, i) => (h.end === ts.end ? row(h, i) : null))}</tbody>
-              </table>
-            </section>
-          ))}
-          {plan.ts_ends.length > 0 && (
-            <div className="scan-path-add">
-              <span className="small">Hold another coordinate at</span>
-              <select
-                aria-label="Held at"
-                value={typedEnd}
-                onChange={(event) => setTyped({ ...typed, end: event.target.value as 'start' | 'end' })}
-              >
-                {plan.ts_ends.map((ts) => (
-                  <option key={ts.end} value={ts.end}>
-                    {ts.label}
-                  </option>
-                ))}
-              </select>
-              <input
-                aria-label="Atoms to hold"
-                placeholder="atoms, e.g. 3 7"
-                value={typed.text}
-                onChange={(event) => setTyped({ ...typed, text: event.target.value })}
-                onKeyDown={(event) => event.key === 'Enter' && addTyped()}
-              />
-              <button className="small" onClick={addTyped}>
-                Add
-              </button>
-              {typedError && <span role="alert">{typedError}</span>}
-            </div>
-          )}
-          {plan.ts_ends.length === 0 && <p className="muted small">Neither end is a TS, so no coordinate is held.</p>}
-          <section className="scan-path-section" aria-label="Drive these">
-            <p>
-              <strong>Drive these (optional)</strong>{' '}
-              <span className="muted small">
-                {`Empty, the bonds that form or break and the coordinates held at a TS are driven. Given, yours are driven instead, as given, at most ${MAX_LOCAL}.`}
-              </span>
-            </p>
-            {(drive.length > 0 || heldDriven.length > 0) && (
-              <table className="scan-path-held">
-                <thead>
-                  <tr>
-                    <th>Coordinate (start's numbering)</th>
-                    <th>From</th>
-                    <th>To</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {heldDriven.map((h) => (
-                    <tr key={`held:${h.end}:${h.atoms.join('-')}`} className="held-driven" aria-label={`Held ${h.kind} ${h.atoms.join('–')}`}>
-                      <td>
-                        {h.kind} {h.atoms.map((a) => `${startAtoms[a - 1]?.element ?? ''}${a}`).join('–')}
-                      </td>
-                      <td className="num">{format(h.kind, h.start_value)}</td>
-                      <td className="num">{format(h.kind, h.end_value)}</td>
-                      <td className="small">held at the TS, so driven with these</td>
-                    </tr>
-                  ))}
-                  {drive.map((d, i) => {
-                    const name = `${d.kind} ${d.atoms.join('–')}`
-                    const from = number(d.from)
-                    return (
-                      <tr key={d.atoms.join('-')} aria-label={`Drive ${name}`}>
-                        <td>
-                          {driveOrder === 'staged' && `${i + 1}. `}
-                          {d.kind} {d.atoms.map((a) => `${startAtoms[a - 1]?.element ?? ''}${a}`).join('–')}
-                        </td>
-                        <td className="num">
-                          <input
-                            className="drive-value"
-                            aria-label={`From ${name}`}
-                            value={d.from}
-                            onChange={(event) => changeDrive(i, { from: event.target.value })}
-                          />{' '}
-                          {unit(d.kind)}
-                        </td>
-                        <td className="num">
-                          <input
-                            className="drive-value"
-                            aria-label={`To ${name}`}
-                            value={d.to}
-                            onChange={(event) => changeDrive(i, { to: event.target.value })}
-                          />{' '}
-                          {unit(d.kind)}
-                        </td>
-                        <td>
-                          {d.kind === 'dihedral' && Number.isFinite(from) && Number.isFinite(number(d.to)) && (
-                            <button
-                              className="small"
-                              title="Turn the other way round: xTB scans a dihedral as written, past ±180° too"
-                              onClick={() => {
-                                const to = number(d.to)
-                                changeDrive(i, {
-                                  to: fixed(d.kind, to > from ? to - 360 : to + 360),
-                                })
-                              }}
-                            >
-                              Other way round
-                            </button>
-                          )}{' '}
-                          {driveOrder === 'staged' && i > 0 && (
-                            <button
-                              className="small"
-                              aria-label={`Move ${name} up`}
-                              onClick={() => setDrive([...drive.slice(0, i - 1), d, drive[i - 1], ...drive.slice(i + 1)])}
-                            >
-                              ↑
-                            </button>
-                          )}{' '}
-                          <button className="small" aria-label={`Remove ${name}`} onClick={() => setDrive(drive.filter((_, k) => k !== i))}>
-                            Remove
-                          </button>
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            )}
-            <div className="scan-path-add">
-              <input
-                aria-label="Atoms to drive"
-                placeholder="atoms, e.g. 2 1 6 3"
-                value={driveText}
-                onChange={(event) => setDriveText(event.target.value)}
-                onKeyDown={(event) => event.key === 'Enter' && addDrive()}
-              />
-              <button className="small" aria-label="Add a coordinate to drive" onClick={addDrive}>
-                Add
-              </button>
-              {driveError && <span role="alert">{driveError}</span>}
-            </div>
-            {drive.length === 0 && localDriven.length > 0 && (
-              <p className="small" aria-label="Driven on this computer">
-                Driven:{' '}
-                {localDriven
-                  .map(
-                    (d) =>
-                      `${d.kind} ${d.atoms.map((a) => `${startAtoms[a - 1]?.element ?? ''}${a}`).join('–')} ${format(d.kind, d.from)} → ${format(d.kind, d.to)}`,
-                  )
-                  .join('; ')}
-              </p>
-            )}
-            {drive.length + heldDriven.length > 1 && drive.length > 0 && (
-              <div className="scan-path-add" role="radiogroup" aria-label="Drive them">
-                <label>
-                  <input type="radio" name="drive-order" checked={driveOrder === 'together'} onChange={() => setDriveOrder('together')} /> concerted
-                  first (all together)
-                </label>
-                <label>
-                  <input type="radio" name="drive-order" checked={driveOrder === 'staged'} onChange={() => setDriveOrder('staged')} /> staged first
-                  (one stage per row, in this order)
-                </label>
-              </div>
-            )}
-          </section>
-          <section className="scan-path-section" aria-label="Constrain these">
-            <p>
-              <strong>Constrain these (optional)</strong>{' '}
-              <span className="muted small">
-                Kept fixed at one value at every point of every scan.{' '}
-                A bond that forms or breaks, or a coordinate that is driven, cannot be kept fixed.
-              </span>
-            </p>
-            {constrain.length > 0 && (
-              <table className="scan-path-held">
-                <thead>
-                  <tr>
-                    <th>Coordinate (start's numbering)</th>
-                    <th>At “{plan.start.label}”</th>
-                    <th>At “{plan.end.label}”</th>
-                    <th>Keep at</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {constrain.map((c, i) => {
-                    const name = `${c.kind} ${c.atoms.join('–')}`
-                    const kept = number(c.value)
-                    const offEnd = Number.isFinite(kept) && differs(c.kind, kept, c.end_value)
-                    return (
-                      <tr key={c.atoms.join('-')} aria-label={`Constrain ${name}`}>
-                        <td>
-                          {c.kind} {c.atoms.map((a) => `${startAtoms[a - 1]?.element ?? ''}${a}`).join('–')}
-                        </td>
-                        <td className="num">{format(c.kind, c.start_value)}</td>
-                        <td className="num">{format(c.kind, c.end_value)}</td>
-                        <td className="num">
-                          <input
-                            className="drive-value"
-                            aria-label={`Keep ${name} at`}
-                            value={c.value}
-                            onChange={(event) => setConstrain(constrain.map((x, k) => (k === i ? { ...x, value: event.target.value } : x)))}
-                          />{' '}
-                          {unit(c.kind)}
-                        </td>
-                        <td>
-                          {offEnd && (
-                            <span className="muted small" role="note">
-                              the end differs here, so the path cannot match it{' '}
-                            </span>
-                          )}
-                          <button className="small" aria-label={`Remove ${name} from the fixed`} onClick={() => setConstrain(constrain.filter((_, k) => k !== i))}>
-                            Remove
-                          </button>
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            )}
-            <div className="scan-path-add">
-              <input
-                aria-label="Atoms to constrain"
-                placeholder="atoms, e.g. 2 6 10 11"
-                value={constrainText}
-                onChange={(event) => setConstrainText(event.target.value)}
-                onKeyDown={(event) => event.key === 'Enter' && addConstrain()}
-              />
-              <button className="small" aria-label="Add a coordinate to constrain" onClick={addConstrain}>
-                Add
-              </button>
-              {constrainError && <span role="alert">{constrainError}</span>}
-            </div>
-          </section>
-          <label className="field">
-            <span>Points</span>
-            <input aria-label="Points" value={points} onChange={(event) => setPoints(event.target.value)} />
-          </label>
-          <p className="muted small" aria-label="Scan path estimate">
-            {pointsBad
-              ? `Give 2 to ${maxPoints} points.`
-              : `A relaxed scan of ${pointCount} points a stage, in the gas phase${
-                  localSeconds !== null && tools
-                    ? `: up to about ${duration(localSeconds)} for ${count} atoms on ${tools.cores} core${tools.cores === 1 ? '' : 's'}`
-                    : ''
-                }. The recipe tries at most ${scanPath?.max_strategies ?? 4} strategies within ${budgetMinutes} minutes (downhill from a TS end first, then concerted, staged, reversed) and stops at the first path that passes the check. Local jobs shows how it goes.`}
-          </p>
-          {sendError && <p role="alert">{sendError}</p>}
+          <HeldSections plan={plan} holding={holding} startAtoms={endAtoms.start} />
+          <DriveSection driving={driving} heldTicked={holding.ticked} driven={driven} startAtoms={endAtoms.start} />
+          <ConstrainSection plan={plan} fixing={fixing} startAtoms={endAtoms.start} />
+          <PointsField settings={settings} atomCount={atomCount} />
+          {job.error && <p role="alert">{job.error}</p>}
         </div>
       )}
-      {!plan && !answer?.error && <p className="muted">Matching the atoms…</p>}
+      {!plan && !scan.error && <p className="muted">Matching the atoms…</p>}
     </Modal>
   )
 }
