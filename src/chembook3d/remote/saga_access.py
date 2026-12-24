@@ -1300,35 +1300,54 @@ def check_salvage(result, request: dict) -> None:
         raise ValueError("The second salvage snapshot is not of the grown output.")
 
 
-async def node_job(  # noqa: C901
+NODE_JOB_OPERATIONS = (
+    "submit_node",
+    "node_status",
+    "node_failure",
+    "cancel_node",
+    "node_progress",
+    "snapshot_node_output",
+    "salvage_node",
+)
+# The acts on Saga, which the helper takes only when signed; the others only read.
+SIGNED_NODE_JOB_OPERATIONS = ("submit_node", "cancel_node", "snapshot_node_output", "salvage_node")
+
+
+async def node_job(
     connection, root: str, policy: NodePolicy, request: dict, by: dict | None = None
 ) -> dict:
     """Sign only a submission of a prepared node attempt with its fixed resources, the
     person's Stop of one (D272b), or the snapshot of its running output (D303d) or its stop to
-    salvage (D303e) that the person approved; read its running output (D303c)."""
-    if not isinstance(request, dict) or request.get("operation") not in (
-        "submit_node",
-        "node_status",
-        "node_failure",
-        "cancel_node",
-        "node_progress",
-        "snapshot_node_output",
-        "salvage_node",
-    ):
+    salvage (D303e) that the person approved; read its running output (D303c). Gives the
+    helper's answer once it is found to match the request, else `ok` False with the error."""
+    operation = request.get("operation") if isinstance(request, dict) else None
+    if operation not in NODE_JOB_OPERATIONS:
         return {"ok": False, "error": "Unknown Saga node job operation."}
-    if request["operation"] == "node_progress":
+    if operation == "node_progress":
         return await node_progress(connection, request, by)
-    submitting = request["operation"] == "submit_node"
-    failure = request["operation"] == "node_failure"
-    cancel = request["operation"] == "cancel_node"
-    snapshotting = request["operation"] == "snapshot_node_output"
-    salvaging = request["operation"] == "salvage_node"
+    if not _node_request_ok(request):
+        return {"ok": False, "error": "The request does not match the prepared node attempt."}
+    if operation in SIGNED_NODE_JOB_OPERATIONS:
+        request = {**request, "signature": job_pilot.signature(policy.key, request)}
+    answer = await _request(connection, request, by)
+    if not answer["ok"]:
+        return answer
+    problem = _node_result_problem(answer["result"], request, root)
+    if problem is not None:
+        return {"ok": False, "error": problem}
+    return answer
+
+
+def _node_request_ok(request: dict) -> bool:
+    """Whether a node job request has exactly its operation's fields, each as the helper
+    takes it."""
+    operation = request["operation"]
     fields = {"operation", "attempt", "revision"}
-    if submitting:
+    if operation == "submit_node":
         fields.update(RESOURCES)
-    if snapshotting:
+    elif operation == "snapshot_node_output":
         fields.add("purpose")
-    if salvaging:
+    elif operation == "salvage_node":
         fields.add("exception")
     if (
         request.keys() != fields
@@ -1336,58 +1355,81 @@ async def node_job(  # noqa: C901
         or not job_pilot.ATTEMPT.fullmatch(request["attempt"])
         or not isinstance(request["revision"], str)
         or not re.fullmatch(r"[0-9a-f]{64}", request["revision"])
-        or (submitting and not resources_within(request))
-        or (snapshotting and request["purpose"] != "scan_top")  # salvage: with its stop only
-        or (salvaging and not _exception_shape(request["exception"]))
     ):
-        return {"ok": False, "error": "The request does not match the prepared node attempt."}
-    if submitting or cancel or snapshotting or salvaging:
-        request = {**request, "signature": job_pilot.signature(policy.key, request)}
-    answer = await _request(connection, request, by)
-    if not answer["ok"]:
-        return answer
-    result = answer["result"]
-    if snapshotting:
+        return False
+    if operation == "submit_node":
+        return resources_within(request)
+    if operation == "snapshot_node_output":
+        return request["purpose"] == "scan_top"  # a salvage snapshot comes only with its stop
+    if operation == "salvage_node":
+        return _exception_shape(request["exception"])
+    return True
+
+
+def _node_result_problem(result: dict, request: dict, root: str) -> str | None:
+    """Why the helper's result is not an answer to this node job request, or None when it is."""
+    operation = request["operation"]
+    if operation in ("snapshot_node_output", "salvage_node"):
         try:
-            check_snapshot(result, request["attempt"], request["purpose"])
+            if operation == "snapshot_node_output":
+                check_snapshot(result, request["attempt"], request["purpose"])
+            else:
+                check_salvage(result, request)
         except ValueError as exc:
-            return {"ok": False, "error": str(exc)}
-        return answer
-    if salvaging:
-        try:
-            check_salvage(result, request)
-        except ValueError as exc:
-            return {"ok": False, "error": str(exc)}
-        return answer
-    if cancel:  # D272b: scancel ran on the receipt's job ID
-        if (
-            not isinstance(result, dict)
-            or result.keys() != {"attempt", "revision", "job_id", "state", "detail"}
-            or result["attempt"] != request["attempt"]
-            or result["revision"] != request["revision"]
-            or result["state"] != "stopped"
-            or not isinstance(result["job_id"], str)
-            or not re.fullmatch(r"[1-9][0-9]{0,19}", result["job_id"])
-            or not isinstance(result["detail"], str)
-        ):
-            return {"ok": False, "error": "The Saga helper returned an invalid stop result."}
-        return answer
-    if failure:  # D272c: a read of what ended the job
-        if (
-            not isinstance(result, dict)
-            or not {"attempt", "revision", "class", "evidence", "retry"} <= result.keys()
-            or not result.keys() <= FAILURE_FIELDS
-            or result["attempt"] != request["attempt"]
-            or result["revision"] != request["revision"]
-            or result["class"] not in FAILURE_CLASSES
-            or not isinstance(result["evidence"], str)
-            or type(result["retry"]) is not bool
-            or ("job_id" in result and not re.fullmatch(r"[1-9][0-9]{0,19}", result["job_id"]))
-            or not _time_limit_ok(result)
-        ):
-            return {"ok": False, "error": "The Saga helper returned an invalid failure report."}
-        return answer
-    expected_dir = posixpath.join(root, "node-" + request["attempt"], "submission")
+            return str(exc)
+        return None
+    if operation == "cancel_node":
+        matches, described = _stop_ok(result, request), "stop result"
+    elif operation == "node_failure":
+        matches, described = _failure_ok(result, request), "failure report"
+    else:
+        matches, described = _submission_ok(result, request, root), "submission result"
+    return None if matches else f"The Saga helper returned an invalid {described}."
+
+
+def _stop_ok(result, request: dict) -> bool:
+    """D272b: the helper ran scancel on the job ID of this attempt's receipt."""
+    return (
+        isinstance(result, dict)
+        and result.keys() == {"attempt", "revision", "job_id", "state", "detail"}
+        and result["attempt"] == request["attempt"]
+        and result["revision"] == request["revision"]
+        and result["state"] == "stopped"
+        and isinstance(result["job_id"], str)
+        and re.fullmatch(r"[1-9][0-9]{0,19}", result["job_id"]) is not None
+        and isinstance(result["detail"], str)
+    )
+
+
+def _failure_ok(result, request: dict) -> bool:
+    """D272c: a report of what ended this attempt's job; the fields it need not have are its
+    job ID and, after a wall-time stop, the copy and the top of `_time_limit_ok`."""
+    return (
+        isinstance(result, dict)
+        and {"attempt", "revision", "class", "evidence", "retry"} <= result.keys()
+        and result.keys() <= FAILURE_FIELDS
+        and result["attempt"] == request["attempt"]
+        and result["revision"] == request["revision"]
+        and result["class"] in FAILURE_CLASSES
+        and isinstance(result["evidence"], str)
+        and type(result["retry"]) is bool
+        and (
+            "job_id" not in result
+            or re.fullmatch(r"[1-9][0-9]{0,19}", result["job_id"]) is not None
+        )
+        and _time_limit_ok(result)
+    )
+
+
+def _submission_ok(result: dict, request: dict, root: str) -> bool:
+    """Whether the result is this attempt's receipt: after its submission, with the resources
+    that were asked for; on a status request, perhaps of an attempt not submitted yet. Only a
+    submitted job has a job ID."""
+    directory = posixpath.join(root, "node-" + request["attempt"], "submission")
+    submitting = request["operation"] == "submit_node"
+    states = ("submitted", "rejected", "uncertain")
+    if not submitting:
+        states += ("prepared",)
     try:
         state = result["state"]
         if (
@@ -1395,22 +1437,18 @@ async def node_job(  # noqa: C901
             or result["attempt"] != request["attempt"]
             or result["revision"] != request["revision"]
             or not job_pilot.ATTEMPT.fullmatch(result["request"])
-            or result["directory"] != expected_dir
+            or result["directory"] != directory
             or not resources_within(result)
-            or (submitting and any(result[k] != request[k] for k in RESOURCES))
-            or state not in ("prepared", "submitted", "rejected", "uncertain")
-            or (submitting and state == "prepared")
+            or (submitting and any(result[name] != request[name] for name in RESOURCES))
+            or state not in states
             or (result["detail"] is not None and not isinstance(result["detail"], str))
         ):
-            raise ValueError
+            return False
         if state == "submitted":
-            if not re.fullmatch(r"[1-9][0-9]{0,19}", result["job_id"]):
-                raise ValueError
-        elif result["job_id"] is not None:
-            raise ValueError
+            return re.fullmatch(r"[1-9][0-9]{0,19}", result["job_id"]) is not None
+        return result["job_id"] is None
     except (KeyError, TypeError, ValueError):
-        return {"ok": False, "error": "The Saga helper returned an invalid submission result."}
-    return answer
+        return False
 
 
 # ---------- D320c-d: the Saga lease of an investigation, and what Saga knows of its jobs ----------
