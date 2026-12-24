@@ -40,6 +40,7 @@ from chembook3d.models import (
     Node,
     NodeKind,
     Role,
+    Transition,
 )
 from chembook3d.services import history, thermo_settings
 from chembook3d.services import species as species_service
@@ -395,7 +396,127 @@ def _atoms(session: Session, node: Node, balance: species_service.Balance) -> Co
     return +atoms
 
 
-def _next_step(  # noqa: C901
+class _NextStepReader:
+    """Reads the energies of the next step's TSs, each measured from the lowest conformer and
+    balanced by the free species that join or leave on the way to it (D72, D173)."""
+
+    def __init__(
+        self,
+        session: Session,
+        energies: Energies,
+        key: LevelKey,
+        energy_type: str,
+        lowest: dict[str, Any],
+        notes: list[str],
+    ):
+        self.session = session
+        self.energies = energies
+        self.key = key
+        self.energy_type = energy_type
+        self.lowest = lowest  # the row of the lowest conformer
+        self.notes = notes
+        # Every TS, with its free species, must have the atoms of the lowest conformer.
+        reference = session.get(Node, lowest["id"])
+        self.atoms = Counter(row[0] for row in reference.geometry)
+        # The balance of every node that transitions join to the lowest conformer, by node id.
+        self.balances = species_service.balances_from(session, lowest["id"])
+        # Every TS read so far, by its id, and the balances of those that have a barrier.
+        self.nodes: dict[str, Node] = {}
+        self.balances_used: list[species_service.Balance] = []
+
+    def read(self, next_ids: list[str]) -> list[dict[str, Any]]:
+        """One row for each TS chosen for the next step, each TS once; a group counts with its
+        members."""
+        rows = []
+        for record_id in next_ids:
+            nodes = self._nodes_of(record_id)
+            if nodes is None:
+                self.notes.append("A TS of the next step was deleted and is left out.")
+                continue
+            for node in nodes:
+                if node.id not in self.nodes:
+                    self.nodes[node.id] = node
+                    rows.append(self._row(node))
+        return rows
+
+    def _nodes_of(self, record_id: str) -> list[Node] | None:
+        """The node with this id, or the members of the group with it; None when deleted."""
+        node = self.session.get(Node, record_id)
+        if node is not None:
+            return [node]
+        group = self.session.get(GroupNode, record_id)
+        if group is None:
+            return None
+        members = select(Node).where(Node.group_id == group.id).order_by(Node.seq)
+        return list(self.session.scalars(members))
+
+    def _row(self, node: Node) -> dict[str, Any]:
+        row: dict[str, Any] = {
+            "id": node.id,
+            "label": _name_of(node),
+            "value": None,
+            "species": [],
+            "barrier": None,
+            "message": None,
+        }
+        row["message"] = self._fill_barrier(row, node)
+        return row
+
+    def _fill_barrier(self, row: dict[str, Any], node: Node) -> str | None:
+        """Fill in the TS's free species, energy and barrier; returns why it has no barrier, or
+        None when it has one."""
+        if node.status in LEFT_OUT:
+            return f"{node.status}, left out"
+        if node.role != Role.TRANSITION_STATE:
+            self.notes.append(f"“{row['label']}” is not marked as a transition state.")
+        if node.id not in self.balances:
+            return f"not joined to “{self.lowest['label']}” by transitions"
+        balance = self.balances[node.id]
+        row["species"] = species_service.describe(self.session, balance)
+        if _atoms(self.session, node, balance) != self.atoms:
+            return "not the conformers' atoms with its free species"
+
+        value = self.energies.value(node.id, self.key, self.energy_type)
+        shown = check_text(value.check, ("W-TEMP",))
+        if shown is not None:
+            self.notes.append(f"“{row['label']}”: {shown}.")
+        if value.value is None:
+            return value.message
+        added, message = species_service.energy(
+            self.session, self.energies, balance, self.key, self.energy_type
+        )
+        if message is not None:
+            return message
+        self._note_species_issues(balance)
+        row["value"] = value.value + added
+        row["barrier"] = row["value"] - self.lowest["value"]
+        self.balances_used.append(balance)
+        return None
+
+    def _note_species_issues(self, balance: species_service.Balance) -> None:
+        """D249: what the free species' calculations say, once per species and issue."""
+        for issue in species_service.issues(
+            self.session, self.energies, balance, self.key, self.energy_type, ("W-TEMP",)
+        ):
+            note = f"{issue['message'][0].upper()}{issue['message'][1:]}."
+            if note not in self.notes:
+                self.notes.append(note)
+
+    def note_standard_state(self) -> None:
+        """Note what free species that join or leave mean for the barriers and the rate."""
+        note = species_service.standard_state_note(
+            self.session, self.energies, self.balances_used, self.key, self.energy_type
+        )
+        if note is not None:
+            self.notes.append(note["message"])
+        if any(self.balances_used):
+            self.notes.append(
+                "Free species join or leave on the way to the next step, so its rate is at the "
+                "standard state of the joining species (pseudo-first-order)."
+            )
+
+
+def _next_step(
     session: Session,
     equilibrium: ConformerEquilibrium,
     energies: Energies,
@@ -407,8 +528,10 @@ def _next_step(  # noqa: C901
     tolerance: float,
 ) -> dict[str, Any]:
     """D173: the next step's TSs from the pool of the lowest conformer's set, beside how fast
-    that set interconverts. `tolerance` is the duplicate tolerance (Å, D156). Energies in
-    hartree, rates in 1/s, times in s."""
+    that set interconverts. `states` are the rows of the conformers, `pool` the positions in it
+    of that set's conformers, lowest first, and `interconversion` that set's relaxation, None
+    when the lowest conformer is alone. `tolerance` is the duplicate tolerance (Å, D156).
+    Energies in hartree, rates in 1/s, times in s."""
     found: dict[str, Any] = {
         "members": [],
         "pool": None,  # G of the pool from the lowest conformer (≤ 0)
@@ -424,139 +547,85 @@ def _next_step(  # noqa: C901
         "notes": [],
     }
     notes = found["notes"]
-    rt = R_HARTREE * temperature
-    lowest = states[pool[0]]
-    base = lowest["value"]
-    reference = session.get(Node, lowest["id"])
-    atoms = Counter(row[0] for row in reference.geometry)
-    graph = species_service.balances_from(session, lowest["id"])
-    seen: dict[str, Node] = {}
-    balances = []
-    for record_id in equilibrium.next_ids:
-        node = session.get(Node, record_id)
-        if node is not None:
-            nodes = [node]
-        else:
-            group = session.get(GroupNode, record_id)
-            if group is None:
-                notes.append("A TS of the next step was deleted and is left out.")
-                continue
-            nodes = list(
-                session.scalars(select(Node).where(Node.group_id == group.id).order_by(Node.seq))
-            )
-        for node in nodes:
-            if node.id in seen:
-                continue
-            seen[node.id] = node
-            row: dict[str, Any] = {
-                "id": node.id,
-                "label": _name_of(node),
-                "value": None,
-                "species": [],
-                "barrier": None,
-                "message": None,
-            }
-            found["members"].append(row)
-            if node.status in LEFT_OUT:
-                row["message"] = f"{node.status}, left out"
-                continue
-            if node.role != Role.TRANSITION_STATE:
-                notes.append(f"“{row['label']}” is not marked as a transition state.")
-            if node.id not in graph:
-                row["message"] = f"not joined to “{lowest['label']}” by transitions"
-                continue
-            balance = graph[node.id]
-            row["species"] = species_service.describe(session, balance)
-            if _atoms(session, node, balance) != atoms:
-                row["message"] = "not the conformers' atoms with its free species"
-                continue
-            value = energies.value(node.id, key, equilibrium.energy_type)
-            shown = check_text(value.check, ("W-TEMP",))
-            if shown is not None:
-                notes.append(f"“{row['label']}”: {shown}.")
-            if value.value is None:
-                row["message"] = value.message
-                continue
-            added, message = species_service.energy(
-                session, energies, balance, key, equilibrium.energy_type
-            )
-            if message is not None:
-                row["message"] = message
-                continue
-            # D249: what the free species' calculations say, once per species and issue.
-            for issue in species_service.issues(
-                session, energies, balance, key, equilibrium.energy_type, ("W-TEMP",)
-            ):
-                note = f"{issue['message'][0].upper()}{issue['message'][1:]}."
-                if note not in notes:
-                    notes.append(note)
-            row["value"] = value.value + added
-            row["barrier"] = row["value"] - base
-            balances.append(balance)
-    note = species_service.standard_state_note(
-        session, energies, balances, key, equilibrium.energy_type
-    )
-    if note is not None:
-        notes.append(note["message"])
-    if any(balances):
-        notes.append(
-            "Free species join or leave on the way to the next step, so its rate is at the "
-            "standard state of the joining species (pseudo-first-order)."
-        )
+    pool_states = [states[i] for i in pool]
+    lowest = pool_states[0]
+
+    reader = _NextStepReader(session, energies, key, equilibrium.energy_type, lowest, notes)
+    found["members"] = reader.read(equilibrium.next_ids)
+    reader.note_standard_state()
+
     # D328: a TS imported twice counts once, as D156; the values hold the free species.
+    with_barrier = [row for row in found["members"] if row["barrier"] is not None]
     counted, twins, dropped = drop_duplicates(
-        [r for r in found["members"] if r["barrier"] is not None],
-        seen,
-        tolerance,
-        key.geometry_level_id,
+        with_barrier, reader.nodes, tolerance, key.geometry_level_id
     )
     notes.extend(dropped)
     for row in found["members"]:
         if row["id"] in twins:
+            kept = reader.nodes[twins[row["id"]]]
             row["barrier"] = None
-            row["message"] = f"duplicates “{_name_of(seen[twins[row['id']]])}”, counted once"
-    if not counted:
-        found["message"] = (
-            "No TS of the next step has a value here."
-            if found["members"]
-            else "Choose the TSs of the step that follows."
-        )
+            row["message"] = f"duplicates “{_name_of(kept)}”, counted once"
+
+    if not found["members"]:
+        found["message"] = "Choose the TSs of the step that follows."
         return found
-    # The pool: the conformers of the lowest one's set, weighted as their populations.
-    found["pool"] = -rt * math.log(
-        sum(states[i]["count"] * math.exp(-(states[i]["value"] - base) / rt) for i in pool)
-    )
-    # Curtin–Hammett: every TS reached from the pool counts, as a Boltzmann sum.
-    low = min(r["barrier"] for r in counted)
-    total = sum(math.exp(-(r["barrier"] - low) / rt) for r in counted)
-    found["effective_barrier"] = low - rt * math.log(total) - found["pool"]
-    found["rate"] = eyring(found["effective_barrier"], temperature)
-    found["time"] = 1 / found["rate"]
+    if not counted:
+        found["message"] = "No TS of the next step has a value here."
+        return found
+    _add_next_step_rate(found, counted, pool_states, temperature)
     if interconversion is None or interconversion["slowest"] is None:
         found["message"] = (
             f"No conformer is joined to “{lowest['label']}” by a computed TS, so how fast they "
             "interconvert is not known."
         )
         return found
-    found["interconversion_time"] = interconversion["slowest"]
-    found["interconversion_barrier"] = max(
-        (states[i]["effective_barrier"] for i in pool if states[i]["effective_barrier"]),
-        default=None,
-    )
-    found["ratio"] = found["time"] / found["interconversion_time"]
-    found["ddg"] = rt * math.log(found["ratio"])
-    found["faster"] = "interconversion" if found["ratio"] > 1 else "next step"
+    _compare_with_interconversion(found, interconversion["slowest"], pool_states, temperature)
     return found
 
 
-def result(  # noqa: C901
-    session: Session,
-    equilibrium: ConformerEquilibrium,
-    settings: app_settings.Settings | None = None,
+def _add_next_step_rate(
+    found: dict[str, Any],
+    counted: list[dict[str, Any]],
+    pool_states: list[dict[str, Any]],
+    temperature: float,
+) -> None:
+    """The effective barrier from the pool over all the `counted` TSs together, and the rate
+    and time it gives."""
+    rt = R_HARTREE * temperature
+    # The pool: the conformers of the lowest one's set, weighted as their populations.
+    lowest = pool_states[0]["value"]
+    found["pool"] = -rt * math.log(
+        sum(state["count"] * math.exp(-(state["value"] - lowest) / rt) for state in pool_states)
+    )
+    # Curtin–Hammett: every TS reached from the pool counts, as a Boltzmann sum.
+    lowest_barrier = min(row["barrier"] for row in counted)
+    total = sum(math.exp(-(row["barrier"] - lowest_barrier) / rt) for row in counted)
+    found["effective_barrier"] = lowest_barrier - rt * math.log(total) - found["pool"]
+    found["rate"] = eyring(found["effective_barrier"], temperature)
+    found["time"] = 1 / found["rate"]
+
+
+def _compare_with_interconversion(
+    found: dict[str, Any],
+    interconversion_time: float,
+    pool_states: list[dict[str, Any]],
+    temperature: float,
+) -> None:
+    """Set the time of the next step beside the time the pool's conformers take to
+    interconvert, and say which of the two is faster."""
+    found["interconversion_time"] = interconversion_time
+    barriers = [state["effective_barrier"] for state in pool_states if state["effective_barrier"]]
+    found["interconversion_barrier"] = max(barriers, default=None)
+    found["ratio"] = found["time"] / found["interconversion_time"]
+    found["ddg"] = R_HARTREE * temperature * math.log(found["ratio"])
+    found["faster"] = "interconversion" if found["ratio"] > 1 else "next step"
+
+
+def _empty_result(
+    equilibrium: ConformerEquilibrium, settings: app_settings.Settings, temperature: float
 ) -> dict[str, Any]:
-    settings = settings or thermo_settings.settings(session)  # D159: the investigation's
-    temperature = equilibrium.temperature or settings.qh_temperature
-    found: dict[str, Any] = {
+    """The result before anything is computed; what stays empty could not be."""
+    return {
         "status": "ok",
         "message": None,
         "level": equilibrium.level,
@@ -576,6 +645,378 @@ def result(  # noqa: C901
         "next_step": None,  # D173
         "notes": [],
     }
+
+
+def _problem_with_members(
+    members: list[tuple[Node, int]], notes: list[str]
+) -> tuple[str, str] | None:
+    """The status and message when there is nothing to compute for these members, or None. A
+    conformer the user has not marked as a minimum is only noted."""
+    conformers = [node for node, _ in members if node.role != Role.TRANSITION_STATE]
+    if len(conformers) < 2:
+        return "incomplete", "Add at least two conformers (and the TSs between them)."
+    for node in conformers:
+        if node.role != Role.MINIMUM:
+            notes.append(
+                f"“{_name_of(node)}” is not marked as a minimum; it counts as a conformer."
+            )
+    refused = check_atoms([node for node, _ in members])
+    if refused:
+        return "refused", refused
+    return None
+
+
+def _read_values(
+    equilibrium: ConformerEquilibrium,
+    members: list[tuple[Node, int]],
+    energies: Energies,
+    key: LevelKey,
+    notes: list[str],
+) -> tuple[list[dict[str, Any]], list[str], set[float]]:
+    """One row for every member that has a value; the conformers without one, each with the
+    reason; and the temperatures of the frequency jobs. A TS without a value is only noted,
+    because the result can do without it."""
+    rows: list[dict[str, Any]] = []
+    missing = []
+    job_temperatures = set()
+    for node, count in members:
+        name = _name_of(node)
+        is_ts = node.role == Role.TRANSITION_STATE
+        value = energies.value(node.id, key, equilibrium.energy_type)
+        # D154: what the frequency job says against the node's role. D160: a job at another
+        # temperature (W-TEMP) is noted once for all members, by `_note_energy_type`.
+        shown = check_text(value.check, ("W-TEMP",))
+        if shown is not None:
+            notes.append(f"“{name}”: {shown}.")
+        if value.details.get("job_temperature") is not None:
+            job_temperatures.add(value.details["job_temperature"])
+        if value.value is not None:
+            rows.append(
+                {
+                    "id": node.id,
+                    "label": name,
+                    "is_ts": is_ts,
+                    "count": count,
+                    "value": value.value,
+                    "check": value.check,
+                }
+            )
+        elif is_ts:
+            notes.append(
+                f"“{name}” has no {equilibrium.energy_type} at this level "
+                f"({value.message}), so it joins no conformers."
+            )
+        else:
+            missing.append(f"“{name}” ({value.message})")
+    return rows, missing, job_temperatures
+
+
+def _note_energy_type(
+    energy_type: str, job_temperatures: list[float], temperature: float, notes: list[str]
+) -> None:
+    """Note what the energy type leaves out: E the thermal correction, H and G the analysis's
+    own temperature when the frequency jobs ran at another one."""
+    if energy_type == "E":
+        notes.append("E is the electronic energy, with no thermal correction.")
+    elif energy_type in ("H", "G"):
+        other = [t for t in job_temperatures if not same_temperature(t, temperature)]
+        if other:
+            notes.append(
+                f"W-TEMP: {energy_type} is read from the files at the job "
+                f"temperature ({temperatures_text(other)}); only the Boltzmann factors and "
+                f"rates use {temperature:g} K. G_qh is recomputed at {temperature:g} K."
+            )
+
+
+def _connected_sets(size: int, links: list[tuple[int, int, float, int]]) -> list[list[int]]:
+    """The positions 0 to `size` − 1 divided into sets, so that links lead from any position of
+    a set to every other one of it and never to another set."""
+    # A union–find: each position points to another one of its set, up to the set's root, which
+    # points to itself.
+    parent = list(range(size))
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]  # a shorter way for the next search
+            i = parent[i]
+        return i
+
+    for first, second, _, _ in links:
+        parent[root(first)] = root(second)
+    sets: dict[int, list[int]] = {}
+    for i in range(size):
+        sets.setdefault(root(i), []).append(i)
+    return list(sets.values())
+
+
+class _Network:
+    """The conformers of an equilibrium and the TSs between them (D171b).
+
+    `conformers` and `barriers` are the rows the result shows; the methods add to them what
+    they compute, and to `notes` what the reader should know. Everywhere else a conformer is
+    its position in `conformers`. The steps come in the order `result` calls them."""
+
+    def __init__(
+        self,
+        session: Session,
+        rows: list[dict[str, Any]],
+        twins: dict[str, str],
+        temperature: float,
+        notes: list[str],
+    ):
+        self.session = session
+        self.twins = twins  # {id of a duplicate that was dropped: id of the node kept for it}
+        self.temperature = temperature
+        self.notes = notes
+        self.conformers = [row for row in rows if not row["is_ts"]]
+        self.barriers = [row for row in rows if row["is_ts"]]
+        self.position = {row["id"]: i for i, row in enumerate(self.conformers)}
+        self.values = [row["value"] for row in self.conformers]
+        self.counts = [row["count"] for row in self.conformers]
+        self.lowest = min(range(len(self.conformers)), key=lambda i: self.values[i])
+        # What `join_by_ts` finds: the two conformers each TS joins, by the TS's id, and the
+        # same as links for `rate_matrix` and `bottlenecks`.
+        self.joined_by: dict[str, tuple[int, int]] = {}
+        self.links: list[tuple[int, int, float, int]] = []
+
+    # ---------- which conformers are joined ----------
+
+    def conformer(self, node_id: str | None) -> int | None:
+        """The conformer this node is, or was dropped as a duplicate of; None for any other."""
+        return self.position.get(self.twins.get(node_id, node_id))
+
+    def _conformer_at(self, record_id: str) -> int | None:
+        """D171b: the conformer an edge end stands for: the node, or a group's representative
+        (EN-7)."""
+        group = self.session.get(GroupNode, record_id)
+        if group is not None:
+            return self.conformer(group.representative_id)
+        return self.conformer(record_id)
+
+    def join_by_ts(self) -> None:
+        """D171b: a TS joins the two conformers it has edges to; any other TS joins none."""
+        for barrier in self.barriers:
+            ends = self._conformers_beside(barrier["id"])
+            barrier["joins"] = sorted(self.conformers[i]["id"] for i in ends)
+            if len(ends) != 2:
+                self.notes.append(
+                    f"“{barrier['label']}” has edges to {len(ends)} of the conformers, not two, "
+                    "so it joins none."
+                )
+                continue
+            first, second = sorted(ends)
+            self.joined_by[barrier["id"]] = (first, second)
+            self.links.append((first, second, barrier["value"], barrier["count"]))
+
+    def _conformers_beside(self, ts_id: str) -> set[int]:
+        """The conformers at the other end of the TS's edges."""
+        found: set[int] = set()
+        for transition in transition_service.touching(self.session, [ts_id]):
+            if transition.status in LEFT_OUT:
+                continue
+            other_id = transition.source_id
+            if other_id == ts_id:
+                other_id = transition.target_id
+            conformer = self._conformer_at(other_id)
+            if conformer is not None:
+                found.add(conformer)
+        return found
+
+    def note_direct_edges(self) -> None:
+        """Q53: an edge drawn straight from one conformer to another has no barrier, so it joins
+        nothing. Say so for each two that no TS joins, once."""
+        joined = set(self.joined_by.values())
+        noted: set[tuple[int, int]] = set()
+        for transition in transition_service.touching(self.session, list(self.position)):
+            pair = self._directly_joined(transition)
+            if pair is None or pair in joined or pair in noted:
+                continue
+            noted.add(pair)
+            first, second = pair
+            self.notes.append(
+                f"“{self.conformers[first]['label']}” and “{self.conformers[second]['label']}” "
+                "are joined only by a direct edge (no TS, D53), so no exchange is computed "
+                "between them."
+            )
+
+    def _directly_joined(self, transition: Transition) -> tuple[int, int] | None:
+        """The two conformers at the ends of an edge, in order; None when an end is a TS or
+        something else, or both are the same conformer."""
+        if transition.status in LEFT_OUT:
+            return None
+        for end_id in (transition.source_id, transition.target_id):
+            if transition_service.is_ts(transition_service.endpoint(self.session, end_id)):
+                return None
+        source = self._conformer_at(transition.source_id)
+        target = self._conformer_at(transition.target_id)
+        if source is None or target is None or source == target:
+            return None
+        return min(source, target), max(source, target)
+
+    # ---------- populations and rates (D171d, D171e) ----------
+
+    def add_populations(self) -> None:
+        """Each conformer's energy above the lowest and its share at equilibrium in %."""
+        population = shares(self.values, self.counts, self.temperature)
+        for conformer, share in zip(self.conformers, population, strict=True):
+            conformer["relative"] = conformer["value"] - self.values[self.lowest]
+            conformer["population"] = 100.0 * share
+            # Filled in with the conformer's set, by `describe_set`.
+            conformer["set"] = None
+            conformer["effective_barrier"] = None
+            conformer["barrier_from_id"] = None
+
+    def add_rates(self) -> None:
+        """Each TS's energy above the lowest conformer and, when it joins two conformers, its
+        barrier, rate and half-life from either side."""
+        for barrier in self.barriers:
+            barrier["relative"] = barrier["value"] - self.values[self.lowest]
+            barrier["directions"] = []
+            if barrier["id"] not in self.joined_by:
+                continue
+            first, second = self.joined_by[barrier["id"]]
+            height = max(barrier["value"], self.values[first], self.values[second])
+            if height > barrier["value"]:
+                self._note_below_conformer(barrier, height)
+            barrier["directions"] = [
+                self._direction(barrier, height, first, second),
+                self._direction(barrier, height, second, first),
+            ]
+
+    def _note_below_conformer(self, barrier: dict[str, Any], height: float) -> None:
+        """Note a TS below a conformer it joins, and that it counts at `height` instead."""
+        first, second = self.joined_by[barrier["id"]]
+        below = first if self.values[first] > barrier["value"] else second
+        self.notes.append(
+            f"“{barrier['label']}” is {(height - barrier['value']) / HARTREE_PER_KCAL:.2f} "
+            f"kcal/mol below “{self.conformers[below]['label']}”, so it counts at that "
+            "conformer's energy (ΔG‡ 0 from there)."
+        )
+
+    def _direction(
+        self, barrier: dict[str, Any], height: float, start: int, end: int
+    ) -> dict[str, Any]:
+        """The way over a TS at `height` from one of its conformers to the other."""
+        energy = height - self.values[start]
+        rate = barrier["count"] / self.counts[start] * eyring(energy, self.temperature)
+        return {
+            "from_id": self.conformers[start]["id"],
+            "to_id": self.conformers[end]["id"],
+            "barrier": energy,
+            "rate": rate,
+            "half_life": math.log(2) / rate,
+        }
+
+    # ---------- the sets of joined conformers (D171f, D171g) ----------
+
+    def connected_sets(self) -> list[list[int]]:
+        """The conformers in sets joined by TSs: the lowest conformer's set first, then by the
+        lowest energy in each."""
+        sets = _connected_sets(len(self.conformers), self.links)
+        return sorted(
+            sets,
+            key=lambda members: (
+                self.lowest not in members,
+                min(self.values[i] for i in members),
+            ),
+        )
+
+    def describe_set(self, number: int, members: list[int], start: int | None) -> dict[str, Any]:
+        """The entry of one set of conformers: how fast it relaxes, from the chosen `start` when
+        that is in the set. Its conformers get the set's number and their barriers."""
+        for i in members:
+            self.conformers[i]["set"] = number
+        self._add_effective_barriers(members)
+        entry: dict[str, Any] = {
+            "conformer_ids": [self.conformers[i]["id"] for i in members],
+            "start_id": None,
+            "start_chosen": False,
+            "relaxation_times": [],
+            "unresolved": 0,
+            "slowest": None,
+            "equilibrium_time": None,
+            "curve": None,
+        }
+        if len(members) > 1:
+            self._add_relaxation(entry, members, start)
+        return entry
+
+    def _add_effective_barriers(self, members: list[int]) -> None:
+        """D171g: the height each conformer of the set is reached over from its lowest one."""
+        lowest = min(members, key=lambda i: self.values[i])
+        heights = bottlenecks(self.values, self.links, lowest)
+        for i in members:
+            if i != lowest and heights[i] is not None:
+                self.conformers[i]["effective_barrier"] = heights[i] - self.values[lowest]
+                self.conformers[i]["barrier_from_id"] = self.conformers[lowest]["id"]
+
+    def _add_relaxation(self, entry: dict[str, Any], members: list[int], start: int | None) -> None:
+        """D171f: the set's relaxation times, the time it takes to reach equilibrium and the
+        populations until then."""
+        solved, place = self._solve(members)
+        entry["relaxation_times"] = [1 / rate for rate in solved.resolved]
+        entry["unresolved"] = solved.unresolved
+        entry["slowest"] = 1 / min(solved.resolved) if solved.resolved else None
+
+        # A112: from the chosen start, else from the start that takes longest, which is one
+        # whose time could not be resolved when there is one.
+        if start in place:
+            first = start
+            time = solved.time_to_equilibrium(place[first])
+        else:
+            times = {i: solved.time_to_equilibrium(place[i]) for i in members}
+            first = max(members, key=lambda i: math.inf if times[i] is None else times[i])
+            time = times[first]
+        entry["start_id"] = self.conformers[first]["id"]
+        entry["start_chosen"] = start in place
+        entry["equilibrium_time"] = time
+
+        if solved.resolved:
+            # Without a time to equilibrium, or when it starts there, the slowest relaxation
+            # says how long the curve must be.
+            until = 10 * time if time else 10 * entry["slowest"]
+            entry["curve"] = solved.curve(place[first], until)
+        if solved.unresolved:
+            self.notes.append(
+                f"Some relaxation in the set of “{self.conformers[first]['label']}” is more "
+                "than 10¹² times slower than the fastest and is not resolved."
+            )
+
+    def _solve(self, members: list[int]) -> tuple[Relaxation, dict[int, int]]:
+        """The solved kinetics of one set, and the place in it of each of its conformers."""
+        place = {i: k for k, i in enumerate(members)}
+        values = [self.values[i] for i in members]
+        counts = [self.counts[i] for i in members]
+        links = [
+            (place[first], place[second], top, count)
+            for first, second, top, count in self.links
+            if first in place
+        ]
+        matrix = rate_matrix(values, counts, links, self.temperature)
+        return Relaxation(matrix, shares(values, counts, self.temperature)), place
+
+    def note_separate_sets(self, others: list[list[int]]) -> None:
+        """Name the conformers that no path of TSs joins to the lowest one."""
+        if not others:
+            return
+        names = ", ".join(f"“{self.conformers[i]['label']}”" for members in others for i in members)
+        self.notes.append(
+            f"No computed path of TSs joins {names} to “{self.conformers[self.lowest]['label']}”: "
+            "their shares come from the energies alone, and how fast they exchange is not known."
+        )
+
+
+def result(
+    session: Session,
+    equilibrium: ConformerEquilibrium,
+    settings: app_settings.Settings | None = None,
+) -> dict[str, Any]:
+    """The populations, rates and relaxation of a saved conformer equilibrium. When they cannot
+    be computed, "status" is "incomplete", "refused" or "n/a", "message" says why and the rest
+    holds what was found until then."""
+    settings = settings or thermo_settings.settings(session)  # D159: the investigation's
+    temperature = equilibrium.temperature or settings.qh_temperature
+    found = _empty_result(equilibrium, settings, temperature)
     notes: list[str] = found["notes"]
 
     def stop(status: str, message: str) -> dict[str, Any]:
@@ -584,17 +1025,9 @@ def result(  # noqa: C901
         return found
 
     members = _expand(session, equilibrium, notes)
-    conformers = [(n, c) for n, c in members if n.role != Role.TRANSITION_STATE]
-    if len(conformers) < 2:
-        return stop("incomplete", "Add at least two conformers (and the TSs between them).")
-    for node, _ in conformers:
-        if node.role != Role.MINIMUM:
-            notes.append(
-                f"“{_name_of(node)}” is not marked as a minimum; it counts as a conformer."
-            )
-    refused = check_atoms([n for n, _ in members])
-    if refused:
-        return stop("refused", refused)
+    problem = _problem_with_members(members, notes)
+    if problem is not None:
+        return stop(*problem)
     if equilibrium.level is None:
         return stop("incomplete", "Choose a level of theory.")
     key = LevelKey.decode(equilibrium.level)
@@ -605,245 +1038,54 @@ def result(  # noqa: C901
 
     # EN-3: one level and type, no fallback; G_qh at this analysis's temperature (S4).
     energies = Energies(session, settings, temperature=temperature)
-    rows: list[dict[str, Any]] = []
-    missing = []
-    job_temperatures = set()
-    for node, count in members:
-        is_ts = node.role == Role.TRANSITION_STATE
-        value = energies.value(node.id, key, equilibrium.energy_type)
-        shown = check_text(value.check, ("W-TEMP",))  # D154; D160: W-TEMP once, below
-        if shown is not None:
-            notes.append(f"“{_name_of(node)}”: {shown}.")
-        if value.details.get("job_temperature") is not None:
-            job_temperatures.add(value.details["job_temperature"])
-        if value.value is None:
-            if is_ts:
-                notes.append(
-                    f"“{_name_of(node)}” has no {equilibrium.energy_type} at this level "
-                    f"({value.message}), so it joins no conformers."
-                )
-            else:
-                missing.append(f"“{_name_of(node)}” ({value.message})")
-            continue
-        rows.append(
-            {
-                "id": node.id,
-                "label": _name_of(node),
-                "is_ts": is_ts,
-                "count": count,
-                "value": value.value,
-                "check": value.check,
-            }
-        )
+    rows, missing, job_temperatures = _read_values(equilibrium, members, energies, key, notes)
     if equilibrium.energy_type in ("H", "G"):
         found["job_temperatures"] = distinct_temperatures(job_temperatures)
     if missing:
         return stop("n/a", f"No {equilibrium.energy_type} at this level for {', '.join(missing)}.")
-    nodes = {n.id: n for n, _ in members}
     rows, twins, dropped = drop_duplicates(
-        rows, nodes, settings.duplicate_tolerance, key.geometry_level_id
+        rows,
+        {node.id: node for node, _ in members},
+        settings.duplicate_tolerance,
+        key.geometry_level_id,
     )
     notes.extend(dropped)
-    if equilibrium.energy_type == "E":
-        notes.append("E is the electronic energy, with no thermal correction.")
-    elif equilibrium.energy_type in ("H", "G"):
-        other = [t for t in found["job_temperatures"] if not same_temperature(t, temperature)]
-        if other:
-            notes.append(
-                f"W-TEMP: {equilibrium.energy_type} is read from the files at the job "
-                f"temperature ({temperatures_text(other)}); only the Boltzmann factors and "
-                f"rates use {temperature:g} K. G_qh is recomputed at {temperature:g} K."
-            )
+    _note_energy_type(equilibrium.energy_type, found["job_temperatures"], temperature, notes)
 
-    states = [r for r in rows if not r["is_ts"]]
-    tops = [r for r in rows if r["is_ts"]]
-    index = {r["id"]: i for i, r in enumerate(states)}
-    values = [r["value"] for r in states]
-    counts = [r["count"] for r in states]
-    lowest = min(range(len(states)), key=lambda i: values[i])
-    found["lowest_id"] = states[lowest]["id"]
+    network = _Network(session, rows, twins, temperature, notes)
+    found["lowest_id"] = network.conformers[network.lowest]["id"]
+    network.join_by_ts()
+    network.note_direct_edges()
+    network.add_populations()
+    network.add_rates()
 
-    def conformer_at(record_id: str) -> int | None:
-        """D171b: the conformer an edge end stands for: the node, or a group's representative
-        (EN-7), with a duplicate standing for the one kept."""
-        group = session.get(GroupNode, record_id)
-        if group is not None:
-            record_id = group.representative_id
-        record_id = twins.get(record_id, record_id)
-        return index.get(record_id)
-
-    # D171b: links from the edges the user drew; direct edges join nothing (Q53).
-    links: list[tuple[int, int, float, int]] = []
-    for top in tops:
-        ends: set[int] = set()
-        for transition in transition_service.touching(session, [top["id"]]):
-            if transition.status in LEFT_OUT:
-                continue
-            source, target = transition.source_id, transition.target_id
-            other = target if source == top["id"] else source
-            at = conformer_at(other)
-            if at is not None:
-                ends.add(at)
-        top["joins"] = sorted(states[i]["id"] for i in ends)
-        if len(ends) != 2:
-            notes.append(
-                f"“{top['label']}” has edges to {len(ends)} of the conformers, not two, so it "
-                "joins none."
-            )
-            continue
-        a, b = sorted(ends)
-        links.append((a, b, top["value"], top["count"]))
-        top["link"] = (a, b)
-    joined = {frozenset((a, b)) for a, b, _, _ in links}
-    direct: set[frozenset[int]] = set()
-    for transition in transition_service.touching(session, [s["id"] for s in states]):
-        if transition.status in LEFT_OUT or transition_service.is_ts(
-            transition_service.endpoint(session, transition.source_id)
-        ):
-            continue
-        if transition_service.is_ts(transition_service.endpoint(session, transition.target_id)):
-            continue
-        a, b = conformer_at(transition.source_id), conformer_at(transition.target_id)
-        pair = frozenset((a, b))
-        if a is None or b is None or a == b or pair in joined or pair in direct:
-            continue
-        direct.add(pair)
-        notes.append(
-            f"“{states[min(a, b)]['label']}” and “{states[max(a, b)]['label']}” are joined only "
-            "by a direct edge (no TS, D53), so no exchange is computed between them."
-        )
-
-    # D171d, e: populations and rates.
-    population = shares(values, counts, temperature)
-    for state, share in zip(states, population, strict=True):
-        state["relative"] = state["value"] - values[lowest]
-        state["population"] = 100.0 * share
-        state["set"] = None
-        state["effective_barrier"] = None
-        state["barrier_from_id"] = None
-    rt = R_HARTREE * temperature
-    for top in tops:
-        top["relative"] = top["value"] - values[lowest]
-        top.setdefault("joins", [])
-        top["directions"] = []
-        if "link" not in top:
-            continue
-        a, b = top.pop("link")
-        height = max(top["value"], values[a], values[b])
-        if height > top["value"]:
-            below = a if values[a] > top["value"] else b
-            notes.append(
-                f"“{top['label']}” is {(height - top['value']) / HARTREE_PER_KCAL:.2f} kcal/mol "
-                f"below “{states[below]['label']}”, so it counts at that conformer's energy (ΔG‡ 0 "
-                "from there)."
-            )
-        for i in (a, b):
-            barrier = height - values[i]
-            rate = top["count"] / counts[i] * eyring(barrier, temperature)
-            top["directions"].append(
-                {
-                    "from_id": states[i]["id"],
-                    "to_id": states[b if i == a else a]["id"],
-                    "barrier": barrier,
-                    "rate": rate,
-                    "half_life": math.log(2) / rate,
-                }
-            )
-
-    # D171f, g: each set of conformers joined by links, its relaxation and time course.
-    parent = list(range(len(states)))
-
-    def root(i: int) -> int:
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    for a, b, _, _ in links:
-        parent[root(a)] = root(b)
-    groups: dict[int, list[int]] = {}
-    for i in range(len(states)):
-        groups.setdefault(root(i), []).append(i)
-    start = index.get(twins.get(equilibrium.start_id, equilibrium.start_id) or "", None)
-    if equilibrium.start_id is not None and start is None:
+    start = network.conformer(equilibrium.start_id)
+    if start is not None:
+        found["start_id"] = network.conformers[start]["id"]
+    elif equilibrium.start_id is not None:
         notes.append("The start conformer is not one of the conformers; the slowest start is used.")
-    found["start_id"] = states[start]["id"] if start is not None else None
-    ordered = sorted(groups.values(), key=lambda g: (lowest not in g, min(values[i] for i in g)))
-    for number, members_of in enumerate(ordered):
-        for i in members_of:
-            states[i]["set"] = number
-        entry: dict[str, Any] = {
-            "conformer_ids": [states[i]["id"] for i in members_of],
-            "start_id": None,
-            "start_chosen": False,
-            "relaxation_times": [],
-            "unresolved": 0,
-            "slowest": None,
-            "equilibrium_time": None,
-            "curve": None,
-        }
-        found["sets"].append(entry)
-        local = {i: k for k, i in enumerate(members_of)}
-        bottom = min(members_of, key=lambda i: values[i])
-        heights = bottlenecks(values, links, bottom)
-        for i in members_of:
-            if i != bottom and heights[i] is not None:
-                states[i]["effective_barrier"] = heights[i] - values[bottom]
-                states[i]["barrier_from_id"] = states[bottom]["id"]
-        if len(members_of) < 2:
-            continue
-        inner = [(local[a], local[b], top, n) for a, b, top, n in links if a in local]
-        matrix = rate_matrix(
-            [values[i] for i in members_of], [counts[i] for i in members_of], inner, temperature
-        )
-        pi = shares([values[i] for i in members_of], [counts[i] for i in members_of], temperature)
-        solved = Relaxation(matrix, pi)
-        entry["relaxation_times"] = [1 / r for r in solved.resolved]
-        entry["unresolved"] = solved.unresolved
-        entry["slowest"] = 1 / min(solved.resolved) if solved.resolved else None
-        # A112: from the chosen start, else from the start that takes longest.
-        if start in local:
-            first, when = start, solved.time_to_equilibrium(local[start])
-        else:
-            times = {i: solved.time_to_equilibrium(local[i]) for i in members_of}
-            first = max(members_of, key=lambda i: math.inf if times[i] is None else times[i])
-            when = times[first]
-        entry["start_id"] = states[first]["id"]
-        entry["start_chosen"] = start in local
-        entry["equilibrium_time"] = when
-        if solved.resolved:
-            until = 10 * (when or 0.0) or 10 * entry["slowest"]
-            entry["curve"] = solved.curve(local[first], until)
-        if solved.unresolved:
-            notes.append(
-                f"Some relaxation in the set of “{states[first]['label']}” is more than 10¹² "
-                "times slower than the fastest and is not resolved."
-            )
-    others = [s for s in ordered[1:]]
-    if others:
-        names = ", ".join("“" + "”, “".join(states[i]["label"] for i in g) + "”" for g in others)
-        notes.append(
-            f"No computed path of TSs joins {names} to “{states[lowest]['label']}”: their shares "
-            "come from the energies alone, and how fast they exchange is not known."
-        )
-    factor = math.exp(HARTREE_PER_KCAL / rt)
+    sets = network.connected_sets()
+    found["sets"] = [network.describe_set(i, members, start) for i, members in enumerate(sets)]
+    network.note_separate_sets(sets[1:])
+    factor = math.exp(HARTREE_PER_KCAL / (R_HARTREE * temperature))
     notes.append(
         f"An error of 1 kcal/mol in a ΔG changes a ratio by a factor of {factor:.1f} at "
         f"{temperature:g} K, and a rate by the same factor."
     )
+
     if equilibrium.next_ids:
-        pool = sorted(ordered[0], key=lambda i: values[i])  # the lowest conformer's set
+        pool = sorted(sets[0], key=lambda i: network.values[i])  # the lowest conformer's set
         found["next_step"] = _next_step(
             session,
             equilibrium,
             energies,
             key,
-            states,
+            network.conformers,
             pool,
             found["sets"][0] if len(pool) > 1 else None,
             temperature,
             settings.duplicate_tolerance,
         )
-    found["conformers"] = states
-    found["barriers"] = tops
+    found["conformers"] = network.conformers
+    found["barriers"] = network.barriers
     return found

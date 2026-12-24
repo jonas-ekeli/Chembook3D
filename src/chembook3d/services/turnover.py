@@ -241,16 +241,11 @@ def _table(found: dict[str, Any], points: list[dict[str, Any]], unit: str) -> di
     return {"columns": columns, "rows": rows}
 
 
-def result(  # noqa: C901
-    session: Session,
-    turnover: Turnover,
-    settings: app_settings.Settings | None = None,
-    *,
-    compare: bool = True,
+def _empty_result(
+    turnover: Turnover, settings: app_settings.Settings, temperature: float
 ) -> dict[str, Any]:
-    settings = settings or thermo_settings.settings(session)  # D159: the investigation's
-    temperature = turnover.temperature or settings.qh_temperature
-    found: dict[str, Any] = {
+    """The result before anything is computed; what stays empty could not be."""
+    return {
         "status": "ok",
         "message": None,
         "level": turnover.level,
@@ -275,6 +270,185 @@ def result(  # noqa: C901
         "comparison": None,
         "notes": [],
     }
+
+
+def _problem_with_path(session: Session, path: list[str]) -> tuple[str, str] | None:
+    """The status and message when the pathway is not a closed cycle that is still there, or
+    None."""
+    if not path:
+        return (
+            "incomplete",
+            "Choose a closed pathway: take a branch's, or use “Turnover” on a closed pathway "
+            "in the energy drawer.",
+        )
+    for record_id in path:
+        if session.get(Node, record_id) is None and session.get(GroupNode, record_id) is None:
+            return "refused", "A node on the pathway was deleted; choose the pathway again."
+    try:
+        pathways.resolve(session, path)
+    except RecordError as error:
+        return "refused", f"{error}. Choose the pathway again."
+    if not pathways.closed(path):
+        return "refused", "The pathway does not close a cycle (A13)."
+    return None
+
+
+def _cycle_of(session: Session, path: list[str], notes: list[str]) -> list[str]:
+    """The part of a closed pathway that goes round: from the node it returns to, to that node
+    again. The points before it are named in a note."""
+    start = path.index(path[-1])
+    if start > 0:
+        before = [transition_service.endpoint(session, record_id) for record_id in path[:start]]
+        names = ", ".join(f"“{end.label or 'Untitled node'}”" for end in before)
+        notes.append(f"{names} come before the cycle closes and are left out.")
+    return path[start:]
+
+
+def _states_of(
+    session: Session, points: list[dict[str, Any]], notes: list[str]
+) -> list[dict[str, Any]]:
+    """The states of the cycle, one for every point but the closing one, which is the first
+    state again."""
+    states = []
+    for point in points[:-1]:
+        role = _role(session, point)
+        states.append(
+            {
+                "id": point["id"],
+                "label": point["label"],
+                "kind": point["kind"],
+                "is_ts": role == Role.TRANSITION_STATE,
+                "relative": point["relative"],
+                "control": None,
+                "check": point["check"],
+            }
+        )
+        # D154: what the frequency job says against the node's role. D160: a job at another
+        # temperature (W-TEMP) is noted once for every point, by `_note_energy_type`.
+        shown = check_text(point["check"], ("W-TEMP",))
+        if shown is not None:
+            notes.append(f"“{point['label']}”: {shown}.")
+        if role == Role.UNSPECIFIED:
+            notes.append(
+                f"“{point['label']}” is not marked as a minimum or a transition state; it "
+                "counts as an intermediate."
+            )
+    return states
+
+
+def _why_no_value(point: dict[str, Any]) -> str:
+    """Why a point of the cycle has no energy relative to the first one."""
+    if point["value"] is None:
+        reason = point["message"]
+    elif point["mismatch"]:
+        # D221, W-COMPARE: not the atoms or the charge of the cycle's first node.
+        reason = f"not the atoms or charge of the cycle's first node: {point['mismatch']}"
+    else:
+        reason = point["species_message"]
+    return reason or "no value"
+
+
+def _points_without_value(points: list[dict[str, Any]]) -> list[str]:
+    """The points without a relative energy, each with the reason. The closing point is the
+    first one again, so what both lack is listed once."""
+    missing = []
+    for point in points:
+        if point["relative"] is None:
+            entry = f"“{point['label']}” ({_why_no_value(point)})"
+            if entry not in missing:
+                missing.append(entry)
+    return missing
+
+
+def _job_temperatures(points: list[dict[str, Any]]) -> list[float]:
+    """D160: the temperatures of the frequency jobs behind the points that have a value."""
+    return distinct_temperatures(
+        point["details"].get("job_temperature") for point in points if point["relative"] is not None
+    )
+
+
+def _note_direct_steps(
+    segments: list[dict[str, Any]], points: list[dict[str, Any]], notes: list[str]
+) -> None:
+    """D53: a step drawn without a TS has no barrier in the model, which makes the TOF an upper
+    bound. Name each."""
+    steps = zip(points, points[1:], strict=False)
+    for segment, (start, end) in zip(segments, steps, strict=True):
+        if segment["direct"]:
+            notes.append(
+                f"“{start['label']}” → “{end['label']}” has no TS (D53): it adds no barrier, so "
+                "the TOF is an upper bound."
+            )
+
+
+def _note_energy_type(
+    energy_type: str, job_temperatures: list[float], temperature: float, notes: list[str]
+) -> None:
+    """Note what the energy type leaves out: E the thermal correction, H and G the turnover's
+    own temperature when the frequency jobs ran at another one."""
+    if energy_type == "E":
+        notes.append("E is the electronic energy, with no thermal correction.")
+    elif energy_type in ("H", "G"):
+        other = [t for t in job_temperatures if not same_temperature(t, temperature)]
+        if other:
+            notes.append(
+                f"W-TEMP: {energy_type} is read from the files at the job "
+                f"temperature ({temperatures_text(other)}); only the rate expression uses "
+                f"{temperature:g} K. G_qh is recomputed at {temperature:g} K."
+            )
+
+
+def _problem_with_states(states: list[dict[str, Any]]) -> str | None:
+    """Why the energetic span is not defined for these states, or None: it needs both a TS and
+    an intermediate."""
+    if not any(state["is_ts"] for state in states):
+        return (
+            "The cycle has no transition state, so its energetic span is not defined. Mark the "
+            "TSs on the cycle as transition states."
+        )
+    if all(state["is_ts"] for state in states):
+        return "The cycle has no intermediate, only transition states."
+    return None
+
+
+def _add_turnover_frequency(found: dict[str, Any], reaction: float) -> None:
+    """The energetic-span model's TOF, span and determining states for the cycle in `found`,
+    and the degree of control of each of its states."""
+    states = found["points"]
+    found["reaction"] = reaction
+    model = span_model(
+        [state["relative"] for state in states],
+        [state["is_ts"] for state in states],
+        reaction,
+        found["temperature"],
+    )
+    for state, control in zip(states, model["control"], strict=True):
+        state["control"] = control
+    for field in ("tof", "tof_span", "span", "tdts", "tdi"):
+        found[field] = model[field]
+    if reaction >= 0:
+        size = "zero" if reaction == 0 else "negative (the reverse cycle runs)"
+        found["notes"].append(
+            "ΔG_r is not negative, so the cycle as drawn does not turn over forward: the TOF is "
+            f"{size}."
+        )
+
+
+def result(
+    session: Session,
+    turnover: Turnover,
+    settings: app_settings.Settings | None = None,
+    *,
+    compare: bool = True,
+) -> dict[str, Any]:
+    """The TOF of a saved turnover with the states that control it, and unless `compare` is
+    False beside the turnover it is compared with. When it cannot be computed, "status" is
+    "incomplete", "refused" or "n/a", "message" says why and the rest holds what was found
+    until then."""
+    settings = settings or thermo_settings.settings(session)  # D159: the investigation's
+    temperature = turnover.temperature or settings.qh_temperature
+    energy_type = turnover.energy_type
+    found = _empty_result(turnover, settings, temperature)
     notes: list[str] = found["notes"]
 
     def stop(status: str, message: str) -> dict[str, Any]:
@@ -283,27 +457,11 @@ def result(  # noqa: C901
         return found
 
     path = list(turnover.path)
-    if not path:
-        return stop(
-            "incomplete",
-            "Choose a closed pathway: take a branch's, or use “Turnover” on a closed pathway "
-            "in the energy drawer.",
-        )
-    if any(session.get(Node, i) is None and session.get(GroupNode, i) is None for i in path):
-        return stop("refused", "A node on the pathway was deleted; choose the pathway again.")
-    try:
-        pathways.resolve(session, path)
-    except RecordError as error:
-        return stop("refused", f"{error}. Choose the pathway again.")
-    if not pathways.closed(path):
-        return stop("refused", "The pathway does not close a cycle (A13).")
-    start = path.index(path[-1])
-    cycle = path[start:]
+    problem = _problem_with_path(session, path)
+    if problem is not None:
+        return stop(*problem)
+    cycle = _cycle_of(session, path, notes)
     found["cycle"] = cycle
-    if start > 0:
-        before = [transition_service.endpoint(session, i) for i in path[:start]]
-        names = ", ".join(f"“{e.label or 'Untitled node'}”" for e in before)
-        notes.append(f"{names} come before the cycle closes and are left out.")
     if turnover.level is None:
         return stop("incomplete", "Choose a level of theory.")
     key = LevelKey.decode(turnover.level)
@@ -315,103 +473,30 @@ def result(  # noqa: C901
     # T1: one level and type, no fallback, relative to the cycle's first node and balanced
     # by the free species along the cycle (D69), so the closing point is ΔG_r.
     energies = Energies(session, settings, temperature=temperature)
-    data = pathways.profiles(
-        session, [cycle], cycle[0], key, turnover.energy_type, energies=energies
-    )
+    data = pathways.profiles(session, [cycle], cycle[0], key, energy_type, energies=energies)
     found["profile"] = data
     points = data["profiles"][0]["points"]
     segments = data["profiles"][0]["segments"]
-    missing = []
-    job_temperatures = set()
-    for point in points[:-1]:
-        role = _role(session, point)
-        found["points"].append(
-            {
-                "id": point["id"],
-                "label": point["label"],
-                "kind": point["kind"],
-                "is_ts": role == Role.TRANSITION_STATE,
-                "relative": point["relative"],
-                "control": None,
-                "check": point["check"],
-            }
-        )
-        shown = check_text(point["check"], ("W-TEMP",))  # D154; D160: W-TEMP once, below
-        if shown is not None:
-            notes.append(f"“{point['label']}”: {shown}.")
-        if role == Role.UNSPECIFIED:
-            notes.append(
-                f"“{point['label']}” is not marked as a minimum or a transition state; it "
-                "counts as an intermediate."
-            )
-    for point in points:
-        if point["relative"] is None:
-            reason = point["message"] if point["value"] is None else point["species_message"]
-            if point["value"] is not None and point["mismatch"]:
-                # D221, W-COMPARE: not the atoms or the charge of the cycle's first node.
-                reason = f"not the atoms or charge of the cycle's first node: {point['mismatch']}"
-            entry = f"“{point['label']}” ({reason or 'no value'})"
-            if entry not in missing:
-                missing.append(entry)
-        elif point["details"].get("job_temperature") is not None:
-            job_temperatures.add(point["details"]["job_temperature"])
-    if turnover.energy_type in ("H", "G"):
-        found["job_temperatures"] = distinct_temperatures(job_temperatures)
+    found["points"] = _states_of(session, points, notes)
+    if energy_type in ("H", "G"):
+        found["job_temperatures"] = _job_temperatures(points)
     # D160: free species at 1 atm in a solvation model.
-    notes.extend(n["message"] for n in data["notes"] if n["code"] == "W-STDSTATE")
+    notes.extend(note["message"] for note in data["notes"] if note["code"] == "W-STDSTATE")
     if data["reference_value"] is None:
         first = points[0]
-        return stop(
-            "n/a",
-            f"No {turnover.energy_type} at this level for “{first['label']}” "
-            f"({first['message'] or 'no value'}).",
-        )
+        reason = first["message"] or "no value"
+        return stop("n/a", f"No {energy_type} at this level for “{first['label']}” ({reason}).")
+    missing = _points_without_value(points)
     if missing:
-        return stop("n/a", f"No {turnover.energy_type} at this level for {', '.join(missing)}.")
-    for segment, (a, b) in zip(segments, zip(points, points[1:], strict=False), strict=True):
-        if segment["direct"]:
-            notes.append(
-                f"“{a['label']}” → “{b['label']}” has no TS (D53): it adds no barrier, so the "
-                "TOF is an upper bound."
-            )
-    if turnover.energy_type == "E":
-        notes.append("E is the electronic energy, with no thermal correction.")
-    elif turnover.energy_type in ("H", "G"):
-        other = [t for t in found["job_temperatures"] if not same_temperature(t, temperature)]
-        if other:
-            # D160, W-TEMP: once for every point.
-            notes.append(
-                f"W-TEMP: {turnover.energy_type} is read from the files at the job "
-                f"temperature ({temperatures_text(other)}); only the rate expression uses "
-                f"{temperature:g} K. G_qh is recomputed at {temperature:g} K."
-            )
+        return stop("n/a", f"No {energy_type} at this level for {', '.join(missing)}.")
+    _note_direct_steps(segments, points, notes)
+    _note_energy_type(energy_type, found["job_temperatures"], temperature, notes)
 
-    states = found["points"]
-    if not any(s["is_ts"] for s in states):
-        return stop(
-            "refused",
-            "The cycle has no transition state, so its energetic span is not defined. Mark the "
-            "TSs on the cycle as transition states.",
-        )
-    if all(s["is_ts"] for s in states):
-        return stop("refused", "The cycle has no intermediate, only transition states.")
-
-    reaction = points[-1]["relative"]
-    found["reaction"] = reaction
-    model = span_model(
-        [s["relative"] for s in states], [s["is_ts"] for s in states], reaction, temperature
-    )
-    for state, control in zip(states, model["control"], strict=True):
-        state["control"] = control
-    for field in ("tof", "tof_span", "span", "tdts", "tdi"):
-        found[field] = model[field]
-    if reaction >= 0:
-        notes.append(
-            f"ΔG_r is not negative, so the cycle as drawn does not turn over forward: the TOF is "
-            f"{'zero' if reaction == 0 else 'negative (the reverse cycle runs)'}."
-        )
+    refused = _problem_with_states(found["points"])
+    if refused:
+        return stop("refused", refused)
+    _add_turnover_frequency(found, reaction=points[-1]["relative"])
     found["table"] = _table(found, points, settings.energy_unit)
-
     if compare and turnover.compare_id is not None:
         other = session.get(Turnover, turnover.compare_id)
         found["comparison"] = _compare(session, found, other, settings)
