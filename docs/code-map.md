@@ -1036,7 +1036,9 @@ The cloud brief these once fed ended with D318c; the local recipe uses the same 
   (`_shown` drops the frequency geometry) to the notes and the import marker (`_write_marker`);
   `_verdict_follow_up` says what is left. `verify_saga_node_result`
   (`/attempts/{attempt}/verify`, `VerifyIn`) checks again; `BondIn` on `PrepareTSIn` stores a
-  child's named bonds. `prepare_saga_node_sp` (`/attempts/{attempt}/prepare-sp`) copies the
+  child's named bonds. A bond outside the molecule is refused by `_check_further_bonds` (preparing)
+  and `_refuse_unknown_atoms` (checking again, from the verdict's `unknown_atoms`; D333b).
+  `prepare_saga_node_sp` (`/attempts/{attempt}/prepare-sp`) copies the
   files with `_attempt_files`, checks the verdict, digest and checkpoint
   (`checkpoint_ts.validate_checkpoint`) and sends `prepare_node_sp`; the record is kind `sp`,
   reviewed by `_node_summary`. In the helper, `enroll_jobs` takes an optional third (SP) job

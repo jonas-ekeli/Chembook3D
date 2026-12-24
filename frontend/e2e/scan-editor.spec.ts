@@ -54,9 +54,25 @@ test('the scan editor reverses, trims, splits and saves a scan, with undo', asyn
   const marks = editor.getByRole('list', { name: 'Joins and checks' })
   await expect(marks).toContainText('✓ frame 5 The pieces meet at the same structure, kept once.')
 
-  // Undo takes back the split, then the trim.
+  // Undo takes back the split, then the trim. While the first is still being joined, the keys do
+  // nothing more, as the buttons.
+  let answer = () => {}
+  const pressedTwice = new Promise<void>((done) => (answer = done))
+  let joins = 0
+  await page.route('**/api/scan-editor/*/path', async (route) => {
+    joins += 1
+    await pressedTwice
+    await route.continue()
+  })
   await editor.getByRole('button', { name: 'Undo' }).click()
+  await expect(editor.getByRole('button', { name: 'Undo' })).toBeDisabled()
+  await page.keyboard.press('Control+z')
+  await page.keyboard.press('Control+y')
+  answer()
   await expect(editor.getByLabel('Piece 2')).toHaveCount(0)
+  await expect(slider).toHaveAttribute('max', '6')
+  expect(joins).toBe(1)
+  await page.unroute('**/api/scan-editor/*/path')
   await editor.getByRole('button', { name: 'Undo' }).click()
   await expect(slider).toHaveAttribute('max', '12')
   await editor.getByRole('button', { name: 'Redo' }).click()

@@ -94,6 +94,13 @@ def test_named_bonds_add_to_the_frozen_one_and_must_change_together():
     assert not loose["verified"] and "does not move atoms 3 and 2 enough" in loose["reason"]
 
 
+def test_a_named_bond_outside_the_molecule_is_a_reason_not_a_crash():
+    text = preopt_fixture.ts_child_text([1, 2])
+    verdict = check(CHILD, text, [{"atoms": [1, 99], "change": None}])
+    assert not verdict["verified"] and verdict["unknown_atoms"] == [99]
+    assert "names atom 99, but the molecule has 3 atoms" in verdict["reason"]
+
+
 def test_a_further_bond_with_a_direction_needs_only_to_move_that_way():
     """D273 (Q116a): the frozen bond meets the D269 floor; a further bond named with a change
     only has to change that way, by at least a 0.1 bond share."""

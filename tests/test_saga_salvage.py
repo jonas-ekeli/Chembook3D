@@ -421,7 +421,8 @@ REPORT = {"attempt": "7" * 32, "revision": "6" * 64, "class": "wall_time", "evid
     [({}, True), ({"top": None}, True), ({"class": "wall_time_no_output"}, False),
      ({"job_id": "1"}, False), ({"copy": {**COPY, "purpose": "scan_top"}}, False),
      ({"copy": None, "top": None}, True), ({"copy": None}, False), ({"retry": True}, False),
-     ({"top": {"point": 3}}, False), ({"top": {"point": 1, "energy": -76.0}}, False)],
+     ({"top": {"point": 3}}, False), ({"top": {"point": 1, "energy": -76.0}}, False),
+     ({"class": ["wall_time"]}, False), ({"job_id": 72412}, False)],
 )  # fmt: skip
 def test_the_keeper_checks_a_failure_report_with_a_time_limit_copy(change, ok):
     """A220: a copy only with a wall-time stop of that job; a top only with it, not retried."""

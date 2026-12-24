@@ -16,6 +16,7 @@ type Coordinate = { atoms: number[]; kind: string; start_value: number; end_valu
 
 /** A coordinate held at a TS end, when ticked; `why` says where the suggestion came from. */
 type HeldCoordinate = Coordinate & { end: End; ticked: boolean; why: string }
+const BY_HAND = 'added by hand' // the `why` of a held coordinate the user typed
 
 /** D119: one of the user's own coordinates to drive, from and to as typed. */
 type DrivenCoordinate = Coordinate & { from: string; to: string }
@@ -129,6 +130,23 @@ function remeasureFixed(row: FixedCoordinate, endAtoms: EndAtoms): FixedCoordina
   return [{ ...row, start_value, end_value, value }]
 }
 
+/** The held coordinates of a new plan: those it suggests, then the user's own, measured again, at
+ * an end that is still a TS. One it now suggests too is listed once, ticked as the user had it. */
+function heldAfterPlan(rows: HeldCoordinate[], plan: ScanPathPlan, endAtoms: EndAtoms): HeldCoordinate[] {
+  const own = rows.filter((row) => row.why === BY_HAND && plan.ts_ends.some((ts) => ts.end === row.end))
+  const isSame = (a: HeldCoordinate, b: HeldCoordinate) => a.end === b.end && sameAtoms(a.atoms, b.atoms)
+  const suggested = plan.ts_ends.flatMap((ts) => ts.suggested.map((suggestion) => ({ ...suggestion, end: ts.end })))
+  return [
+    ...suggested.map((row) => ({ ...row, ticked: own.find((other) => isSame(row, other))?.ticked ?? row.ticked })),
+    ...own
+      .filter((row) => !suggested.some((other) => isSame(row, other)))
+      .flatMap((row) => {
+        const measured = measureAtEnds(row.atoms, endAtoms)
+        return measured ? [{ ...row, ...measured }] : []
+      }),
+  ]
+}
+
 /** Why these atoms cannot be added to the coordinates to drive, or null if they can. */
 function whyNotDrivable(
   name: string,
@@ -214,17 +232,18 @@ function useCoordinateRows() {
   const [driven, setDriven] = useState<DrivenCoordinate[]>([])
   const [fixed, setFixed] = useState<FixedCoordinate[]>([])
 
-  /** A new plan suggests the held coordinates afresh. A fixed pair moves the end's atoms: the
+  /** A new plan suggests held coordinates afresh. A fixed pair moves the end's atoms: the
    * user's own rows keep their atoms and are measured again. */
   const followPlan = (plan: ScanPathPlan) => {
-    setHeld(plan.ts_ends.flatMap((ts) => ts.suggested.map((suggestion) => ({ ...suggestion, end: ts.end }))))
     const endAtoms = { start: parseXyz(plan.match.start_xyz), end: parseXyz(plan.match.renumbered_xyz) }
+    setHeld((rows) => heldAfterPlan(rows, plan, endAtoms))
     setDriven((rows) => rows.flatMap((row) => remeasureDriven(row, endAtoms)))
     setFixed((rows) => rows.flatMap((row) => remeasureFixed(row, endAtoms)))
   }
 
   /** The user's own rows are numbered in the start's atoms, so another start drops them. */
   const forgetOwnRows = () => {
+    setHeld((rows) => rows.filter((row) => row.why !== BY_HAND))
     setDriven([])
     setFixed([])
   }
@@ -415,7 +434,7 @@ function useHeldCoordinates(plan: ScanPathPlan | null, endAtoms: EndAtoms, rows:
     if (held.some(isListed)) {
       setHeld(held.map((row) => (isListed(row) ? { ...row, ticked: true } : row)))
     } else {
-      setHeld([...held, { end: typedEnd, atoms, ticked: true, why: 'added by hand', ...measured }])
+      setHeld([...held, { end: typedEnd, atoms, ticked: true, why: BY_HAND, ...measured }])
     }
     entry.clear()
   }

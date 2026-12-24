@@ -86,8 +86,18 @@ test('the node panel: header, stat strip, ⋯ menu by keyboard, jump bar', async
 
 test('the stat strip flags a TS whose frequency job has no imaginary frequency', async ({ page }) => {
   await openDemo(page)
+  // Until the calculations are in, the strip does not say that there is no frequency job.
+  let answer = () => {}
+  const looked = new Promise<void>((done) => (answer = done))
+  await page.route('**/api/nodes/*/calculations', async (route) => {
+    await looked
+    await route.continue()
+  })
   await card(page, 'B-S1').click()
   const inspector = page.getByLabel('Node inspector')
+  await expect(inspector.getByTitle('Loading the calculations…')).toBeVisible()
+  await expect(inspector.getByTitle('No frequency job on this node')).toHaveCount(0)
+  answer()
   const imaginary = inspector.locator('.node-head').getByRole('definition').nth(1)
   await expect(imaginary).toHaveText('0')
   await inspector.getByLabel('Role').selectOption('transition_state')

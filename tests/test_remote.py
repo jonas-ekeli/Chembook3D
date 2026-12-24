@@ -2471,6 +2471,8 @@ def test_what_claude_cannot_write(at_work, saga, monkeypatch):
         ("/cluster/work/escape.gjf", "outside the terminal's current directory"),
         (f"/cluster/home/{USER}/x.gjf", "outside the terminal's current directory"),
         ("", "Name the file"),
+        ("new.gjf\n", "no control characters"),
+        ("jobs\n/new.gjf", "no control characters"),
         (f"{TS}/x.gjf", "is a file, not a directory"),
     ):
         response = _write(at_work, path)
@@ -2479,6 +2481,14 @@ def test_what_claude_cannot_write(at_work, saga, monkeypatch):
     too_big = _write(at_work, "big.txt", "x" * (keeper.MAX_WRITE + 1))
     assert too_big.status_code == 409 and "at most 1 MB" in too_big.json()["detail"]
     assert "Only text" in _write(at_work, "nul.txt", "a\x00b").json()["detail"]
+    # Half of a character, as JSON can carry it, is refused with its reason.
+    for path, text in (("half.txt", "a\ud800b"), ("half\ud800.txt", "a")):
+        response = at_work.post(
+            "/api/server-files/saga/write",
+            content=json.dumps({"path": path, "text": text}),
+            headers={"content-type": "application/json"},
+        )
+        assert response.status_code == 409 and "half of a character" in response.json()["detail"]
     missing = _write(at_work, "copy.gjf", "x\n", based_on="missing.gjf")
     assert missing.status_code == 409 and not (work / "copy.gjf").exists()
     if sys.platform != "win32":  # symlinks need extra rights on Windows
@@ -3642,6 +3652,16 @@ def test_saga_scan_top_from_a_running_scan_needs_the_persons_approval(
             # Work on its own with Saga jobs ticked and a budget set: still the dialog
             saga_prepare.set_budget(4, 4000)
             reason = "The scan passed its top at point 3 two points ago."
+            # A bond outside the molecule is refused before the person is asked anything.
+            slip = await call(
+                "prepare_saga_scan_top",
+                scan_attempt=scan["attempt"],
+                while_running=True,
+                reason=reason,
+                bonds=[{"atoms": [1, 99]}],
+            )
+            assert slip.is_error and "Atom 99 of a further bond" in slip.content[0].text
+            assert not (await http.get("/api/live")).json()["confirmations"]
             task = asyncio.create_task(
                 call(
                     "prepare_saga_scan_top",
@@ -4377,6 +4397,16 @@ def test_saga_node_ts_is_verified_then_its_single_point_prepared(at_work, saga, 
             )
             modes = await result("inspect_preoptimization_modes", parent_attempt=parent["attempt"])
             bonds = [{"atoms": [1, 2], "change": "breaks"}]
+            outside = [{"atoms": [1, 99]}]
+            assert "Atom 99 of a further bond is not in the molecule" in await refused(
+                "prepare_ts_from_preoptimization",
+                parent_attempt=parent["attempt"],
+                mode_index=1,
+                output_sha256=modes["output_sha256"],
+                cores=40,
+                hours=24,
+                bonds=outside,
+            )
             child = await result(
                 "prepare_ts_from_preoptimization",
                 parent_attempt=parent["attempt"],
@@ -4421,6 +4451,10 @@ def test_saga_node_ts_is_verified_then_its_single_point_prepared(at_work, saga, 
                 assert all("the parent's basis set (A199)" in c.notes for c in made)
             assert [(b["atoms"], b["change"]) for b in verdict["bonds"]] == [([1, 2], "breaks")]
             assert verdict["follow_up"].startswith("Prepare its single point")
+            # A mistyped atom number is refused, and nothing is recorded.
+            slip = await refused("verify_saga_node_result", attempt=child["attempt"], bonds=outside)
+            assert "names atom 99, but the molecule has 3 atoms" in slip
+            assert "atom 99" not in (await _calculations(http, ts1))[-1]["notes"]
             # Asked again with a bond the mode does not move: not verified, and recorded so.
             again = await result(
                 "verify_saga_node_result", attempt=child["attempt"], bonds=[{"atoms": [1, 3]}]

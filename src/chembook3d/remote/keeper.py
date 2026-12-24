@@ -142,7 +142,7 @@ INSPECT_WAIT = 1.0
 FALLBACK_WINDOW = 5.0  # a tracked shell ending this soon with "not found" falls back (A69)
 MAX_LISTED = 2000  # entries of a directory listed for "Import from here"
 MAX_UPLOAD = 10 * 1024**2  # bytes of one file sent to a server; a structure is a few kB
-SEND_NAME = re.compile(r"^[^/\x00-\x1f\x7f]{1,255}$")  # a file name the keeper writes
+SEND_NAME = re.compile(r"^[^/\x00-\x1f\x7f]{1,255}\Z")  # a file name the keeper writes
 MAX_DOWNLOAD = 2 * 1024**3  # bytes copied down in one import (A69)
 MAX_PLACED = 2 * 1024**3  # bytes of one file `place` sends (D315g: an output of this computer)
 PLACE_DEPTH = 24  # folders below the root `place` may make (sub-investigations nest)
@@ -153,7 +153,9 @@ MAX_READ = 1024**2  # bytes of a file one `read` returns (D124)
 MAX_WRITE = 1024**2  # bytes of one file
 MAX_WRITTEN = 200  # files written in one login
 MAX_DEPTH = 8  # folders below the current directory
-WRITE_PART = re.compile(r"^[^./\x00-\x1f\x7f][^/\x00-\x1f\x7f]{0,254}$")  # no hidden names
+# No hidden names. `\Z`, since `$` also matches before a line break that ends the name.
+WRITE_PART = re.compile(r"^[^./\x00-\x1f\x7f][^/\x00-\x1f\x7f]{0,254}\Z")
+BROKEN_TEXT = "The text or a name in it holds half of a character (a lone surrogate). Remove it."
 WRITE_MODE = 0o644  # never executable
 PILOT_GEOMETRIES = LOCAL_WORK + "/geometries"  # all Claude may write on the local pilot
 # X11 forwarding (D123a): a display as DISPLAY names one, [host]:number[.screen]; the X server
@@ -322,7 +324,7 @@ class Shell:
     def write(self, text: str) -> None:
         if self.ended is None:
             with contextlib.suppress(OSError, asyncssh.Error, BrokenPipeError):
-                self.process.stdin.write(text.encode("utf-8"))
+                self.process.stdin.write(text.encode("utf-8", errors="replace"))
 
     def resize(self, rows: int, cols: int) -> None:
         if self.ended is None:
@@ -658,6 +660,15 @@ def _relative_to(path: str, roots: list[str]) -> str | None:
     return None
 
 
+def _utf8(text: str) -> bytes | None:
+    """The text as a file holds it; None when it holds half of a character (a lone surrogate),
+    which no file can."""
+    try:
+        return text.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+
+
 def _names_to_write(relative: str) -> list[str]:
     """The folders on the way and the file name that `relative` consists of, each one a name
     Claude may write."""
@@ -943,6 +954,13 @@ class Keeper:
             return await self.dispatch(op, msg)
         finally:
             _QUIET.reset(token)
+
+    async def _answer(self, op: str, msg: dict) -> dict:
+        """The reply to one request, also when a name in it cannot be sent to the server."""
+        try:
+            return await self.quietly(op, msg)
+        except UnicodeEncodeError:
+            return {"ok": False, "error": BROKEN_TEXT}
 
     async def dispatch(self, op: str, msg: dict) -> dict:
         """Do what one message of the app asks and return the reply. `_OPERATIONS`, below the
@@ -1543,6 +1561,9 @@ class Keeper:
             return {"ok": False, "error": "Not a file name the app can write."}
         if not isinstance(text, str) or len(text) > MAX_UPLOAD:
             return {"ok": False, "error": "Only a file of at most 10 MB can be sent."}
+        data = _utf8(text)
+        if data is None:
+            return {"ok": False, "error": BROKEN_TEXT}
         if session.shell is None or not session.shell.cwd:
             return {"ok": False, "error": "The terminal has not reported its directory yet."}
         sftp = await session.files()
@@ -1554,13 +1575,13 @@ class Keeper:
         if there is not None and there.type == asyncssh.FILEXFER_TYPE_DIRECTORY:
             return {"ok": False, "error": f"{path} is a directory."}
         if there is not None and free:
-            return await self._upload_free(session, sftp, path, text)
+            return await self._upload_free(session, sftp, path, data)
         if there is not None and not replace:
             return {"ok": True, "path": path, "sent": False, "exists": True}
         try:
             # "x" refuses a file that appeared since the check, so only a confirmed one is replaced.
             async with sftp.open(path, "wb" if there is not None else "xb") as handle:
-                await handle.write(text.encode("utf-8"))
+                await handle.write(data)
         except asyncssh.SFTPFailure:
             if there is None and await sftp.exists(path):
                 return {"ok": True, "path": path, "sent": False, "exists": True}
@@ -1569,9 +1590,9 @@ class Keeper:
         return {"ok": True, "path": path, "sent": True, "exists": there is not None}
 
     async def _upload_free(
-        self, session: Session, sftp: asyncssh.SFTPClient, path: str, text: str
+        self, session: Session, sftp: asyncssh.SFTPClient, path: str, data: bytes
     ) -> dict:
-        """D138: `text` written under the first free copy name of `path` (name_v2.ext, ...),
+        """D138: `data` written under the first free copy name of `path` (name_v2.ext, ...),
         by exclusive create, so a file that appears meanwhile is never replaced."""
         for _ in range(5):
             target = await _free(sftp, path)
@@ -1579,7 +1600,7 @@ class Keeper:
                 return {"ok": False, "error": f"No free name like {posixpath.basename(path)}."}
             try:
                 async with sftp.open(target, "xb") as handle:
-                    await handle.write(text.encode("utf-8"))
+                    await handle.write(data)
             except (asyncssh.SFTPFailure, asyncssh.SFTPFileAlreadyExists):
                 if await _taken(sftp, target):
                     continue  # taken since the check: try the next one
@@ -1609,7 +1630,9 @@ class Keeper:
             }
         if not isinstance(text, str) or "\x00" in text:
             return {"ok": False, "error": "Only text can be written."}
-        data = text.replace("\r\n", "\n").encode("utf-8")
+        data = _utf8(text.replace("\r\n", "\n"))
+        if data is None:
+            return {"ok": False, "error": BROKEN_TEXT}
         if len(data) > MAX_WRITE:
             return {"ok": False, "error": f"A file may be at most {MAX_WRITE // 1024**2} MB."}
         shell = session.shell
@@ -1856,7 +1879,7 @@ class Keeper:
             if op == "attach":
                 await self.attach(msg, reader, writer)
             else:
-                await _write(writer, await self.quietly(op, msg))
+                await _write(writer, await self._answer(op, msg))
         except (ValueError, TimeoutError, OSError, ConnectionError, asyncio.IncompleteReadError):
             pass
         finally:
