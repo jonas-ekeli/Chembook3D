@@ -365,7 +365,7 @@ def check_atoms(start: Rows, end: Rows) -> None:
         raise RecordError(differs)
 
 
-def match(  # noqa: C901
+def match(
     start: Rows,
     end: Rows,
     fixed: Iterable[tuple[int, int]] = (),
@@ -380,6 +380,25 @@ def match(  # noqa: C901
     mode to stay, A187): the match always changes some bonds there, so the search would
     otherwise try every orientation; when it accepts none, the best is given unrepaired."""
     check_atoms(start, end)
+    pinned = _pinned(start, end, fixed)
+    matcher = _Matcher(start, end, pinned, loose)
+    anchors = _anchors(matcher.lab_p, matcher.lab_q, pinned) or _rarest_pair(matcher)
+    search = _Search(matcher, anchors, enough)
+    best = search.best()
+    identity = list(range(len(start)))
+    if search.accepted is not None:
+        return _result(matcher, start, best, pinned, best == identity)
+    may_share_numbering = matcher.elements == matcher.end_elements and all(
+        i == j for i, j in pinned.items()
+    )
+    if may_share_numbering and search.score(identity)[0] <= search.score(best)[0]:
+        return _result(matcher, start, identity, pinned, True)
+    return _result(matcher, start, best, pinned, False)
+
+
+def _pinned(start: Rows, end: Rows, fixed: Iterable[tuple[int, int]]) -> dict[int, int]:
+    """The pairs the user fixed, as start atom to end atom; a RecordError for one that cannot
+    be."""
     pinned: dict[int, int] = {}
     for i, j in fixed:
         if not (0 <= i < len(start) and 0 <= j < len(end)):
@@ -391,66 +410,103 @@ def match(  # noqa: C901
                 f"atom {i + 1} is {start[i][0]} but atom {j + 1} of the other end is {end[j][0]}"
             )
         pinned[i] = j
-    m = _Matcher(start, end, pinned, loose)
-    anchors = _anchors(m.lab_p, m.lab_q, pinned)
-    if not anchors:  # nothing stands out: start from the atom of the rarest surroundings
-        counts = Counter(m.lab_p[1])
-        i = min(range(len(start)), key=lambda k: (counts[m.lab_p[1][k]], k))
-        same = [j for j, label in enumerate(m.lab_q[1]) if label == m.lab_p[1][i]]
-        anchors = {i: same[0]} if same else {}
+    return pinned
 
-    scores: dict[tuple[int, ...], tuple[int, float]] = {}
 
-    def score(mapping: list[int]) -> tuple[int, float]:
+def _rarest_pair(matcher: _Matcher) -> dict[int, int]:
+    """One pair to grow from when nothing stands out: the start's atom of the rarest
+    surroundings (one bond out) and the end's first atom of the same. Empty without one."""
+    labels = matcher.lab_p[1]
+    counts = Counter(labels)
+    rarest = min(range(len(labels)), key=lambda i: (counts[labels[i]], i))
+    for j, label in enumerate(matcher.lab_q[1]):
+        if label == labels[rarest]:
+            return {rarest: j}
+    return {}
+
+
+class _Search:
+    """The search for the best match from several starting orientations (step 5 of the module's
+    docstring). Each orientation gives two mappings: the one grown from the anchors, and the
+    same one refined."""
+
+    def __init__(
+        self,
+        matcher: _Matcher,
+        anchors: dict[int, int],
+        enough: Callable[[list[int]], bool] | None,
+    ):
+        self.matcher = matcher
+        self.anchors = anchors
+        self.enough = enough
+        # The mapping `enough` accepted, once there is one.
+        self.accepted: list[int] | None = None
+        # Every different mapping tried, in the order found, so the first of equals wins.
+        self.candidates: list[list[int]] = []
+        # What is known of each mapping, so nothing is worked out twice: its score, what it
+        # refines to (most orientations grow the same pairs) and what `enough` said of it.
+        self.scores: dict[tuple[int, ...], tuple[int, float]] = {}
+        self.refined: dict[tuple[int, ...], list[int]] = {}
+        self.judged: dict[tuple[int, ...], bool] = {}
+
+    def score(self, mapping: list[int]) -> tuple[int, float]:
+        """How many bonds and centres the mapping changes, then how badly it fits: the lowest
+        is the best."""
         key = tuple(mapping)
-        if key not in scores:
-            formed, broken = m.changes(mapping)
-            changed = len(formed) + len(broken) + len(m.inverted(mapping))
-            scores[key] = (changed, m.rmsd(mapping))
-        return scores[key]
+        if key not in self.scores:
+            formed, broken = self.matcher.changes(mapping)
+            changed = len(formed) + len(broken) + len(self.matcher.inverted(mapping))
+            self.scores[key] = (changed, self.matcher.rmsd(mapping))
+        return self.scores[key]
 
-    candidates: list[list[int]] = []
-    refined: dict[tuple[int, ...], list[int]] = {}
-    judged: dict[tuple[int, ...], bool] = {}
-    accepted: list[int] | None = None
-    for seed in [None, *_seed_frames(m.q, m.p)]:
-        grown = m.complete(m.grow(anchors, seed), seed)
+    def best(self) -> list[int]:
+        """The best mapping found, its mirror-image centres put right."""
+        self._try_orientations()
+        if self.accepted is not None and self.enough is not None:
+            repaired = self.matcher.repair(self.accepted, self.score)
+            return repaired if self.enough(repaired) else self.accepted
+        best = min(self.candidates, key=self.score)
+        if self.enough is not None:
+            # A search `enough` accepted nothing in ends here: putting mirror-image centres right
+            # swaps like neighbours, it does not undo the bond changes that ruled them all out.
+            return best
+        return self.matcher.repair(best, self.score)
+
+    def _try_orientations(self) -> None:
+        """Mappings from each orientation, until one is good enough or accepted."""
+        for seed in [None, *_seed_frames(self.matcher.q, self.matcher.p)]:
+            mappings = self._mappings_from(seed)
+            changed, rmsd = min(self.scores.values())
+            if changed == 0 and rmsd < GOOD_ENOUGH:
+                return
+            self.accepted = self._first_accepted(mappings)
+            if self.accepted is not None:
+                return
+
+    def _mappings_from(self, seed: np.ndarray | None) -> tuple[list[int], list[int]]:
+        """The grown and the refined mapping of one orientation, noted as candidates."""
+        grown = self.matcher.complete(self.matcher.grow(self.anchors, seed), seed)
         key = tuple(grown)
-        if key not in refined:  # most orientations grow the same pairs: refine each once
-            refined[key] = m.refine(grown)
-        tried = (grown, refined[key])
-        for mapping in tried:
-            if tuple(mapping) not in scores:
-                candidates.append(mapping)
-                score(mapping)
-        changed, rmsd = min(scores.values())
-        if changed == 0 and rmsd < GOOD_ENOUGH:
-            break
-        if enough is not None:
-            for mapping in tried:
-                if tuple(mapping) not in judged:
-                    judged[tuple(mapping)] = enough(mapping)
-                if judged[tuple(mapping)]:
-                    accepted = mapping
-                    break
-            if accepted is not None:
-                break
+        if key not in self.refined:
+            self.refined[key] = self.matcher.refine(grown)
+        mappings = (grown, self.refined[key])
+        for mapping in mappings:
+            if tuple(mapping) not in self.scores:
+                self.candidates.append(mapping)
+                self.score(mapping)
+        return mappings
 
-    best = accepted or min(candidates, key=score)  # the first of equals
-    if enough is None or accepted is not None:
-        # A search `enough` accepted nothing in ends here: putting mirror-image centres right
-        # swaps like neighbours, it does not undo the bond changes that ruled them all out.
-        best = m.repair(best, score)
-        if accepted is not None and enough is not None and not enough(best):
-            best = accepted
-    same = False
-    identity = list(range(len(start)))
-    if accepted is not None:
-        same = best == identity
-    elif m.elements == m.end_elements and all(i == j for i, j in pinned.items()):
-        if score(identity)[0] <= score(best)[0]:
-            best, same = identity, True
-    return _result(m, start, best, pinned, same)
+    def _first_accepted(self, mappings: tuple[list[int], list[int]]) -> list[int] | None:
+        """The first of the mappings that `enough` accepts, None without one."""
+        if self.enough is None:
+            return None
+        for mapping in mappings:
+            key = tuple(mapping)
+            if key not in self.judged:
+                self.judged[key] = self.enough(mapping)
+            if self.judged[key]:
+                return mapping
+        return None
 
 
 def assessed(start: Rows, end: Rows, mapping: list[int]) -> Match:
