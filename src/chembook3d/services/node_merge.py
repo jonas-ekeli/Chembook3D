@@ -32,7 +32,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Table, delete, or_, select, update
+from sqlalchemy import Delete, Table, Update, delete, or_, select, update
 from sqlalchemy.orm import Session
 
 from chembook3d import cloud_jobs, local_jobs
@@ -751,201 +751,286 @@ def _renumbered(atoms: list[Any], back: list[int]) -> list[Any]:
     return [back[n - 1] + 1 if isinstance(n, int) and 1 <= n <= len(back) else n for n in atoms]
 
 
-def _plan_records(session: Session, merge: Merge) -> None:  # noqa: C901
-    """D262f, g: everything else that names A is repointed to B."""
-    a, b = merge.source.id, merge.into.id
-    into, source = merge.into, merge.source
-    assert merge.mapping is not None
-    back = atom_maps.inverse(merge.mapping)
+def _plan_records(session: Session, merge: Merge) -> None:
+    """D262f, g: everything else that names A is repointed to B, one kind of record at a time.
 
-    def say(text: str) -> None:
-        merge.changes.append(text)
+    Each step finds the records naming A, says in `merge.changes` what becomes of them and adds
+    its writes to `merge.ops`. The order of the steps is the order the preview lists the changes
+    in and the order `apply` writes them in."""
+    _plan_derived_nodes(session, merge)
+    _plan_split_branches(session, merge)
+    _plan_represented_groups(session, merge)
+    _plan_box_faces(session, merge)
+    _plan_pinned_notes(session, merge)
+    _plan_atom_lists(session, merge)
+    _plan_selectivities(session, merge)
+    _plan_saved_profiles(session, merge)
+    _plan_turnovers(session, merge)
+    _plan_equilibria(session, merge)
+    _plan_energy_reference(session, merge)
 
-    # Nodes derived from A (ID-5), branches split at A, groups it stands for, boxes it shows.
-    derived = list(session.scalars(select(Node.id).where(Node.derived_from_id == a, Node.id != b)))
-    if derived:
-        say(
-            f"{len(derived)} node(s) derived from {_quoted(source)} now derive from {_quoted(into)}"
-        )
-    split = list(session.scalars(select(Branch).where(Branch.split_node_id == a)))
-    for branch in split:
-        say(f"Branch “{branch.name}” is split at {_quoted(into)}")
-    groups = list(session.scalars(select(GroupNode).where(GroupNode.representative_id == a)))
-    for group in groups:
-        joins = into.group_id == group.id or (
-            into.group_id is None
-            and source.group_id == group.id
-            and source.canvas_id == into.canvas_id
-        )
-        say(
-            f"{_quoted(into)} represents group “{group.label}”"
-            if joins
-            else f"Group “{group.label}” loses its representative"
-        )
-    faces = list(session.scalars(select(SubInvestigation).where(SubInvestigation.face_id == a)))
-    for box in faces:
-        say(f"Sub-investigation “{box.label}” shows {_quoted(into)}")
-    notes = list(session.scalars(select(NodeNote.id).where(NodeNote.node_id == a)))
-    if notes:
-        say(f"{len(notes)} pinned note(s) move to {_quoted(into)}")
 
-    # Atom lists (D80, D81), renumbered through the map; both in one set keep B's.
-    lists: list[tuple[type, str, Any, dict[str, Any] | None]] = []
-    for model, key in ((AlignmentSetAtoms, "set_id"), (StericProfileAtoms, "profile_id")):
-        mine = {getattr(r, key) for r in session.scalars(select(model).where(model.node_id == b))}
-        for row in session.scalars(select(model).where(model.node_id == a)):
-            if getattr(row, key) in mine:
-                lists.append((model, key, getattr(row, key), None))
-                continue
-            if model is AlignmentSetAtoms:
-                values = {"atoms": _renumbered(row.atoms, back)}
-            else:
-                values = {
-                    k: _renumbered(getattr(row, k), back)
-                    for k in ("centre", "z_axis", "xz_plane", "excluded")
-                }
-            lists.append((model, key, getattr(row, key), values))
-    if lists:
-        say(
-            f"{len(lists)} alignment or steric atom list(s) of {_quoted(source)} "
-            + ("move to it, renumbered" if any(v for *_x, v in lists) else "are dropped")
-            + (
-                "; where both are in one set, its own is kept"
-                if any(v is None for *_x, v in lists)
-                else ""
-            )
-        )
-
-    # Selectivities (D83, D103).
-    members = list(session.scalars(select(SelectivityMember).where(SelectivityMember.node_id == a)))
-    outcomes_with_b = set(
-        session.scalars(select(SelectivityMember.outcome_id).where(SelectivityMember.node_id == b))
-    )
-    member_drops = [m.id for m in members if m.outcome_id in outcomes_with_b]
-    member_moves = [m.id for m in members if m.outcome_id not in outcomes_with_b]
-    selectivity_refs = list(
-        session.scalars(select(Selectivity).where(Selectivity.reference_id == a))
-    )
-    for item in {session.get(SelectivityOutcome, m.outcome_id).selectivity_id for m in members} | {
-        s.id for s in selectivity_refs
-    }:
-        say(f"Selectivity “{session.get(Selectivity, item).name}” names {_quoted(into)}")
-
-    # Saved profiles, turnovers, equilibria (node ids in JSON) and the energy reference.
-    profile_values: dict[str, dict[str, Any]] = {}
-    for profile in session.scalars(select(EnergyProfile)):
-        paths = []
-        hit = profile.reference_id == a
-        for path in profile.paths or []:
-            if isinstance(path, dict) and a in (path.get("ids") or []):
-                hit = True
-                path = {**path, "ids": _renamed(path["ids"], a, b)}
-            paths.append(path)
-        if hit:
-            profile_values[profile.id] = {
-                "paths": paths,
-                "reference_id": b if profile.reference_id == a else profile.reference_id,
-            }
-            say(f"Saved profile “{profile.name}” names {_quoted(into)}")
-    turnover_values: dict[str, dict[str, Any]] = {}
-    for turnover in session.scalars(select(Turnover)):
-        if a in (turnover.path or []):
-            turnover_values[turnover.id] = {"path": _renamed(turnover.path, a, b)}
-            say(f"Turnover “{turnover.name}” names {_quoted(into)}")
-    equilibrium_values: dict[str, dict[str, Any]] = {}
-    for item in session.scalars(select(ConformerEquilibrium)):
-        listed = [m for m in item.members or [] if isinstance(m, dict)]
-        if a not in {m.get("id") for m in listed} | {item.start_id} | set(item.next_ids or []):
-            continue
-        seen: set[str] = set()
-        new_members = []
-        for member in item.members or []:
-            if isinstance(member, dict) and member.get("id") in (a, b):
-                if b in seen:
-                    continue
-                seen.add(b)
-                member = {**member, "id": b}
-            new_members.append(member)
-        equilibrium_values[item.id] = {
-            "members": new_members,
-            "start_id": b if item.start_id == a else item.start_id,
-            "next_ids": _renamed(item.next_ids or [], a, b, adjacent=False),
-        }
-        say(f"Conformer equilibrium “{item.name}” names {_quoted(into)}")
-    info = session.scalars(select(InvestigationInfo)).first()
-    view_state = None
-    if info is not None and (info.view_state or {}).get("reference_id") == a:
-        view_state = {**info.view_state, "reference_id": b}
-        say(f"The energy reference is {_quoted(into)}")
-
-    group_ids = [g.id for g in groups]
-    into_joins = {
-        g.id: (
-            into.group_id == g.id
-            or (
-                into.group_id is None
-                and source.group_id == g.id
-                and source.canvas_id == into.canvas_id
-            )
-        )
-        for g in groups
-    }
+def _write_later(merge: Merge, statement: Update | Delete) -> None:
+    """Adds one statement to what `apply` writes; the plan itself writes nothing."""
 
     def write(session: Session) -> None:
-        if derived:
-            session.execute(update(Node).where(Node.id.in_(derived)).values(derived_from_id=b))
-        if split:
-            session.execute(update(Branch).where(Branch.split_node_id == a).values(split_node_id=b))
-        for group_id in group_ids:
-            session.execute(
-                update(GroupNode)
-                .where(GroupNode.id == group_id)
-                .values(representative_id=b if into_joins[group_id] else None)
-            )
-        if faces:
-            session.execute(
-                update(SubInvestigation).where(SubInvestigation.face_id == a).values(face_id=b)
-            )
-        if notes:
-            session.execute(update(NodeNote).where(NodeNote.node_id == a).values(node_id=b))
-        for model, key, owner, values in lists:
-            where = (model.node_id == a, getattr(model, key) == owner)
-            if values is None:
-                session.execute(delete(model).where(*where))
-            else:
-                session.execute(update(model).where(*where).values(node_id=b, **values))
-        if member_drops:
-            session.execute(delete(SelectivityMember).where(SelectivityMember.id.in_(member_drops)))
-        if member_moves:
-            session.execute(
-                update(SelectivityMember)
-                .where(SelectivityMember.id.in_(member_moves))
-                .values(node_id=b)
-            )
-        if selectivity_refs:
-            session.execute(
-                update(Selectivity).where(Selectivity.reference_id == a).values(reference_id=b)
-            )
-        for item_id, values in profile_values.items():
-            session.execute(
-                update(EnergyProfile).where(EnergyProfile.id == item_id).values(**values)
-            )
-        for item_id, values in turnover_values.items():
-            session.execute(update(Turnover).where(Turnover.id == item_id).values(**values))
-        for item_id, values in equilibrium_values.items():
-            session.execute(
-                update(ConformerEquilibrium)
-                .where(ConformerEquilibrium.id == item_id)
-                .values(**values)
-            )
-        if view_state is not None and info is not None:
-            session.execute(
-                update(InvestigationInfo)
-                .where(InvestigationInfo.id == info.id)
-                .values(view_state=view_state)
-            )
+        session.execute(statement)
 
     merge.ops.append(write)
+
+
+def _plan_derived_nodes(session: Session, merge: Merge) -> None:
+    """Nodes derived from A (ID-5). B itself is left out: `_plan_fields` decides what it derives
+    from, so that it never derives from itself."""
+    source_id, into_id = merge.source.id, merge.into.id
+    derived = list(
+        session.scalars(
+            select(Node.id).where(Node.derived_from_id == source_id, Node.id != into_id)
+        )
+    )
+    if not derived:
+        return
+    merge.changes.append(
+        f"{len(derived)} node(s) derived from {_quoted(merge.source)} now derive from "
+        f"{_quoted(merge.into)}"
+    )
+    _write_later(merge, update(Node).where(Node.id.in_(derived)).values(derived_from_id=into_id))
+
+
+def _plan_split_branches(session: Session, merge: Merge) -> None:
+    """Branches that were split off at A."""
+    splits_here = Branch.split_node_id == merge.source.id
+    branches = list(session.scalars(select(Branch).where(splits_here)))
+    if not branches:
+        return
+    for branch in branches:
+        merge.changes.append(f"Branch “{branch.name}” is split at {_quoted(merge.into)}")
+    _write_later(merge, update(Branch).where(splits_here).values(split_node_id=merge.into.id))
+
+
+def _in_group_after(merge: Merge, group: GroupNode) -> bool:
+    """Whether B is a member of `group` once merged. As `_plan_fields` has it, B stays in the
+    group it is in; when it is in none, it joins A's if both are on the same canvas."""
+    into, source = merge.into, merge.source
+    if into.group_id is not None:
+        return into.group_id == group.id
+    return source.group_id == group.id and source.canvas_id == into.canvas_id
+
+
+def _plan_represented_groups(session: Session, merge: Merge) -> None:
+    """Groups A stands for: B does so in its place, but only as a member of the group."""
+    groups = list(
+        session.scalars(select(GroupNode).where(GroupNode.representative_id == merge.source.id))
+    )
+    for group in groups:
+        if _in_group_after(merge, group):
+            representative_id = merge.into.id
+            merge.changes.append(f"{_quoted(merge.into)} represents group “{group.label}”")
+        else:
+            representative_id = None
+            merge.changes.append(f"Group “{group.label}” loses its representative")
+        _write_later(
+            merge,
+            update(GroupNode)
+            .where(GroupNode.id == group.id)
+            .values(representative_id=representative_id),
+        )
+
+
+def _plan_box_faces(session: Session, merge: Merge) -> None:
+    """Sub-investigations whose closed box shows A's structure."""
+    shows_source = SubInvestigation.face_id == merge.source.id
+    boxes = list(session.scalars(select(SubInvestigation).where(shows_source)))
+    if not boxes:
+        return
+    for box in boxes:
+        merge.changes.append(f"Sub-investigation “{box.label}” shows {_quoted(merge.into)}")
+    _write_later(merge, update(SubInvestigation).where(shows_source).values(face_id=merge.into.id))
+
+
+def _plan_pinned_notes(session: Session, merge: Merge) -> None:
+    """Notes pinned to A's card (D85)."""
+    on_source = NodeNote.node_id == merge.source.id
+    notes = list(session.scalars(select(NodeNote.id).where(on_source)))
+    if not notes:
+        return
+    merge.changes.append(f"{len(notes)} pinned note(s) move to {_quoted(merge.into)}")
+    _write_later(merge, update(NodeNote).where(on_source).values(node_id=merge.into.id))
+
+
+# The tables that keep one row of atom numbers per node (D80, D81): the column naming the
+# alignment set or steric profile the row belongs to, and the columns holding the numbers.
+_ATOM_LISTS = (
+    (AlignmentSetAtoms, "set_id", ("atoms",)),
+    (StericProfileAtoms, "profile_id", ("centre", "z_axis", "xz_plane", "excluded")),
+)
+
+
+def _plan_atom_lists(session: Session, merge: Merge) -> None:
+    """A's atoms in alignment sets and steric profiles move to B in B's numbering. A set or
+    profile has one list per node, so where B is in it already, B's stays and A's is dropped."""
+    source_id, into_id = merge.source.id, merge.into.id
+    assert merge.mapping is not None
+    to_new_number = atom_maps.inverse(merge.mapping)
+    moved = dropped = 0
+    for model, owner, atom_columns in _ATOM_LISTS:
+        lists_of_into = session.scalars(select(model).where(model.node_id == into_id))
+        has_into = {getattr(row, owner) for row in lists_of_into}
+        for row in session.scalars(select(model).where(model.node_id == source_id)):
+            owner_id = getattr(row, owner)
+            this_row = (model.node_id == source_id, getattr(model, owner) == owner_id)
+            if owner_id in has_into:
+                dropped += 1
+                _write_later(merge, delete(model).where(*this_row))
+                continue
+            moved += 1
+            atoms = {
+                column: _renumbered(getattr(row, column), to_new_number) for column in atom_columns
+            }
+            _write_later(merge, update(model).where(*this_row).values(node_id=into_id, **atoms))
+    if moved or dropped:
+        merge.changes.append(
+            f"{moved + dropped} alignment or steric atom list(s) of {_quoted(merge.source)} "
+            + ("move to it, renumbered" if moved else "are dropped")
+            + ("; where both are in one set, its own is kept" if dropped else "")
+        )
+
+
+def _plan_selectivities(session: Session, merge: Merge) -> None:
+    """Selectivities with A among an outcome's transition states (D83) or as the reference their
+    free species are balanced from (D103). An outcome that lists both keeps B once."""
+    source_id, into_id = merge.source.id, merge.into.id
+    members = list(
+        session.scalars(select(SelectivityMember).where(SelectivityMember.node_id == source_id))
+    )
+    outcomes_with_into = set(
+        session.scalars(
+            select(SelectivityMember.outcome_id).where(SelectivityMember.node_id == into_id)
+        )
+    )
+    balanced_from_source = Selectivity.reference_id == source_id
+    balanced = list(session.scalars(select(Selectivity).where(balanced_from_source)))
+
+    through_members = {
+        session.get(SelectivityOutcome, member.outcome_id).selectivity_id for member in members
+    }
+    for selectivity_id in through_members | {selectivity.id for selectivity in balanced}:
+        selectivity = session.get(Selectivity, selectivity_id)
+        merge.changes.append(f"Selectivity “{selectivity.name}” names {_quoted(merge.into)}")
+
+    dropped = [member.id for member in members if member.outcome_id in outcomes_with_into]
+    moved = [member.id for member in members if member.outcome_id not in outcomes_with_into]
+    if dropped:
+        _write_later(merge, delete(SelectivityMember).where(SelectivityMember.id.in_(dropped)))
+    if moved:
+        _write_later(
+            merge,
+            update(SelectivityMember)
+            .where(SelectivityMember.id.in_(moved))
+            .values(node_id=into_id),
+        )
+    if balanced:
+        _write_later(
+            merge, update(Selectivity).where(balanced_from_source).values(reference_id=into_id)
+        )
+
+
+def _plan_saved_profiles(session: Session, merge: Merge) -> None:
+    """Saved energy profiles with A on a pathway or as their reference."""
+    source_id, into_id = merge.source.id, merge.into.id
+    for profile in session.scalars(select(EnergyProfile)):
+        is_reference = profile.reference_id == source_id
+        names_source = is_reference
+        paths = []
+        for path in profile.paths or []:
+            if isinstance(path, dict) and source_id in (path.get("ids") or []):
+                names_source = True
+                path = {**path, "ids": _renamed(path["ids"], source_id, into_id)}
+            paths.append(path)
+        if not names_source:
+            continue
+        merge.changes.append(f"Saved profile “{profile.name}” names {_quoted(merge.into)}")
+        reference_id = into_id if is_reference else profile.reference_id
+        _write_later(
+            merge,
+            update(EnergyProfile)
+            .where(EnergyProfile.id == profile.id)
+            .values(paths=paths, reference_id=reference_id),
+        )
+
+
+def _plan_turnovers(session: Session, merge: Merge) -> None:
+    """Turnovers with A on their pathway."""
+    source_id, into_id = merge.source.id, merge.into.id
+    for turnover in session.scalars(select(Turnover)):
+        if source_id not in (turnover.path or []):
+            continue
+        merge.changes.append(f"Turnover “{turnover.name}” names {_quoted(merge.into)}")
+        path = _renamed(turnover.path, source_id, into_id)
+        _write_later(merge, update(Turnover).where(Turnover.id == turnover.id).values(path=path))
+
+
+def _names_in_equilibrium(equilibrium: ConformerEquilibrium) -> set[Any]:
+    """The ids of the nodes and groups a conformer equilibrium names."""
+    members = [member for member in equilibrium.members or [] if isinstance(member, dict)]
+    return (
+        {member.get("id") for member in members}
+        | {equilibrium.start_id}
+        | set(equilibrium.next_ids or [])
+    )
+
+
+def _members_with_one(members: list[Any], source_id: str, into_id: str) -> list[Any]:
+    """An equilibrium's members with A named as B; of the two, only the first listed stays, with
+    its own count of equivalent structures."""
+    kept = []
+    listed = False
+    for member in members:
+        if isinstance(member, dict) and member.get("id") in (source_id, into_id):
+            if listed:
+                continue
+            listed = True
+            member = {**member, "id": into_id}
+        kept.append(member)
+    return kept
+
+
+def _plan_equilibria(session: Session, merge: Merge) -> None:
+    """Conformer equilibria with A as a member, as the start or as a transition state of the
+    next step."""
+    source_id, into_id = merge.source.id, merge.into.id
+    for equilibrium in session.scalars(select(ConformerEquilibrium)):
+        if source_id not in _names_in_equilibrium(equilibrium):
+            continue
+        merge.changes.append(
+            f"Conformer equilibrium “{equilibrium.name}” names {_quoted(merge.into)}"
+        )
+        starts_at_source = equilibrium.start_id == source_id
+        _write_later(
+            merge,
+            update(ConformerEquilibrium)
+            .where(ConformerEquilibrium.id == equilibrium.id)
+            .values(
+                members=_members_with_one(equilibrium.members or [], source_id, into_id),
+                start_id=into_id if starts_at_source else equilibrium.start_id,
+                next_ids=_renamed(equilibrium.next_ids or [], source_id, into_id, adjacent=False),
+            ),
+        )
+
+
+def _plan_energy_reference(session: Session, merge: Merge) -> None:
+    """The node the cards' relative energies are measured from, kept with the view (D105)."""
+    info = session.scalars(select(InvestigationInfo)).first()
+    if info is None or (info.view_state or {}).get("reference_id") != merge.source.id:
+        return
+    merge.changes.append(f"The energy reference is {_quoted(merge.into)}")
+    view_state = {**info.view_state, "reference_id": merge.into.id}
+    _write_later(
+        merge,
+        update(InvestigationInfo)
+        .where(InvestigationInfo.id == info.id)
+        .values(view_state=view_state),
+    )
 
 
 # ---------- the write ----------
