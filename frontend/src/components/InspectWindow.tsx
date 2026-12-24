@@ -81,6 +81,7 @@ function frequency(value: number): string {
   return value < 0 ? `${Math.abs(value).toFixed(1)}i` : value.toFixed(1)
 }
 
+// oxlint-disable-next-line complexity
 export function InspectWindow({
   targets,
   settings,

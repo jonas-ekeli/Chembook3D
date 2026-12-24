@@ -87,6 +87,7 @@ function NewServer({ servers, onSaved }: { servers: RemoteServer[]; onSaved: (id
   )
 }
 
+// oxlint-disable-next-line complexity
 export function SidePanel({
   tab: requested,
   onTab,

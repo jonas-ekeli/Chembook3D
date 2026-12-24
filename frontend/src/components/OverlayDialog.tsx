@@ -20,6 +20,7 @@ const rmsd = (value: number | null) => (value === null ? '—' : `${value.toFixe
 /** FR-3D-04, FR-3D-07, D80: 2 to 12 structures superposed on one reference, aligned on all
  * atoms, on chosen atoms, or not at all, with an optional mirror image. Atom lists can be
  * saved as a named alignment set and reused. */
+// oxlint-disable-next-line complexity
 export function OverlayDialog({ nodes, onClose }: { nodes: Node[]; onClose: () => void }) {
   const [referenceId, setReferenceId] = useState(nodes[0].id)
   const reference = nodes.find((n) => n.id === referenceId) ?? nodes[0]

@@ -74,7 +74,12 @@ The code is written for a person who opens the file for the first time.
 - A function does one thing, and its name says what. When a function has steps, it reads as the
   list of them, and each step is a function of its own. `ruff` refuses a function with more than
   20 branches (C901); aim for about 10, and for a length that fits on a screen or two. The
-  functions from before this rule carry a `noqa: C901`, which goes when they are split.
+  functions from before this rule carry a `noqa: C901`, which goes when they are split. The
+  interface has the same limit in `oxlint` (`complexity`), where they carry an
+  `oxlint-disable-next-line complexity`.
+- A React component reads as its state and its layout. State that belongs together, with its
+  effects, is a `use…` hook named for its subject; a part of the page is a component of its own.
+  `App` in `frontend/src/App.tsx` is the example to follow.
 - A loop over the lines of a file, or anything else where many variables change together, is a
   small class: what it keeps track of is named and explained in `__init__`, and each method
   handles one subject. `_StepReader` in `cb/parsers/gaussian.py` is the example to follow.

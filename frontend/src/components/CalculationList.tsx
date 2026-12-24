@@ -187,6 +187,7 @@ function ThermoValues({ thermo }: { thermo: ThermoModel }) {
 }
 
 /** Key results of a calculation (FR-CALC-01); also shown by the read-only copy (D79). */
+// oxlint-disable-next-line complexity
 export function ResultValues({
   calculation,
 }: {
@@ -588,6 +589,7 @@ export function CalculationList({
   if (calculations.length === 0) return <p className="muted">No calculations yet. Import an output file onto this node.</p>
   return (
     <ul className="calculations" aria-label="Calculations">
+      {/* oxlint-disable-next-line complexity */}
       {calculations.map((c) => (
         <li key={c.id}>
           <button className="calc-row" aria-expanded={open === c.id} onClick={() => setOpen(open === c.id ? null : c.id)}>

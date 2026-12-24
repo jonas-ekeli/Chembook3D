@@ -163,6 +163,7 @@ function lookText(iso: string): string {
 // D320c-d, D320f: which computer follows the open investigation's Saga jobs. Take over (with a
 // warning while the other computer's lease has not lapsed) and Hand over are the person's only;
 // read when the section shows and after each action.
+// oxlint-disable-next-line complexity
 function SagaLease({ serverId }: { serverId: string }) {
   const [state, setState] = useState<SagaLeaseState | null>(null)
   const [error, setError] = useState<string | null>(null)

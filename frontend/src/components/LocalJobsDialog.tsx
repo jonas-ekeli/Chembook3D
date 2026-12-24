@@ -175,6 +175,7 @@ export function LocalJobsDialog({
               </tr>
             </thead>
             <tbody>
+              {/* oxlint-disable-next-line complexity */}
               {jobs.map((job) => {
                 const progress = progressText(job)
                 const problem = job.result?.error || job.import_error

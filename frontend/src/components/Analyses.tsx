@@ -153,6 +153,7 @@ function OutcomeRow({
   )
 }
 
+// oxlint-disable-next-line complexity
 function ResultView({
   result,
   settings,
@@ -547,6 +548,7 @@ function SelectivityEditor({
   )
 }
 
+// oxlint-disable-next-line complexity
 function TurnoverResultView({
   turnover,
   result,
@@ -901,6 +903,7 @@ function TurnoverEditor({
 }
 
 /** S7: the saved analyses of the investigation. */
+// oxlint-disable-next-line complexity
 export function AnalysesView({
   canvas,
   settings,

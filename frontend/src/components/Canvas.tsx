@@ -43,6 +43,7 @@ import {
   type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
+  type RefObject,
 } from 'react'
 import {
   FADED_STATUSES,
@@ -87,11 +88,11 @@ import { nodeName } from '../names'
 
 const NO_BRANCH = '#98a2b3'
 
-function speciesChips(t: Transition): TransitionData['species'] {
-  return t.species.map((s) => ({
-    text: speciesChip(s),
-    direction: s.direction,
-    title: `${s.label}${s.formula ? ` (${s.formula})` : ''} ${s.direction} here`,
+function speciesChips(transition: Transition): TransitionData['species'] {
+  return transition.species.map((species) => ({
+    text: speciesChip(species),
+    direction: species.direction,
+    title: `${species.label}${species.formula ? ` (${species.formula})` : ''} ${species.direction} here`,
   }))
 }
 const POSITION: Record<Side, Position> = {
@@ -310,14 +311,119 @@ const LAYOUT_BUTTON: Record<GroupLayout, { label: string; icon: string }> = {
   grid: { label: 'Arrange members in a grid', icon: '▦' },
 }
 
-const GroupBox = memo(function GroupBox({ data, selected }: NodeProps<FlowNode<GroupData>>) {
-  const { group, colour, stepName, memberCount, representativeLabel, mode, ts, expanded } = data
-  const { representativeXyz, representativeRotation } = data
-  const { onToggle, onLayout, onOrder, energy, memberNotes, memberWarnings, population } = data
-  // A21: the button cycles grid (a new group's layout), vertical line, horizontal line, grid.
-  const next: GroupLayout =
-    group.layout === 'vertical' ? 'horizontal' : group.layout === 'horizontal' ? 'grid' : 'vertical'
+/** A21: the layout button cycles grid (a new group's layout), vertical line, horizontal line, grid. */
+function nextLayout(layout: GroupLayout): GroupLayout {
+  if (layout === 'vertical') return 'horizontal'
+  if (layout === 'horizontal') return 'grid'
+  return 'vertical'
+}
+
+/** What a group's head says about its members: how many, their populations, warnings and notes. */
+function GroupBadges({ data }: { data: GroupData }) {
+  const { memberCount, population, memberWarnings, memberNotes, expanded } = data
+  return (
+    <>
+      <span className="muted small">
+        {memberCount} member{memberCount === 1 ? '' : 's'}
+      </span>
+      {population && (
+        <span className="cgroup-share" role="img" aria-label={`Population basis: ${population.title}`} title={population.title}>
+          {population.text}
+        </span>
+      )}
+      {memberWarnings.length > 0 && (
+        <span
+          className="warn-icon"
+          role="img"
+          aria-label="Members have warnings"
+          title={`Warnings on members:\n${memberWarnings.join('\n')}`}
+        >
+          ⚠
+        </span>
+      )}
+      {!expanded && memberNotes.length > 0 && (
+        <span
+          className="note-count"
+          role="img"
+          aria-label={`${memberNotes.length} note${memberNotes.length === 1 ? '' : 's'} on members`}
+          title={`Notes on members (expand the group to see them):\n${memberNotes.map(noteTitle).join('\n')}`}
+        >
+          📌 {memberNotes.length}
+        </span>
+      )}
+    </>
+  )
+}
+
+/** A group's head buttons: the members' layout and order (when expanded), and expand or collapse. */
+function GroupButtons({ data }: { data: GroupData }) {
+  const { group, memberCount, expanded, onToggle, onLayout, onOrder } = data
+  const next = nextLayout(group.layout)
   const nextLabel = LAYOUT_BUTTON[next]
+  return (
+    <>
+      {expanded && memberCount > 1 && (
+        <button
+          className="small nodrag"
+          aria-label={nextLabel.label}
+          title={nextLabel.label}
+          onClick={(event) => {
+            event.stopPropagation()
+            onLayout(group.id, next)
+          }}
+        >
+          {nextLabel.icon}
+        </button>
+      )}
+      {expanded && memberCount > 1 && onOrder && (
+        <button
+          className="small nodrag"
+          aria-label="Order members"
+          title="Order members"
+          onClick={(event) => {
+            event.stopPropagation()
+            onOrder(group.id)
+          }}
+        >
+          ⇅
+        </button>
+      )}
+      <button
+        className="small nodrag"
+        aria-label={expanded ? 'Collapse group' : 'Expand group'}
+        onClick={(event) => {
+          event.stopPropagation()
+          onToggle(group.id)
+        }}
+      >
+        {expanded ? '−' : '+'}
+      </button>
+    </>
+  )
+}
+
+/** Below a collapsed group's head: its representative's sketch, its energy, name and step. */
+function CollapsedGroup({ data }: { data: GroupData }) {
+  const { mode, energy, stepName, representativeLabel, representativeXyz, representativeRotation } = data
+  return (
+    <>
+      {mode === 'structure' && representativeXyz && (
+        <MoleculeSketch xyz={representativeXyz} rotation={representativeRotation} width={NODE_WIDTH - 24} height={120} />
+      )}
+      {energy && <CardEnergyText energy={energy} below={mode === 'structure'} />}
+      <div className="cnode-meta">
+        <span className="small">
+          {representativeLabel ? <>★ {representativeLabel}</> : <em className="muted">no representative</em>}
+        </span>
+        {stepName && <span className="cnode-step">{stepName}</span>}
+      </div>
+    </>
+  )
+}
+
+/** A group of nodes: collapsed to a card, or expanded to a box around its members' cards. */
+const GroupBox = memo(function GroupBox({ data, selected }: NodeProps<FlowNode<GroupData>>) {
+  const { group, colour, ts, expanded } = data
   return (
     <div
       className={`cgroup${selected ? ' selected' : ''}${expanded ? ' expanded' : ''}`}
@@ -332,83 +438,10 @@ const GroupBox = memo(function GroupBox({ data, selected }: NodeProps<FlowNode<G
             TS
           </span>
         )}
-        <span className="muted small">
-          {memberCount} member{memberCount === 1 ? '' : 's'}
-        </span>
-        {population && (
-          <span className="cgroup-share" role="img" aria-label={`Population basis: ${population.title}`} title={population.title}>
-            {population.text}
-          </span>
-        )}
-        {memberWarnings.length > 0 && (
-          <span
-            className="warn-icon"
-            role="img"
-            aria-label="Members have warnings"
-            title={`Warnings on members:\n${memberWarnings.join('\n')}`}
-          >
-            ⚠
-          </span>
-        )}
-        {!expanded && memberNotes.length > 0 && (
-          <span
-            className="note-count"
-            role="img"
-            aria-label={`${memberNotes.length} note${memberNotes.length === 1 ? '' : 's'} on members`}
-            title={`Notes on members (expand the group to see them):\n${memberNotes.map(noteTitle).join('\n')}`}
-          >
-            📌 {memberNotes.length}
-          </span>
-        )}
-        {expanded && memberCount > 1 && (
-          <button
-            className="small nodrag"
-            aria-label={nextLabel.label}
-            title={nextLabel.label}
-            onClick={(event) => {
-              event.stopPropagation()
-              onLayout(group.id, next)
-            }}
-          >
-            {nextLabel.icon}
-          </button>
-        )}
-        {expanded && memberCount > 1 && onOrder && (
-          <button
-            className="small nodrag"
-            aria-label="Order members"
-            title="Order members"
-            onClick={(event) => {
-              event.stopPropagation()
-              onOrder(group.id)
-            }}
-          >
-            ⇅
-          </button>
-        )}
-        <button
-          className="small nodrag"
-          aria-label={expanded ? 'Collapse group' : 'Expand group'}
-          onClick={(event) => {
-            event.stopPropagation()
-            onToggle(group.id)
-          }}
-        >
-          {expanded ? '−' : '+'}
-        </button>
+        <GroupBadges data={data} />
+        <GroupButtons data={data} />
       </div>
-      {!expanded && mode === 'structure' && representativeXyz && (
-        <MoleculeSketch xyz={representativeXyz} rotation={representativeRotation} width={NODE_WIDTH - 24} height={120} />
-      )}
-      {!expanded && energy && <CardEnergyText energy={energy} below={mode === 'structure'} />}
-      {!expanded && (
-        <div className="cnode-meta">
-          <span className="small">
-            {representativeLabel ? <>★ {representativeLabel}</> : <em className="muted">no representative</em>}
-          </span>
-          {stepName && <span className="cnode-step">{stepName}</span>}
-        </div>
-      )}
+      {!expanded && <CollapsedGroup data={data} />}
     </div>
   )
 })
@@ -602,53 +635,121 @@ function EdgePill({ data }: { data: TransitionData }) {
   )
 }
 
-function TransitionEdge(props: EdgeProps<Edge<TransitionData>>) {
-  const { id, source, target, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data, markerEnd, selected } =
-    props
-  const level = useEdgeLevel(source, target)
-  let [path, labelX, labelY] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })
+type Point = { x: number; y: number }
+
+/** An edge that skips a column (e.g. a direct connection past a TS) arcs over the nodes in
+ * between instead of running behind them. */
+function arcedOver({ sourceX, sourceY, targetX, targetY }: EdgeProps) {
   const dx = targetX - sourceX
-  const sideways = sourcePosition === Position.Right && targetPosition === Position.Left
+  const lift = Math.min(160, Math.abs(dx) * 0.25)
+  const control1 = [sourceX + dx * 0.3, sourceY - lift]
+  const control2 = [targetX - dx * 0.3, targetY - lift]
+  return {
+    path: `M ${sourceX},${sourceY} C ${control1[0]},${control1[1]} ${control2[0]},${control2[1]} ${targetX},${targetY}`,
+    middle: { x: (sourceX + 3 * control1[0] + 3 * control2[0] + targetX) / 8, y: (sourceY + 3 * control1[1] + 3 * control2[1] + targetY) / 8 },
+  }
+}
+
+/** The line an edge is drawn along, and where its label goes before the placer has moved it. */
+function edgeLine(props: EdgeProps): { path: string; middle: Point } {
+  const { sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition } = props
   const bowed =
     sourcePosition === targetPosition ? bowedOut(sourceX, sourceY, targetX, targetY, sourcePosition) : null
   if (bowed) {
-    const [, c1, c2] = bowed
-    path = `M ${sourceX},${sourceY} C ${c1.x},${c1.y} ${c2.x},${c2.y} ${targetX},${targetY}`
-    const middle = pointAt(bowed, 0.5)
-    labelX = middle.x
-    labelY = middle.y
-  } else if (sideways && Math.abs(dx) > 200 && Math.abs(targetY - sourceY) < 60) {
-    // An edge that skips a column (e.g. a direct connection past a TS) arcs over the nodes
-    // in between instead of running behind them.
-    const lift = Math.min(160, Math.abs(dx) * 0.25)
-    const c1 = [sourceX + dx * 0.3, sourceY - lift]
-    const c2 = [targetX - dx * 0.3, targetY - lift]
-    path = `M ${sourceX},${sourceY} C ${c1[0]},${c1[1]} ${c2[0]},${c2[1]} ${targetX},${targetY}`
-    labelX = (sourceX + 3 * c1[0] + 3 * c2[0] + targetX) / 8
-    labelY = (sourceY + 3 * c1[1] + 3 * c2[1] + targetY) / 8
+    const [, control1, control2] = bowed
+    return {
+      path: `M ${sourceX},${sourceY} C ${control1.x},${control1.y} ${control2.x},${control2.y} ${targetX},${targetY}`,
+      middle: pointAt(bowed, 0.5),
+    }
   }
+  const sideways = sourcePosition === Position.Right && targetPosition === Position.Left
+  if (sideways && Math.abs(targetX - sourceX) > 200 && Math.abs(targetY - sourceY) < 60) return arcedOver(props)
+  const [path, x, y] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })
+  return { path, middle: { x, y } }
+}
+
+/** Where the placer has put an edge's label, and the ref the label needs to be measured. */
+function useLabelPlacement(id: string, path: string) {
   const placer = useLabelPlacer()
-  const onPaths = useContext(PathChipClick)
-  const onProposal = useContext(ProposalClick)
-  const label = useRef<HTMLDivElement>(null)
+  const labelRef = useRef<HTMLDivElement>(null)
   const placement = useSyncExternalStore(placer.subscribe, () => placer.get(id))
   // Hand the line and the label's size to the placer after every render; it places again
   // only when something changed.
   useLayoutEffect(() => {
     const curve = curveOf(path)
-    if (!curve || !label.current) return
-    placer.set({ id, curve, w: label.current.offsetWidth, h: label.current.offsetHeight })
+    if (!curve || !labelRef.current) return
+    placer.set({ id, curve, w: labelRef.current.offsetWidth, h: labelRef.current.offsetHeight })
   })
   useEffect(() => () => placer.remove(id), [placer, id])
+  return { labelRef, placement }
+}
+
+/** An edge's label: the pill, then a proposal's badge, the parallel-edge count, the free species
+ * and the scan path chip. */
+function EdgeLabelContents({ data }: { data: TransitionData }) {
+  const onPaths = useContext(PathChipClick)
+  const onProposal = useContext(ProposalClick)
+  return (
+    <>
+      <EdgePill data={data} />
+      {data.proposal && (
+        <button
+          className={`chip proposal proposal-${data.proposal.confidence} nodrag nopan`}
+          title={`Proposed by Claude, ${data.proposal.confidence} confidence: review it`}
+          aria-label={`Review the proposed edge (${data.proposal.confidence} confidence)`}
+          onClick={(event) => {
+            event.stopPropagation()
+            onProposal?.(data.proposal!.id)
+          }}
+        >
+          {data.proposal.confidence}
+        </button>
+      )}
+      {data.ids.length > 1 && (
+        <span className="edge-count" title="Parallel transitions between these two boxes; filter by branch to see each">
+          {data.ids.length} edges
+        </span>
+      )}
+      {data.species.map((species) => (
+        <span key={species.text} className={`chip species-${species.direction}`} title={species.title}>
+          {species.text}
+        </span>
+      ))}
+      {data.paths && (
+        <button
+          className={`chip scan-path-chip nodrag nopan${data.paths.missed ? ' missed' : ''}`}
+          title={data.paths.title}
+          onClick={(event) => {
+            event.stopPropagation()
+            onPaths?.(data.ids[0])
+          }}
+        >
+          {data.paths.missed && (
+            <span role="img" aria-label="Did not reach end">
+              ⚠{' '}
+            </span>
+          )}
+          {data.paths.text}
+        </button>
+      )}
+    </>
+  )
+}
+
+/** An arrow between two boxes: its line, and its label kept clear of other labels and cards. */
+function TransitionEdge(props: EdgeProps<Edge<TransitionData>>) {
+  const { id, source, target, data, markerEnd, selected } = props
+  const level = useEdgeLevel(source, target)
+  const { path, middle } = edgeLine(props)
+  const { labelRef, placement } = useLabelPlacement(id, path)
   if (!data) return null
-  if (placement) {
-    labelX = placement.x
-    labelY = placement.y
-  }
+  const { x: labelX, y: labelY } = placement ?? middle
   // A label moved off its line is tied to it by a thin leader.
   const leader = placement && leaderEnd(placement.anchor, placement, placement.w, placement.h)
   // D53: a direct connection is dotted with a "no TS" marker; P9: between branches dashed.
-  const dash = data.direct ? '2 5' : data.crossBranch ? '9 5' : undefined
+  let dash: string | undefined
+  if (data.direct) dash = '2 5'
+  else if (data.crossBranch) dash = '9 5'
   return (
     <>
       <BaseEdge
@@ -671,52 +772,12 @@ function TransitionEdge(props: EdgeProps<Edge<TransitionData>>) {
       )}
       <EdgeLabelRenderer>
         <div
-          ref={label}
+          ref={labelRef}
           className={`edge-label${data.faded ? ' faded' : ''}`}
           data-edge={id}
           style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`, zIndex: level || undefined }}
         >
-          <EdgePill data={data} />
-          {data.proposal && (
-            <button
-              className={`chip proposal proposal-${data.proposal.confidence} nodrag nopan`}
-              title={`Proposed by Claude, ${data.proposal.confidence} confidence: review it`}
-              aria-label={`Review the proposed edge (${data.proposal.confidence} confidence)`}
-              onClick={(event) => {
-                event.stopPropagation()
-                onProposal?.(data.proposal!.id)
-              }}
-            >
-              {data.proposal.confidence}
-            </button>
-          )}
-          {data.ids.length > 1 && (
-            <span className="edge-count" title="Parallel transitions between these two boxes; filter by branch to see each">
-              {data.ids.length} edges
-            </span>
-          )}
-          {data.species.map((s) => (
-            <span key={s.text} className={`chip species-${s.direction}`} title={s.title}>
-              {s.text}
-            </span>
-          ))}
-          {data.paths && (
-            <button
-              className={`chip scan-path-chip nodrag nopan${data.paths.missed ? ' missed' : ''}`}
-              title={data.paths.title}
-              onClick={(event) => {
-                event.stopPropagation()
-                onPaths?.(data.ids[0])
-              }}
-            >
-              {data.paths.missed && (
-                <span role="img" aria-label="Did not reach end">
-                  ⚠{' '}
-                </span>
-              )}
-              {data.paths.text}
-            </button>
-          )}
+          <EdgeLabelContents data={data} />
         </div>
       </EdgeLabelRenderer>
     </>
@@ -732,7 +793,7 @@ const MULTI_SELECT_KEYS = ['Meta', 'Control', 'Shift']
 const FIT_VIEW = { maxZoom: 1.2, padding: '6.5%' } as const
 const PRO_OPTIONS = { hideAttribution: true }
 const MINIMAP_SIZE = { width: 150, height: 100 }
-const minimapColour = (n: FlowNode) => (n.data as { colour?: string }).colour ?? NO_BRANCH
+const minimapColour = (card: FlowNode) => (card.data as { colour?: string }).colour ?? NO_BRANCH
 // A connection must join two different boxes.
 const isValidConnection = (connection: Connection | Edge) => connection.source !== connection.target
 
@@ -746,56 +807,958 @@ function sides(connection: Connection): TransitionSides {
 
 /** What a click or right-click on a drawn box selects. */
 function kindOf(node: FlowNode): 'node' | 'group' | 'sub' {
-  return node.type === 'cgroup' ? 'group' : node.type === 'csub' ? 'sub' : 'node'
+  if (node.type === 'cgroup') return 'group'
+  return node.type === 'csub' ? 'sub' : 'node'
 }
 
 /** Whether the drawn copy `drawn` of a node is `node` with only its measured size added. */
 function sameButMeasured(drawn: FlowNode, node: FlowNode): boolean {
   const keys = Object.keys(node) as (keyof FlowNode)[]
-  const drawnKeys = Object.keys(drawn).filter((k) => k !== 'measured')
-  return drawnKeys.length === keys.length && keys.every((k) => k === 'measured' || drawn[k] === node[k])
+  const drawnKeys = Object.keys(drawn).filter((key) => key !== 'measured')
+  return drawnKeys.length === keys.length && keys.every((key) => key === 'measured' || drawn[key] === node[key])
 }
 
-function CanvasView({
-  data,
-  mode,
-  energy,
-  filters,
-  selection,
-  multi,
-  focus,
-  onFocused,
-  expanded,
-  onToggleGroup,
-  onGroupLayout,
-  onGroupOrder,
-  onSelect,
-  onMultiSelect,
-  onToggleNode,
-  onConnect,
-  onMoveEnds,
-  onAddNode,
-  onDropFiles,
-  onPositions,
-  onError,
-  onOpenNote,
-  onLayoutNote,
-  onOpenPaths,
-  onImport,
-  readOnly = false,
-  tools,
-  onContextMenu,
-  asked,
-  canvasId = null,
-  onOpenSub,
-  onOpenRecord,
-  onTidy,
-  onUndoTidy,
-  groupsToOpen,
-  onGroupsOpen,
-  onImage,
-  springLayout,
-}: {
+// ---- Building the cards ----
+
+/** What the cards and arrows are drawn from. */
+type DrawInput = {
+  data: CanvasData
+  mode: ViewMode
+  filters: Filters
+  expanded: Set<string>
+  /** The sub-investigation whose canvas is open; null for the main canvas. */
+  canvasId: string | null
+  /** The energies the cards show; null while they show none. */
+  nodeEnergySource: CanvasEnergy | null
+  populations: NonNullable<CanvasEnergy['view']>['populations'] | undefined
+  colours: Map<string, string>
+  stepNames: Map<string, string>
+  notesByNode: Map<string, Note[]>
+  noteActions: NoteActions
+  toggleGroup: GroupData['onToggle']
+  groupLayout: GroupData['onLayout']
+  groupOrder: GroupData['onOrder']
+  openSub: SubData['onOpen']
+}
+
+/** A record outside the open sub-investigation, which an edge may need as a stub at the rim. */
+type OutsideRecord = { label: string; canvas: string | null; ts: boolean; colour: string }
+
+/** The canvas as it is being built: the input, what is to be shown, and where each record ends up. */
+type Drawing = DrawInput &
+  ReturnType<typeof filterRules> &
+  ReturnType<typeof boxesOnCanvas> &
+  ReturnType<typeof frameOpenBoxes> & {
+    nodesById: Map<string, Node>
+    cards: FlowNode[]
+    /** Where each record is drawn: itself, its collapsed group, the closed box holding it (D193),
+     * or a stub at the rim when it is outside the open sub-investigation. */
+    drawnAs: Map<string, string>
+    outside: Map<string, OutsideRecord>
+  }
+
+function branchColour(colours: Map<string, string>, branchId: string | null): string {
+  return branchId ? (colours.get(branchId) ?? NO_BRANCH) : NO_BRANCH
+}
+
+/** A21: how many columns an expanded group's members take: a grid (the default), one column or
+ * one row. */
+function gridColumns(layout: GroupLayout, count: number): number {
+  if (layout === 'vertical') return 1
+  if (layout === 'horizontal') return count
+  return Math.ceil(Math.sqrt(count))
+}
+
+/** What the filters leave of the canvas. */
+function filterRules(data: CanvasData, filters: Filters) {
+  const hiddenBranches = new Set(filters.branches)
+  const hiddenStatuses = new Set(filters.statuses)
+  const hiddenSteps = new Set(filters.steps)
+  // D264b: "To review" shows only Claude's open proposals and the nodes and groups they join.
+  const reviewEnds = filters.review
+    ? new Set(
+        data.transitions
+          .filter((transition) => transition.review === 'open')
+          .flatMap((transition) => [transition.source_id, transition.target_id]),
+      )
+    : null
+  const edgeShown = (transition: Transition) =>
+    !hiddenStatuses.has(transition.status) && (!reviewEnds || transition.review === 'open')
+  const nodeShown = (node: Node) =>
+    !hiddenBranches.has(node.branch_id ?? 'none') &&
+    !hiddenStatuses.has(node.status) &&
+    !hiddenSteps.has(node.step_id ?? 'none') &&
+    (!reviewEnds || reviewEnds.has(node.id) || (!!node.group_id && reviewEnds.has(node.group_id)))
+  const groupShown = (group: Group) => {
+    const branches = [...group.incoming_branch_ids, ...(group.outgoing_branch_id ? [group.outgoing_branch_id] : [])]
+    const branchOk = branches.length
+      ? branches.some((branch) => !hiddenBranches.has(branch))
+      : !hiddenBranches.has('none')
+    const reviewOk =
+      !reviewEnds ||
+      reviewEnds.has(group.id) ||
+      data.nodes.some((node) => node.group_id === group.id && reviewEnds.has(node.id))
+    return branchOk && !hiddenSteps.has(group.step_id ?? 'none') && reviewOk
+  }
+  return { hiddenBranches, hiddenSteps, edgeShown, nodeShown, groupShown }
+}
+
+/** D193: the sub-investigation boxes on the open canvas. One the filters leave nothing in is
+ * hidden (A128); an empty one stays. */
+function boxesOnCanvas({ data, canvasId, expanded }: DrawInput, nodeShown: (node: Node) => boolean) {
+  const subs = subsOf(data)
+  const holding = new Map<string, { any: boolean; shown: boolean }>()
+  for (const node of data.nodes) {
+    if (!node.canvas_id) continue
+    for (const box of chainOf(subs, node.canvas_id)) {
+      const found = holding.get(box.id) ?? { any: false, shown: false }
+      found.any = true
+      found.shown ||= nodeShown(node)
+      holding.set(box.id, found)
+    }
+  }
+  const boxShown = (sub: SubInvestigation) => {
+    const found = holding.get(sub.id)
+    return !found?.any || found.shown
+  }
+  const shownSubs = subs.filter((sub) => chainOf(subs, sub.id).every(boxShown))
+  const visible = visibleCanvases(shownSubs, canvasId, expanded)
+  const drawnBoxes = new Set(
+    shownSubs.filter((sub) => visible.has(sub.parent_id)).map((sub) => sub.id),
+  )
+  return { subs, shownSubs, visible, drawnBoxes }
+}
+
+type Size = { w: number; h: number }
+
+/** How big a group is taken to be when the box around it is sized. */
+function groupSize(group: Group, { mode, expanded }: DrawInput): Size {
+  if (!expanded.has(group.id)) return { w: NODE_WIDTH + 4, h: CARD_HEIGHT[mode] }
+  const cell = MEMBER_CELL[mode]
+  const count = Math.max(1, group.member_ids.length)
+  const columns = gridColumns(group.layout, count)
+  return { w: columns * cell.w + 16, h: GROUP_HEADER + Math.ceil(count / columns) * cell.h + 8 }
+}
+
+/** The places and sizes of what is directly inside an expanded box, in the box's own layout. */
+function boxContents(
+  box: SubInvestigation,
+  input: DrawInput,
+  { shownSubs }: ReturnType<typeof boxesOnCanvas>,
+  nodeShown: (node: Node) => boolean,
+  sizes: Map<string, Size>,
+) {
+  const cardHeight = CARD_HEIGHT[input.mode]
+  return [
+    ...input.data.nodes
+      .filter((node) => (node.canvas_id ?? null) === box.id && !node.group_id && !node.on_edge && nodeShown(node))
+      .map((node) => ({ x: node.pos_x, y: node.pos_y, w: NODE_WIDTH, h: cardHeight })),
+    ...input.data.groups
+      .filter((group) => (group.canvas_id ?? null) === box.id)
+      .map((group) => ({ x: group.pos_x, y: group.pos_y, ...groupSize(group, input) })),
+    ...shownSubs
+      .filter((sub) => sub.parent_id === box.id)
+      .map((sub) => ({ x: sub.pos_x, y: sub.pos_y, ...(sizes.get(sub.id) ?? { w: NODE_WIDTH, h: cardHeight + 20 }) })),
+  ]
+}
+
+/** D193: an expanded box frames its inside at the inside's own layout: each card keeps its
+ * place relative to the others, the box sized round them, innermost boxes first. */
+function frameOpenBoxes(input: DrawInput, boxes: ReturnType<typeof boxesOnCanvas>, nodeShown: (node: Node) => boolean) {
+  const { subs, shownSubs, visible, drawnBoxes } = boxes
+  const sizes = new Map<string, Size>()
+  const origins = new Map<string, Point>()
+  const openBoxes = shownSubs
+    .filter((sub) => drawnBoxes.has(sub.id) && visible.has(sub.id))
+    .sort((a, b) => chainOf(subs, b.id).length - chainOf(subs, a.id).length)
+  for (const box of openBoxes) {
+    const items = boxContents(box, input, boxes, nodeShown, sizes)
+    if (!items.length) {
+      origins.set(box.id, { x: 0, y: 0 })
+      sizes.set(box.id, { w: NODE_WIDTH + 2 * SUB_PAD, h: SUB_HEADER + SUB_PAD + 40 })
+      continue
+    }
+    const x0 = Math.min(...items.map((item) => item.x))
+    const y0 = Math.min(...items.map((item) => item.y))
+    const x1 = Math.max(...items.map((item) => item.x + item.w))
+    const y1 = Math.max(...items.map((item) => item.y + item.h))
+    origins.set(box.id, { x: x0 - SUB_PAD, y: y0 - SUB_HEADER })
+    sizes.set(box.id, { w: Math.max(240, x1 - x0 + 2 * SUB_PAD), h: y1 - y0 + SUB_HEADER + SUB_PAD })
+  }
+  return { sizes, origins }
+}
+
+/** Where a card on canvas `on` goes: at its own place on the open canvas, or inside its
+ * expanded box. */
+function placedAt({ canvasId, origins }: Drawing, on: string | null | undefined, x: number, y: number) {
+  const box = on ?? null
+  if (box === canvasId || box === null) return { position: { x, y } }
+  const origin = origins.get(box) ?? { x: 0, y: 0 }
+  return { position: { x: x - origin.x, y: y - origin.y }, parentId: box, expandParent: true }
+}
+
+/** Whether what is on canvas `on` gets cards of its own. If not, notes where each of its
+ * records went: drawn by a closed box, outside the open canvas, or hidden with its box. */
+function drawsItself(
+  drawing: Drawing,
+  on: string | null | undefined,
+  records: { id: string; label: string; ts: boolean; colour: string }[],
+): boolean {
+  const { subs, visible, drawnBoxes, drawnAs, outside } = drawing
+  const place = placeOf(subs, visible, on ?? null)
+  if (place.kind === 'self') return true
+  for (const record of records)
+    if (place.kind === 'box' && drawnBoxes.has(place.id)) drawnAs.set(record.id, place.id)
+    else if (place.kind === 'outside')
+      outside.set(record.id, { label: record.label, canvas: on ?? null, ts: record.ts, colour: record.colour })
+  return false
+}
+
+/** D193: the sub-investigation boxes, outer ones first: React Flow needs a parent before the
+ * cards in it. */
+function addSubCards(drawing: Drawing) {
+  const { data, mode, subs, shownSubs, drawnBoxes, visible, sizes, nodesById } = drawing
+  for (const sub of shownSubs
+    .filter((box) => drawnBoxes.has(box.id))
+    .sort((a, b) => chainOf(subs, a.id).length - chainOf(subs, b.id).length)) {
+    const open = visible.has(sub.id)
+    drawing.drawnAs.set(sub.id, sub.id)
+    drawing.cards.push({
+      id: sub.id,
+      type: 'csub',
+      ...placedAt(drawing, sub.parent_id, sub.pos_x, sub.pos_y),
+      ariaLabel: `Sub-investigation ${subName(sub)}`,
+      selected: false,
+      style: open ? { width: sizes.get(sub.id)?.w, height: sizes.get(sub.id)?.h } : undefined,
+      data: {
+        sub,
+        face: sub.face_id ? (nodesById.get(sub.face_id) ?? null) : null,
+        mode,
+        expanded: open,
+        open: openInside(data, sub.id),
+        onToggle: drawing.toggleGroup,
+        onOpen: drawing.openSub,
+      } satisfies SubData,
+    })
+  }
+}
+
+/** What every structure card has, wherever it is drawn. */
+function structureCard(drawing: Drawing, node: Node) {
+  const notes = drawing.notesByNode.get(node.id) ?? NO_NOTES
+  return {
+    id: node.id,
+    type: 'structure',
+    className: notes.length ? 'has-notes' : undefined,
+    // D87: its notes, floating ones too, are drawn over the cards around it.
+    zIndex: notes.length ? 1 : undefined,
+    ariaLabel: `Node ${nodeName(node)}`,
+    selected: false,
+  }
+}
+
+/** The data of a structure card that is neither a representative nor standing for a group. */
+function structureData(drawing: Drawing, node: Node): StructureData {
+  return {
+    node,
+    colour: branchColour(drawing.colours, node.branch_id),
+    stepName: node.step_id ? (drawing.stepNames.get(node.step_id) ?? null) : null,
+    mode: drawing.mode,
+    faded: FADED_STATUSES.has(node.status),
+    representative: false,
+    // D43, D72: ΔX from the reference node.
+    energy: cardEnergy(drawing.nodeEnergySource, node.id),
+    notes: drawing.notesByNode.get(node.id) ?? NO_NOTES,
+    noteActions: drawing.noteActions,
+  }
+}
+
+/** The outgoing branch's colour, or the members' when they share one branch. */
+function groupColour(colours: Map<string, string>, group: Group, shown: Node[]): string {
+  if (group.outgoing_branch_id) return branchColour(colours, group.outgoing_branch_id)
+  const memberBranches = new Set(shown.map((member) => member.branch_id))
+  return memberBranches.size === 1 ? branchColour(colours, shown[0].branch_id) : NO_BRANCH
+}
+
+/** The population % of a group's members, when the group shows them. */
+function populationOf({ populations }: Drawing, group: Group) {
+  if (!group.show_populations) return undefined
+  return populations ? populations[group.id] : undefined
+}
+
+/** The card of a group itself: collapsed, or the box its members are drawn in. */
+function addGroupCard(drawing: Drawing, group: Group, members: Node[], shown: Node[]) {
+  const { mode, nodesById, notesByNode } = drawing
+  const cell = MEMBER_CELL[mode]
+  const open = drawing.expanded.has(group.id)
+  const count = Math.max(1, shown.length)
+  const columns = gridColumns(group.layout, count)
+  const rows = Math.ceil(count / columns)
+  const representative = group.representative_id ? nodesById.get(group.representative_id) : undefined
+  const population = populationOf(drawing, group)
+  drawing.cards.push({
+    id: group.id,
+    type: 'cgroup',
+    ...placedAt(drawing, group.canvas_id, group.pos_x, group.pos_y),
+    ariaLabel: `Group ${group.label || ''}`.trim(),
+    selected: false,
+    style: open ? { width: columns * cell.w + 16, height: GROUP_HEADER + rows * cell.h + 8 } : undefined,
+    data: {
+      group,
+      colour: groupColour(drawing.colours, group, shown),
+      stepName: group.step_id ? (drawing.stepNames.get(group.step_id) ?? null) : null,
+      memberCount: members.length,
+      representativeLabel: representative ? nodeName(representative) : null,
+      representativeXyz: representative?.xyz ?? null,
+      representativeRotation: representative?.view_rotation ?? null,
+      mode,
+      // A25: a group of transition states is marked like one.
+      ts: members.length > 0 && members.every((member) => member.role === 'transition_state'),
+      expanded: open,
+      onToggle: drawing.toggleGroup,
+      onLayout: drawing.groupLayout,
+      onOrder: drawing.groupOrder,
+      energy: cardEnergy(drawing.nodeEnergySource, group.id),
+      memberNotes: members.flatMap((member) => notesByNode.get(member.id) ?? NO_NOTES),
+      memberWarnings: members.flatMap((member) =>
+        member.warnings.map((warning) => `${nodeName(member)}: ${warning.code}: ${warning.message}`),
+      ),
+      population: population ? populationSummary(population) : null,
+    } satisfies GroupData,
+  })
+}
+
+/** The cards of an expanded group's members, in their grid inside it. A collapsed group stands
+ * for them. */
+function addMemberCards(drawing: Drawing, group: Group, shown: Node[]) {
+  const open = drawing.expanded.has(group.id)
+  const cell = MEMBER_CELL[drawing.mode]
+  const columns = gridColumns(group.layout, Math.max(1, shown.length))
+  shown.forEach((member, index) => {
+    if (!open) {
+      drawing.drawnAs.set(member.id, group.id)
+      return
+    }
+    drawing.drawnAs.set(member.id, member.id)
+    const population = populationOf(drawing, group)
+    drawing.cards.push({
+      ...structureCard(drawing, member),
+      parentId: group.id,
+      extent: 'parent',
+      draggable: false,
+      position: { x: 8 + (index % columns) * cell.w, y: GROUP_HEADER + Math.floor(index / columns) * cell.h },
+      data: {
+        ...structureData(drawing, member),
+        representative: group.representative_id === member.id,
+        share: population ? memberShare(population, member.id) : null,
+      } satisfies StructureData,
+    })
+  })
+}
+
+/** A23: the one member the filters leave of a group, drawn as that node in the group's place. */
+function addStandInCard(drawing: Drawing, group: Group, only: Node) {
+  drawing.drawnAs.set(group.id, only.id)
+  drawing.drawnAs.set(only.id, only.id)
+  drawing.cards.push({
+    ...structureCard(drawing, only),
+    ...placedAt(drawing, group.canvas_id, group.pos_x, group.pos_y),
+    data: { ...structureData(drawing, only), standsFor: group.id } satisfies StructureData,
+  })
+}
+
+/** D66: a group's cards. Members keep their branch, so the filters apply to each member. A group
+ * with none left is hidden; one left with a single member is drawn as that node (A23). */
+function addGroup(drawing: Drawing, group: Group) {
+  const members = group.member_ids.map((id) => drawing.nodesById.get(id)).filter((node): node is Node => !!node)
+  const shown = members.filter(drawing.nodeShown)
+  if (drawing.hiddenSteps.has(group.step_id ?? 'none')) return
+  const colour = branchColour(drawing.colours, group.outgoing_branch_id ?? shown[0]?.branch_id ?? null)
+  const records = [
+    { id: group.id, label: group.label || 'Group', ts: false, colour },
+    ...shown.map((member) => ({
+      id: member.id,
+      label: nodeName(member),
+      ts: member.role === 'transition_state',
+      colour: branchColour(drawing.colours, member.branch_id),
+    })),
+  ]
+  if (!drawsItself(drawing, group.canvas_id, records)) return
+  // A reconnection stays while its outgoing branch is shown, as the start of that branch.
+  const starts = group.outgoing_branch_id !== null && !drawing.hiddenBranches.has(group.outgoing_branch_id)
+  if (members.length ? shown.length === 0 && !starts : !drawing.groupShown(group)) return
+  if (shown.length === 1 && members.length > 1) {
+    addStandInCard(drawing, group, shown[0])
+    return
+  }
+  addGroupCard(drawing, group, members, shown)
+  drawing.drawnAs.set(group.id, group.id)
+  addMemberCards(drawing, group, shown)
+}
+
+/** The cards of the nodes in no group. */
+function addNodeCards(drawing: Drawing) {
+  for (const node of drawing.data.nodes) {
+    // D121: a scan path shown on its edge only is drawn as the edge's chip.
+    if (node.group_id || !drawing.nodeShown(node) || node.on_edge) continue
+    const record = {
+      id: node.id,
+      label: nodeName(node),
+      ts: node.role === 'transition_state',
+      colour: branchColour(drawing.colours, node.branch_id),
+    }
+    if (!drawsItself(drawing, node.canvas_id, [record])) continue
+    drawing.drawnAs.set(node.id, node.id)
+    drawing.cards.push({
+      ...structureCard(drawing, node),
+      ...placedAt(drawing, node.canvas_id, node.pos_x, node.pos_y),
+      data: structureData(drawing, node) satisfies StructureData,
+    })
+  }
+}
+
+/** The left and right edges and the top of the cards drawn directly on the open canvas. */
+function canvasExtent(cards: FlowNode[]) {
+  const top = cards.filter((card) => !card.parentId)
+  const width = (card: FlowNode) => (typeof card.style?.width === 'number' ? card.style.width : NODE_WIDTH)
+  return {
+    x0: top.length ? Math.min(...top.map((card) => card.position.x)) : 0,
+    x1: top.length ? Math.max(...top.map((card) => card.position.x + width(card))) : NODE_WIDTH,
+    y0: top.length ? Math.min(...top.map((card) => card.position.y)) : 0,
+  }
+}
+
+/** Which side of the canvas each needed stub goes on, and the height of the box it joins. */
+function stubPlaces(drawing: Drawing, y0: number) {
+  const { data, mode, cards, drawnAs, outside } = drawing
+  const byId = new Map(cards.map((card) => [card.id, card]))
+  // How far down the canvas a drawn card or box is (a member is placed in its group, a group
+  // in an expanded box), and its middle.
+  const down = (card: FlowNode | undefined): number =>
+    card ? card.position.y + (card.parentId ? down(byId.get(card.parentId)) : 0) : y0
+  const middle = (id: string) => {
+    const card = byId.get(id)
+    return down(card) + (typeof card?.style?.height === 'number' ? card.style.height : CARD_HEIGHT[mode]) / 2
+  }
+  const places = new Map<string, { side: 'left' | 'right'; at: number }>()
+  for (const transition of data.transitions) {
+    if (!drawing.edgeShown(transition)) continue
+    const { source_id: source, target_id: target } = transition
+    if (outside.has(source) && drawnAs.has(target))
+      places.set(source, { side: 'left', at: middle(drawnAs.get(target)!) })
+    else if (outside.has(target) && drawnAs.has(source) && !places.has(target))
+      places.set(target, { side: 'right', at: middle(drawnAs.get(source)!) })
+  }
+  return places
+}
+
+/** D193: a neighbour outside the open sub-investigation that a crossing edge joins is a faded
+ * stub at the rim: left of everything for an edge coming in, right for one going out. D211:
+ * each stub sits level with the box it joins, pushed down only as far as the stub above it
+ * needs, so its arrow runs across to its box instead of over the whole canvas. */
+function addStubs(drawing: Drawing) {
+  if (!drawing.outside.size) return
+  const { x0, x1, y0 } = canvasExtent(drawing.cards)
+  const next = { left: -Infinity, right: -Infinity }
+  for (const [id, { side, at }] of [...stubPlaces(drawing, y0)].sort((a, b) => a[1].at - b[1].at)) {
+    const record = drawing.outside.get(id)!
+    const stub = `stub:${id}`
+    drawing.drawnAs.set(id, stub)
+    const y = Math.max(Math.round(at - STUB_HEIGHT / 2), next[side])
+    next[side] = y + STUB_GAP.y
+    drawing.cards.push({
+      id: stub,
+      type: 'stub',
+      position: { x: side === 'left' ? x0 - STUB_GAP.x : x1 + STUB_GAP.x - NODE_WIDTH, y },
+      draggable: false,
+      connectable: false,
+      ariaLabel: `Outside: ${record.label}`,
+      data: {
+        label: record.label,
+        where: `in ${canvasName(drawing.subs, record.canvas)}`,
+        ts: record.ts,
+        colour: record.colour,
+      } satisfies StubData,
+    })
+  }
+}
+
+// ---- Building the arrows ----
+
+/** What is looked up while the arrows are built. */
+type EdgeLookups = {
+  drawing: Drawing
+  groupsById: Map<string, Group>
+  cardsById: Map<string, FlowNode>
+}
+
+/** D176: whether a transition into `id` ends at a transition state, by the role the app knows,
+ * not where the card sits: a TS node, or a group standing for a TS representative (D111), as
+ * the "no TS" rule (D53) counts them. */
+function isTs({ drawing, groupsById }: EdgeLookups, id: string): boolean {
+  const node = drawing.nodesById.get(id)
+  if (node) return node.role === 'transition_state'
+  const representative = groupsById.get(id)?.representative_id
+  return !!representative && drawing.nodesById.get(representative)?.role === 'transition_state'
+}
+
+/** D212: where a drawn card or box is on the canvas (a member is placed in its group, a group in
+ * an expanded box), for the arrows to rim stubs. */
+function drawnAt(cardsById: Map<string, FlowNode>, id: string): Point {
+  const card = cardsById.get(id)
+  if (!card) return { x: 0, y: 0 }
+  const parent = card.parentId ? drawnAt(cardsById, card.parentId) : { x: 0, y: 0 }
+  return { x: parent.x + card.position.x, y: parent.y + card.position.y }
+}
+
+/** The rectangle a drawn card or box takes on the canvas. */
+function drawnRect({ drawing, cardsById }: EdgeLookups, id: string): Rect {
+  const card = cardsById.get(id)
+  const size = (value: unknown, fallback: number) => (typeof value === 'number' ? value : fallback)
+  return {
+    ...drawnAt(cardsById, id),
+    w: size(card?.style?.width, NODE_WIDTH),
+    h: size(card?.style?.height, card?.type === 'stub' ? STUB_HEIGHT : CARD_HEIGHT[drawing.mode]),
+  }
+}
+
+/** An edge takes its source's branch colour; from a group, its outgoing branch. */
+function edgeColour({ drawing, groupsById }: EdgeLookups, transition: Transition): string {
+  const sourceNode = drawing.nodesById.get(transition.source_id)
+  return sourceNode
+    ? branchColour(drawing.colours, sourceNode.branch_id ?? drawing.nodesById.get(transition.target_id)?.branch_id ?? null)
+    : branchColour(drawing.colours, groupsById.get(transition.source_id)?.outgoing_branch_id ?? null)
+}
+
+const arrowHead = (colour: string) => ({ type: MarkerType.ArrowClosed, color: colour, width: 16, height: 16 })
+
+/** An open proposal of Claude's on a transition, for the badge. */
+function proposalOf(transition: Transition): TransitionData['proposal'] {
+  return transition.review === 'open' ? { id: transition.id, confidence: transition.confidence ?? 'low' } : null
+}
+
+const warningTexts = (transition: Transition) =>
+  transition.warnings.map((warning) => `${warning.code}: ${warning.message}`)
+
+/** The line drawn for a transition between the boxes `source` and `target`. */
+function newEdge(lookups: EdgeLookups, transition: Transition, source: string, target: string): Edge<TransitionData> {
+  // D212: an arrow to or from a rim stub leaves and arrives on the sides that face each other,
+  // whatever sides the transition keeps for the canvas it is drawn on in full (D76).
+  const facing =
+    source.startsWith('stub:') || target.startsWith('stub:')
+      ? facingSides(drawnRect(lookups, source), drawnRect(lookups, target))
+      : null
+  const colour = edgeColour(lookups, transition)
+  return {
+    id: transition.id,
+    source,
+    target,
+    // D76, A24: a line standing for several transitions uses the first one's sides.
+    sourceHandle: facing?.source_side ?? transition.source_side,
+    targetHandle: facing?.target_side ?? transition.target_side,
+    type: 'transition',
+    ariaLabel: `Transition${transition.direct ? ' (no TS)' : ''}`,
+    selected: false,
+    markerEnd: arrowHead(colour),
+    data: {
+      ids: [transition.id],
+      representative: null,
+      colour,
+      direct: transition.direct,
+      crossBranch: transition.cross_branch,
+      status: transition.status,
+      faded: FADED_STATUSES.has(transition.status),
+      energy: null,
+      intoTs: isTs(lookups, transition.target_id) ? [transition.id] : [],
+      species: speciesChips(transition),
+      warnings: warningTexts(transition),
+      scanPaths: [...(transition.scan_paths ?? [])],
+      paths: null,
+      proposal: proposalOf(transition),
+    },
+  }
+}
+
+/** A24: adds one more transition to a line that already stands for another between the same boxes. */
+function mergeIntoEdge(lookups: EdgeLookups, edge: Edge<TransitionData>, transition: Transition) {
+  const merged = edge.data!
+  merged.ids.push(transition.id)
+  if (isTs(lookups, transition.target_id)) merged.intoTs.push(transition.id)
+  merged.colour = merged.colour === edgeColour(lookups, transition) ? merged.colour : NO_BRANCH
+  merged.direct &&= transition.direct
+  merged.crossBranch &&= transition.cross_branch
+  merged.faded &&= FADED_STATUSES.has(transition.status)
+  for (const chip of speciesChips(transition))
+    if (!merged.species.some((listed) => listed.text === chip.text)) merged.species.push(chip)
+  merged.scanPaths.push(...(transition.scan_paths ?? []))
+  if (transition.review === 'open') merged.proposal ??= proposalOf(transition)
+  merged.warnings.push(...warningTexts(transition))
+  edge.ariaLabel = `${merged.ids.length} transitions`
+  edge.markerEnd = arrowHead(merged.colour)
+}
+
+/** D70: a line standing for several transitions shows the energy of the one between the
+ * representatives: at each end that is a collapsed group, the transition must start or end at
+ * the group's representative (or at the group itself). None such: no energy. */
+function chooseRepresentatives({ drawing, groupsById }: EdgeLookups, edges: Edge<TransitionData>[]) {
+  const transitionsById = new Map(drawing.data.transitions.map((transition) => [transition.id, transition]))
+  const atRepresentative = (end: string, box: string) => {
+    // D193: a sub-investigation's box has no energy (Q59), so neither has a line it merges.
+    if (drawing.subs.some((sub) => sub.id === box) || box.startsWith('stub:')) return false
+    const group = groupsById.get(box)
+    return !group || end === box || (group.representative_id !== null && group.representative_id === end)
+  }
+  for (const edge of edges) {
+    if (!edge.data || edge.data.ids.length < 2) continue
+    edge.data.representative =
+      edge.data.ids.find((id) => {
+        const transition = transitionsById.get(id)
+        return (
+          !!transition &&
+          atRepresentative(transition.source_id, edge.source) &&
+          atRepresentative(transition.target_id, edge.target)
+        )
+      }) ?? null
+  }
+}
+
+/** The arrows between the drawn boxes. */
+function drawEdges(drawing: Drawing): Edge<TransitionData>[] {
+  const lookups: EdgeLookups = {
+    drawing,
+    groupsById: new Map(drawing.data.groups.map((group) => [group.id, group])),
+    cardsById: new Map(drawing.cards.map((card) => [card.id, card])),
+  }
+  const edges: Edge<TransitionData>[] = []
+  // A24: edges joining the same two drawn boxes (e.g. one per conformer between two
+  // collapsed groups) are drawn as one line.
+  const between = new Map<string, Edge<TransitionData>>()
+  for (const transition of drawing.data.transitions) {
+    if (!drawing.edgeShown(transition)) continue
+    const source = drawing.drawnAs.get(transition.source_id)
+    const target = drawing.drawnAs.get(transition.target_id)
+    if (!source || !target || source === target) continue
+    const same = between.get(`${source}>${target}`)
+    if (same?.data) {
+      mergeIntoEdge(lookups, same, transition)
+      continue
+    }
+    const drawn = newEdge(lookups, transition, source, target)
+    between.set(`${source}>${target}`, drawn)
+    edges.push(drawn)
+  }
+  chooseRepresentatives(lookups, edges)
+  return edges
+}
+
+/** The cards and arrows of the open canvas, without the selection and the edge energies. */
+function drawCanvas(input: DrawInput) {
+  const rules = filterRules(input.data, input.filters)
+  const boxes = boxesOnCanvas(input, rules.nodeShown)
+  const drawing: Drawing = {
+    ...input,
+    ...rules,
+    ...boxes,
+    ...frameOpenBoxes(input, boxes, rules.nodeShown),
+    nodesById: new Map(input.data.nodes.map((node) => [node.id, node])),
+    cards: [],
+    drawnAs: new Map(),
+    outside: new Map(),
+  }
+  addSubCards(drawing)
+  for (const group of input.data.groups) addGroup(drawing, group)
+  addNodeCards(drawing)
+  addStubs(drawing)
+  return { flowNodes: drawing.cards, flowEdges: drawEdges(drawing), origins: drawing.origins }
+}
+
+// ---- Energies and selection, added to what was drawn ----
+
+/** The ΔX a line shows, or null when it shows none. */
+function edgeEnergy({ ids, representative, intoTs }: TransitionData, energy: CanvasEnergy): EdgeEnergy | null {
+  const view = energy.view
+  if (!view) return null
+  // A24, D70: a line standing for several edges shows the representatives' edge, if any.
+  const id = ids.length === 1 ? ids[0] : representative
+  const found = id ? view.edges[id] : undefined
+  if (!id || !found) return null
+  // D176: ΔX into a transition state is that step's barrier, ΔG‡.
+  const barrier = intoTs.includes(id)
+  const type = `Δ${energy.type}${barrier ? '‡' : ''}`
+  const note =
+    (barrier ? ', the barrier into a transition state' : '') +
+    (ids.length > 1 ? ' (the transition between the representatives)' : '')
+  if (found.delta === null)
+    return { type, value: null, title: (found.message ?? 'one end has no value at this level and type') + note, barrier }
+  return {
+    type,
+    // D175, D176: a real minus sign, as on the cards.
+    value: formatDelta(found.delta, energy.settings).replace(/^-/, '−'),
+    // D249: what the free species joining or leaving here say of their calculations.
+    title: (energy.settings?.energy_unit ?? 'kcal/mol') + note + (found.check ? `. ⚠ ${found.check}` : ''),
+    barrier,
+  }
+}
+
+/** FR-EN-02: ΔX = X(target) − X(source) on each edge, or n/a (EN-3). D121: the scan path chips,
+ * in the energy unit, are always shown (A68) and never feed ΔX. */
+function edgesWithEnergy(edges: Edge<TransitionData>[], energy: CanvasEnergy): Edge<TransitionData>[] {
+  const showEnergy = energy.showEdges && !!energy.view
+  if (!showEnergy && !edges.some((edge) => edge.data?.scanPaths.length)) return edges
+  const chip = (data: TransitionData) => (data.scanPaths.length ? pathChip(data.scanPaths, energy.settings) : null)
+  return edges.map((edge) => ({
+    ...edge,
+    data: { ...edge.data!, energy: showEnergy ? edgeEnergy(edge.data!, energy) : null, paths: chip(edge.data!) },
+  }))
+}
+
+/** Marks the selected boxes; every other card stays the same object. */
+function withSelectedNodes(cards: FlowNode[], selection: Selection, multi: string[]): FlowNode[] {
+  const chosen = new Set(multi)
+  return cards.map((card) => {
+    const kind = card.type === 'stub' ? null : kindOf(card)
+    const selected = kind !== null && (chosen.has(card.id) || (selection?.kind === kind && selection.id === card.id))
+    return selected ? { ...card, selected } : card
+  })
+}
+
+/** A line standing for several transitions (A24) is selected with any of them. */
+function withSelectedEdge(edges: Edge<TransitionData>[], selection: Selection): Edge<TransitionData>[] {
+  if (selection?.kind !== 'edge') return edges
+  return edges.map((edge) => (edge.data?.ids.includes(selection.id) ? { ...edge, selected: true } : edge))
+}
+
+// ---- Tidy ----
+
+/** What Tidy works from, as it was when it was asked for. */
+type TidyInput = {
+  flow: ReturnType<typeof useReactFlow>
+  data: CanvasData
+  mode: ViewMode
+  plainEdges: Edge<TransitionData>[]
+  onTidy: (before: Positions, after: Positions, sides?: TidySides) => void
+  onError: (message: string) => void
+  springLayout?: (boxes: TidyBox[], links: TidyLink[], inPlace: boolean) => Promise<Positions>
+}
+
+/** The box at the top of the open canvas that holds a drawn card (itself, if it is one). */
+function topBoxOf(drawnById: Map<string, FlowNode>, id: string): FlowNode | undefined {
+  let node = drawnById.get(id)
+  while (node?.parentId) node = drawnById.get(node.parentId)
+  return node
+}
+
+/** The place of a box's step in the order of the steps, for the step columns. */
+function stepOfBox(box: FlowNode, data: CanvasData): number | null {
+  const stepOrder = new Map(data.steps.map((step, index) => [step.id, index]))
+  const place = (stepId: string | null | undefined) => (stepId ? (stepOrder.get(stepId) ?? null) : null)
+  if (box.type === 'cgroup') return place((box.data as GroupData).group.step_id)
+  if (box.type === 'csub') {
+    // A box takes the earliest step of what is inside it, at any depth.
+    const subs = subsOf(data)
+    const inside = [...data.nodes, ...data.groups]
+      .filter((record) => record.canvas_id && isWithin(subs, record.canvas_id, box.id))
+      .map((record) => place(record.step_id))
+      .filter((found): found is number => found !== null)
+    return inside.length ? Math.min(...inside) : null
+  }
+  const { node, standsFor } = box.data as StructureData
+  return place(standsFor ? data.groups.find((group) => group.id === standsFor)?.step_id : node.step_id)
+}
+
+/**
+ * D199: the boxes Tidy lays out: the cards drawn at the top of the open canvas at their measured
+ * size. A group or an expanded sub-investigation moves whole, so its inside keeps its own layout;
+ * rim stubs are not records of this canvas and stay out. With two or more selected (and not `all`)
+ * only those move; the others stay put and are kept clear of.
+ */
+function tidyBoxes({ flow, data, mode }: TidyInput, drawn: FlowNode[], all: boolean): TidyBox[] {
+  const drawnById = new Map(drawn.map((node) => [node.id, node]))
+  const top = drawn.filter((node) => !node.parentId && !node.hidden && node.type !== 'stub')
+  const chosen = new Set(drawn.filter((node) => node.selected).map((node) => topBoxOf(drawnById, node.id)?.id))
+  const some = !all && top.filter((node) => chosen.has(node.id)).length >= 2
+  return top.map((node) => {
+    const measured = flow.getInternalNode(node.id)?.measured
+    const styled = (value: unknown) => (typeof value === 'number' ? value : undefined)
+    return {
+      id: node.id,
+      x: node.position.x,
+      y: node.position.y,
+      w: measured?.width ?? styled(node.style?.width) ?? NODE_WIDTH,
+      h: measured?.height ?? styled(node.style?.height) ?? CARD_HEIGHT[mode],
+      step: stepOfBox(node, data),
+      moves: !some || chosen.has(node.id),
+    }
+  })
+}
+
+/** The arrows as links between the boxes Tidy lays out. */
+function tidyLinks(edges: Edge<TransitionData>[], drawnById: Map<string, FlowNode>): TidyLink[] {
+  return edges.flatMap((edge) => {
+    const source = topBoxOf(drawnById, edge.source)?.id
+    const target = topBoxOf(drawnById, edge.target)?.id
+    if (!source || !target) return []
+    const link: TidyLink = { source, target }
+    if (isSide(edge.sourceHandle)) link.sourceSide = edge.sourceHandle
+    if (isSide(edge.targetHandle)) link.targetSide = edge.targetHandle
+    return [link]
+  })
+}
+
+/** The boxes Tidy moved, where they were and where they go, under the record each stands for: a
+ * node drawn in place of its group moves the group (A23). */
+function tidiedMoves(boxes: TidyBox[], placed: Positions, drawnById: Map<string, FlowNode>) {
+  const record = (id: string) => (drawnById.get(id)?.data as { standsFor?: string } | undefined)?.standsFor ?? id
+  const before: Positions = {}
+  const after: Positions = {}
+  for (const box of boxes) {
+    const to = placed[box.id]
+    if (!to || (Math.abs(to.x - box.x) < 0.5 && Math.abs(to.y - box.y) < 0.5)) continue
+    before[record(box.id)] = { x: box.x, y: box.y }
+    after[record(box.id)] = to
+  }
+  return { before, after }
+}
+
+/** D207: with springs the boxes sit at every angle, so each arrow between two tidied boxes is
+ * turned to leave and arrive on the sides that face each other. */
+function turnedSides(
+  { data, plainEdges }: TidyInput,
+  boxes: TidyBox[],
+  placed: Positions,
+  drawnById: Map<string, FlowNode>,
+): TidySides {
+  const sides: TidySides = { before: {}, after: {} }
+  const moved = new Set(boxes.filter((box) => box.moves).map((box) => box.id))
+  const rect = new Map(boxes.map((box) => [box.id, { ...box, ...(placed[box.id] ?? {}) }]))
+  const transitions = new Map(data.transitions.map((transition) => [transition.id, transition]))
+  for (const edge of plainEdges) {
+    const source = topBoxOf(drawnById, edge.source)?.id
+    const target = topBoxOf(drawnById, edge.target)?.id
+    if (!source || !target || source === target || !moved.has(source) || !moved.has(target)) continue
+    const facing = facingSides(rect.get(source)!, rect.get(target)!)
+    for (const id of edge.data?.ids ?? [edge.id]) {
+      const transition = transitions.get(id)
+      if (!transition) continue
+      if (transition.source_side === facing.source_side && transition.target_side === facing.target_side) continue
+      sides.before[id] = { source_side: transition.source_side, target_side: transition.target_side }
+      sides.after[id] = facing
+    }
+  }
+  return sides
+}
+
+/** D199: Tidy the selection (two or more boxes on the open canvas), else everything on it, in
+ * step columns or (D207) with the springs layout, and hand the moves to the app to save. */
+async function tidyCanvas(input: TidyInput, all: boolean, layout: TidyMode) {
+  const { flow, plainEdges, springLayout, onTidy, onError } = input
+  const drawn = flow.getNodes()
+  const drawnById = new Map(drawn.map((node) => [node.id, node]))
+  const boxes = tidyBoxes(input, drawn, all)
+  const links = tidyLinks(plainEdges, drawnById)
+  let placed: Positions
+  try {
+    if (layout === 'columns') placed = tidy(boxes, links)
+    else if (springLayout) placed = await springLayout(boxes, links, layout === 'settle')
+    else return
+  } catch (err) {
+    onError(`Could not tidy the canvas: ${String(err)}`)
+    return
+  }
+  const { before, after } = tidiedMoves(boxes, placed, drawnById)
+  const sides = layout !== 'columns' ? turnedSides(input, boxes, placed, drawnById) : undefined
+  onTidy(before, after, sides)
+}
+
+// ---- The image export ----
+
+type ImageArea = 'viewport' | 'full'
+type ImageFormat = 'png' | 'svg'
+
+/** The canvas drawn as an image (a data URL): what the window shows, or all of it. */
+async function canvasImageUrl(
+  flow: ReturnType<typeof useReactFlow>,
+  wrapper: HTMLDivElement | null,
+  what: ImageArea,
+  format: ImageFormat,
+): Promise<string> {
+  const viewport = wrapper?.querySelector<HTMLElement>('.react-flow__viewport')
+  if (!viewport || !wrapper) throw new Error('the canvas is not drawn')
+  let width = wrapper.clientWidth
+  let height = wrapper.clientHeight
+  let transform = flow.getViewport()
+  if (what === 'full') {
+    const bounds = getNodesBounds(flow.getNodes())
+    width = Math.min(8000, Math.max(400, Math.ceil(bounds.width * 1.1)))
+    height = Math.min(8000, Math.max(300, Math.ceil(bounds.height * 1.1)))
+    transform = getViewportForBounds(bounds, width, height, 0.1, 2, '2.4%')
+  }
+  const options = {
+    backgroundColor: colourToken('--bg'), // D185: as the canvas is shown
+    width,
+    height,
+    pixelRatio: format === 'png' ? 2 : 1,
+    style: {
+      width: `${width}px`,
+      height: `${height}px`,
+      transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.zoom})`,
+    },
+  }
+  return format === 'png' ? toPng(viewport, options) : toSvg(viewport, options)
+}
+
+// ---- Keys ----
+
+/** What the keys pressed on a focused card or arrow act on. */
+type ElementKeys = {
+  flow: ReturnType<typeof useReactFlow>
+  selection: Selection
+  multi: string[]
+  /** Puts the cards back as the app has them selected. */
+  resetNodes: () => void
+  onNodeClick: (event: MouseEvent, node: FlowNode) => void
+  onEdgeClick: (event: MouseEvent, edge: Edge) => void
+  onPaneClick: () => void
+}
+
+function escapeOnElement(event: ReactKeyboardEvent, { selection, multi, resetNodes, onPaneClick }: ElementKeys) {
+  if (dialogOpen() || document.querySelector('[role="menu"]')) return
+  if (selection || multi.length) {
+    // As a click on the empty canvas; Esc does no more than that (it may also go up, D193).
+    event.stopPropagation()
+    event.preventDefault()
+    onPaneClick()
+  } else resetNodes() // React Flow may have selected the card it was pressed on
+}
+
+/** D330: React Flow takes Enter, Space and Escape on a focused card or arrow for its own
+ * selection only; the app's follows as a click would. */
+function onElementKey(event: ReactKeyboardEvent, keys: ElementKeys) {
+  const element = event.target as HTMLElement
+  const isNode = element.classList.contains('react-flow__node')
+  if (!isNode && !element.classList.contains('react-flow__edge')) return
+  if (event.key === 'Escape') {
+    escapeOnElement(event, keys)
+    return
+  }
+  if (event.key !== 'Enter' && event.key !== ' ') return
+  const { flow, multi, onNodeClick, onEdgeClick } = keys
+  const id = element.getAttribute('data-id')
+  const node = isNode ? flow.getNode(id ?? '') : undefined
+  const edge = isNode ? undefined : flow.getEdge(id ?? '')
+  const adding = event.ctrlKey || event.metaKey || event.shiftKey
+  // Space on the one selected card is left to the app: it opens the 3D view (D184).
+  if (event.key === ' ' && !adding && !multi.length && node?.selected) return
+  // Not also the app's Space, which would act on what this has only just selected.
+  event.stopPropagation()
+  event.preventDefault()
+  if (node) onNodeClick(event as unknown as MouseEvent, node)
+  else if (edge) onEdgeClick(event as unknown as MouseEvent, edge)
+}
+
+// ---- Hooks ----
+
+type CanvasViewProps = {
   data: CanvasData
   mode: ViewMode
   energy: CanvasEnergy
@@ -854,15 +1817,15 @@ function CanvasView({
   /** D207: the springs layout (ELK), handed in by the app so the read-only copy, which has no
    * Tidy, does not carry it. */
   springLayout?: (boxes: TidyBox[], links: TidyLink[], inPlace: boolean) => Promise<Positions>
-}) {
-  const flow = useReactFlow()
-  const theme = useTheme() // D185: React Flow's own colours follow the theme
-  const updateNodeInternals = useUpdateNodeInternals()
+}
+
+/** Cards that move, appear or are measured can free or block a label's spot, so the label
+ * placer is told of them. React Flow keeps the cards in a store of their own, apart from the
+ * view's transform, the canvas size and an arrow being drawn, so a pan, zoom or resize does not
+ * measure every card on each frame. */
+function useLabelsFollowCards() {
   const { nodesStore } = useReactFlowStoreApi()
   const placer = useLabelPlacer()
-  // Cards that move, appear or are measured can free or block a label's spot. React Flow keeps
-  // the cards in a store of their own, apart from the view's transform, the canvas size and an
-  // arrow being drawn, so a pan, zoom or resize does not measure every card on each frame.
   useEffect(() => {
     const unsubscribe = nodesStore.subscribe(() => placer.cardsChanged())
     return () => {
@@ -870,21 +1833,34 @@ function CanvasView({
       placer.dispose()
     }
   }, [nodesStore, placer])
-  // Handlers handed to React Flow, to the cards' data and to contexts keep one identity, so a
-  // new function from the app redraws no card or arrow (and is not copied into React Flow's store).
-  const pathChipClick = useStable((id: string) => (onOpenPaths ? onOpenPaths(id) : onSelect({ kind: 'edge', id })))
-  const toggleGroup = useStable(onToggleGroup)
-  const groupLayout = useStable(onGroupLayout)
-  const groupOrder = useStableOptional(onGroupOrder)
-  const openSub = useStableOptional(onOpenSub)
-  const openNote = useStableOptional(onOpenNote)
-  const layoutNote = useStableOptional(onLayoutNote)
-  const wrapper = useRef<HTMLDivElement>(null)
-  const [dragging, setDragging] = useState(false)
-  // D175: handles show only on a hovered or selected card, and on every card while an arrow is drawn.
-  const connecting = useConnection((connection) => connection.inProgress)
+}
 
-  const colours = useMemo(() => new Map(data.branches.map((b) => [b.id, b.colour])), [data.branches])
+/** The app's handlers for the cards and the edges' chips. They are handed to the cards' data and
+ * to contexts, so they keep one identity and a new function from the app redraws no card. */
+function useCardHandlers(props: CanvasViewProps) {
+  const { onOpenPaths, onSelect } = props
+  return {
+    pathChipClick: useStable((id: string) => (onOpenPaths ? onOpenPaths(id) : onSelect({ kind: 'edge', id }))),
+    toggleGroup: useStable(props.onToggleGroup),
+    groupLayout: useStable(props.onGroupLayout),
+    groupOrder: useStableOptional(props.onGroupOrder),
+    openSub: useStableOptional(props.onOpenSub),
+    openNote: useStableOptional(props.onOpenNote),
+    layoutNote: useStableOptional(props.onLayoutNote),
+  }
+}
+
+type ElementsInput = Pick<CanvasViewProps, 'data' | 'mode' | 'energy' | 'filters' | 'selection' | 'multi' | 'expanded'> & {
+  canvasId: string | null
+  readOnly: boolean
+  handlers: ReturnType<typeof useCardHandlers>
+}
+
+/** What React Flow is to draw: the cards and arrows, with their energies and the selection. */
+function useDrawnElements(input: ElementsInput) {
+  const { data, mode, energy, filters, selection, multi, expanded, canvasId, readOnly } = input
+  const { toggleGroup, groupLayout, groupOrder, openSub, openNote, layoutNote } = input.handlers
+  const colours = useMemo(() => new Map(data.branches.map((branch) => [branch.id, branch.colour])), [data.branches])
   // D85: one list per node, kept while the notes do not change, so a collapsed note stays so.
   const notesByNode = useMemo(() => {
     const found = new Map<string, Note[]>()
@@ -895,7 +1871,10 @@ function CanvasView({
     () => ({ onOpen: readOnly ? undefined : openNote, onLayout: readOnly ? undefined : layoutNote }),
     [readOnly, openNote, layoutNote],
   )
-  const stepNames = useMemo(() => new Map(data.steps.map((s) => [s.id, s.name || 'Unnamed step'])), [data.steps])
+  const stepNames = useMemo(
+    () => new Map(data.steps.map((step) => [step.id, step.name || 'Unnamed step'])),
+    [data.steps],
+  )
 
   // Nodes show energies only in energy mode, and in structure mode once a reference is chosen
   // (D73, ΔX below the structure), so only then do energy changes rebuild them. Rebuilding
@@ -905,533 +1884,31 @@ function CanvasView({
     mode === 'energy' || (mode === 'structure' && energy.referenceId) ? energy : null
 
   // D197: only a group that shows its members' populations rebuilds the cards on a new view.
-  const populations = data.groups.some((g) => g.show_populations) ? energy.view?.populations : undefined
+  const populations = data.groups.some((group) => group.show_populations) ? energy.view?.populations : undefined
 
   // The cards and arrows without the selection, which a second pass below adds.
-  const { flowNodes: plainNodes, flowEdges: plainEdges, origins } = useMemo(() => {
-    // D43, D72: ΔX from the reference node (`cardEnergy`).
-    const nodeEnergy = (id: string) => cardEnergy(nodeEnergySource, id)
-    const populationOf = (groupId: string) => (populations ? populations[groupId] : undefined)
-    const hidden = {
-      branches: new Set(filters.branches),
-      statuses: new Set(filters.statuses),
-      steps: new Set(filters.steps),
-    }
-    // D264b: "To review" shows only Claude's open proposals and the nodes and groups they join.
-    const reviewEnds = filters.review
-      ? new Set(data.transitions.filter((t) => t.review === 'open').flatMap((t) => [t.source_id, t.target_id]))
-      : null
-    const edgeShown = (t: Transition) => !hidden.statuses.has(t.status) && (!reviewEnds || t.review === 'open')
-    const nodeShown = (n: Node) =>
-      !hidden.branches.has(n.branch_id ?? 'none') &&
-      !hidden.statuses.has(n.status) &&
-      !hidden.steps.has(n.step_id ?? 'none') &&
-      (!reviewEnds || reviewEnds.has(n.id) || (!!n.group_id && reviewEnds.has(n.group_id)))
-    const groupShown = (g: Group) => {
-      const branches = [...g.incoming_branch_ids, ...(g.outgoing_branch_id ? [g.outgoing_branch_id] : [])]
-      const branchOk = branches.length ? branches.some((b) => !hidden.branches.has(b)) : !hidden.branches.has('none')
-      const reviewOk =
-        !reviewEnds || reviewEnds.has(g.id) || data.nodes.some((n) => n.group_id === g.id && reviewEnds.has(n.id))
-      return branchOk && !hidden.steps.has(g.step_id ?? 'none') && reviewOk
-    }
-    const byId = new Map(data.nodes.map((n) => [n.id, n]))
-    const notesOf = (id: string) => notesByNode.get(id) ?? NO_NOTES
-    const cell = MEMBER_CELL[mode]
+  const { flowNodes: plainNodes, flowEdges: plainEdges, origins } = useMemo(
+    () =>
+      drawCanvas({
+        data, mode, nodeEnergySource, populations, filters, expanded, colours, stepNames,
+        toggleGroup, groupLayout, groupOrder, notesByNode, noteActions, canvasId, openSub,
+      }),
+    [data, mode, nodeEnergySource, populations, filters, expanded, colours, stepNames, toggleGroup, groupLayout, groupOrder, notesByNode, noteActions, canvasId, openSub],
+  )
 
-    const result: FlowNode[] = []
-    // Where each record is drawn: itself, its collapsed group, the closed box holding it
-    // (D193), or a stub at the rim when it is outside the open sub-investigation.
-    const drawnAs = new Map<string, string>()
-    const branchColour = (id: string | null) => (id ? (colours.get(id) ?? NO_BRANCH) : NO_BRANCH)
-
-    // D193: the boxes. One the filters leave nothing in is hidden (A128); an empty one stays.
-    const subs = subsOf(data)
-    const holding = new Map<string, { any: boolean; shown: boolean }>()
-    for (const node of data.nodes) {
-      if (!node.canvas_id) continue
-      for (const box of chainOf(subs, node.canvas_id)) {
-        const found = holding.get(box.id) ?? { any: false, shown: false }
-        found.any = true
-        found.shown ||= nodeShown(node)
-        holding.set(box.id, found)
-      }
-    }
-    const boxShown = (sub: SubInvestigation) => {
-      const found = holding.get(sub.id)
-      return !found?.any || found.shown
-    }
-    const shownSubs = subs.filter((sub) => chainOf(subs, sub.id).every(boxShown))
-    const visible = visibleCanvases(shownSubs, canvasId, expanded)
-    const drawnBoxes = new Set(
-      shownSubs.filter((sub) => visible.has(sub.parent_id)).map((sub) => sub.id),
-    )
-    // Records outside the open canvas that an edge may need as a stub: their names.
-    const outside = new Map<string, { label: string; canvas: string | null; ts: boolean; colour: string }>()
-    /** Where a record on canvas `on` goes: its own card, or false once noted as drawn by a
-     * box, as outside, or hidden with its box. */
-    const own = (on: string | null | undefined, ids: { id: string; label: string; ts: boolean; colour: string }[]) => {
-      const place = placeOf(subs, visible, on ?? null)
-      if (place.kind === 'self') return true
-      for (const record of ids)
-        if (place.kind === 'box' && drawnBoxes.has(place.id)) drawnAs.set(record.id, place.id)
-        else if (place.kind === 'outside')
-          outside.set(record.id, { label: record.label, canvas: on ?? null, ts: record.ts, colour: record.colour })
-      return false
-    }
-
-    // D193: an expanded box frames its inside at the inside's own layout: each card keeps its
-    // place relative to the others, the box sized round them, innermost boxes first.
-    const sizes = new Map<string, { w: number; h: number }>()
-    const origins = new Map<string, { x: number; y: number }>()
-    const cardHeight = CARD_HEIGHT[mode]
-    const groupSize = (group: Group) => {
-      if (!expanded.has(group.id)) return { w: NODE_WIDTH + 4, h: cardHeight }
-      const count = Math.max(1, group.member_ids.length)
-      const columns =
-        group.layout === 'vertical' ? 1 : group.layout === 'horizontal' ? count : Math.ceil(Math.sqrt(count))
-      return { w: columns * cell.w + 16, h: GROUP_HEADER + Math.ceil(count / columns) * cell.h + 8 }
-    }
-    const openBoxes = shownSubs
-      .filter((sub) => drawnBoxes.has(sub.id) && visible.has(sub.id))
-      .sort((a, b) => chainOf(subs, b.id).length - chainOf(subs, a.id).length)
-    for (const box of openBoxes) {
-      const items = [
-        ...data.nodes
-          .filter((n) => (n.canvas_id ?? null) === box.id && !n.group_id && !n.on_edge && nodeShown(n))
-          .map((n) => ({ x: n.pos_x, y: n.pos_y, w: NODE_WIDTH, h: cardHeight })),
-        ...data.groups
-          .filter((g) => (g.canvas_id ?? null) === box.id)
-          .map((g) => ({ x: g.pos_x, y: g.pos_y, ...groupSize(g) })),
-        ...shownSubs
-          .filter((sub) => sub.parent_id === box.id)
-          .map((sub) => ({ x: sub.pos_x, y: sub.pos_y, ...(sizes.get(sub.id) ?? { w: NODE_WIDTH, h: cardHeight + 20 }) })),
-      ]
-      if (!items.length) {
-        origins.set(box.id, { x: 0, y: 0 })
-        sizes.set(box.id, { w: NODE_WIDTH + 2 * SUB_PAD, h: SUB_HEADER + SUB_PAD + 40 })
-        continue
-      }
-      const x0 = Math.min(...items.map((i) => i.x))
-      const y0 = Math.min(...items.map((i) => i.y))
-      const x1 = Math.max(...items.map((i) => i.x + i.w))
-      const y1 = Math.max(...items.map((i) => i.y + i.h))
-      origins.set(box.id, { x: x0 - SUB_PAD, y: y0 - SUB_HEADER })
-      sizes.set(box.id, { w: Math.max(240, x1 - x0 + 2 * SUB_PAD), h: y1 - y0 + SUB_HEADER + SUB_PAD })
-    }
-    /** A card on canvas `on`: at its own place on the open canvas, or inside its expanded box. */
-    const at = (on: string | null | undefined, x: number, y: number) => {
-      const box = on ?? null
-      if (box === canvasId || box === null) return { position: { x, y } }
-      const origin = origins.get(box) ?? { x: 0, y: 0 }
-      return { position: { x: x - origin.x, y: y - origin.y }, parentId: box, expandParent: true }
-    }
-    const faces = new Map(data.nodes.map((n) => [n.id, n]))
-    // Outer boxes first: React Flow needs a parent before the cards in it.
-    for (const sub of shownSubs
-      .filter((s) => drawnBoxes.has(s.id))
-      .sort((a, b) => chainOf(subs, a.id).length - chainOf(subs, b.id).length)) {
-      const open = visible.has(sub.id)
-      drawnAs.set(sub.id, sub.id)
-      result.push({
-        id: sub.id,
-        type: 'csub',
-        ...at(sub.parent_id, sub.pos_x, sub.pos_y),
-        ariaLabel: `Sub-investigation ${subName(sub)}`,
-        selected: false,
-        style: open ? { width: sizes.get(sub.id)?.w, height: sizes.get(sub.id)?.h } : undefined,
-        data: {
-          sub,
-          face: sub.face_id ? (faces.get(sub.face_id) ?? null) : null,
-          mode,
-          expanded: open,
-          open: openInside(data, sub.id),
-          onToggle: toggleGroup,
-          onOpen: openSub,
-        } satisfies SubData,
-      })
-    }
-
-    for (const group of data.groups) {
-      const members = group.member_ids.map((id) => byId.get(id)).filter((n): n is Node => !!n)
-      // D66: members keep their branch, so the filters apply to each member. A group with
-      // none left is hidden; one the filters leave with a single member is drawn as that
-      // node, in the group's place (A23).
-      const shown = members.filter(nodeShown)
-      if (hidden.steps.has(group.step_id ?? 'none')) continue
-      const groupColour = branchColour(group.outgoing_branch_id ?? shown[0]?.branch_id ?? null)
-      const records = [
-        { id: group.id, label: group.label || 'Group', ts: false, colour: groupColour },
-        ...shown.map((m) => ({
-          id: m.id,
-          label: nodeName(m),
-          ts: m.role === 'transition_state',
-          colour: branchColour(m.branch_id),
-        })),
-      ]
-      if (!own(group.canvas_id, records)) continue
-      // A reconnection stays while its outgoing branch is shown, as the start of that branch.
-      const starts = group.outgoing_branch_id !== null && !hidden.branches.has(group.outgoing_branch_id)
-      if (members.length ? shown.length === 0 && !starts : !groupShown(group)) continue
-      if (shown.length === 1 && members.length > 1) {
-        const [only] = shown
-        drawnAs.set(group.id, only.id)
-        drawnAs.set(only.id, only.id)
-        result.push({
-          id: only.id,
-          type: 'structure',
-          className: notesOf(only.id).length ? 'has-notes' : undefined,
-          // D87: its notes, floating ones too, are drawn over the cards around it.
-          zIndex: notesOf(only.id).length ? 1 : undefined,
-          ...at(group.canvas_id, group.pos_x, group.pos_y),
-          ariaLabel: `Node ${nodeName(only)}`,
-          selected: false,
-          data: {
-            node: only,
-            colour: branchColour(only.branch_id),
-            stepName: only.step_id ? (stepNames.get(only.step_id) ?? null) : null,
-            mode,
-            faded: FADED_STATUSES.has(only.status),
-            representative: false,
-            energy: nodeEnergy(only.id),
-            standsFor: group.id,
-            notes: notesOf(only.id),
-            noteActions,
-          } satisfies StructureData,
-        })
-        continue
-      }
-      const open = expanded.has(group.id)
-      // A21: a grid (the default), one column or one row.
-      const count = Math.max(1, shown.length)
-      const columns =
-        group.layout === 'vertical' ? 1 : group.layout === 'horizontal' ? count : Math.ceil(Math.sqrt(count))
-      const rows = Math.ceil(count / columns)
-      const representative = group.representative_id ? byId.get(group.representative_id) : undefined
-      // The outgoing branch's colour, or the members' when they share one branch.
-      const memberBranches = new Set(shown.map((m) => m.branch_id))
-      const colour = group.outgoing_branch_id
-        ? branchColour(group.outgoing_branch_id)
-        : memberBranches.size === 1
-          ? branchColour(shown[0].branch_id)
-          : NO_BRANCH
-      result.push({
-        id: group.id,
-        type: 'cgroup',
-        ...at(group.canvas_id, group.pos_x, group.pos_y),
-        ariaLabel: `Group ${group.label || ''}`.trim(),
-        selected: false,
-        style: open ? { width: columns * cell.w + 16, height: GROUP_HEADER + rows * cell.h + 8 } : undefined,
-        data: {
-          group,
-          colour,
-          stepName: group.step_id ? (stepNames.get(group.step_id) ?? null) : null,
-          memberCount: members.length,
-          representativeLabel: representative ? nodeName(representative) : null,
-          representativeXyz: representative?.xyz ?? null,
-          representativeRotation: representative?.view_rotation ?? null,
-          mode,
-          // A25: a group of transition states is marked like one.
-          ts: members.length > 0 && members.every((m) => m.role === 'transition_state'),
-          expanded: open,
-          onToggle: toggleGroup,
-          onLayout: groupLayout,
-          onOrder: groupOrder,
-          energy: nodeEnergy(group.id),
-          memberNotes: members.flatMap((m) => notesOf(m.id)),
-          memberWarnings: members.flatMap((m) =>
-            m.warnings.map((w) => `${nodeName(m)}: ${w.code}: ${w.message}`),
-          ),
-          population: group.show_populations && populationOf(group.id) ? populationSummary(populationOf(group.id)!) : null,
-        } satisfies GroupData,
-      })
-      drawnAs.set(group.id, group.id)
-      shown.forEach((member, index) => {
-        if (!open) {
-          drawnAs.set(member.id, group.id)
-          return
-        }
-        drawnAs.set(member.id, member.id)
-        result.push({
-          id: member.id,
-          type: 'structure',
-          className: notesOf(member.id).length ? 'has-notes' : undefined,
-          // D87: its notes, floating ones too, are drawn over the cards around it.
-          zIndex: notesOf(member.id).length ? 1 : undefined,
-          parentId: group.id,
-          extent: 'parent',
-          draggable: false,
-          position: { x: 8 + (index % columns) * cell.w, y: GROUP_HEADER + Math.floor(index / columns) * cell.h },
-          ariaLabel: `Node ${nodeName(member)}`,
-          selected: false,
-          data: {
-            node: member,
-            colour: branchColour(member.branch_id),
-            stepName: member.step_id ? (stepNames.get(member.step_id) ?? null) : null,
-            mode,
-            faded: FADED_STATUSES.has(member.status),
-            representative: group.representative_id === member.id,
-            energy: nodeEnergy(member.id),
-            notes: notesOf(member.id),
-            noteActions,
-            share: group.show_populations && populationOf(group.id) ? memberShare(populationOf(group.id)!, member.id) : null,
-          } satisfies StructureData,
-        })
-      })
-    }
-
-    for (const node of data.nodes) {
-      // D121: a scan path shown on its edge only is drawn as the edge's chip.
-      if (node.group_id || !nodeShown(node) || node.on_edge) continue
-      const self = { id: node.id, label: nodeName(node), ts: node.role === 'transition_state' }
-      if (!own(node.canvas_id, [{ ...self, colour: branchColour(node.branch_id) }])) continue
-      drawnAs.set(node.id, node.id)
-      result.push({
-        id: node.id,
-        type: 'structure',
-        className: notesOf(node.id).length ? 'has-notes' : undefined,
-        // D87: its notes, floating ones too, are drawn over the cards around it.
-        zIndex: notesOf(node.id).length ? 1 : undefined,
-        ...at(node.canvas_id, node.pos_x, node.pos_y),
-        ariaLabel: `Node ${nodeName(node)}`,
-        selected: false,
-        data: {
-          node,
-          colour: branchColour(node.branch_id),
-          stepName: node.step_id ? (stepNames.get(node.step_id) ?? null) : null,
-          mode,
-          faded: FADED_STATUSES.has(node.status),
-          representative: false,
-          energy: nodeEnergy(node.id),
-          notes: notesOf(node.id),
-          noteActions,
-        } satisfies StructureData,
-      })
-    }
-
-    // D193: a neighbour outside the open sub-investigation that a crossing edge joins is a faded
-    // stub at the rim: left of everything for an edge coming in, right for one going out. D211:
-    // each stub sits level with the box it joins, pushed down only as far as the stub above it
-    // needs, so its arrow runs across to its box instead of over the whole canvas.
-    if (outside.size) {
-      const top = result.filter((n) => !n.parentId)
-      const width = (n: FlowNode) => (typeof n.style?.width === 'number' ? n.style.width : NODE_WIDTH)
-      const x0 = top.length ? Math.min(...top.map((n) => n.position.x)) : 0
-      const x1 = top.length ? Math.max(...top.map((n) => n.position.x + width(n))) : NODE_WIDTH
-      const y0 = top.length ? Math.min(...top.map((n) => n.position.y)) : 0
-      const byId = new Map(result.map((n) => [n.id, n]))
-      // How far down the canvas a drawn card or box is (a member is placed in its group, a group
-      // in an expanded box), and its middle.
-      const down = (n: FlowNode | undefined): number =>
-        n ? n.position.y + (n.parentId ? down(byId.get(n.parentId)) : 0) : y0
-      const middle = (id: string) => {
-        const n = byId.get(id)
-        return down(n) + (typeof n?.style?.height === 'number' ? n.style.height : cardHeight) / 2
-      }
-      const sides = new Map<string, { side: 'left' | 'right'; at: number }>()
-      for (const t of data.transitions) {
-        if (!edgeShown(t)) continue
-        if (outside.has(t.source_id) && drawnAs.has(t.target_id))
-          sides.set(t.source_id, { side: 'left', at: middle(drawnAs.get(t.target_id)!) })
-        else if (outside.has(t.target_id) && drawnAs.has(t.source_id) && !sides.has(t.target_id))
-          sides.set(t.target_id, { side: 'right', at: middle(drawnAs.get(t.source_id)!) })
-      }
-      const next = { left: -Infinity, right: -Infinity }
-      for (const [id, { side, at }] of [...sides].sort((a, b) => a[1].at - b[1].at)) {
-        const record = outside.get(id)!
-        const stub = `stub:${id}`
-        drawnAs.set(id, stub)
-        const y = Math.max(Math.round(at - STUB_HEIGHT / 2), next[side])
-        next[side] = y + STUB_GAP.y
-        result.push({
-          id: stub,
-          type: 'stub',
-          position: { x: side === 'left' ? x0 - STUB_GAP.x : x1 + STUB_GAP.x - NODE_WIDTH, y },
-          draggable: false,
-          connectable: false,
-          ariaLabel: `Outside: ${record.label}`,
-          data: {
-            label: record.label,
-            where: `in ${canvasName(subs, record.canvas)}`,
-            ts: record.ts,
-            colour: record.colour,
-          } satisfies StubData,
-        })
-      }
-    }
-
-    const groupsById = new Map(data.groups.map((g) => [g.id, g]))
-    const edges: Edge<TransitionData>[] = []
-    // A24: edges joining the same two drawn boxes (e.g. one per conformer between two
-    // collapsed groups) are drawn as one line.
-    const between = new Map<string, Edge<TransitionData>>()
-    // D176: the role the app knows, not where the card sits: a TS node, or a group standing
-    // for a TS representative (D111), as the "no TS" rule (D53) counts them.
-    const isTs = (id: string) => {
-      const node = byId.get(id)
-      if (node) return node.role === 'transition_state'
-      const representative = groupsById.get(id)?.representative_id
-      return !!representative && byId.get(representative)?.role === 'transition_state'
-    }
-    // D212: where a drawn card or box is on the canvas (a member is placed in its group, a group
-    // in an expanded box), for the arrows to rim stubs.
-    const drawnById = new Map(result.map((n) => [n.id, n]))
-    const drawnAt = (id: string): { x: number; y: number } => {
-      const n = drawnById.get(id)
-      if (!n) return { x: 0, y: 0 }
-      const parent = n.parentId ? drawnAt(n.parentId) : { x: 0, y: 0 }
-      return { x: parent.x + n.position.x, y: parent.y + n.position.y }
-    }
-    const rectOf = (id: string) => {
-      const n = drawnById.get(id)
-      const size = (v: unknown, fallback: number) => (typeof v === 'number' ? v : fallback)
-      return {
-        ...drawnAt(id),
-        w: size(n?.style?.width, NODE_WIDTH),
-        h: size(n?.style?.height, n?.type === 'stub' ? STUB_HEIGHT : cardHeight),
-      }
-    }
-    for (const t of data.transitions) {
-      if (!edgeShown(t)) continue
-      const source = drawnAs.get(t.source_id)
-      const target = drawnAs.get(t.target_id)
-      if (!source || !target || source === target) continue
-      // D212: an arrow to or from a rim stub leaves and arrives on the sides that face each other,
-      // whatever sides the transition keeps for the canvas it is drawn on in full (D76).
-      const facing =
-        source.startsWith('stub:') || target.startsWith('stub:') ? facingSides(rectOf(source), rectOf(target)) : null
-      // An edge takes its source's branch colour; from a group, its outgoing branch.
-      const sourceNode = byId.get(t.source_id)
-      const colour = sourceNode
-        ? branchColour(sourceNode.branch_id ?? byId.get(t.target_id)?.branch_id ?? null)
-        : branchColour(groupsById.get(t.source_id)?.outgoing_branch_id ?? null)
-      const same = between.get(`${source}>${target}`)
-      if (same?.data) {
-        const merged = same.data
-        merged.ids.push(t.id)
-        if (isTs(t.target_id)) merged.intoTs.push(t.id)
-        merged.colour = merged.colour === colour ? colour : NO_BRANCH
-        merged.direct &&= t.direct
-        merged.crossBranch &&= t.cross_branch
-        merged.faded &&= FADED_STATUSES.has(t.status)
-        for (const s of speciesChips(t)) if (!merged.species.some((x) => x.text === s.text)) merged.species.push(s)
-        merged.scanPaths.push(...(t.scan_paths ?? []))
-        if (t.review === 'open') merged.proposal ??= { id: t.id, confidence: t.confidence ?? 'low' }
-        merged.warnings.push(...t.warnings.map((w) => `${w.code}: ${w.message}`))
-        same.ariaLabel = `${merged.ids.length} transitions`
-        same.markerEnd = { type: MarkerType.ArrowClosed, color: merged.colour, width: 16, height: 16 }
-        continue
-      }
-      const drawn: Edge<TransitionData> = {
-        id: t.id,
-        source,
-        target,
-        // D76, A24: a line standing for several transitions uses the first one's sides.
-        sourceHandle: facing?.source_side ?? t.source_side,
-        targetHandle: facing?.target_side ?? t.target_side,
-        type: 'transition',
-        ariaLabel: `Transition${t.direct ? ' (no TS)' : ''}`,
-        selected: false,
-        markerEnd: { type: MarkerType.ArrowClosed, color: colour, width: 16, height: 16 },
-        data: {
-          ids: [t.id],
-          representative: null,
-          colour,
-          direct: t.direct,
-          crossBranch: t.cross_branch,
-          status: t.status,
-          faded: FADED_STATUSES.has(t.status),
-          energy: null,
-          intoTs: isTs(t.target_id) ? [t.id] : [],
-          species: speciesChips(t),
-          warnings: t.warnings.map((w) => `${w.code}: ${w.message}`),
-          scanPaths: [...(t.scan_paths ?? [])],
-          paths: null,
-          proposal: t.review === 'open' ? { id: t.id, confidence: t.confidence ?? 'low' } : null,
-        },
-      }
-      between.set(`${source}>${target}`, drawn)
-      edges.push(drawn)
-    }
-    // D70: a line standing for several transitions shows the energy of the one between the
-    // representatives: at each end that is a collapsed group, the transition must start or
-    // end at the group's representative (or at the group itself). None such: no energy.
-    const transitionsById = new Map(data.transitions.map((t) => [t.id, t]))
-    const atRepresentative = (end: string, box: string) => {
-      // D193: a sub-investigation's box has no energy (Q59), so neither has a line it merges.
-      if (subs.some((sub) => sub.id === box) || box.startsWith('stub:')) return false
-      const group = groupsById.get(box)
-      return !group || end === box || (group.representative_id !== null && group.representative_id === end)
-    }
-    for (const e of edges) {
-      if (!e.data || e.data.ids.length < 2) continue
-      e.data.representative =
-        e.data.ids.find((id) => {
-          const t = transitionsById.get(id)
-          return !!t && atRepresentative(t.source_id, e.source) && atRepresentative(t.target_id, e.target)
-        }) ?? null
-    }
-    return { flowNodes: result, flowEdges: edges, origins }
-  }, [data, mode, nodeEnergySource, populations, filters, expanded, colours, stepNames, toggleGroup, groupLayout, groupOrder, notesByNode, noteActions, canvasId, openSub])
-
-  // FR-EN-02: ΔX = X(target) − X(source) on each edge, or n/a (EN-3). D121: the scan path
-  // chips, in the energy unit, are always shown (A68) and never feed ΔX.
-  const energyEdges = useMemo(() => {
-    const view = energy.view
-    const showEnergy = energy.showEdges && !!view
-    if (!showEnergy && !plainEdges.some((e) => e.data?.scanPaths.length)) return plainEdges
-    const chip = (d: TransitionData) => (d.scanPaths.length ? pathChip(d.scanPaths, energy.settings) : null)
-    const edgeEnergy = ({ ids, representative, intoTs }: TransitionData): EdgeEnergy | null => {
-      if (!view) return null
-      // A24, D70: a line standing for several edges shows the representatives' edge, if any.
-      const id = ids.length === 1 ? ids[0] : representative
-      const found = id ? view.edges[id] : undefined
-      if (!id || !found) return null
-      // D176: ΔX into a transition state is that step's barrier, ΔG‡.
-      const barrier = intoTs.includes(id)
-      const type = `Δ${energy.type}${barrier ? '‡' : ''}`
-      const note =
-        (barrier ? ', the barrier into a transition state' : '') +
-        (ids.length > 1 ? ' (the transition between the representatives)' : '')
-      return found.delta === null
-        ? {
-            type,
-            value: null,
-            title: (found.message ?? 'one end has no value at this level and type') + note,
-            barrier,
-          }
-        : {
-            type,
-            // D175, D176: a real minus sign, as on the cards.
-            value: formatDelta(found.delta, energy.settings).replace(/^-/, '−'),
-            // D249: what the free species joining or leaving here say of their calculations.
-            title: (energy.settings?.energy_unit ?? 'kcal/mol') + note + (found.check ? `. ⚠ ${found.check}` : ''),
-            barrier,
-          }
-    }
-    return plainEdges.map((e) => ({
-      ...e,
-      data: { ...e.data!, energy: showEnergy ? edgeEnergy(e.data!) : null, paths: chip(e.data!) },
-    }))
-  }, [plainEdges, energy])
+  const energyEdges = useMemo(() => edgesWithEnergy(plainEdges, energy), [plainEdges, energy])
 
   // The selection: a click makes new objects only of the boxes and the arrow it selects; every
   // other one, and every card's data, is kept as it was, so their memoised components and React
   // Flow's own copies are not drawn again. A multi-selection holds nodes, groups and boxes.
-  const flowNodes = useMemo(() => {
-    const chosen = new Set(multi)
-    return plainNodes.map((n) => {
-      const kind = n.type === 'stub' ? null : kindOf(n)
-      const selected = kind !== null && (chosen.has(n.id) || (selection?.kind === kind && selection.id === n.id))
-      return selected ? { ...n, selected } : n
-    })
-  }, [plainNodes, selection, multi])
-  // A line standing for several transitions (A24) is selected with any of them.
-  const flowEdges = useMemo(() => {
-    if (selection?.kind !== 'edge') return energyEdges
-    return energyEdges.map((e) => (e.data?.ids.includes(selection.id) ? { ...e, selected: true } : e))
-  }, [energyEdges, selection])
+  const flowNodes = useMemo(() => withSelectedNodes(plainNodes, selection, multi), [plainNodes, selection, multi])
+  const flowEdges = useMemo(() => withSelectedEdge(energyEdges, selection), [energyEdges, selection])
+  return { flowNodes, flowEdges, plainEdges, origins }
+}
 
-  // Local copy so dragging is smooth; replaced whenever the records change.
+/** A local copy of the cards, so dragging is smooth; replaced whenever the records change. */
+function useDraggedNodes(flowNodes: FlowNode[], flow: ReturnType<typeof useReactFlow>) {
+  const updateNodeInternals = useUpdateNodeInternals()
   const [nodes, setNodes] = useState<FlowNode[]>(flowNodes)
   const [shown, setShown] = useState(flowNodes)
   if (shown !== flowNodes) {
@@ -1439,13 +1916,13 @@ function CanvasView({
     // Keep each node's measured size: React Flow hides a node until it has one, and a node
     // whose size did not change is never measured again.
     setNodes((current) => {
-      const before = new Map(current.map((n) => [n.id, n]))
-      return flowNodes.map((n) => {
-        const old = before.get(n.id)
-        if (!old?.measured) return n
+      const before = new Map(current.map((node) => [node.id, node]))
+      return flowNodes.map((node) => {
+        const old = before.get(node.id)
+        if (!old?.measured) return node
         // A card that changed in nothing else (another was clicked) stays the same object, so
         // React Flow does not draw it again.
-        return sameButMeasured(old, n) ? old : { ...n, measured: old.measured }
+        return sameButMeasured(old, node) ? old : { ...node, measured: old.measured }
       })
     })
   }
@@ -1456,9 +1933,9 @@ function CanvasView({
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
       const stale = nodes
-        .map((n) => flow.getInternalNode(n.id))
-        .filter((n) => n && !n.hidden && !n.internals.handleBounds)
-        .map((n) => n!.id)
+        .map((node) => flow.getInternalNode(node.id))
+        .filter((node) => node && !node.hidden && !node.internals.handleBounds)
+        .map((node) => node!.id)
       if (stale.length) updateNodeInternals(stale)
     })
     return () => cancelAnimationFrame(frame)
@@ -1468,16 +1945,19 @@ function CanvasView({
     (changes: NodeChangeset) => setNodes((current) => changes.applyTo(current)),
     [],
   )
+  return { nodes, setNodes, onNodesChange }
+}
 
-  // The canvas is aria-busy while a fit or centring it started itself is waiting or running, so
-  // nothing is aimed at a card that is about to move (the UI tests' canvasSettled waits for it).
-  // Set on the element, not through state, so the canvas is not drawn again for it.
+/** The canvas is aria-busy while a fit or centring it started itself is waiting or running, so
+ * nothing is aimed at a card that is about to move (the UI tests' canvasSettled waits for it).
+ * Set on the element, not through state, so the canvas is not drawn again for it. */
+function useBusyMoves(wrapper: RefObject<HTMLDivElement | null>) {
   const moves = useRef(0)
   const moving = useCallback((by: number) => {
     moves.current += by
     if (moves.current) wrapper.current?.setAttribute('aria-busy', 'true')
     else wrapper.current?.removeAttribute('aria-busy')
-  }, [])
+  }, [wrapper])
   const move = useCallback(
     (go: () => Promise<unknown>) => {
       moving(1)
@@ -1485,9 +1965,18 @@ function CanvasView({
     },
     [moving],
   )
+  return { moving, move }
+}
 
-  // A card just made (an import, Add node) is not in the flow yet when its centring is asked
-  // for, so the request waits for the cards to change.
+type CentreInput = Pick<CanvasViewProps, 'focus' | 'onFocused'> & {
+  nodes: FlowNode[]
+  flow: ReturnType<typeof useReactFlow>
+  move: ReturnType<typeof useBusyMoves>['move']
+}
+
+/** Centres the card the app asks for. A card just made (an import, Add node) is not in the flow
+ * yet when its centring is asked for, so the request waits for the cards to change. */
+function useCentreOnFocus({ focus, onFocused, nodes, flow, move }: CentreInput) {
   const focused = useRef<typeof focus>(null)
   useLayoutEffect(() => {
     if (!focus || focused.current === focus) return
@@ -1500,198 +1989,223 @@ function CanvasView({
     const height = internal.measured.height ?? 60
     move(() => flow.setCenter(x + width / 2, y + height / 2, { zoom: Math.max(flow.getZoom(), 1), duration: 300 }))
   }, [focus, onFocused, nodes, flow, move])
+}
 
-  const position = (event: { clientX: number; clientY: number }) =>
-    flow.screenToFlowPosition({ x: event.clientX, y: event.clientY })
+/** D193: a canvas switched to (Open, the breadcrumb, Esc) is fitted into view once drawn.
+ * Busy from the switch itself (a layout effect, so in the same frame as the new canvas). */
+function useFitOnCanvasSwitch(
+  canvasId: string | null,
+  flow: ReturnType<typeof useReactFlow>,
+  moving: ReturnType<typeof useBusyMoves>['moving'],
+) {
+  const shownCanvas = useRef(canvasId)
+  useLayoutEffect(() => {
+    if (shownCanvas.current === canvasId) return
+    shownCanvas.current = canvasId
+    moving(1)
+    let waiting = true
+    const timer = setTimeout(() => {
+      waiting = false
+      void flow.fitView({ ...FIT_VIEW, duration: 200 }).finally(() => moving(-1))
+    }, 80)
+    return () => {
+      clearTimeout(timer)
+      if (waiting) moving(-1)
+    }
+  }, [canvasId, flow, moving])
+}
 
-  // The Controls' fit (everything), and the toolbar's Fit (the selection).
-  const fitAll = () => flow.fitView({ ...FIT_VIEW, duration: 300 })
-  const fitSelection = () => flow.fitView({ nodes: flow.getNodes().filter((n) => n.selected), duration: 300, maxZoom: 1.5 })
-  /**
-   * D199: Tidy the selection (two or more boxes on the open canvas), else everything on it. The
-   * boxes are the cards drawn at the top of the open canvas at their measured size: a group or an
-   * expanded sub-investigation moves whole, so its inside keeps its own layout; rim stubs are
-   * not records of this canvas and stay out. The cards not tidied stay put and are kept clear of.
-   * D207: the same boxes and rules for the springs layout, loaded when first used.
-   */
-  const tidyUp = async (all: boolean, layout: TidyMode = 'columns') => {
-    if (!onTidy) return
-    const drawn = flow.getNodes()
-    const byId = new Map(drawn.map((n) => [n.id, n]))
-    const topOf = (id: string) => {
-      let node = byId.get(id)
-      while (node?.parentId) node = byId.get(node.parentId)
-      return node
-    }
-    const top = drawn.filter((n) => !n.parentId && !n.hidden && n.type !== 'stub')
-    const chosen = new Set(drawn.filter((n) => n.selected).map((n) => topOf(n.id)?.id))
-    const some = !all && top.filter((n) => chosen.has(n.id)).length >= 2
-    const stepOrder = new Map(data.steps.map((s, i) => [s.id, i]))
-    const place = (stepId: string | null | undefined) => (stepId ? (stepOrder.get(stepId) ?? null) : null)
-    const groupsById = new Map(data.groups.map((g) => [g.id, g]))
-    const subs = subsOf(data)
-    const stepOf = (n: FlowNode): number | null => {
-      if (n.type === 'cgroup') return place((n.data as GroupData).group.step_id)
-      if (n.type === 'csub') {
-        // A box takes the earliest step of what is inside it, at any depth.
-        const inside = [...data.nodes, ...data.groups]
-          .filter((r) => r.canvas_id && isWithin(subs, r.canvas_id, n.id))
-          .map((r) => place(r.step_id))
-          .filter((p): p is number => p !== null)
-        return inside.length ? Math.min(...inside) : null
-      }
-      const { node, standsFor } = n.data as StructureData
-      return place(standsFor ? groupsById.get(standsFor)?.step_id : node.step_id)
-    }
-    const boxes: TidyBox[] = top.map((n) => {
-      const measured = flow.getInternalNode(n.id)?.measured
-      const styled = (v: unknown) => (typeof v === 'number' ? v : undefined)
-      return {
-        id: n.id,
-        x: n.position.x,
-        y: n.position.y,
-        w: measured?.width ?? styled(n.style?.width) ?? NODE_WIDTH,
-        h: measured?.height ?? styled(n.style?.height) ?? CARD_HEIGHT[mode],
-        step: stepOf(n),
-        moves: !some || chosen.has(n.id),
-      }
-    })
-    const links = plainEdges.flatMap((e) => {
-      const source = topOf(e.source)?.id
-      const target = topOf(e.target)?.id
-      if (!source || !target) return []
-      const link: TidyLink = { source, target }
-      if (isSide(e.sourceHandle)) link.sourceSide = e.sourceHandle
-      if (isSide(e.targetHandle)) link.targetSide = e.targetHandle
-      return [link]
-    })
-    let placed: Positions
-    try {
-      if (layout === 'columns') placed = tidy(boxes, links)
-      else if (springLayout) placed = await springLayout(boxes, links, layout === 'settle')
-      else return
-    } catch (err) {
-      onError(`Could not tidy the canvas: ${String(err)}`)
+/** What the toolbar and the app's requests can ask of the canvas. */
+type CanvasActions = {
+  flow: ReturnType<typeof useReactFlow>
+  tidyUp: (all: boolean, layout?: TidyMode) => Promise<void>
+  fitAll: () => Promise<boolean>
+  fitSelection: () => Promise<boolean>
+  exportImage: (what: ImageArea, format: ImageFormat, hand?: (name: string, url: string) => void) => Promise<void>
+  onImage?: (name: string, url: string) => void
+}
+
+/** Does what a request to the canvas says. */
+function runCanvasAction(action: string, { flow, tidyUp, fitAll, fitSelection, exportImage, onImage }: CanvasActions) {
+  // "tidy" (the selection, else everything) or "tidy-all", with ":mode" (step columns without).
+  const [what, layout] = action.split(':') as [string, TidyMode | undefined]
+  if (what === 'tidy' || what === 'tidy-all') void tidyUp(what === 'tidy-all', layout ?? 'columns')
+  // D226: "image:full:png", handed to the app rather than downloaded.
+  // "export:…" is the same image saved as a download, as the Export menu does (D330).
+  else if (what === 'image' || what === 'export') {
+    const [, part, format] = action.split(':')
+    const hand = what === 'image' ? onImage : undefined
+    void exportImage(part === 'viewport' ? 'viewport' : 'full', format === 'svg' ? 'svg' : 'png', hand)
+  }
+  else if (action.startsWith('fit:'))
+    void flow.fitView({ nodes: action.slice(4).split(',').map((id) => ({ id })), duration: 300, maxZoom: 1.5 })
+  else if (action === 'fit-all' || (action === 'fit' && !flow.getNodes().some((node) => node.selected))) void fitAll()
+  else if (action === 'fit') void fitSelection()
+}
+
+/** Files dragged onto the canvas: whether some are over it, and what dropping them does. */
+function useFileDrop(props: CanvasViewProps, flow: ReturnType<typeof useReactFlow>, readOnly: boolean) {
+  const [dragging, setDragging] = useState(false)
+  const dropTarget = (event: DragEvent) => {
+    const element = (event.target as HTMLElement).closest('.react-flow__node')
+    const id = element?.getAttribute('data-id') ?? null
+    return id && props.data.nodes.some((node) => node.id === id) ? id : null
+  }
+  const onDragOver = (event: DragEvent) => {
+    if (readOnly || !event.dataTransfer.types.includes('Files')) return
+    event.preventDefault()
+    setDragging(true)
+  }
+  const onDragLeave = () => setDragging(false)
+  const onDrop = (event: DragEvent) => {
+    event.preventDefault()
+    setDragging(false)
+    if (readOnly) return
+    const files = Array.from(event.dataTransfer.files)
+    if (files.length) props.onDropFiles(files, dropTarget(event), flowPosition(flow, event))
+  }
+  return { dragging, onDragOver, onDragLeave, onDrop }
+}
+
+/** Where on the canvas a point of the window is. */
+function flowPosition(flow: ReturnType<typeof useReactFlow>, event: { clientX: number; clientY: number }) {
+  return flow.screenToFlowPosition({ x: event.clientX, y: event.clientY })
+}
+
+/** React Flow's click handlers, and the proposal badge's: what a click selects or opens. They
+ * are stable, so React Flow copies no new one into its store. */
+function useClickHandlers({ onSelect, onToggleNode, onOpenSub, onOpenRecord }: CanvasViewProps) {
+  const onNodeClick = useStable((event: MouseEvent, node: FlowNode) => {
+    // D193: a stub at the rim stands for a record outside the open sub-investigation.
+    if (node.type === 'stub') {
+      onOpenRecord?.(node.id.slice('stub:'.length))
       return
     }
-    // Saved under the record each box stands for: a node drawn in place of its group moves the group (A23).
-    const record = (id: string) => (byId.get(id)?.data as { standsFor?: string } | undefined)?.standsFor ?? id
-    const before: Positions = {}
-    const after: Positions = {}
-    for (const b of boxes) {
-      const to = placed[b.id]
-      if (!to || (Math.abs(to.x - b.x) < 0.5 && Math.abs(to.y - b.y) < 0.5)) continue
-      before[record(b.id)] = { x: b.x, y: b.y }
-      after[record(b.id)] = to
+    // A click with Ctrl, Cmd or Shift adds to the selection instead of replacing it; a
+    // group can be part of it too, to add nodes to the group (A20).
+    if (event.ctrlKey || event.metaKey || event.shiftKey) {
+      onToggleNode(node.id)
+      return
     }
-    // D207: with springs the boxes sit at every angle, so each arrow between two tidied boxes is
-    // turned to leave and arrive on the sides that face each other.
-    let sides: TidySides | undefined
-    if (layout !== 'columns') {
-      sides = { before: {}, after: {} }
-      const moved = new Set(boxes.filter((b) => b.moves).map((b) => b.id))
-      const rect = new Map(boxes.map((b) => [b.id, { ...b, ...(placed[b.id] ?? {}) }]))
-      const transitions = new Map(data.transitions.map((t) => [t.id, t]))
-      for (const e of plainEdges) {
-        const source = topOf(e.source)?.id
-        const target = topOf(e.target)?.id
-        if (!source || !target || source === target || !moved.has(source) || !moved.has(target)) continue
-        const facing = facingSides(rect.get(source)!, rect.get(target)!)
-        for (const id of e.data?.ids ?? [e.id]) {
-          const t = transitions.get(id)
-          if (!t || (t.source_side === facing.source_side && t.target_side === facing.target_side)) continue
-          sides.before[id] = { source_side: t.source_side, target_side: t.target_side }
-          sides.after[id] = facing
-        }
-      }
-    }
-    onTidy(before, after, sides)
-  }
+    onSelect({ kind: kindOf(node), id: node.id })
+  })
+  const onNodeDoubleClick = useStable((_: MouseEvent, node: FlowNode) => {
+    // A128: a double-click opens a box's canvas.
+    if (node.type === 'csub') onOpenSub?.(node.id)
+  })
+  const onEdgeClick = useStable((_: MouseEvent, edge: Edge) => onSelect({ kind: 'edge', id: edge.id }))
+  const proposalClick = useStable((id: string) => onSelect({ kind: 'edge', id }))
+  const onPaneClick = useStable(() => onSelect(null))
+  return { flowProps: { onNodeClick, onNodeDoubleClick, onEdgeClick, onPaneClick }, proposalClick }
+}
 
+/** React Flow's right-click handlers, which ask the app for a menu. */
+function useContextMenuHandlers(onContextMenu: CanvasContextMenu | undefined, flow: ReturnType<typeof useReactFlow>) {
   const menuAt = (event: { clientX: number; clientY: number; preventDefault: () => void }, target: CanvasTarget) => {
     if (!onContextMenu) return
     event.preventDefault()
     onContextMenu(target, { x: event.clientX, y: event.clientY })
   }
-
-  /** The canvas drawn as an image (a data URL): what the window shows, or all of it. */
-  const imageUrl = async (what: 'viewport' | 'full', format: 'png' | 'svg'): Promise<string> => {
-    const viewport = wrapper.current?.querySelector<HTMLElement>('.react-flow__viewport')
-    if (!viewport || !wrapper.current) throw new Error('the canvas is not drawn')
-    let width = wrapper.current.clientWidth
-    let height = wrapper.current.clientHeight
-    let transform = flow.getViewport()
-    if (what === 'full') {
-      const bounds = getNodesBounds(flow.getNodes())
-      width = Math.min(8000, Math.max(400, Math.ceil(bounds.width * 1.1)))
-      height = Math.min(8000, Math.max(300, Math.ceil(bounds.height * 1.1)))
-      transform = getViewportForBounds(bounds, width, height, 0.1, 2, '2.4%')
-    }
-    const options = {
-      backgroundColor: colourToken('--bg'), // D185: as the canvas is shown
-      width,
-      height,
-      pixelRatio: format === 'png' ? 2 : 1,
-      style: {
-        width: `${width}px`,
-        height: `${height}px`,
-        transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.zoom})`,
-      },
-    }
-    return format === 'png' ? toPng(viewport, options) : toSvg(viewport, options)
+  return {
+    onNodeContextMenu: useStable((event: MouseEvent, node: FlowNode) => {
+      if (node.type === 'stub') return event.preventDefault()
+      menuAt(event, { kind: kindOf(node), id: node.id })
+    }),
+    onEdgeContextMenu: useStable((event: MouseEvent, edge: Edge) => menuAt(event, { kind: 'edge', id: edge.id })),
+    onSelectionContextMenu: useStable((event: MouseEvent) => menuAt(event, { kind: 'selection' })),
+    onPaneContextMenu: useStable((event: MouseEvent | globalThis.MouseEvent) =>
+      menuAt(event, { kind: 'pane', at: flowPosition(flow, event) }),
+    ),
   }
-  // The Export menu saves it as a download; D226: one Claude asked for goes to the app instead.
-  const exportImage = (what: 'viewport' | 'full', format: 'png' | 'svg', hand?: (name: string, url: string) => void) =>
-    imageUrl(what, format).then(
-      (url) => (hand ?? ((name, made) => download(made, name)))(`canvas-${what}.${format}`, url),
-      (err: unknown) => onError(`Could not export the image: ${String(err)}`),
-    )
+}
 
-  useRequest(asked, 'canvas', (action) => {
-    // "tidy" (the selection, else everything) or "tidy-all", with ":mode" (step columns without).
-    const [what, layout] = action.split(':') as [string, TidyMode | undefined]
-    if (what === 'tidy' || what === 'tidy-all') void tidyUp(what === 'tidy-all', layout ?? 'columns')
-    // D226: "image:full:png", handed to the app rather than downloaded.
-    // "export:…" is the same image saved as a download, as the Export menu does (D330).
-    else if (what === 'image' || what === 'export') {
-      const [, part, format] = action.split(':')
-      const hand = what === 'image' ? onImage : undefined
-      void exportImage(part === 'viewport' ? 'viewport' : 'full', format === 'svg' ? 'svg' : 'png', hand)
-    }
-    else if (action.startsWith('fit:'))
-      void flow.fitView({ nodes: action.slice(4).split(',').map((id) => ({ id })), duration: 300, maxZoom: 1.5 })
-    else if (action === 'fit-all' || (action === 'fit' && !flow.getNodes().some((n) => n.selected))) void fitAll()
-    else if (action === 'fit') void fitSelection()
+/** React Flow's handlers for a box selection (Shift-drag); single clicks are handled by the
+ * click handlers, so the app owns the selection. */
+function useBoxSelection(flow: ReturnType<typeof useReactFlow>, onMultiSelect: CanvasViewProps['onMultiSelect']) {
+  return useStable(() => {
+    const ids = flow
+      .getNodes()
+      .filter((node) => node.selected)
+      .map((node) => node.id)
+    if (ids.length) onMultiSelect(ids)
   })
+}
 
-  // UI5 (D174): icon and short label, the full name in the tooltip. D180: in the app they sit in
-  // the canvas toolbar above, drawn there through a portal so they keep this canvas's view.
-  const toolClass = tools === undefined ? undefined : 'quiet'
-  const canvasTools = (
+/** React Flow's handlers for drawing a new arrow and for moving an arrow's end. */
+function useArrowHandlers({ onConnect, onMoveEnds, onError }: CanvasViewProps) {
+  const connect = useStable((connection: Connection) => {
+    if (connection.source && connection.target) onConnect(connection.source, connection.target, sides(connection))
+  })
+  const reconnect = useStable((old: Edge, connection: Connection) => {
+    // A29: dragging an arrow's end moves it to another side of the same box. Moving it to
+    // another box would make it a different transition, so that is refused.
+    if (connection.source !== old.source || connection.target !== old.target) {
+      onError("An arrow's end can only move to another side of the same box. To join other boxes, draw a new transition.")
+      return
+    }
+    const ids = (old.data as TransitionData | undefined)?.ids ?? [old.id]
+    onMoveEnds(ids, sides(connection))
+  })
+  return { onConnect: connect, onReconnect: reconnect }
+}
+
+/** Saves where cards were dragged to. `origins` are the expanded boxes' own layouts. */
+function useSaveDragged(origins: Map<string, Point>, onPositions: CanvasViewProps['onPositions']) {
+  return useStable((_: unknown, __: FlowNode, dragged: FlowNode[]) => {
+    const moved: Record<string, { x: number; y: number }> = {}
+    for (const card of dragged) {
+      // D193: a card inside an expanded box moves in the box's own layout.
+      const origin = card.parentId ? origins.get(card.parentId) : { x: 0, y: 0 }
+      if (!origin) continue // a group's member, placed by its group
+      // A node drawn in place of its group moves the group (A23).
+      const id = (card.data as { standsFor?: string }).standsFor ?? card.id
+      moved[id] = { x: card.position.x + origin.x, y: card.position.y + origin.y }
+    }
+    if (Object.keys(moved).length) onPositions(moved)
+  })
+}
+
+// ---- Toolbar and overlays ----
+
+type ToolsProps = Pick<CanvasViewProps, 'onUndoTidy' | 'groupsToOpen' | 'onGroupsOpen'> & {
+  /** Whether the buttons float over the canvas, rather than sit in the app's toolbar. */
+  floating: boolean
+  onFit: () => void
+  /** Tidy the selection, else everything; none where the canvas cannot be tidied. */
+  onTidyUp?: (layout: TidyMode) => void
+  onExport: CanvasActions['exportImage']
+}
+
+/** UI5 (D174): Fit, Tidy, Undo tidy, Expand groups and Export: icon and short label, the full
+ * name in the tooltip. D180: in the app they sit in the canvas toolbar above, drawn there through
+ * a portal so they keep this canvas's view. */
+function CanvasTools({ floating, onFit, onTidyUp, onUndoTidy, groupsToOpen, onGroupsOpen, onExport }: ToolsProps) {
+  const toolClass = floating ? undefined : 'quiet'
+  return (
     <>
       <button
         className={toolClass}
         title="Fit to selection"
         aria-label="Fit to selection"
-        onClick={() => void fitSelection()}
+        onClick={onFit}
       >
         <Icon name="fit" />
         <span className="tb-label">Fit</span>
       </button>
-      {onTidy && !readOnly && (
+      {onTidyUp && (
         <Menu
           label="Tidy"
           buttonClass={toolClass}
           buttonLabel="Tidy ▾"
           title="Tidy: lay out the selection, or the whole canvas, with no overlaps"
-          items={TIDY_MODES.map(({ mode: layout, label, title }) => ({ label, title, onSelect: () => void tidyUp(false, layout) }))}
+          items={TIDY_MODES.map(({ mode: layout, label, title }) => ({ label, title, onSelect: () => onTidyUp(layout) }))}
         >
           <Icon name="tidy" />
           <span className="tb-label">Tidy</span>
           <Icon name="chevron" />
         </Menu>
       )}
-      {onUndoTidy && !readOnly && (
+      {onUndoTidy && (
         <button className={toolClass} title="Undo tidy: put the cards back where they were" aria-label="Undo tidy" onClick={onUndoTidy}>
           <Icon name="undo" />
           <span className="tb-label">Undo tidy</span>
@@ -1714,10 +2228,10 @@ function CanvasView({
         buttonLabel="Export image ▾"
         title="Export image"
         items={[
-          { label: 'Visible area as PNG', onSelect: () => exportImage('viewport', 'png') },
-          { label: 'Whole canvas as PNG', onSelect: () => exportImage('full', 'png') },
-          { label: 'Visible area as SVG', onSelect: () => exportImage('viewport', 'svg') },
-          { label: 'Whole canvas as SVG', onSelect: () => exportImage('full', 'svg') },
+          { label: 'Visible area as PNG', onSelect: () => onExport('viewport', 'png') },
+          { label: 'Whole canvas as PNG', onSelect: () => onExport('full', 'png') },
+          { label: 'Visible area as SVG', onSelect: () => onExport('viewport', 'svg') },
+          { label: 'Whole canvas as SVG', onSelect: () => onExport('full', 'svg') },
         ]}
       >
         <Icon name="download" />
@@ -1726,179 +2240,166 @@ function CanvasView({
       </Menu>
     </>
   )
+}
 
-  // D193: nothing drawn on the open canvas itself (its rim stubs aside).
-  const emptyHere =
-    !data.nodes.some((n) => (n.canvas_id ?? null) === canvasId && !n.on_edge) &&
-    !data.groups.some((g) => (g.canvas_id ?? null) === canvasId) &&
+/** D193: whether nothing is drawn on the open canvas itself (its rim stubs aside). */
+function isEmptyCanvas(data: CanvasData, canvasId: string | null): boolean {
+  return (
+    !data.nodes.some((node) => (node.canvas_id ?? null) === canvasId && !node.on_edge) &&
+    !data.groups.some((group) => (group.canvas_id ?? null) === canvasId) &&
     !subsOf(data).some((sub) => sub.parent_id === canvasId)
-  // D193: a canvas switched to (Open, the breadcrumb, Esc) is fitted into view once drawn.
-  // Busy from the switch itself (a layout effect, so in the same frame as the new canvas).
-  const shownCanvas = useRef(canvasId)
-  useLayoutEffect(() => {
-    if (shownCanvas.current === canvasId) return
-    shownCanvas.current = canvasId
-    moving(1)
-    let waiting = true
-    const timer = setTimeout(() => {
-      waiting = false
-      void flow.fitView({ ...FIT_VIEW, duration: 200 }).finally(() => moving(-1))
-    }, 80)
-    return () => {
-      clearTimeout(timer)
-      if (waiting) moving(-1)
-    }
-  }, [canvasId, flow, moving])
-
-  const dropTarget = (event: DragEvent) => {
-    const element = (event.target as HTMLElement).closest('.react-flow__node')
-    const id = element?.getAttribute('data-id') ?? null
-    return id && data.nodes.some((n) => n.id === id) ? id : null
-  }
-
-  // React Flow's handlers, stable (see pathChipClick above).
-  const onNodeClick = useStable((event: MouseEvent, node: FlowNode) => {
-    // D193: a stub at the rim stands for a record outside the open sub-investigation.
-    if (node.type === 'stub') {
-      onOpenRecord?.(node.id.slice('stub:'.length))
-      return
-    }
-    // A click with Ctrl, Cmd or Shift adds to the selection instead of replacing it; a
-    // group can be part of it too, to add nodes to the group (A20).
-    if (event.ctrlKey || event.metaKey || event.shiftKey) {
-      onToggleNode(node.id)
-      return
-    }
-    onSelect({ kind: kindOf(node), id: node.id })
-  })
-  const onNodeDoubleClick = useStable((_: MouseEvent, node: FlowNode) => {
-    // A128: a double-click opens a box's canvas.
-    if (node.type === 'csub') onOpenSub?.(node.id)
-  })
-  const onEdgeClick = useStable((_: MouseEvent, edge: Edge) => onSelect({ kind: 'edge', id: edge.id }))
-  const proposalClick = useStable((id: string) => onSelect({ kind: 'edge', id }))
-  const onPaneClick = useStable(() => onSelect(null))
-  const onNodeContextMenu = useStable((event: MouseEvent, node: FlowNode) => {
-    if (node.type === 'stub') return event.preventDefault()
-    menuAt(event, { kind: kindOf(node), id: node.id })
-  })
-  const onEdgeContextMenu = useStable((event: MouseEvent, edge: Edge) => menuAt(event, { kind: 'edge', id: edge.id }))
-  const onSelectionContextMenu = useStable((event: MouseEvent) => menuAt(event, { kind: 'selection' }))
-  const onPaneContextMenu = useStable((event: MouseEvent | globalThis.MouseEvent) =>
-    menuAt(event, { kind: 'pane', at: position(event) }),
   )
-  // D330: React Flow takes Enter, Space and Escape on a focused card or arrow for its own
-  // selection only; the app's follows as a click would.
-  const onElementKey = (event: ReactKeyboardEvent) => {
-    const element = event.target as HTMLElement
-    const isNode = element.classList.contains('react-flow__node')
-    if (!isNode && !element.classList.contains('react-flow__edge')) return
-    if (event.key === 'Escape') {
-      if (dialogOpen() || document.querySelector('[role="menu"]')) return
-      if (selection || multi.length) {
-        // As a click on the empty canvas; Esc does no more than that (it may also go up, D193).
-        event.stopPropagation()
-        event.preventDefault()
-        onPaneClick()
-      } else setNodes(flowNodes) // React Flow may have selected the card it was pressed on
-      return
-    }
-    if (event.key !== 'Enter' && event.key !== ' ') return
-    const id = element.getAttribute('data-id')
-    const node = isNode ? flow.getNode(id ?? '') : undefined
-    const edge = isNode ? undefined : flow.getEdge(id ?? '')
-    const adding = event.ctrlKey || event.metaKey || event.shiftKey
-    // Space on the one selected card is left to the app: it opens the 3D view (D184).
-    if (event.key === ' ' && !adding && !multi.length && node?.selected) return
-    // Not also the app's Space, which would act on what this has only just selected.
-    event.stopPropagation()
-    event.preventDefault()
-    if (node) onNodeClick(event as unknown as MouseEvent, node)
-    else if (edge) onEdgeClick(event as unknown as MouseEvent, edge)
+}
+
+/** What an open sub-investigation with nothing in it says. */
+function EmptySubCanvas({ readOnly }: { readOnly: boolean }) {
+  return (
+    <div className="canvas-empty">
+      <EmptyState icon="layers" title="This sub-investigation is empty">
+        Move nodes, groups or other sub-investigations into it with Move to… on their menus
+        {readOnly ? '.' : ', or double-click here to add a node.'}
+      </EmptyState>
+    </div>
+  )
+}
+
+type EmptyMainProps = Pick<CanvasViewProps, 'onImport'> & { readOnly: boolean; onAddFirst: () => void }
+
+/** What an investigation with nothing on its main canvas says, with ways to start. */
+function EmptyMainCanvas({ readOnly, onAddFirst, onImport }: EmptyMainProps) {
+  return (
+    <div className="canvas-empty">
+      {readOnly ? (
+        <EmptyState icon="hexagon" title="This investigation has no nodes">
+          Nothing was drawn on its canvas when this copy was made.
+        </EmptyState>
+      ) : (
+        <EmptyState
+          icon="hexagon"
+          title="An empty canvas"
+          actions={
+            <>
+              <button className="primary" onClick={onAddFirst}>
+                <Icon name="plus" />
+                Add the first node
+              </button>
+              {onImport && (
+                <button onClick={onImport}>
+                  <Icon name="upload" />
+                  Import output files…
+                </button>
+              )}
+            </>
+          }
+        >
+          Each node is one structure on the mechanism: add one by hand, or import Gaussian, ORCA, xTB or CREST
+          outputs with their energies. You can also double-click the canvas to add a node there, or drop output
+          files onto it.
+        </EmptyState>
+      )}
+    </div>
+  )
+}
+
+// ---- The canvas ----
+
+/** The mechanism as a React Flow canvas: a card for each node, group and sub-investigation and
+ * an arrow for each transition, with the toolbar and the empty-canvas messages. */
+function CanvasView(props: CanvasViewProps) {
+  const { data, mode, selection, multi, onAddNode, onError, readOnly = false, tools, canvasId = null, onTidy } = props
+  const flow = useReactFlow()
+  const theme = useTheme() // D185: React Flow's own colours follow the theme
+  useLabelsFollowCards()
+  const handlers = useCardHandlers(props)
+  const wrapper = useRef<HTMLDivElement>(null)
+  const drop = useFileDrop(props, flow, readOnly)
+  // D175: handles show only on a hovered or selected card, and on every card while an arrow is drawn.
+  const connecting = useConnection((connection) => connection.inProgress)
+  const { flowNodes, flowEdges, plainEdges, origins } = useDrawnElements({ ...props, canvasId, readOnly, handlers })
+  const { nodes, setNodes, onNodesChange } = useDraggedNodes(flowNodes, flow)
+  const { moving, move } = useBusyMoves(wrapper)
+  useCentreOnFocus({ focus: props.focus, onFocused: props.onFocused, nodes, flow, move })
+
+  // The Controls' fit (everything), and the toolbar's Fit (the selection).
+  const fitAll = () => flow.fitView({ ...FIT_VIEW, duration: 300 })
+  const fitSelection = () =>
+    flow.fitView({ nodes: flow.getNodes().filter((node) => node.selected), duration: 300, maxZoom: 1.5 })
+  const tidyUp = async (all: boolean, layout: TidyMode = 'columns') => {
+    if (!onTidy) return
+    const { springLayout } = props
+    await tidyCanvas({ flow, data, mode, plainEdges, onTidy, onError, springLayout }, all, layout)
   }
-  const onSelectionEnd = useStable(() => {
-    // Box selection (Shift-drag); single clicks are handled above, so the app owns the selection.
-    const ids = flow
-      .getNodes()
-      .filter((n) => n.selected)
-      .map((n) => n.id)
-    if (ids.length) onMultiSelect(ids)
-  })
-  const connect = useStable((connection: Connection) => {
-    if (connection.source && connection.target) onConnect(connection.source, connection.target, sides(connection))
-  })
-  const reconnect = useStable((old: Edge, connection: Connection) => {
-    // A29: dragging an arrow's end moves it to another side of the same box. Moving it to
-    // another box would make it a different transition, so that is refused.
-    if (connection.source !== old.source || connection.target !== old.target) {
-      onError("An arrow's end can only move to another side of the same box. To join other boxes, draw a new transition.")
-      return
-    }
-    const ids = (old.data as TransitionData | undefined)?.ids ?? [old.id]
-    onMoveEnds(ids, sides(connection))
-  })
-  const onNodeDragStop = useStable((_: unknown, __: FlowNode, dragged: FlowNode[]) => {
-    const moved: Record<string, { x: number; y: number }> = {}
-    for (const n of dragged) {
-      // D193: a card inside an expanded box moves in the box's own layout.
-      const origin = n.parentId ? origins.get(n.parentId) : { x: 0, y: 0 }
-      if (!origin) continue // a group's member, placed by its group
-      // A node drawn in place of its group moves the group (A23).
-      const id = (n.data as { standsFor?: string }).standsFor ?? n.id
-      moved[id] = { x: n.position.x + origin.x, y: n.position.y + origin.y }
-    }
-    if (Object.keys(moved).length) onPositions(moved)
-  })
+  // The Export menu saves it as a download; D226: one Claude asked for goes to the app instead.
+  const exportImage: CanvasActions['exportImage'] = (what, format, hand) =>
+    canvasImageUrl(flow, wrapper.current, what, format).then(
+      (url) => (hand ?? ((name, made) => download(made, name)))(`canvas-${what}.${format}`, url),
+      (err: unknown) => onError(`Could not export the image: ${String(err)}`),
+    )
+  useRequest(props.asked, 'canvas', (action) =>
+    runCanvasAction(action, { flow, tidyUp, fitAll, fitSelection, exportImage, onImage: props.onImage }),
+  )
+  useFitOnCanvasSwitch(canvasId, flow, moving)
+
+  const clicks = useClickHandlers(props)
+  const menus = useContextMenuHandlers(props.onContextMenu, flow)
+  const onSelectionEnd = useBoxSelection(flow, props.onMultiSelect)
+  const arrows = useArrowHandlers(props)
+  const onNodeDragStop = useSaveDragged(origins, props.onPositions)
+
+  const addFirstNode = () => {
+    const box = wrapper.current?.getBoundingClientRect()
+    const middle = box ? { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 } : null
+    onAddNode(middle ? flowPosition(flow, middle) : { x: 0, y: 0 })
+  }
+  const canvasTools = (
+    <CanvasTools
+      floating={tools === undefined}
+      onFit={() => void fitSelection()}
+      onTidyUp={onTidy && !readOnly ? (layout) => void tidyUp(false, layout) : undefined}
+      onUndoTidy={readOnly ? undefined : props.onUndoTidy}
+      groupsToOpen={props.groupsToOpen}
+      onGroupsOpen={props.onGroupsOpen}
+      onExport={exportImage}
+    />
+  )
+  const emptyHere = isEmptyCanvas(data, canvasId)
 
   return (
     <div
       ref={wrapper}
-      className={`canvas${dragging ? ' dragging' : ''}${connecting ? ' connecting' : ''}${readOnly ? ' read-only' : ''}`}
+      className={`canvas${drop.dragging ? ' dragging' : ''}${connecting ? ' connecting' : ''}${readOnly ? ' read-only' : ''}`}
       aria-label="Canvas"
-      onKeyDown={onElementKey}
+      onKeyDown={(event) =>
+        onElementKey(event, {
+          flow, selection, multi, resetNodes: () => setNodes(flowNodes), ...clicks.flowProps,
+        })
+      }
       onDoubleClick={(event: MouseEvent) => {
         if (readOnly) return
-        if ((event.target as HTMLElement).classList.contains('react-flow__pane')) onAddNode(position(event))
+        if ((event.target as HTMLElement).classList.contains('react-flow__pane')) onAddNode(flowPosition(flow, event))
       }}
-      onDragOver={(event) => {
-        if (readOnly || !event.dataTransfer.types.includes('Files')) return
-        event.preventDefault()
-        setDragging(true)
-      }}
-      onDragLeave={() => setDragging(false)}
-      onDrop={(event) => {
-        event.preventDefault()
-        setDragging(false)
-        if (readOnly) return
-        const files = Array.from(event.dataTransfer.files)
-        if (files.length) onDropFiles(files, dropTarget(event), position(event))
-      }}
+      onDragOver={drop.onDragOver}
+      onDragLeave={drop.onDragLeave}
+      onDrop={drop.onDrop}
     >
-      <PathChipClick.Provider value={pathChipClick}>
-      <ProposalClick.Provider value={proposalClick}>
+      <PathChipClick.Provider value={handlers.pathChipClick}>
+      <ProposalClick.Provider value={clicks.proposalClick}>
       <ReactFlow
         nodes={nodes}
         edges={flowEdges}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         onNodesChange={onNodesChange}
-        onNodeClick={onNodeClick}
-        onNodeDoubleClick={onNodeDoubleClick}
-        onEdgeClick={onEdgeClick}
-        onPaneClick={onPaneClick}
-        onNodeContextMenu={onNodeContextMenu}
-        onEdgeContextMenu={onEdgeContextMenu}
-        onSelectionContextMenu={onSelectionContextMenu}
-        onPaneContextMenu={onPaneContextMenu}
+        {...clicks.flowProps}
+        {...menus}
+        {...arrows}
         onSelectionEnd={onSelectionEnd}
+        onNodeDragStop={onNodeDragStop}
         nodesDraggable={!readOnly}
         nodesConnectable={!readOnly}
         edgesReconnectable={!readOnly}
         connectionMode={ConnectionMode.Loose}
         isValidConnection={isValidConnection}
-        onConnect={connect}
-        onReconnect={reconnect}
-        onNodeDragStop={onNodeDragStop}
         deleteKeyCode={null}
         zoomOnDoubleClick={false}
         multiSelectionKeyCode={MULTI_SELECT_KEYS}
@@ -1917,52 +2418,9 @@ function CanvasView({
             {canvasTools}
           </Panel>
         )}
-        {emptyHere && canvasId !== null && (
-          <div className="canvas-empty">
-            <EmptyState icon="layers" title="This sub-investigation is empty">
-              Move nodes, groups or other sub-investigations into it with Move to… on their menus
-              {readOnly ? '.' : ', or double-click here to add a node.'}
-            </EmptyState>
-          </div>
-        )}
+        {emptyHere && canvasId !== null && <EmptySubCanvas readOnly={readOnly} />}
         {emptyHere && canvasId === null && (
-          <div className="canvas-empty">
-            {readOnly ? (
-              <EmptyState icon="hexagon" title="This investigation has no nodes">
-                Nothing was drawn on its canvas when this copy was made.
-              </EmptyState>
-            ) : (
-              <EmptyState
-                icon="hexagon"
-                title="An empty canvas"
-                actions={
-                  <>
-                    <button
-                      className="primary"
-                      onClick={() => {
-                        const box = wrapper.current?.getBoundingClientRect()
-                        const middle = box ? { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 } : null
-                        onAddNode(middle ? position(middle) : { x: 0, y: 0 })
-                      }}
-                    >
-                      <Icon name="plus" />
-                      Add the first node
-                    </button>
-                    {onImport && (
-                      <button onClick={onImport}>
-                        <Icon name="upload" />
-                        Import output files…
-                      </button>
-                    )}
-                  </>
-                }
-              >
-                Each node is one structure on the mechanism: add one by hand, or import Gaussian, ORCA, xTB or CREST
-                outputs with their energies. You can also double-click the canvas to add a node there, or drop output
-                files onto it.
-              </EmptyState>
-            )}
-          </div>
+          <EmptyMainCanvas readOnly={readOnly} onAddFirst={addFirstNode} onImport={props.onImport} />
         )}
       </ReactFlow>
       </ProposalClick.Provider>

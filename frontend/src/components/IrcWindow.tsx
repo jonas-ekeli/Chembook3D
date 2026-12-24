@@ -285,6 +285,7 @@ function IrcChart({
 
 type Source = { kind: 'path' } | { kind: 'file'; calculationId: string; file: string }
 
+// oxlint-disable-next-line complexity
 export function IrcWindow({
   node,
   nodes,

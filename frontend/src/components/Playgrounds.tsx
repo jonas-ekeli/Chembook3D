@@ -321,6 +321,7 @@ function ChangeRow({
 
 /** D235h: the review of what merging a playground brings into its original: a tick box per change,
  * grouped by node, with conflicts to decide; Preview runs it without keeping anything. */
+// oxlint-disable-next-line complexity
 export function MergePlaygroundDialog({
   folder,
   review,
@@ -495,6 +496,7 @@ function Named({ verb, after, items }: { verb: string; after: string; items: str
 
 /** D235j: confirm undoing a playground's merge from its history entry, after showing what it
  * removes, brings back and puts back, or what blocks it. */
+// oxlint-disable-next-line complexity
 export function UndoMergeDialog({
   entry,
   onClose,

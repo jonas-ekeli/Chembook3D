@@ -16,6 +16,7 @@ type Pending = { kind: 'neat' | 'molar'; solvent: string; molarity: string }
 
 /** D160: the concentration a free species' G and G_qh are taken at wherever it joins or leaves:
  * the investigation's standard state (the default), 1 M, a neat solvent or any molarity. */
+// oxlint-disable-next-line complexity
 export function SpeciesConcentration({
   node,
   settings,

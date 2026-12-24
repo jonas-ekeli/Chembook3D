@@ -8,6 +8,7 @@ export const ACTIVE_POLL = 3000
 export const IDLE_POLL = 60_000
 const EMPTY: LocalJob[] = []
 
+// oxlint-disable-next-line complexity
 export function localStatusText(job: LocalJob): string {
   switch (job.status) {
     case 'starting':
@@ -214,6 +215,7 @@ const SCAN_KINDS = { 2: 'distance', 3: 'angle', 4: 'dihedral' } as const
 /** D218: the scan of Refine geometry as the request wants it (atoms from 0), or what is wrong
  * with it. An empty start is the coordinate's current value in `atoms`; all coordinates step
  * together over the same points (a concerted scan). */
+// oxlint-disable-next-line complexity
 export function readScan(
   rows: ScanRow[],
   points: string,

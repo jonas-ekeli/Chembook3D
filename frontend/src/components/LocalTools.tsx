@@ -99,6 +99,7 @@ export function MaceControl({ tools, onTools }: { tools: LocalTools | null; onTo
   )
 }
 
+// oxlint-disable-next-line complexity
 export function InstallControl({ tools, onTools }: { tools: LocalTools | null; onTools: (t: LocalTools) => void }) {
   const [error, setError] = useState<string | null>(null)
   if (!tools) return <span className="muted">…</span>

@@ -43,6 +43,7 @@ function duration(seconds: number): string {
  * derived node, D23). */
 const FREQUENCY_METHODS = new Set(['gfn2', 'gxtb', 'stub', 'stub-saddle', 'mace-omol', 'mace-stub'])
 
+// oxlint-disable-next-line complexity
 export function RefineDialog({
   node,
   onClose,

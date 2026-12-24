@@ -85,6 +85,7 @@ export type PaletteContext = MenuContext & {
 
 /** D184: the palette's entries: the selection's commands first, then the app's; the nodes,
  * branches and steps. A command's submenu is one entry per choice. */
+// oxlint-disable-next-line complexity
 export function paletteEntries(app: PaletteContext): PaletteEntry[] {
   const {
     investigation, canvas, subs, multiNodes, multiGroups, multiSubs, selectedNode, selectedGroup, selectedSub,

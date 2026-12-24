@@ -28,6 +28,7 @@ function named(names: Names, value: unknown): string {
   return names.get(String(value)) || 'a deleted record'
 }
 
+// oxlint-disable-next-line complexity
 function show(field: string | null, value: unknown, names: Names = new Map()): string {
   // D193: the canvas a record is on; none is the main canvas.
   if ((field === 'canvas_id' || field === 'parent_id') && (value === null || value === undefined)) return 'Main canvas'
@@ -137,6 +138,7 @@ const STRUCTURE_TYPES: Record<string, string> = {
   sub_investigation: 'sub-investigation',
 }
 
+// oxlint-disable-next-line complexity
 function describeStructure(entry: HistoryEntry, names: Names): string | null {
   const kind = STRUCTURE_TYPES[entry.record_type]
   if (!kind) return null
@@ -202,6 +204,7 @@ function describeRemoval(entry: HistoryEntry): string | null {
   return text
 }
 
+// oxlint-disable-next-line complexity
 function describeOther(entry: HistoryEntry): string | null {
   const value = entry.new_value as Record<string, unknown> | null
   if (entry.record_type === 'calculation') {
@@ -354,6 +357,7 @@ function describeArchive(entry: HistoryEntry): string | null {
 }
 
 /** D102: an import undone, one file or a whole batch. */
+// oxlint-disable-next-line complexity
 function describeUndo(entry: HistoryEntry): string | null {
   if (entry.action === 'undo_import') {
     const value = entry.old_value as {
@@ -377,6 +381,7 @@ function describeUndo(entry: HistoryEntry): string | null {
   return null
 }
 
+// oxlint-disable-next-line complexity
 function describe(entry: HistoryEntry, names: Names): string {
   const other =
     describeMerge(entry) ??

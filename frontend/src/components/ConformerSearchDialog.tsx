@@ -9,6 +9,7 @@ import { errorText } from '../util'
  * the energy window, and where it runs: on this computer (Linux, with CREST in the local tools;
  * not native Windows) or in a Claude Code cloud session. Nothing is imported by itself: the
  * ensemble is opened in the CREST import preview from Local jobs or Cloud jobs. */
+// oxlint-disable-next-line complexity
 export function ConformerSearchDialog({
   node,
   onClose,

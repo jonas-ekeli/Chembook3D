@@ -33,6 +33,7 @@ function kcal(value: number | null): string {
  * nodes' values at each level they share and whose count, and every calculation, edge and record
  * that moves. Merge is one change with one history entry. A free species is merged into another
  * picked from `candidates`. */
+// oxlint-disable-next-line complexity
 export function MergeNodesDialog({
   nodes,
   candidates = [],
@@ -298,6 +299,7 @@ function counted(n: number, one: string, many: string): string {
 
 /** D262h: confirm undoing a merge of two nodes from its history entry, after showing what comes
  * back, or what blocks it (something the merge wrote has changed since). */
+// oxlint-disable-next-line complexity
 export function UndoNodeMergeDialog({
   entry,
   onClose,
