@@ -74,6 +74,7 @@ MAX_COUNT = 100  # A112
 WITHIN = 0.01  # A112: every population within 1 percentage point of equilibrium
 RESOLVED = 1e-12  # A112: slower relaxation rates than this share of the fastest are not resolved
 CURVE_POINTS = 80  # A112
+SMALLEST = 1e-290  # rates (1/s) and shares below this are out of a floating-point number's range
 
 
 def list_all(session: Session) -> list[ConformerEquilibrium]:
@@ -206,7 +207,16 @@ def delete(session: Session, equilibrium_id: str) -> None:
 
 def eyring(barrier: float, temperature: float) -> float:
     """k = (k_BT/h)·e^(−ΔG‡/RT) in 1/s, κ = 1 (A112); the barrier in hartree."""
-    return K_OVER_H * temperature * math.exp(-barrier / (R_HARTREE * temperature))
+    return K_OVER_H * temperature * _exp(-barrier / (R_HARTREE * temperature))
+
+
+def _exp(x: float) -> float:
+    return math.inf if x > 709 else math.exp(x)
+
+
+def _time(rate: float, factor: float = 1.0) -> float | None:
+    """factor/rate in s; None when the rate is out of range."""
+    return factor / rate if SMALLEST < rate < 1 / SMALLEST else None
 
 
 def rate_matrix(
@@ -254,7 +264,8 @@ class Relaxation:
         self.vectors = vectors[:, order]
         self.root = root
         fastest = float(self.rates[-1]) if len(self.rates) > 1 else 0.0
-        self.resolved = [float(r) for r in self.rates[1:] if r > RESOLVED * fastest]
+        slowest = max(RESOLVED * fastest, SMALLEST)
+        self.resolved = [float(r) for r in self.rates[1:] if r > slowest]
         self.unresolved = len(self.rates) - 1 - len(self.resolved)
 
     def populations(self, start: int, time: float) -> np.ndarray:
@@ -262,6 +273,12 @@ class Relaxation:
         decay = np.exp(-np.maximum(self.rates, 0.0) * time)
         decay[0] = 1.0
         return self.root * (self.vectors @ (decay * weights))
+
+    def can_start_from(self, start: int) -> bool:
+        """Whether the solution gives back the pure conformer it starts from. It does not when
+        the conformer's share is so small that rounding errors outweigh it."""
+        pure = np.eye(len(self.pi))[start]
+        return float(np.max(np.abs(self.populations(start, 0.0) - pure))) < WITHIN / 10
 
     def deviation(self, start: int, time: float) -> float:
         return float(np.max(np.abs(self.populations(start, time) - self.pi)))
@@ -283,7 +300,7 @@ class Relaxation:
         if high is None:  # still away from equilibrium at the end: not resolved
             return None
         for _ in range(60):
-            middle = math.sqrt(low * high)
+            middle = math.sqrt(low) * math.sqrt(high)  # low·high can be out of range
             if self.deviation(start, middle) > WITHIN:
                 low = middle
             else:
@@ -573,10 +590,22 @@ def _next_step(
         found["message"] = "No TS of the next step has a value here."
         return found
     _add_next_step_rate(found, counted, pool_states, temperature)
-    if interconversion is None or interconversion["slowest"] is None:
+    if found["time"] is None:
+        found["message"] = (
+            "The next step's effective barrier is too far from zero at this temperature for a "
+            "time to be computed."
+        )
+        return found
+    if interconversion is None:
         found["message"] = (
             f"No conformer is joined to “{lowest['label']}” by a computed TS, so how fast they "
             "interconvert is not known."
+        )
+        return found
+    if interconversion["slowest"] is None or interconversion["unresolved"]:
+        found["message"] = (
+            f"The slowest relaxation in the set of “{lowest['label']}” is not resolved, so how "
+            "fast its conformers interconvert is not known."
         )
         return found
     _compare_with_interconversion(found, interconversion["slowest"], pool_states, temperature)
@@ -602,7 +631,9 @@ def _add_next_step_rate(
     total = sum(math.exp(-(row["barrier"] - lowest_barrier) / rt) for row in counted)
     found["effective_barrier"] = lowest_barrier - rt * math.log(total) - found["pool"]
     found["rate"] = eyring(found["effective_barrier"], temperature)
-    found["time"] = 1 / found["rate"]
+    found["time"] = _time(found["rate"])
+    if found["time"] is None:
+        found["rate"] = None
 
 
 def _compare_with_interconversion(
@@ -614,10 +645,11 @@ def _compare_with_interconversion(
     """Set the time of the next step beside the time the pool's conformers take to
     interconvert, and say which of the two is faster."""
     found["interconversion_time"] = interconversion_time
-    barriers = [state["effective_barrier"] for state in pool_states if state["effective_barrier"]]
-    found["interconversion_barrier"] = max(barriers, default=None)
+    barriers = [state["effective_barrier"] for state in pool_states]
+    found["interconversion_barrier"] = max((b for b in barriers if b is not None), default=None)
     found["ratio"] = found["time"] / found["interconversion_time"]
-    found["ddg"] = R_HARTREE * temperature * math.log(found["ratio"])
+    orders = math.log(found["time"]) - math.log(found["interconversion_time"])
+    found["ddg"] = R_HARTREE * temperature * orders
     found["faster"] = "interconversion" if found["ratio"] > 1 else "next step"
 
 
@@ -886,7 +918,7 @@ class _Network:
     def _note_below_conformer(self, barrier: dict[str, Any], height: float) -> None:
         """Note a TS below a conformer it joins, and that it counts at `height` instead."""
         first, second = self.joined_by[barrier["id"]]
-        below = first if self.values[first] > barrier["value"] else second
+        below = first if self.values[first] == height else second
         self.notes.append(
             f"“{barrier['label']}” is {(height - barrier['value']) / HARTREE_PER_KCAL:.2f} "
             f"kcal/mol below “{self.conformers[below]['label']}”, so it counts at that "
@@ -904,7 +936,7 @@ class _Network:
             "to_id": self.conformers[end]["id"],
             "barrier": energy,
             "rate": rate,
-            "half_life": math.log(2) / rate,
+            "half_life": _time(rate, math.log(2)),
         }
 
     # ---------- the sets of joined conformers (D171f, D171g) ----------
@@ -954,36 +986,61 @@ class _Network:
         """D171f: the set's relaxation times, the time it takes to reach equilibrium and the
         populations until then."""
         solved, place = self._solve(members)
+        entry["start_chosen"] = start in place
+        if solved is None:
+            highest = max(members, key=lambda i: self.values[i])
+            entry["start_id"] = self.conformers[start if start in place else highest]["id"]
+            self._note_too_high(members)
+            return
         entry["relaxation_times"] = [1 / rate for rate in solved.resolved]
         entry["unresolved"] = solved.unresolved
         entry["slowest"] = 1 / min(solved.resolved) if solved.resolved else None
 
         # A112: from the chosen start, else from the start that takes longest, which is one
         # whose time could not be resolved when there is one.
-        if start in place:
-            first = start
-            time = solved.time_to_equilibrium(place[first])
-        else:
-            times = {i: solved.time_to_equilibrium(place[i]) for i in members}
-            first = max(members, key=lambda i: math.inf if times[i] is None else times[i])
-            time = times[first]
+        times = {
+            i: solved.time_to_equilibrium(place[i])
+            for i in ([start] if start in place else members)
+        }
+        first = max(times, key=lambda i: math.inf if times[i] is None else times[i])
         entry["start_id"] = self.conformers[first]["id"]
-        entry["start_chosen"] = start in place
-        entry["equilibrium_time"] = time
-
+        self._note_unresolved(solved, first)
+        if not all(solved.can_start_from(place[i]) for i in times):
+            self._note_too_high(members)
+            return
+        entry["equilibrium_time"] = time = times[first]
         if solved.resolved:
             # Without a time to equilibrium, or when it starts there, the slowest relaxation
             # says how long the curve must be.
             until = 10 * time if time else 10 * entry["slowest"]
             entry["curve"] = solved.curve(place[first], until)
-        if solved.unresolved:
-            self.notes.append(
-                f"Some relaxation in the set of “{self.conformers[first]['label']}” is more "
-                "than 10¹² times slower than the fastest and is not resolved."
-            )
 
-    def _solve(self, members: list[int]) -> tuple[Relaxation, dict[int, int]]:
-        """The solved kinetics of one set, and the place in it of each of its conformers."""
+    def _note_unresolved(self, solved: Relaxation, first: int) -> None:
+        """Note the relaxation that is too slow to resolve, if any, in the set of `first`."""
+        if not solved.unresolved:
+            return
+        slow = (
+            "more than 10¹² times slower than the fastest and is not resolved"
+            if solved.resolved
+            else "too slow for a time to be computed"
+        )
+        self.notes.append(
+            f"Some relaxation in the set of “{self.conformers[first]['label']}” is {slow}."
+        )
+
+    def _note_too_high(self, members: list[int]) -> None:
+        """Note that the set's energies lie too far apart for its time to equilibrium."""
+        lowest = min(members, key=lambda i: self.values[i])
+        highest = max(members, key=lambda i: self.values[i])
+        self.notes.append(
+            f"“{self.conformers[highest]['label']}” lies too far above "
+            f"“{self.conformers[lowest]['label']}” at {self.temperature:g} K for the time to "
+            "equilibrium of their set to be computed."
+        )
+
+    def _solve(self, members: list[int]) -> tuple[Relaxation | None, dict[int, int]]:
+        """The solved kinetics of one set, None when a share in it is out of range, and the
+        place in it of each of its conformers."""
         place = {i: k for k, i in enumerate(members)}
         values = [self.values[i] for i in members]
         counts = [self.counts[i] for i in members]
@@ -992,8 +1049,11 @@ class _Network:
             for first, second, top, count in self.links
             if first in place
         ]
+        equilibrium = shares(values, counts, self.temperature)
+        if min(equilibrium) < SMALLEST:
+            return None, place
         matrix = rate_matrix(values, counts, links, self.temperature)
-        return Relaxation(matrix, shares(values, counts, self.temperature)), place
+        return Relaxation(matrix, equilibrium), place
 
     def note_separate_sets(self, others: list[list[int]]) -> None:
         """Name the conformers that no path of TSs joins to the lowest one."""
@@ -1067,9 +1127,10 @@ def result(
     sets = network.connected_sets()
     found["sets"] = [network.describe_set(i, members, start) for i, members in enumerate(sets)]
     network.note_separate_sets(sets[1:])
-    factor = math.exp(HARTREE_PER_KCAL / (R_HARTREE * temperature))
+    factor = _exp(HARTREE_PER_KCAL / (R_HARTREE * temperature))
+    shown = f"{factor:.1f}" if factor < math.inf else "more than 10³⁰⁰"  # below 0.71 K
     notes.append(
-        f"An error of 1 kcal/mol in a ΔG changes a ratio by a factor of {factor:.1f} at "
+        f"An error of 1 kcal/mol in a ΔG changes a ratio by a factor of {shown} at "
         f"{temperature:g} K, and a rate by the same factor."
     )
 
