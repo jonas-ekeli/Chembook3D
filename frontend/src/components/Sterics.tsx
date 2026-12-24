@@ -311,6 +311,7 @@ type SettingsDraft = {
 }
 
 /** B2: a profile's name and parameters. Creating starts from the SambVca defaults. */
+// oxlint-disable-next-line complexity
 export function StericSettingsDialog({
   profile,
   onClose,
@@ -652,6 +653,7 @@ export function StericAtomsDialog({
 /** The profile to show first: the last one used, if it still exists. */
 let lastProfileId: string | null = null
 
+// oxlint-disable-next-line complexity
 export function StericsSection({ node, nodes }: { node: Node; nodes: Node[] }) {
   const [profiles, setProfiles] = useState<StericProfile[] | null>(null)
   const [profileId, setProfileId] = useState<string | null>(lastProfileId)
@@ -664,7 +666,6 @@ export function StericsSection({ node, nodes }: { node: Node; nodes: Node[] }) {
   useEffect(() => {
     void load()
     // New coordinates can put the stored result out of date.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [node.id, node.xyz])
 
   const profile =
@@ -865,6 +866,7 @@ export function StericsSection({ node, nodes }: { node: Node; nodes: Node[] }) {
 
 /** B5: %V_bur by quadrant for a branch, pathway, group or selection, with the maps side by
  * side on one colour scale and a difference map of two nodes. */
+// oxlint-disable-next-line complexity
 export function CompareStericsDialog({
   nodes,
   title,

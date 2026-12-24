@@ -448,6 +448,7 @@ export function branchName(canvas: Canvas, id: string | null) {
 }
 
 /** The open menu's heading and entries; none when its record is gone. */
+// oxlint-disable-next-line complexity
 export function menuContent(
   app: MenuContext,
   menu: { target: CanvasTarget } | null,

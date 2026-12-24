@@ -844,6 +844,7 @@ export function GroupOrderDialog({
 }
 
 /** FR-GRP-01/02/05: members, the user's representative, branches in and out. */
+// oxlint-disable-next-line complexity
 export function GroupInspector({
   group,
   canvas,
@@ -1213,6 +1214,7 @@ function describeSelection(nodes: Node[], groups: Group[]): string {
 
 /** Actions on several selected nodes: assign step or branch, group them, overlay up to 12, or add
  * them to a group selected with them (A20). */
+// oxlint-disable-next-line complexity
 export function SelectionInspector({
   nodes,
   groups,

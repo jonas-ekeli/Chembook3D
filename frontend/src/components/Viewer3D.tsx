@@ -87,6 +87,7 @@ function hideHydrogens(model: import('3dmol').GLModel, xyz: string, mode: Hydrog
  *
  * With `keepView` (D139, the structure editor), a changed structure keeps the user's view and
  * turning instead of being zoomed to and turned to its default orientation. */
+// oxlint-disable-next-line complexity
 export function Viewer3D({
   models,
   vibration = null,

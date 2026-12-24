@@ -32,6 +32,7 @@ const JOB_STATE: Record<string, string> = {
 /** D315, A229: the Archive window. It plans where an investigation's calculations go in long-term
  * storage, writes the bash script the person runs in the cluster's terminal, and applies the
  * report the script wrote. Nothing is deleted, and the script never overwrites. */
+// oxlint-disable-next-line complexity
 export function ArchiveWindow({
   servers,
   serverId,
@@ -605,6 +606,7 @@ function PlanView({
   )
 }
 
+// oxlint-disable-next-line complexity
 function RunView({
   run,
   serverName,

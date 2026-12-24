@@ -10,6 +10,7 @@ function join(parent: string, name: string): string {
 /** Choose a folder on this computer (FR-INV-02). A web page cannot read local paths, so the
  * backend lists folders. In "create" mode the user picks a parent folder and a new name; in
  * "folder" mode any folder, such as one of outputs (D263a). */
+// oxlint-disable-next-line complexity
 export function FolderPicker({
   mode,
   onCancel,

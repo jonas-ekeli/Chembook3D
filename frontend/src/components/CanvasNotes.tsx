@@ -80,6 +80,7 @@ function offsetNow(element: HTMLElement, corner: NoteCorner): [number, number] {
   return [Math.round(((fx - cx) * sx) / scale), Math.round(((fy - cy) * sy) / scale)]
 }
 
+// oxlint-disable-next-line complexity
 function NoteCard({
   note,
   corner,

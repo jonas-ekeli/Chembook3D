@@ -156,6 +156,7 @@ export function AtomMatchReview({
  * pairs by hand. D243, A176: which one is renumbered is chosen by name; Save gives it the other's
  * numbering at its own coordinates (in place without calculations, else as a new derived node,
  * ID-4, ID-5), and the download gives it placed on the other. */
+// oxlint-disable-next-line complexity
 export function AtomMatchDialog({
   nodes,
   onClose,

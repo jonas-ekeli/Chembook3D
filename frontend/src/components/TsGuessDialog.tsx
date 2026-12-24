@@ -12,6 +12,7 @@ import { errorText } from '../util'
  * from its highest image and a check of the saddle's mode on the atoms that react. The dialog
  * shows the atom match (D113, reviewed when doubtful), the bonds that change and the estimate,
  * and starts the job; it comes back as a new TS node between the two. */
+// oxlint-disable-next-line complexity
 export function TsGuessDialog({
   startId,
   endId,

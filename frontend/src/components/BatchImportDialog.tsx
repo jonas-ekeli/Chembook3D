@@ -93,6 +93,7 @@ function RowDetails({ row }: { row: BatchRow }) {
 
 /** Import a whole folder of results at once (D97, FR-IMP-14): every output is read, each gets a
  * proposed node, and Import writes all ticked files in one transaction. Nothing is stored before. */
+// oxlint-disable-next-line complexity
 export function BatchImportDialog({
   folder,
   remote = null,
@@ -333,6 +334,7 @@ export function BatchImportDialog({
                   </tr>
                 </thead>
                 <tbody>
+                  {/* oxlint-disable-next-line complexity */}
                   {plan.rows.map((row) => {
                     const choice = options.rows?.[row.id]
                     return (

@@ -43,6 +43,7 @@ const plural = (count: number, word: string) => `${count} ${word}${count === 1 ?
  * structure shown the node's geometry, in place on a scan path node and otherwise on a new
  * derived node, and hands the result to `onUsed`. On a scan path, points can be removed from
  * the path and put back (D117); `onTrimmed` gets the node, which may have moved to the new top. */
+// oxlint-disable-next-line complexity
 export function StepMovie({
   nodeId,
   calculationId = null,
@@ -417,6 +418,7 @@ export function StepMovie({
 
 /** D117: what has been removed from a scan path, what the path looks like without it, and
  * the actions on a section chosen on the chart. */
+// oxlint-disable-next-line complexity
 function TrimPanel({
   steps,
   trim,

@@ -156,6 +156,7 @@ function strings(value: unknown): string[] | undefined {
 }
 
 /** A reader's own choices in this copy, kept in their browser (D128); nothing if unreadable. */
+// oxlint-disable-next-line complexity
 function storedView(data: SnapshotData): Partial<ReaderView> {
   if (!data.copy_id) return {}
   let raw: unknown
@@ -193,6 +194,7 @@ function storedView(data: SnapshotData): Partial<ReaderView> {
 
 /** D128: the copy opens on the view the app showed when it was made, then on what this
  * reader last chose in it. Copies made before D128 open as they always did. */
+// oxlint-disable-next-line complexity
 export function openingView(data: SnapshotData): ReaderView {
   const view = data.view
   const shown: ReaderView = {

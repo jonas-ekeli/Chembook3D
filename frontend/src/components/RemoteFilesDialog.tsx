@@ -39,6 +39,7 @@ function parent(directory: string): string {
   return cut <= 0 ? '/' : directory.slice(0, cut)
 }
 
+// oxlint-disable-next-line complexity
 export function RemoteFilesDialog({
   server,
   purpose,

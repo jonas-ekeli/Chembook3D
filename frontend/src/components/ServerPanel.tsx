@@ -33,6 +33,7 @@ function since(seconds: number | null): string {
   return new Date(seconds * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 
+// oxlint-disable-next-line complexity
 export function ServerPanel({
   server,
   servers,

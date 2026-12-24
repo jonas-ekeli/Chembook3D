@@ -146,6 +146,7 @@ function Calculations({ calculations }: { calculations: SharedCalculation[] }) {
   if (calculations.length === 0) return <p className="muted">No calculations.</p>
   return (
     <ul className="calculations" aria-label="Calculations">
+      {/* oxlint-disable-next-line complexity */}
       {calculations.map((c) => (
         <li key={c.id}>
           <button className="calc-row" aria-expanded={open === c.id} onClick={() => setOpen(open === c.id ? null : c.id)}>
@@ -213,6 +214,7 @@ function Calculations({ calculations }: { calculations: SharedCalculation[] }) {
   )
 }
 
+// oxlint-disable-next-line complexity
 export function NodePanel({
   node,
   data,

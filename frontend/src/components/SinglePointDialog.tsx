@@ -10,6 +10,7 @@ const SP_POWER = 2.7
 /** D240: a single point of each structure as it is, run with Psi4 on this computer, one job
  * per node one after another; each comes back as a single-point calculation on its node, at the
  * composite level "level // the node's geometry level". */
+// oxlint-disable-next-line complexity
 export function SinglePointDialog({
   nodes,
   onClose,

@@ -27,6 +27,7 @@ type Session = Xterm & {
 /** D223: the warning shown before Claude may work on its own, with what it may start. With
  * `build` (D263a), for "Build mechanism from folder…": the job limit is the start dialog's, and
  * Claude works in a playground only, so an investigation offers no "Turn on here". */
+// oxlint-disable-next-line complexity
 export function AutonomyDialog({
   autonomy,
   playground,
@@ -169,6 +170,7 @@ const ENTER_AFTER = 150
  * is to work on its own for it. */
 export type BuildRun = { text: string; jobLimit: number; cloud: boolean }
 
+// oxlint-disable-next-line complexity
 export function ClaudePanel({
   open,
   onAttention,
@@ -478,7 +480,6 @@ export function ClaudePanel({
     }
     void run()
     // `start` is this render's; it reads only refs and setters.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [build, usable, autonomy])
 
   // A picture on the clipboard pastes no text; Claude Code reads it from the clipboard

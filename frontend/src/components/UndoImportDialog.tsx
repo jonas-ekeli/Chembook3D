@@ -74,6 +74,7 @@ function FileChanges({ file }: { file: UndoFile }) {
 
 /** D102: confirm undoing an import from its history entry, after showing what it removes and
  * puts back, or what blocks it. */
+// oxlint-disable-next-line complexity
 export function UndoImportDialog({
   entry,
   onClose,

@@ -95,6 +95,7 @@ type Props = {
   openEnsemble: (text: string, label: string, method: string, charge: number, multiplicity: number) => void
 }
 
+// oxlint-disable-next-line complexity
 export function AppDialogs({
   windows, investigation, canvas, settings, remote, openCanvas, stericColours, localJobs, claudeRequests,
   drawerPaths, creating, createProblem, shareError, shareOrigins, show, hide, inspect, openScanEditor, reload,

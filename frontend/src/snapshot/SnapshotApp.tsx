@@ -152,6 +152,7 @@ function SharedOutline({
  * drawer of the app, with everything that edits left out. The reader's choices (view mode,
  * filters, level, type, reference, expanded groups) change only what is shown. It opens on the
  * view the app showed when it was made, and remembers the reader's own choices (D128). */
+// oxlint-disable-next-line complexity
 export function SnapshotApp({ data }: { data: SnapshotData }) {
   const settings = useMemo(() => sharedSettings(data), [data])
   const references = useMemo(() => referenceIds(data), [data])

@@ -66,6 +66,7 @@ export function CloudJobsDialog({
       return `Imported the path as “${result.label}”.`
     })
 
+  // oxlint-disable-next-line complexity
   const actions = (job: CloudJob) => {
     const out = []
     const disabled = busy !== null

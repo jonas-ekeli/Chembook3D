@@ -15,6 +15,7 @@ export const GAPS_JOB_LIMIT = 6 * 3600
  * ticked, the limit defaults to 6 h, else 4 h, until the person picks one). Start shows the Work on
  * its own warning (D223), unless the switch is on here already; accepting it hands the build
  * to `onStart`, which makes a playground of an investigation first (Claude never makes one). */
+// oxlint-disable-next-line complexity
 export function BuildMechanismDialog({
   playground,
   onCancel,

@@ -171,6 +171,7 @@ type Part = { pivot: number; other: number; part: number[] }
  * the file comment). `staying` boxes do not move but are arrows' ends and obstacles. `length` is
  * the length an arrow between two boxes should have, as given to ELK.
  */
+// oxlint-disable-next-line complexity
 export function uncross(
   placed: Map<string, Rect>,
   staying: Map<string, Rect>,

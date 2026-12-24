@@ -11,6 +11,7 @@ import { errorText } from '../util'
  * kept per node (D323a); the editor's key is the node's id. "Send to <server>" writes the same file into the directory a
  * logged-in server's terminal is in, asking before it replaces one (D122f). "Edit in 3D…" opens
  * the Edit structure window (D139). */
+// oxlint-disable-next-line complexity
 export function XyzEditor({
   node,
   servers = [],
