@@ -29,6 +29,12 @@ def test_molecule_from_smiles():
     assert d.min() >= 2.0
     assert beside.changed == list(range(len(benzoic.rows), len(beside.rows)))
     assert smiles.build("Cl[Ru](Cl)=C").metals
+    # Built at its minimum, where RDKit's minimizer finds no way down and raises an error.
+    bare = smiles.build("[Ru](Cl)Cl").rows
+    coords = np.array([row[1:] for row in bare])
+    assert builder.measure(coords, [0, 1]) == pytest.approx(
+        builder._bond_length("Ru", "Cl"), abs=0.02
+    )
     with pytest.raises(BuildError, match="not a SMILES"):
         smiles.build("C1CC")
     with pytest.raises(BuildError, match="Leave out the"):
