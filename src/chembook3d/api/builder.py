@@ -7,6 +7,7 @@ tools as a list of steps on atoms numbered from 1 and also store nothing. All ru
 `services/builder.py`, `services/minimize.py`, `services/smiles.py` and `services/redraw.py`."""
 
 import math
+from collections.abc import Callable
 from typing import Any, Literal
 
 import numpy as np
@@ -250,7 +251,7 @@ def _value(body: EditIn) -> float:
     return body.value
 
 
-def _length(body: EditIn) -> float | None:
+def _value_if_given(body: EditIn) -> float | None:
     if body.value is not None and not math.isfinite(body.value):
         raise HTTPException(422, "Give a value")
     return body.value
@@ -280,84 +281,115 @@ def edit(body: EditIn):
     )
 
 
-def _apply(structure: builder.Structure, picks: list[int], body: EditIn) -> builder.Edited:  # noqa: C901
-    """One tool of the window on the picked atoms (0-based)."""
-    if body.tool == "distance":
-        done = builder.set_distance(structure, picks, _value(body), body.move)
-    elif body.tool == "angle":
-        done = builder.set_angle(structure, picks, _value(body), body.move)
-    elif body.tool == "dihedral":
-        done = builder.set_dihedral(structure, picks, _value(body), body.move)
-    elif body.tool == "rotate":
-        done = builder.rotate_about(structure, picks, _value(body), body.move)
-    elif body.tool == "bond":
-        done = builder.set_bond(structure, picks, body.present)
-    elif body.tool == "element":
-        done = builder.change_element(structure, picks, body.element or "")
-    elif body.tool == "delete":
-        done = builder.delete(structure, picks, body.with_hydrogens)
-    elif body.tool == "add_atom":
-        done = builder.add_atom(structure, picks, body.element or "H", _length(body))
-    elif body.tool in ("freeze", "unfreeze"):
-        done = builder.freeze(structure, picks, body.tool == "freeze")
-    elif body.tool == "hold":
-        value = body.value
-        if value is not None and not math.isfinite(value):
-            raise HTTPException(422, "Give a value")
-        done = builder.hold(structure, picks, value)
-    elif body.tool == "release":
-        done = builder.release(structure, -1 if body.index is None else body.index)
-    elif body.tool == "minimize":
-        done = minimize.run(structure, body.everything, body.metals == "relax")
-    elif body.tool == "fragment" and body.smiles is not None:
-        built = smiles.build(body.smiles, fragment=True)
-        fragment = smiles.as_fragment(built)
-        done = builder.replace_with_fragment(structure, picks, body.smiles.strip(), fragment)
-    elif body.tool == "fragment":
-        done = builder.replace_with_fragment(structure, picks, body.name or "")
-    elif body.tool == "smiles":
-        text = (body.smiles or "").strip()
-        built = smiles.build(text)
-        done = builder.add_molecule(
-            structure, picks, built.rows, f"“{text}”", _length(body), body.donors
-        )
-        _metal_note(done, built)
-    elif body.tool == "drawing":
-        built = smiles.from_molfile(body.molfile or "")
-        if built.attach is None:
-            done = builder.add_molecule(structure, picks, built.rows, "the drawing")
-        elif len(picks) != 1:
-            raise builder.BuildError(
-                "The drawing has an attachment point: pick the atom it replaces (an H)"
-            )
-        else:
-            fragment = smiles.as_fragment(built)
-            done = builder.replace_with_fragment(structure, picks, "the drawn fragment", fragment)
-        _metal_note(done, built)
-    elif body.tool == "redraw":
-        done = redraw.from_drawing(structure, body.molfile or "")
-    elif body.tool == "hydrogens":
-        done = builder.add_hydrogens(structure, picks, body.bonds, body.count)
-    elif body.tool == "rotate_fragment":
-        done = builder.rotate_fragment(structure, picks, _value(body), body.axis)
-    elif body.tool == "flip":
-        done = builder.flip(structure, picks, body.ignore or [])
-    elif body.tool == "mirror":
-        done = builder.mirror(structure)
-    elif body.tool == "align_vectors":
-        target = 0.0 if body.value is None else _value(body)
-        done = builder.align_vectors(
-            structure, picks, body.vector or [], body.reference or [], target, body.axis
+def _add_fragment(structure: builder.Structure, picks: list[int], body: EditIn) -> builder.Edited:
+    """A built-in fragment, or one from a SMILES with one * where it attaches (D141), in place of
+    the picked atom."""
+    if body.smiles is None:
+        return builder.replace_with_fragment(structure, picks, body.name or "")
+    fragment = smiles.as_fragment(smiles.build(body.smiles, fragment=True))
+    return builder.replace_with_fragment(structure, picks, body.smiles.strip(), fragment)
+
+
+def _add_molecule(structure: builder.Structure, picks: list[int], body: EditIn) -> builder.Edited:
+    """Another structure's atoms, or a built-in molecule, put beside the structure or bonded to
+    the picked atom."""
+    if body.atoms is not None:
+        what = body.what or "the structure"
+        atoms = _rows(body.atoms, what[:1].upper() + what[1:])
+    else:
+        what = body.name or ""
+        atoms = builder.molecule_rows(what)
+    return builder.add_molecule(structure, picks, atoms, what, _value_if_given(body), body.donors)
+
+
+def _add_smiles(structure: builder.Structure, picks: list[int], body: EditIn) -> builder.Edited:
+    """A SMILES made 3D (D141) and put there as a molecule is."""
+    text = (body.smiles or "").strip()
+    built = smiles.build(text)
+    done = builder.add_molecule(
+        structure, picks, built.rows, f"“{text}”", _value_if_given(body), body.donors
+    )
+    _metal_note(done, built)
+    return done
+
+
+def _add_drawing(structure: builder.Structure, picks: list[int], body: EditIn) -> builder.Edited:
+    """A drawing from Ketcher made 3D (D142): a molecule, or with an attachment point a fragment
+    in place of the picked atom."""
+    built = smiles.from_molfile(body.molfile or "")
+    if built.attach is None:
+        done = builder.add_molecule(structure, picks, built.rows, "the drawing")
+    elif len(picks) != 1:
+        raise builder.BuildError(
+            "The drawing has an attachment point: pick the atom it replaces (an H)"
         )
     else:
-        if body.atoms is not None:
-            what = body.what or "the structure"
-            atoms = _rows(body.atoms, what[:1].upper() + what[1:])
-        else:
-            what = body.name or ""
-            atoms = builder.molecule_rows(what)
-        done = builder.add_molecule(structure, picks, atoms, what, _length(body), body.donors)
+        fragment = smiles.as_fragment(built)
+        done = builder.replace_with_fragment(structure, picks, "the drawn fragment", fragment)
+    _metal_note(done, built)
     return done
+
+
+def _align_vectors(structure: builder.Structure, picks: list[int], body: EditIn) -> builder.Edited:
+    """The picked atoms turned so that `vector` stands at the given angle to `reference` (D150),
+    parallel to it when no angle is given."""
+    angle = 0.0 if body.value is None else _value(body)
+    return builder.align_vectors(
+        structure, picks, body.vector or [], body.reference or [], angle, body.axis
+    )
+
+
+# What each tool of the window does to the structure, with the picked atoms and its settings.
+_TOOLS: dict[str, Callable[[builder.Structure, list[int], EditIn], builder.Edited]] = {
+    "distance": lambda structure, picks, body: builder.set_distance(
+        structure, picks, _value(body), body.move
+    ),
+    "angle": lambda structure, picks, body: builder.set_angle(
+        structure, picks, _value(body), body.move
+    ),
+    "dihedral": lambda structure, picks, body: builder.set_dihedral(
+        structure, picks, _value(body), body.move
+    ),
+    "rotate": lambda structure, picks, body: builder.rotate_about(
+        structure, picks, _value(body), body.move
+    ),
+    "bond": lambda structure, picks, body: builder.set_bond(structure, picks, body.present),
+    "element": lambda structure, picks, body: builder.change_element(
+        structure, picks, body.element or ""
+    ),
+    "delete": lambda structure, picks, body: builder.delete(structure, picks, body.with_hydrogens),
+    "add_atom": lambda structure, picks, body: builder.add_atom(
+        structure, picks, body.element or "H", _value_if_given(body)
+    ),
+    "fragment": _add_fragment,
+    "molecule": _add_molecule,
+    "freeze": lambda structure, picks, body: builder.freeze(structure, picks, True),
+    "unfreeze": lambda structure, picks, body: builder.freeze(structure, picks, False),
+    "hold": lambda structure, picks, body: builder.hold(structure, picks, _value_if_given(body)),
+    "release": lambda structure, picks, body: builder.release(
+        structure, -1 if body.index is None else body.index
+    ),
+    "minimize": lambda structure, picks, body: minimize.run(
+        structure, body.everything, body.metals == "relax"
+    ),
+    "smiles": _add_smiles,
+    "hydrogens": lambda structure, picks, body: builder.add_hydrogens(
+        structure, picks, body.bonds, body.count
+    ),
+    "drawing": _add_drawing,
+    "redraw": lambda structure, picks, body: redraw.from_drawing(structure, body.molfile or ""),
+    "rotate_fragment": lambda structure, picks, body: builder.rotate_fragment(
+        structure, picks, _value(body), body.axis
+    ),
+    "align_vectors": _align_vectors,
+    "flip": lambda structure, picks, body: builder.flip(structure, picks, body.ignore or []),
+    "mirror": lambda structure, picks, body: builder.mirror(structure),
+}
+
+
+def _apply(structure: builder.Structure, picks: list[int], body: EditIn) -> builder.Edited:
+    """One tool of the window on the picked atoms (0-based)."""
+    return _TOOLS[body.tool](structure, picks, body)
 
 
 # ---------- Claude's structure tools (D144) ----------
