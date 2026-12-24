@@ -89,10 +89,6 @@ def _bonds(record: dict, named: list[dict] | None) -> list[dict]:
     return list(out.values())
 
 
-def _fmt(value: float) -> str:
-    return f"{value:.2f}"
-
-
 def _steps(record: dict, text: str):
     """The parsed steps when every one terminated normally, or the reason they did not."""
     expected = saga_prepare.output_step_count(record["input"])  # D279d: Opt Freq prints two
@@ -167,256 +163,378 @@ def _verify_sp(
     return verdict
 
 
-def verify(  # noqa: C901
+class _Refused(Exception):
+    """The output did not pass a check; the text says why, for the verdict's reason."""
+
+
+class _OutputCheck:
+    """Judges the output of a TS child or of a minimum, and keeps the verdict while it does.
+
+    `run` goes through the checks in a fixed order. Each adds what it found to `self.verdict`,
+    and raises `_Refused` when the output does not pass, so the first check that fails gives
+    the verdict's reason. `_read_modes` comes first: the later checks use what it reads."""
+
+    def __init__(self, kind: str, record: dict, data: bytes, named: list[dict] | None):
+        """`kind`: "TS" or "minimum"; `named`: the bonds the agent named to be checked."""
+        self.kind = kind
+        self.record = record
+        self.bonds = _bonds(record, named) if kind == "TS" else []
+        self.verdict: dict[str, Any] = {
+            "kind": kind,
+            "verified": False,
+            "output_sha256": hashlib.sha256(data).hexdigest(),
+            "checked": datetime.now(UTC).isoformat(timespec="seconds"),
+            "imaginary_cm1": [],
+            "bonds": [],
+            "frequency_geometry": None,
+            "displaced_xyz": None,
+        }
+        self.text = data.decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+        # What `_read_modes` finds in the frequency step: the parsed step, its imaginary
+        # frequencies and the same as text for the reasons, the geometry in the orientation
+        # the modes are printed in, and how each imaginary mode moves each of `self.bonds`.
+        self.frequency_step: gaussian.ParsedStep | None = None
+        self.imaginary: list[float] = []
+        self.listed = ""
+        self.frame: list[list] = []
+        self.evidence: list[dict] = []
+
+    def run(self) -> dict[str, Any]:
+        """The verdict, with its reason."""
+        try:
+            self._read_modes()
+            if self.kind == "minimum":
+                self._check_minimum()
+            else:
+                self._check_ts()
+        except _Refused as refusal:
+            self.verdict["reason"] = f"not a verified {self.kind}: {refusal}"
+        return self.verdict
+
+    # ---------- the optimization and its frequency step ----------
+
+    def _read_modes(self) -> None:
+        """Finds the converged optimization and the imaginary modes at its geometry."""
+        steps, endings, problem = _steps(self.record, self.text)
+        if problem:
+            raise _Refused(problem)
+        at = self._converged_optimization(steps)
+        optimization = steps[at]
+        self.frequency_step = steps[-1]
+        if at == len(steps) - 1 or not self.frequency_step.frequencies:
+            raise _Refused("no frequency step follows the optimization")
+        self.imaginary = [value for value in self.frequency_step.frequencies if value < 0]
+        self.verdict["imaginary_cm1"] = self.imaginary
+        self.listed = ", ".join(f"{value:g} cm⁻¹" for value in self.imaginary)
+
+        optimized = optimization.geometries[optimization.converged_geometries[-1]]
+        elements = [atom.element for atom in optimized]
+        lines = self.text[endings[at].end() :].splitlines()
+        point_group = self.frequency_step.thermo.get("point_group")
+        # Reading the evidence of a bond also checks the frequency table and its geometry, so
+        # with no bond to check it is read for the first two atoms.
+        pairs = [bond["atoms"] for bond in self.bonds] or [[1, 2]]
+        try:
+            evidence = [
+                preopt_modes._frequency_evidence(lines, elements, pair, optimized, point_group)
+                for pair in pairs
+            ]
+        except ValueError as exc:
+            raise _Refused(str(exc)) from exc
+        self.frame = evidence[0]["frequency_geometry"]
+        self.verdict["frequency_geometry"] = self.frame
+        self.evidence = evidence[: len(self.bonds)]
+
+    def _converged_optimization(self, steps: list[gaussian.ParsedStep]) -> int:
+        """The index of the last optimization of the kind this job runs, which must have
+        converged with nothing constrained."""
+        if self.kind == "TS":
+            job_type, described = "ts_optimization", "TS optimization"
+        else:
+            job_type, described = "optimization", "optimization to a minimum"
+        found = [index for index, step in enumerate(steps) if step.job_type == job_type]
+        if not found:
+            raise _Refused(f"the output has no {described}")
+        optimization = steps[found[-1]]
+        if not optimization.optimization_converged or not optimization.converged_geometries:
+            raise _Refused("the optimization did not converge")
+        if optimization.constraints:
+            constraints = ", ".join(optimization.constraints)
+            raise _Refused(f"the optimization was constrained ({constraints})")
+        return found[-1]
+
+    # ---------- a minimum ----------
+
+    def _check_minimum(self) -> None:
+        """D272e: no imaginary frequency. With exactly one, the verdict carries the geometry
+        to start one more minimum from."""
+        if len(self.imaginary) == 1:
+            self.verdict["displaced_xyz"] = _displaced(self.frequency_step, self.frame)
+            raise _Refused(
+                f"one imaginary frequency ({self.listed}); run one more minimum from the geometry "
+                f"displaced along it ({DISPLACEMENT:g} Å for the atom moving most)"
+            )
+        if self.imaginary:
+            raise _Refused(f"{len(self.imaginary)} imaginary frequencies ({self.listed})")
+        self.verdict["verified"] = True
+        self.verdict["reason"] = (
+            "verified minimum: converged with normal termination and no imaginary frequency"
+        )
+
+    # ---------- a TS ----------
+
+    def _check_ts(self) -> None:
+        """D272d: exactly one imaginary frequency, whose mode moves what the parent froze or
+        scanned and changes the named bonds together."""
+        if len(self.imaginary) != 1:
+            raise _Refused(
+                f"{len(self.imaginary)} imaginary frequencies ({self.listed or 'none'}); "
+                "a TS has one"
+            )
+        if self._frozen_unknown():
+            raise _Refused("which coordinates its parent froze is not known (recovered from Saga)")
+        self._check_frozen_angles()
+        self._check_scanned_angle()
+        self._report_bonds()
+        self._check_frozen_bonds()
+        self._check_each_bond()
+        self._check_bonds_change_together()
+        if self.record.get("bonds", []) is None:  # D320d: unknown is never read as "none named"
+            self.verdict["bonds_unknown"] = True
+            raise _Refused(
+                f"one imaginary frequency ({self.listed}) and every known check passed, but "
+                "whether further bonds were named to check is not known (recovered from Saga)"
+            )
+        self.verdict["verified"] = True
+        self.verdict["reason"] = self._ts_reason()
+
+    def _frozen_unknown(self) -> bool:
+        """D320d: whether the record was rebuilt from a receipt from before D302, which does
+        not say what the parent froze."""
+        named_here = {"freeze", "freeze_distance"} & self.record.keys()
+        return not named_here and self.record.get("mode_evidence", {}) is None
+
+    def _check_frozen_angles(self) -> None:
+        """D302d: reports how the mode changes every frozen angle and dihedral. With no frozen
+        bond, it must change at least one of them (the A202 rule)."""
+        frozen_angles = [atoms for atoms in frozen(self.record) if len(atoms) > 2]
+        if not frozen_angles:
+            return
+        changes = [
+            _coordinate_change(self.frequency_step, self.frame, atoms) for atoms in frozen_angles
+        ]
+        self.verdict["coordinates"] = changes
+        if None in changes:
+            raise _Refused("the imaginary mode's displacements are missing")
+        if any(bond["frozen"] for bond in self.bonds):
+            return
+        if not any(change["resolved"] for change in changes):
+            listed_changes = "; ".join(
+                f"the {change['type']} of atoms {_atoms(change['atoms'])} "
+                f"{change['change']:.2f}° per unit of the mode, "
+                f"rounding {change['rounding']:.2f}°"
+                for change in changes
+            )
+            raise _Refused(
+                f"the imaginary mode ({self.listed}) changes no frozen angle or dihedral above "
+                f"the printed rounding ({listed_changes}; A202, D302d)"
+            )
+
+    def _check_scanned_angle(self) -> None:
+        """A202: the mode of a TS child from an angle or dihedral scan changes the scanned
+        coordinate. A scanned bond is checked with the frozen bonds instead."""
+        scanned = self.record.get("coordinate_atoms") or []
+        if len(scanned) <= 2:
+            return
+        change = _coordinate_change(self.frequency_step, self.frame, scanned)
+        self.verdict["coordinate"] = change
+        if change is None:
+            raise _Refused("the imaginary mode's displacements are missing")
+        if not change["resolved"]:
+            raise _Refused(
+                f"the imaginary mode ({self.listed}) does not change the {change['type']} of "
+                f"atoms {_atoms(scanned)} above the printed rounding ({change['change']:.2f}° "
+                f"per unit of the mode, rounding {change['rounding']:.2f}°; A202)"
+            )
+
+    def _report_bonds(self) -> None:
+        """Adds every bond to the verdict, with how the one imaginary mode moves it."""
+        reported = ("bond_projection", "alignment", "bond_share", "resolved", "eligible")
+        for bond, found in zip(self.bonds, self.evidence, strict=True):
+            [mode] = found["modes"]
+            self.verdict["bonds"].append({**bond, **{key: mode[key] for key in reported}})
+
+    def _frozen_bonds(self) -> list[dict]:
+        """The verdict's bonds that the parent froze."""
+        return [bond for bond in self.verdict["bonds"] if bond["frozen"]]
+
+    def _changing_bonds(self) -> list[dict]:
+        """The verdict's bonds that were named as forming or breaking."""
+        return [bond for bond in self.verdict["bonds"] if bond["change"] in CHANGES]
+
+    def _check_frozen_bonds(self) -> None:
+        """D302d: at least one frozen bond meets the D269 floor, when any is frozen. The
+        verdict names those that do (A215)."""
+        frozen_bonds = self._frozen_bonds()
+        if not frozen_bonds:
+            return
+        self.verdict["met_by"] = [bond["atoms"] for bond in frozen_bonds if bond["eligible"]]
+        if self.verdict["met_by"]:
+            return
+        if len(frozen_bonds) == 1:
+            raise self._bond_below_floor(frozen_bonds[0])
+        listed_bonds = "; ".join(
+            f"atoms {_atoms(bond['atoms'])} {_alignment_and_share(bond)}" for bond in frozen_bonds
+        )
+        raise _Refused(
+            f"the imaginary mode ({self.listed}) moves no frozen bond enough ({listed_bonds}; "
+            f"D269 needs {preopt_modes.MIN_ALIGNMENT:g} and {preopt_modes.MIN_BOND_SHARE:g} "
+            "on at least one, D302d)"
+        )
+
+    def _bond_below_floor(self, bond: dict) -> _Refused:
+        """The refusal for one bond that had to meet the D269 floor and does not."""
+        return _Refused(
+            f"the imaginary mode ({self.listed}) does not move atoms {_atoms(bond['atoms'])} "
+            f"enough ({_alignment_and_share(bond)}; D269 needs {preopt_modes.MIN_ALIGNMENT:g} "
+            f"and {preopt_modes.MIN_BOND_SHARE:g})"
+        )
+
+    def _check_each_bond(self) -> None:
+        """Gives each bond the rule it is checked by and checks it. D273: when at least two
+        bonds are named with a change, such a bond needs only to move enough to show its
+        direction. Any other bond has the D269 floor to meet, but a frozen one below it is
+        only reported, since `_check_frozen_bonds` found another that meets it (D302d)."""
+        several_changes = len(self._changing_bonds()) >= 2
+        for bond in self.verdict["bonds"]:
+            has_direction = several_changes and bond["change"] in CHANGES
+            meets_floor_as_frozen = bond["frozen"] and bond["eligible"]
+            if has_direction and not meets_floor_as_frozen:
+                bond["rule"] = "direction"
+                self._check_direction_shows(bond)
+            else:
+                bond["rule"] = "D269"
+                if not bond["eligible"] and not bond["frozen"]:
+                    raise self._bond_below_floor(bond)
+
+    def _check_direction_shows(self, bond: dict) -> None:
+        """D273: the bond's stretch is above the printed rounding and a large enough share of
+        the mode to tell whether it forms or breaks."""
+        if not (bond["resolved"] and bond["bond_share"] >= DIRECTION_SHARE):
+            raise _Refused(
+                f"the imaginary mode ({self.listed}) moves atoms {_atoms(bond['atoms'])} too "
+                f"little to tell whether their bond {bond['change']} (bond share "
+                f"{bond['bond_share']:.2f}; D273 needs {DIRECTION_SHARE:g})"
+            )
+
+    def _check_bonds_change_together(self) -> None:
+        """The bonds that form shorten along the mode while those that break lengthen, or all
+        the other way round, for the mode's sign is arbitrary."""
+        changing = self._changing_bonds()
+        signs = set()
+        for bond in changing:
+            stretch = math.copysign(1.0, bond["bond_projection"])
+            signs.add(stretch if bond["change"] == "breaks" else -stretch)
+        if len(signs) > 1:
+            listed_changes = "; ".join(
+                f"atoms {_atoms(bond['atoms'])} {bond['change']} but "
+                + ("lengthen" if bond["bond_projection"] > 0 else "shorten")
+                for bond in changing
+            )
+            raise _Refused(
+                "the named bonds do not change together along the imaginary mode: "
+                f"{listed_changes} (or all the other way round)"
+            )
+
+    # ---------- the reason of a verified TS ----------
+
+    def _ts_reason(self) -> str:
+        """What the verified TS passed: its angles and dihedrals, then each bond."""
+        findings = [
+            *self._frozen_angle_findings(),
+            *self._scanned_angle_findings(),
+            *self._bond_findings(),
+        ]
+        return (
+            "verified TS: converged unconstrained with normal termination, one imaginary "
+            f"frequency ({self.listed}); " + "; ".join(findings)
+        )
+
+    def _frozen_angle_findings(self) -> list[str]:
+        """The frozen angles and dihedrals, when they decided because no bond was frozen."""
+        changes = self.verdict.get("coordinates")
+        if not changes or self._frozen_bonds():
+            return []
+        listed_changes = "; ".join(
+            f"the frozen {change['type']} of atoms {_atoms(change['atoms'])} changes "
+            f"{change['change']:.2f}° per unit of the mode, "
+            + ("above" if change["resolved"] else "not above")
+            + f" the rounding of {change['rounding']:.2f}°"
+            for change in changes
+        )
+        return [listed_changes + " (A202, D302d)"]
+
+    def _scanned_angle_findings(self) -> list[str]:
+        """The angle or dihedral the parent scanned, if it scanned one."""
+        change = self.verdict.get("coordinate")
+        if not change:
+            return []
+        finding = (
+            f"the {change['type']} of atoms {_atoms(change['atoms'])} changes "
+            f"{change['change']:.2f}° per unit of the mode, above the rounding of "
+            f"{change['rounding']:.2f}° (A202)"
+        )
+        if not self.verdict["bonds"]:
+            finding += "; no bond named, so only this rule applies"
+        return [finding]
+
+    def _bond_findings(self) -> list[str]:
+        """Each bond with its evidence; of several frozen bonds, which meet the floor."""
+        several_frozen = len(self._frozen_bonds()) > 1
+        findings = []
+        for bond in self.verdict["bonds"]:
+            finding = f"atoms {_atoms(bond['atoms'])}"
+            if bond["change"]:
+                finding += f" ({bond['change']})"
+            finding += f" {_alignment_and_share(bond)}"
+            if bond["rule"] == "direction":
+                finding += " (direction, D273)"
+            if several_frozen and bond["frozen"]:
+                finding += (
+                    ", frozen, meets the D269 floor" if bond["eligible"] else ", frozen, below it"
+                )
+            findings.append(finding)
+        return findings
+
+
+def verify(
     record: dict,
     data: bytes,
     bonds: list[dict] | None = None,
     node_geometry: list | None = None,
     tolerance: float | None = None,
 ) -> dict[str, Any] | None:
-    """The verdict on one Saga node output's bytes, or None when the kind has none."""
+    """The verdict on one Saga node output's bytes, or None when the kind has none. `bonds`
+    are the bonds named to be checked in a TS; `node_geometry` and `tolerance` are for a
+    single point."""
     kind = record.get("kind", "parent")
     if kind == "sp":  # D272f, A221
         return _verify_sp(record, data, node_geometry, tolerance)
     if kind == "child":
-        what = "TS"
-    elif kind == "parent" and not frozen(record):  # D272e, D302e
-        what = "minimum"
-    else:
-        return None
-    checked = _bonds(record, bonds) if what == "TS" else []
-    held_unknown = what == "TS" and (  # D320d: a receipt from before D302 names none
-        not {"freeze", "freeze_distance"} & record.keys()
-        and record.get("mode_evidence", {}) is None
-    )
-    verdict: dict[str, Any] = {
-        "kind": what,
-        "verified": False,
-        "output_sha256": hashlib.sha256(data).hexdigest(),
-        "checked": datetime.now(UTC).isoformat(timespec="seconds"),
-        "imaginary_cm1": [],
-        "bonds": [],
-        "frequency_geometry": None,
-        "displaced_xyz": None,
-    }
+        return _OutputCheck("TS", record, data, bonds).run()
+    if kind == "parent" and not frozen(record):  # D272e, D302e: a constrained one is a guess
+        return _OutputCheck("minimum", record, data, bonds).run()
+    return None
 
-    def fail(reason: str) -> dict[str, Any]:
-        verdict["reason"] = f"not a verified {what}: {reason}"
-        return verdict
 
-    text = data.decode("utf-8", errors="replace").replace("\r\n", "\n")
-    steps, endings, problem = _steps(record, text)
-    if problem:
-        return fail(problem)
-    wanted = "ts_optimization" if what == "TS" else "optimization"
-    optimizations = [n for n, s in enumerate(steps) if s.job_type == wanted]
-    if not optimizations:
-        return fail(
-            "the output has no "
-            + ("TS optimization" if what == "TS" else "optimization to a minimum")
-        )
-    at = optimizations[-1]
-    opt = steps[at]
-    if not opt.optimization_converged or not opt.converged_geometries:
-        return fail("the optimization did not converge")
-    if opt.constraints:
-        return fail("the optimization was constrained (" + ", ".join(opt.constraints) + ")")
-    freq = steps[-1]
-    if at == len(steps) - 1 or not freq.frequencies:
-        return fail("no frequency step follows the optimization")
-    imaginary = [f for f in freq.frequencies if f < 0]
-    verdict["imaginary_cm1"] = imaginary
-    optimized = opt.geometries[opt.converged_geometries[-1]]
-    elements = [atom.element for atom in optimized]
-    lines = text[endings[at].end() :].splitlines()
-    point_group = freq.thermo.get("point_group")
-    pairs = [b["atoms"] for b in checked] or [[1, 2]]
-    try:
-        evidence = [
-            preopt_modes._frequency_evidence(lines, elements, pair, optimized, point_group)
-            for pair in pairs
-        ]
-    except ValueError as exc:
-        return fail(str(exc))
-    verdict["frequency_geometry"] = evidence[0]["frequency_geometry"]
-    listed = ", ".join(f"{f:g} cm⁻¹" for f in imaginary)
-    if what == "minimum":
-        if not imaginary:
-            verdict["verified"] = True
-            verdict["reason"] = (
-                "verified minimum: converged with normal termination and no imaginary frequency"
-            )
-            return verdict
-        if len(imaginary) == 1:
-            verdict["displaced_xyz"] = _displaced(freq, evidence[0]["frequency_geometry"])
-            return fail(
-                f"one imaginary frequency ({listed}); run one more minimum from the geometry "
-                f"displaced along it ({DISPLACEMENT:g} Å for the atom moving most)"
-            )
-        return fail(f"{len(imaginary)} imaginary frequencies ({listed})")
-    if len(imaginary) != 1:
-        return fail(f"{len(imaginary)} imaginary frequencies ({listed or 'none'}); a TS has one")
-    if held_unknown:
-        return fail("which coordinates its parent froze is not known (recovered from Saga)")
-    held = [atoms for atoms in frozen(record) if len(atoms) > 2]
-    if held:  # D302d: every frozen angle and dihedral, reported
-        positions = evidence[0]["frequency_geometry"]
-        verdict["coordinates"] = [_coordinate_change(freq, positions, atoms) for atoms in held]
-        if None in verdict["coordinates"]:
-            return fail("the imaginary mode's displacements are missing")
-        if not any(b["frozen"] for b in checked) and not any(
-            c["resolved"] for c in verdict["coordinates"]
-        ):  # with no frozen bond, the A202 rule on at least one of them
-            return fail(
-                f"the imaginary mode ({listed}) changes no frozen angle or dihedral above the "
-                "printed rounding ("
-                + "; ".join(
-                    f"the {c['type']} of atoms {_atoms(c['atoms'])} {c['change']:.2f}° per unit "
-                    f"of the mode, rounding {c['rounding']:.2f}°"
-                    for c in verdict["coordinates"]
-                )
-                + "; A202, D302d)"
-            )
-    scanned = record.get("coordinate_atoms") or []
-    if len(scanned) > 2:  # A202: a TS child from an angle or dihedral scan
-        found = _coordinate_change(freq, evidence[0]["frequency_geometry"], scanned)
-        verdict["coordinate"] = found
-        if found is None:
-            return fail("the imaginary mode's displacements are missing")
-        if not found["resolved"]:
-            return fail(
-                f"the imaginary mode ({listed}) does not change the {found['type']} of atoms "
-                f"{_atoms(scanned)} above the printed rounding ({found['change']:.2f}° per unit "
-                f"of the mode, rounding {found['rounding']:.2f}°; A202)"
-            )
-    for bond, found in zip(checked, evidence[: len(checked)], strict=True):
-        [mode] = found["modes"]
-        verdict["bonds"].append(
-            {
-                **bond,
-                **{
-                    k: mode[k]
-                    for k in ("bond_projection", "alignment", "bond_share", "resolved", "eligible")
-                },
-            }
-        )
-    directed = sum(1 for b in verdict["bonds"] if b["change"] in CHANGES) >= 2
-    held_bonds = [b for b in verdict["bonds"] if b["frozen"]]
-    met = [b for b in held_bonds if b["eligible"]]
-    several = len(held_bonds) > 1
-    if held_bonds:
-        verdict["met_by"] = [b["atoms"] for b in met]  # A215: the frozen bonds that met it
-    if held_bonds and not met:  # D302d: at least one frozen bond meets the D269 floor
-        if not several:
-            [bond] = held_bonds
-            return fail(
-                f"the imaginary mode ({listed}) does not move atoms {_atoms(bond['atoms'])} "
-                f"enough (alignment {_fmt(bond['alignment'])}, bond share "
-                f"{_fmt(bond['bond_share'])}; D269 needs {preopt_modes.MIN_ALIGNMENT:g} and "
-                f"{preopt_modes.MIN_BOND_SHARE:g})"
-            )
-        return fail(
-            f"the imaginary mode ({listed}) moves no frozen bond enough ("
-            + "; ".join(
-                f"atoms {_atoms(b['atoms'])} alignment {_fmt(b['alignment'])}, bond share "
-                f"{_fmt(b['bond_share'])}"
-                for b in held_bonds
-            )
-            + f"; D269 needs {preopt_modes.MIN_ALIGNMENT:g} and "
-            f"{preopt_modes.MIN_BOND_SHARE:g} on at least one, D302d)"
-        )
-    for bond in verdict["bonds"]:
-        first, second = bond["atoms"]
-        # D273: a frozen bond meets the D269 floor; a further one with a direction to check
-        # needs only to move. D302d: one frozen bond meeting the floor is enough, so another
-        # with a direction is checked by it, and one without is only reported.
-        if bond["frozen"]:
-            bond["rule"] = (
-                "direction"
-                if directed and bond["change"] in CHANGES and not bond["eligible"]
-                else "D269"
-            )
-        else:
-            bond["rule"] = "direction" if directed and bond["change"] in CHANGES else "D269"
-        if bond["rule"] == "D269" and not bond["eligible"] and not bond["frozen"]:
-            return fail(
-                f"the imaginary mode ({listed}) does not move atoms {first} and {second} enough "
-                f"(alignment {_fmt(bond['alignment'])}, bond share {_fmt(bond['bond_share'])}; "
-                f"D269 needs {preopt_modes.MIN_ALIGNMENT:g} and {preopt_modes.MIN_BOND_SHARE:g})"
-            )
-        if bond["rule"] == "direction" and not (
-            bond["resolved"] and bond["bond_share"] >= DIRECTION_SHARE
-        ):
-            return fail(
-                f"the imaginary mode ({listed}) moves atoms {first} and {second} too little to "
-                f"tell whether their bond {bond['change'][:-1]}s (bond share "
-                f"{_fmt(bond['bond_share'])}; D273 needs {DIRECTION_SHARE:g})"
-            )
-    signs = {
-        math.copysign(1.0, b["bond_projection"]) * (1 if b["change"] == "breaks" else -1)
-        for b in verdict["bonds"]
-        if b["change"] in CHANGES
-    }
-    if len(signs) > 1:
-        return fail(
-            "the named bonds do not change together along the imaginary mode: "
-            + "; ".join(
-                f"atoms {b['atoms'][0]} and {b['atoms'][1]} {b['change']} but "
-                + ("lengthen" if b["bond_projection"] > 0 else "shorten")
-                for b in verdict["bonds"]
-                if b["change"] in CHANGES
-            )
-            + " (or all the other way round)"
-        )
-    if record.get("bonds", []) is None:  # D320d: unknown is never read as "none named"
-        verdict["bonds_unknown"] = True
-        return fail(
-            f"one imaginary frequency ({listed}) and every known check passed, but whether "
-            "further bonds were named to check is not known (recovered from Saga)"
-        )
-    verdict["verified"] = True
-    parts = []
-    if verdict.get("coordinates") and not held_bonds:
-        parts.append(
-            "; ".join(
-                f"the frozen {c['type']} of atoms {_atoms(c['atoms'])} changes "
-                f"{c['change']:.2f}° per unit of the mode, "
-                + ("above" if c["resolved"] else "not above")
-                + f" the rounding of {c['rounding']:.2f}°"
-                for c in verdict["coordinates"]
-            )
-            + " (A202, D302d)"
-        )
-    if verdict.get("coordinate"):
-        found = verdict["coordinate"]
-        parts.append(
-            f"the {found['type']} of atoms {_atoms(scanned)} changes {found['change']:.2f}° per "
-            f"unit of the mode, above the rounding of {found['rounding']:.2f}° (A202)"
-            + ("" if verdict["bonds"] else "; no bond named, so only this rule applies")
-        )
-    verdict["reason"] = (
-        f"verified TS: converged unconstrained with normal termination, one imaginary frequency "
-        f"({listed}); "
-        + "; ".join(parts)
-        + ("; " if parts and verdict["bonds"] else "")
-        + "; ".join(
-            f"atoms {b['atoms'][0]} and {b['atoms'][1]}"
-            + (f" ({b['change']})" if b["change"] else "")
-            + f" alignment {_fmt(b['alignment'])}, bond share {_fmt(b['bond_share'])}"
-            + (" (direction, D273)" if b["rule"] == "direction" else "")
-            + (
-                (", frozen, meets the D269 floor" if b["eligible"] else ", frozen, below it")
-                if several and b["frozen"]
-                else ""
-            )
-            for b in verdict["bonds"]
-        )
-    )
-    return verdict
+def _alignment_and_share(bond: dict) -> str:
+    return f"alignment {bond['alignment']:.2f}, bond share {bond['bond_share']:.2f}"
 
 
 def _atoms(atoms: list[int]) -> str:
-    return ", ".join(str(a) for a in atoms[:-1]) + f" and {atoms[-1]}"
+    """The atom numbers as a sentence names them: "2, 1 and 3"."""
+    return ", ".join(str(atom) for atom in atoms[:-1]) + f" and {atoms[-1]}"
 
 
 ROUNDING = preopt_modes.ROUNDING  # half the last printed place of a displacement (2 decimals)
