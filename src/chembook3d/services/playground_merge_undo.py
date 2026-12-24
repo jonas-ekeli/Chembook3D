@@ -389,75 +389,97 @@ def _updated_columns(merge: _Merge, plan: _Plan, table: str, key: Key, before: d
         plan.kept.append((record, name))
 
 
-def _owned_rows(merge: _Merge, plan: _Plan) -> None:  # noqa: C901
-    """Rule 2 for the rows records the merge kept own (an edge's species, a selectivity's
-    outcomes): one field of the record, put back whole unless changed since."""
-    groups: dict[tuple[Kind, Key, str], dict[str, list]] = defaultdict(
-        lambda: {"insert": [], "update": [], "delete": []}
-    )
+# A field of a record whose value is rows of another table, such as an edge's species.
+OwnedField = tuple[Record, str]
 
-    def group(table: str, row: dict[str, Any]) -> dict[str, list] | None:
-        owner = merge.owner(table, row)
-        if owner is None or owner[2] is None:
-            return None
-        kind, key, name = owner
-        if merge.added_by_merge(kind, key) or merge.removed_by_merge(kind, key):
-            return None  # goes, or comes back, with its record (rules 1 and 3)
-        return groups[(kind, key, name)]
 
+@dataclass
+class _OwnedChanges:
+    """What the merge did to the rows that make up one owned field, by table and key."""
+
+    inserted: list[tuple[str, Key]] = field(default_factory=list)
+    # with the columns it changed, as they were before
+    updated: list[tuple[str, Key, dict[str, Any]]] = field(default_factory=list)
+    # with the whole row
+    deleted: list[tuple[str, Key, dict[str, Any]]] = field(default_factory=list)
+
+
+def _wrote(
+    rows: dict[str, dict[Key, dict[str, Any]]] | None, table: str, key: Key
+) -> dict[str, Any] | None:
+    """What the merge wrote to a row, from `_Merge.wrote` or `updated_to`; None when its entry
+    does not say (a merge made before it kept them)."""
+    return (rows or {}).get(table, {}).get(key)
+
+
+def _owned_field(merge: _Merge, table: str, row: dict[str, Any] | None) -> OwnedField | None:
+    """The owned field a row is part of, when the merge kept its record; None for any other row
+    and for no row."""
+    owner = merge.owner(table, row) if row is not None else None
+    if owner is None:
+        return None
+    kind, key, name = owner
+    if name is None:
+        return None  # a record's own row
+    if merge.added_by_merge(kind, key) or merge.removed_by_merge(kind, key):
+        return None  # goes, or comes back, with its record (rules 1 and 3)
+    return (kind, key), name
+
+
+def _owned_changes(merge: _Merge) -> dict[OwnedField, _OwnedChanges]:
+    """What the merge did to the owned fields of the records it kept, in the order its entry
+    first names them."""
+    changes: dict[OwnedField, _OwnedChanges] = defaultdict(_OwnedChanges)
     for table, keys in merge.inserted.items():
-        if table not in OWNED:
-            continue
         for key in keys:
             # One gone since is found by what the merge wrote (then the field was changed).
-            row = merge.now[table].get(key) or (merge.wrote or {}).get(table, {}).get(key)
-            found = group(table, row) if row is not None else None
-            if found is not None:
-                found["insert"].append((table, key))
-    for table, rows in merge.updated.items():
-        if table not in OWNED:
-            continue
-        for key, before in rows.items():
-            row = merge.now[table].get(key)
-            found = group(table, row) if row is not None else None
-            if found is not None:
-                found["update"].append((table, key, before))
-    for table, rows in merge.deleted.items():
-        if table not in OWNED:
-            continue
-        for key, row in rows.items():
-            found = group(table, row)
-            if found is not None:
-                found["delete"].append((table, key, row))
+            row = merge.now[table].get(key) or _wrote(merge.wrote, table, key)
+            if owned := _owned_field(merge, table, row):
+                changes[owned].inserted.append((table, key))
+    for table, updated in merge.updated.items():
+        for key, before in updated.items():
+            if owned := _owned_field(merge, table, merge.now[table].get(key)):
+                changes[owned].updated.append((table, key, before))
+    for table, deleted in merge.deleted.items():
+        for key, row in deleted.items():
+            if owned := _owned_field(merge, table, row):
+                changes[owned].deleted.append((table, key, row))
+    return changes
 
-    for (kind, key, name), parts in groups.items():
-        changed = merge.later.field(kind, key, name)
-        for table, row_key in parts["insert"]:
-            now = merge.now[table].get(row_key)
-            wrote = (merge.wrote or {}).get(table, {}).get(row_key)
-            if now is None or (wrote is not None and _differs(now, wrote)):
-                changed = True
-        for table, row_key, _before in parts["update"]:
-            now = merge.now[table].get(row_key)
-            wrote = (merge.updated_to or {}).get(table, {}).get(row_key)
-            if now is None or (wrote is not None and _differs(now, wrote)):
-                changed = True
-        for table, row_key, _row in parts["delete"]:
-            if row_key in merge.now[table]:
-                changed = True
-        record = (kind, key)
-        if changed:
-            plan.kept.append((record, name))
+
+def _changed_since(merge: _Merge, owned: OwnedField, changes: _OwnedChanges) -> bool:
+    """Whether an owned field was changed after the merge: the history names it, a row the merge
+    wrote is gone or differs, or a row it deleted is there again."""
+    (kind, record_key), name = owned
+    if merge.later.field(kind, record_key, name):
+        return True
+    written = [(table, key, _wrote(merge.wrote, table, key)) for table, key in changes.inserted]
+    written += [
+        (table, key, _wrote(merge.updated_to, table, key))
+        for table, key, _before in changes.updated
+    ]
+    for table, key, wrote in written:
+        now = merge.now[table].get(key)
+        if now is None or (wrote is not None and _differs(now, wrote)):
+            return True
+    return any(key in merge.now[table] for table, key, _row in changes.deleted)
+
+
+def _owned_rows(merge: _Merge, plan: _Plan) -> None:
+    """Rule 2 for the rows records the merge kept own (an edge's species, a selectivity's
+    outcomes): one field of the record, put back whole unless changed since."""
+    for owned, changes in _owned_changes(merge).items():
+        if _changed_since(merge, owned, changes):
+            plan.kept.append(owned)
             continue
-        for table, row_key in parts["insert"]:
-            plan.deletes[table].add(row_key)
-        for table, row_key, before in parts["update"]:
-            plan.restore(table, row_key, _decoded(Base.metadata.tables[table], before))
-        for table, row_key, row in parts["delete"]:
-            plan.inserts[table][row_key] = row
-        fields = plan.put_back.setdefault(record, [])
-        if name not in fields:
-            fields.append(name)
+        for table, key in changes.inserted:
+            plan.deletes[table].add(key)
+        for table, key, before in changes.updated:
+            plan.restore(table, key, _decoded(Base.metadata.tables[table], before))
+        for table, key, row in changes.deleted:
+            plan.inserts[table][key] = row
+        record, name = owned
+        plan.put_back.setdefault(record, []).append(name)
 
 
 def _inserted_rows(merge: _Merge, plan: _Plan) -> set[tuple[str, Key]]:

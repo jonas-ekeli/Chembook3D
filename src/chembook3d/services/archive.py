@@ -591,83 +591,115 @@ def _jobs(collected: Collected) -> list[Job]:
     return list(jobs.values())
 
 
-def _fill_server_jobs(jobs: list[Job], listings: Listings, location: Location) -> None:  # noqa: C901
+class _ServerFolder:
+    """Shares out the listed files of one folder on the server among the jobs whose outputs
+    are in it: first each job's outputs, then their siblings, then the checkpoints they name."""
+
+    def __init__(self, folder: str, listed: list[Listed], jobs: list[Job]):
+        self.folder = folder  # its full path on the server
+        self.jobs = jobs  # the jobs with outputs in this folder; never empty
+        self.files = {posixpath.basename(f.path): f for f in listed}  # name → as listed
+        # The names of every job's outputs: no job takes another's output as a sibling.
+        self.outputs = {o.name for job in jobs for o in job.outputs}
+        self.claimed: set[str] = set()  # names some job has taken
+
+    def fill(self) -> None:
+        """Fills each job's files, or says why it is skipped; the first job also gets what
+        is to be said about the folder, and the files no job took, as choices."""
+        for job in self.jobs:
+            self._take_outputs(job)
+        self._take_siblings()
+        for job in self.jobs:
+            self._take_checkpoint(job)
+        self._report_rest(self.jobs[0])
+
+    def _take(self, job: Job, name: str, why: str) -> File:
+        seen = self.files[name]
+        file = File(seen.path, name, seen.size, why)
+        job.files.append(file)
+        self.claimed.add(name)
+        return file
+
+    def _take_outputs(self, job: Job) -> None:
+        taken: dict[str, File] = {}
+        for output in job.outputs:
+            seen = self.files.get(output.name)
+            if seen is None:
+                job.skipped = f"{output.remote} is not on the server any more"
+            elif seen.link:
+                job.skipped = f"{output.remote} is a link; the archive takes no links"
+            else:
+                if seen.size is not None and seen.size != output.size:
+                    job.warnings.append(
+                        f"{output.name} is {seen.size:,} bytes on the server and was "
+                        f"{output.size:,} at import; it is archived, and flagged if it differs "
+                        "(A229-4)."
+                    )
+                if output.name not in taken:  # else: the same file imported again
+                    taken[output.name] = self._take(job, output.name, "output")
+                taken[output.name].outputs.append(output.id)
+
+    def _take_siblings(self) -> None:
+        """Siblings: name.* and name_*, to the job with the longest matching stem."""
+        longest_stem_first = sorted(self.jobs, key=lambda j: -len(j.stem))
+        for name, seen in sorted(self.files.items()):
+            if name in self.outputs or seen.link or _CONTROL.search(name):
+                continue
+            for job in longest_stem_first:
+                if name.startswith(job.stem + ".") or name.startswith(job.stem + "_"):
+                    self._take(job, name, "sibling")
+                    break
+
+    def _take_checkpoint(self, job: Job) -> None:
+        """The %chk file the job's first output names, if it is in this folder and free."""
+        wanted = _checkpoint(job.outputs[0])
+        if not wanted:
+            return
+        target = posixpath.normpath(posixpath.join(self.folder, wanted))
+        if posixpath.dirname(target) != self.folder:
+            job.warnings.append(f"Its checkpoint {wanted} is in another folder; not taken.")
+            return
+        names = [posixpath.basename(target)]
+        if "." not in names[0]:
+            names.append(names[0] + ".chk")  # Gaussian adds .chk to a bare name
+        for name in names:
+            seen = self.files.get(name)
+            if seen is not None and not seen.link and name not in self.claimed:
+                self._take(job, name, "checkpoint")
+                break
+
+    def _report_rest(self, job: Job) -> None:
+        """Warns of the links and unusable names in the folder, and offers the files no job
+        took as choices; all on one job, so that each is said once."""
+        links = sorted(n for n, f in self.files.items() if f.link and n not in self.outputs)
+        odd = sorted(n for n in self.files if _CONTROL.search(n))
+        for name in links:
+            job.warnings.append(f"{name} in {self.folder} is a link and is never taken.")
+        if odd:
+            job.warnings.append(
+                f"{len(odd)} file(s) in {self.folder} have a tab or new line in the name; skipped."
+            )
+        job.choices = [
+            f
+            for n, f in sorted(self.files.items())
+            if n not in self.claimed and not f.link and not _CONTROL.search(n)
+        ]
+
+
+def _fill_server_jobs(jobs: list[Job], listings: Listings, location: Location) -> None:
+    """Gives each job of outputs on the server its files from the folder listings, under
+    the names they get in the archive."""
     by_folder: dict[str, list[Job]] = {}
     for job in jobs:
         if job.kind == "server":
             by_folder.setdefault(job.outputs[0].folder, []).append(job)
     for folder, here in by_folder.items():
         listed = listings.get(folder)
-        if not isinstance(listed, list):
+        if isinstance(listed, list):
+            _ServerFolder(folder, listed, here).fill()
+        else:
             for job in here:
                 job.skipped = f"{folder} could not be listed: {listed or 'not listed'}"
-            continue
-        files = {posixpath.basename(f.path): f for f in listed}
-        outputs = {o.name for job in here for o in job.outputs}
-        claimed: set[str] = set()
-        for job in here:
-            taken: dict[str, File] = {}
-            for output in job.outputs:
-                seen = files.get(output.name)
-                if seen is None:
-                    job.skipped = f"{output.remote} is not on the server any more"
-                elif seen.link:
-                    job.skipped = f"{output.remote} is a link; the archive takes no links"
-                else:
-                    if seen.size is not None and seen.size != output.size:
-                        job.warnings.append(
-                            f"{output.name} is {seen.size:,} bytes on the server and was "
-                            f"{output.size:,} at import; it is archived, and flagged if it differs "
-                            "(A229-4)."
-                        )
-                    if output.name in taken:  # the same file imported again
-                        taken[output.name].outputs.append(output.id)
-                        continue
-                    taken[output.name] = File(seen.path, output.name, seen.size, "output")
-                    taken[output.name].outputs.append(output.id)
-                    job.files.append(taken[output.name])
-                    claimed.add(output.name)
-        # Siblings: name.* and name_*, to the job with the longest matching stem.
-        stems = sorted(here, key=lambda j: -len(j.stem))
-        for name, seen in sorted(files.items()):
-            if name in outputs or seen.link or _CONTROL.search(name):
-                continue
-            for job in stems:
-                if name.startswith(job.stem + ".") or name.startswith(job.stem + "_"):
-                    job.files.append(File(seen.path, name, seen.size, "sibling"))
-                    claimed.add(name)
-                    break
-        for job in here:
-            wanted = _checkpoint(job.outputs[0])
-            if not wanted:
-                continue
-            target = posixpath.normpath(posixpath.join(folder, wanted))
-            names = [posixpath.basename(target)]
-            if "." not in names[0]:
-                names.append(names[0] + ".chk")  # Gaussian adds .chk to a bare name
-            if posixpath.dirname(target) != folder:
-                job.warnings.append(f"Its checkpoint {wanted} is in another folder; not taken.")
-                continue
-            for name in names:
-                seen = files.get(name)
-                if seen is not None and not seen.link and name not in claimed:
-                    job.files.append(File(seen.path, name, seen.size, "checkpoint"))
-                    claimed.add(name)
-                    break
-        links = sorted(n for n, f in files.items() if f.link and n not in outputs)
-        odd = sorted(n for n in files if _CONTROL.search(n))
-        first = here[0]
-        for name in links:
-            first.warnings.append(f"{name} in {folder} is a link and is never taken.")
-        if odd:
-            first.warnings.append(
-                f"{len(odd)} file(s) in {folder} have a tab or new line in the name; skipped."
-            )
-        first.choices = [
-            f
-            for n, f in sorted(files.items())
-            if n not in claimed and not f.link and not _CONTROL.search(n)
-        ]
     for job in jobs:
         for f in job.files:
             f.name = _destination_name(f.name, location)

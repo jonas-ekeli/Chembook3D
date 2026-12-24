@@ -324,123 +324,183 @@ def _embed(new: Chem.Mol, atoms: list[int], held: dict[int, np.ndarray]) -> np.n
     return coords
 
 
-def from_drawing(structure: Structure, molfile: str) -> Edited:  # noqa: C901
+def from_drawing(structure: Structure, molfile: str) -> Edited:
     """Put the drawing onto the structure (see the module)."""
     if not structure.rows:
         raise BuildError("There is no structure to draw onto; use Draw… to add the drawing")
     old = _drawable(structure)
+    new = _read(molfile)
+    pairs = _match(old, new)
+    if not pairs:
+        raise BuildError("Nothing in the drawing matches the structure; use Draw… to add it")
+    drawing = _Redrawing(structure, old, new, pairs)
+    if not drawing.fresh and not drawing.gone and not drawing.changed:
+        raise BuildError("The drawing has not changed")
+    result, note = _minimized(drawing.put_on())
+    added = len(result.rows) - len(drawing.kept)
+    return Edited(
+        result,
+        [],
+        f"Drawing put on: {added} atom{'s' if added != 1 else ''} added, "
+        f"{len(drawing.gone)} deleted, {len(drawing.changed)} changed{note}",
+    )
+
+
+def _read(molfile: str) -> Chem.Mol:
+    """The drawing with its hydrogens."""
     new = smiles.read_drawing(molfile)
     if any(a.GetAtomicNum() == 0 for a in new.GetAtoms()):
         raise BuildError("Attachment points are for a drawn fragment (Draw…); leave them out here")
     new = Chem.AddHs(new)
     Chem.FastFindRings(new)
-    pairs = _match(old, new)
-    if not pairs:
-        raise BuildError("Nothing in the drawing matches the structure; use Draw… to add it")
-    changed = _changed(old, new, pairs)
-    kept = dict(pairs)  # drawing atom -> structure atom
-    for n, o in pairs.items():
-        if n not in changed:
-            kept.update(zip(_hydrogens(new, n), _hydrogens(old, o), strict=True))
-    fresh = [a for a in range(new.GetNumAtoms()) if a not in kept]
-    gone = set(range(old.GetNumAtoms())) - set(kept.values())
-    if not fresh and not gone and not changed:
-        raise BuildError("The drawing has not changed")
+    return new
 
-    # Where the new atoms go.
-    coords = structure.coords
-    graph = _graph(new)
-    region = _region(graph, set(fresh) | changed, kept)
-    placed: dict[int, np.ndarray] = {}
-    alone: list[set[int]] = []
-    for piece in _pieces(graph, region):
-        if not piece & set(fresh):
-            continue
-        held = {a: coords[kept[a]] for a in sorted(piece) if a in kept}
-        if not held:
-            alone.append(piece)
-            continue
-        atoms = sorted(piece)
+
+def _minimized(result: Structure) -> tuple[Structure, str]:
+    """The structure cleaned up round its changed atoms, with what to say about it; as it is
+    when there is nothing to clean up or Minimize cannot."""
+    if not result.changed or len(result.rows) <= 1:
+        return result, ""
+    try:
+        done = minimize.minimize(result)
+    except BuildError as exc:
+        return result, f"; not minimized: {exc}"
+    return done.structure, "; Minimize cleaned up the changed atoms and two bonds round them"
+
+
+class _Redrawing:
+    """A drawing on its way onto the structure it was drawn from. An atom has a number in each
+    of three places: in the structure as it was (`old`), in the drawing (`new`) and in the
+    structure that comes out, whose atoms are the old ones that stay, in their order, and then
+    the new ones."""
+
+    def __init__(self, structure: Structure, old: Chem.Mol, new: Chem.Mol, pairs: dict[int, int]):
+        """`pairs`: the structure's heavy atom for each matched one of the drawing."""
+        self.structure = structure
+        self.old = old
+        self.new = new
+        self.old_graph = _graph(old)
+        # The matched atoms (drawing's numbers) whose bonds, charge or hydrogens changed.
+        self.changed = _changed(old, new, pairs)
+        # The structure's atom for each drawn one that stays: the matched atoms and, on those
+        # that did not change, their hydrogens.
+        self.kept = dict(pairs)
+        for drawn, atom in pairs.items():
+            if drawn not in self.changed:
+                self.kept.update(zip(_hydrogens(new, drawn), _hydrogens(old, atom), strict=True))
+        # The drawing's atoms to be made, and the structure's atoms to be deleted.
+        self.fresh = [a for a in range(new.GetNumAtoms()) if a not in self.kept]
+        self.gone = set(range(old.GetNumAtoms())) - set(self.kept.values())
+        # New positions by the drawing's numbers, and the new molecules bonded to nothing that
+        # stays, which are put beside the structure. `_make_3d` fills both.
+        self.placed: dict[int, np.ndarray] = {}
+        self.alone: list[set[int]] = []
+        # Numbers in the structure that comes out, by the old structure's and by the drawing's
+        # numbers. `_place_rows` fills them.
+        self.row_of_old: dict[int, int] = {}
+        self.row_of_drawn: dict[int, int] = {}
+
+    def put_on(self) -> Structure:
+        """The structure with the drawing's changes made, not yet minimized."""
+        self._make_3d()
+        rows = self._place_rows()
+        added, removed = self._bond_changes()
+        result = Structure(rows, added, removed, self._atoms_to_clean_up(), self._holds())
+        for piece in self.alone:
+            result = self._add_beside(result, sorted(piece))
+        return result
+
+    def _make_3d(self) -> None:
+        """Positions for the new atoms, made with the matched atoms round them held in place."""
+        graph = _graph(self.new)
+        coords = self.structure.coords
+        region = _region(graph, set(self.fresh) | self.changed, self.kept)
+        for piece in _pieces(graph, region):
+            if not piece & set(self.fresh):
+                continue
+            atoms = sorted(piece)
+            held = {a: coords[self.kept[a]] for a in atoms if a in self.kept}
+            if held:
+                self.placed.update(self._embed_onto(atoms, held))
+            else:
+                self.alone.append(piece)
+
+    def _embed_onto(self, atoms: list[int], held: dict[int, np.ndarray]) -> dict[int, np.ndarray]:
+        """Positions for those of `atoms` that are not held."""
         try:
-            made = _embed(new, atoms, held)
+            made = _embed(self.new, atoms, held)
         except BuildError:
             # The changed atoms cannot stay where they are (a ring closed between far atoms):
             # they move with the new ones.
-            held = {a: p for a, p in held.items() if a not in changed}
+            held = {a: position for a, position in held.items() if a not in self.changed}
             if not held:
                 raise
-            made = _embed(new, atoms, held)
-        placed.update({a: made[k] for k, a in enumerate(atoms) if a not in held})
+            made = _embed(self.new, atoms, held)
+        return {a: position for a, position in zip(atoms, made, strict=True) if a not in held}
 
-    # The structure's atoms that stay, in their order, then the new ones.
-    order = sorted(kept.values())
-    number = {o: k for k, o in enumerate(order)}
-    rows = [list(structure.rows[o]) for o in order]
-    for n, o in kept.items():
-        if n in placed:  # a changed atom that had to move
-            rows[number[o]] = [rows[number[o]][0], *(round(float(c), 8) for c in placed[n])]
-    newcomers = [a for a in fresh if a in placed]
-    for a in newcomers:
-        number[-1 - a] = len(rows)
-        rows.append([new.GetAtomWithIdx(a).GetSymbol(), *(round(float(c), 8) for c in placed[a])])
+    def _place_rows(self) -> list[list]:
+        """The atoms that stay, in their order, then the new ones."""
+        staying = sorted(self.kept.values())
+        rows = [list(self.structure.rows[atom]) for atom in staying]
+        self.row_of_old = {atom: row for row, atom in enumerate(staying)}
+        self.row_of_drawn = {drawn: self.row_of_old[atom] for drawn, atom in self.kept.items()}
+        for drawn, row in self.row_of_drawn.items():
+            if drawn in self.placed:  # a changed atom that had to move
+                rows[row] = [rows[row][0], *self._rounded(drawn)]
+        for drawn in self.fresh:
+            if drawn in self.placed:
+                self.row_of_drawn[drawn] = len(rows)
+                rows.append([self._symbol(drawn), *self._rounded(drawn)])
+        return rows
 
-    def at(n: int) -> int:
-        return number[kept[n]] if n in kept else number[-1 - n]
+    def _rounded(self, drawn: int) -> list[float]:
+        return [round(float(c), 8) for c in self.placed[drawn]]
 
-    old_graph = _graph(old)
-    drawn_as = {o: n for n, o in kept.items()}
-    added, removed = [], []
-    for bond in new.GetBonds():
-        i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
-        if i in kept and j in kept and kept[j] not in old_graph[kept[i]]:
-            added.append(tuple(sorted((at(i), at(j)))))
-    for o in range(old.GetNumAtoms()):
-        for p in old_graph[o]:
-            if o < p and o in number and p in number:
-                if new.GetBondBetweenAtoms(drawn_as[o], drawn_as[p]) is None:
-                    removed.append((number[o], number[p]))
-    carried = [(number[a], number[b]) for a, b in structure.added if a in number and b in number]
-    dropped = [(number[a], number[b]) for a, b in structure.removed if a in number and b in number]
-    near_gone = {number[p] for o in gone for p in old_graph[o] if p in number}
-    marked = (
-        {number[c] for c in structure.changed if c in number}
-        | {at(a) for a in changed}
-        | {number[-1 - a] for a in newcomers}
-        | near_gone
-    )
-    holds = [
-        Hold([number[a] for a in h.atoms], h.value)
-        for h in structure.holds
-        if all(a in number for a in h.atoms)
-    ]
-    result = Structure(
-        rows,
-        sorted(set(carried) | set(added)),
-        sorted(set(dropped) | set(removed)),
-        sorted(marked),
-        holds,
-    )
-    for piece in alone:
-        atoms = sorted(piece)
-        made = _embed(new, atoms, {})
-        beside = [
-            [new.GetAtomWithIdx(a).GetSymbol(), *map(float, made[k])] for k, a in enumerate(atoms)
+    def _symbol(self, drawn: int) -> str:
+        return self.new.GetAtomWithIdx(drawn).GetSymbol()
+
+    def _bond_changes(self) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+        """The bonds between atoms that stay which the user added and removed, in the window
+        before or in the drawing now."""
+        rows = self.row_of_old
+        added = {(rows[a], rows[b]) for a, b in self.structure.added if a in rows and b in rows}
+        removed = {(rows[a], rows[b]) for a, b in self.structure.removed if a in rows and b in rows}
+        for bond in self.new.GetBonds():
+            i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+            if i in self.kept and j in self.kept:
+                if self.kept[j] not in self.old_graph[self.kept[i]]:
+                    added.add(builder._pair(self.row_of_drawn[i], self.row_of_drawn[j]))
+        drawn_as = {atom: drawn for drawn, atom in self.kept.items()}
+        for bond in self.old.GetBonds():
+            i, j = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+            if i in rows and j in rows:
+                if self.new.GetBondBetweenAtoms(drawn_as[i], drawn_as[j]) is None:
+                    removed.add(builder._pair(rows[i], rows[j]))
+        return sorted(added), sorted(removed)
+
+    def _atoms_to_clean_up(self) -> list[int]:
+        """The atoms Minimize starts from: those already marked, the changed, the new and the
+        neighbours of the deleted ones."""
+        rows = self.row_of_old
+        marked = {rows[atom] for atom in self.structure.changed if atom in rows}
+        marked |= {self.row_of_drawn[drawn] for drawn in self.changed}
+        marked |= {self.row_of_drawn[drawn] for drawn in self.fresh if drawn in self.placed}
+        marked |= {
+            rows[near] for atom in self.gone for near in self.old_graph[atom] if near in rows
+        }
+        return sorted(marked)
+
+    def _holds(self) -> list[Hold]:
+        """What Minimize keeps, for the holds whose atoms all stay."""
+        rows = self.row_of_old
+        return [
+            Hold([rows[atom] for atom in hold.atoms], hold.value)
+            for hold in self.structure.holds
+            if all(atom in rows for atom in hold.atoms)
         ]
-        result = builder.add_molecule(result, [], beside, "a drawn molecule").structure
 
-    note = []
-    if result.changed and len(result.rows) > 1:
-        try:
-            done = minimize.minimize(result)
-        except BuildError as exc:
-            note.append(f"; not minimized: {exc}")
-        else:
-            result = done.structure
-            note.append("; Minimize cleaned up the changed atoms and two bonds round them")
-    added_count = len(result.rows) - len(order)
-    return Edited(
-        result,
-        [],
-        f"Drawing put on: {added_count} atom{'s' if added_count != 1 else ''} added, "
-        f"{len(gone)} deleted, {len(changed)} changed" + "".join(note),
-    )
+    def _add_beside(self, result: Structure, atoms: list[int]) -> Structure:
+        """A new molecule of its own put beside the structure."""
+        made = _embed(self.new, atoms, {})
+        beside = [[self._symbol(a), *map(float, made[k])] for k, a in enumerate(atoms)]
+        return builder.add_molecule(result, [], beside, "a drawn molecule").structure

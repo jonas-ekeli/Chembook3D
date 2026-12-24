@@ -666,253 +666,312 @@ def check_pieces(scans: dict[str, Scan], pieces: list[Piece]) -> None:
             raise ScanEditorError(f"A piece of {_name(scan)} runs past its {size} points.")
 
 
-def join(scans: dict[str, Scan], pieces: list[Piece]) -> Joined:  # noqa: C901
+def join(scans: dict[str, Scan], pieces: list[Piece]) -> Joined:
+    """The pieces joined into one path, with a mark wherever the user must know something about
+    it. Pieces that cannot be joined give a path without frames whose `blocked` says why."""
     check_pieces(scans, pieces)
     if not pieces:
         return Joined([], "coordinate", [], "", "", [], [], None, None, "", [])
-    first = scans[pieces[0].scan]
-    used = [scans[p.scan] for p in pieces]
-    blocked = None
-    mismatch = None
-    for scan in used:
-        elements = [r[0] for r in scan.points[0].rows]
-        if elements != [r[0] for r in first.points[0].rows]:
-            if sorted(elements) == sorted(r[0] for r in first.points[0].rows):
-                mismatch = scan.key
-                blocked = (
-                    f"{_name(scan)} numbers its atoms in another order than {_name(first)}; "
-                    "match its atoms to join them."
-                )
-            else:
-                blocked = (
-                    f"{_name(scan)} has other atoms than {_name(first)}; such scans cannot be "
-                    "joined."
-                )
-            break
-        differ = level_difference(first, scan)
-        if differ:
-            blocked = (
-                f"{_name(scan)} ({scan.level_label}) is at another level of theory than "
-                f"{_name(first)} ({first.level_label}): the {', '.join(differ)} differ. "
-                "Pieces at different levels cannot be joined, since their energies cannot be "
-                "compared (EN-3)."
-            )
-            break
-    shared_axis = all(same_coordinate(s.atoms, first.atoms) for s in used)
-    atoms = first.atoms if shared_axis else []
-    unit = first.unit if shared_axis else "amu½·bohr"
-    label = first.coordinate if shared_axis else "distance along the path"
+    used = [scans[piece.scan] for piece in pieces]
+    first = used[0]
+    joined = _path_without_frames(used)
+    joined.blocked, joined.mismatch = _why_blocked(used)
+    if joined.blocked:
+        return joined
+
+    active = pathtools.active_atoms(first.points[0].rows, first.points[0].rows, held=[first.atoms])
+    joined.frames, joined.joins = _frames_and_joins(scans, pieces, active)
+    _place_on_axis(joined)
+    marks = [
+        *_energy_disagreement_marks(joined.joins),
+        *_jump_marks(joined.frames, active),
+        *_energy_step_marks(joined.frames),
+        *_turning_marks(joined),
+        *_join_marks(joined.joins),
+    ]
+    joined.marks = sorted(marks, key=lambda mark: mark.at)
+    joined.top, joined.barrier = _top_and_barrier(joined.frames)
+    joined.text = file_text(joined, first)
+    joined.offers = finer_offers(scans, pieces, joined)
+    return joined
+
+
+def _path_without_frames(used: list[Scan]) -> Joined:
+    """What the pieces' scans say about the path before its frames are made: its x axis (the
+    coordinate when every scan drives the same one, else the distance along the path), its
+    level and the notes."""
+    first = used[0]
+    if all(same_coordinate(scan.atoms, first.atoms) for scan in used):
+        axis, atoms, unit, label = "coordinate", first.atoms, first.unit, first.coordinate
+    else:
+        axis, atoms, unit, label = "path", [], "amu½·bohr", "distance along the path"
     notes = []
-    if not all(s.basis_named for s in used):
+    if not all(scan.basis_named for scan in used):
         notes.append(
             "The basis set is read from the checkpoint (ChkBasis) and not named in the files, "
             "so it was not compared."
         )
-    if blocked:
-        return Joined(
-            [],
-            "coordinate" if shared_axis else "path",
-            atoms,
-            unit,
-            label,
-            [],
-            [],
-            None,
-            None,
-            first.level_label,
-            notes,
-            blocked,
-            mismatch,
-        )
+    return Joined(
+        frames=[],
+        axis=axis,
+        atoms=atoms,
+        unit=unit,
+        label=label,
+        joins=[],
+        marks=[],
+        top=None,
+        barrier=None,
+        level_label=first.level_label,
+        notes=notes,
+    )
 
+
+def _why_blocked(used: list[Scan]) -> tuple[str | None, str | None]:
+    """Why the scans cannot be joined to the first of them, None when they can; and the scan to
+    match when only the order of its atoms is in the way."""
+    first = used[0]
+    first_elements = geometry.elements(first.points[0].rows)
+    for scan in used:
+        elements = geometry.elements(scan.points[0].rows)
+        if elements != first_elements and sorted(elements) == sorted(first_elements):
+            return (
+                f"{_name(scan)} numbers its atoms in another order than {_name(first)}; "
+                "match its atoms to join them.",
+                scan.key,
+            )
+        if elements != first_elements:
+            return (
+                f"{_name(scan)} has other atoms than {_name(first)}; such scans cannot be joined.",
+                None,
+            )
+        differ = level_difference(first, scan)
+        if differ:
+            return (
+                f"{_name(scan)} ({scan.level_label}) is at another level of theory than "
+                f"{_name(first)} ({first.level_label}): the {', '.join(differ)} differ. "
+                "Pieces at different levels cannot be joined, since their energies cannot be "
+                "compared (EN-3).",
+                None,
+            )
+    return None, None
+
+
+def _frames_and_joins(
+    scans: dict[str, Scan], pieces: list[Piece], active: list[int]
+) -> tuple[list[Frame], list[Join]]:
+    """The pieces' structures one after the other, each fitted onto the one before it, and how
+    each piece meets the one before it. A structure two pieces share is kept once."""
     frames: list[Frame] = []
     joins: list[Join] = []
-    marks: list[Mark] = []
-    active = pathtools.active_atoms(first.points[0].rows, first.points[0].rows, held=[first.atoms])
-    for n, piece in enumerate(pieces):
+    for number, piece in enumerate(pieces):
         scan = scans[piece.scan]
         indexes = piece.indexes()
         if frames:
-            previous = frames[-1]
-            head = scan.points[indexes[0]]
-            rmsd_all = geometry.aligned_rmsd(previous.rows, head.rows)
-            shared = _same(previous.rows, head.rows, scan.atoms, scans[pieces[n - 1].scan].atoms)
-            difference = _kcal(previous.energy, head.energy) if shared else None
-            if shared:
+            joins.append(_meet(scans, pieces, number, frames, active))
+            if joins[-1].shared:
                 indexes = indexes[1:]
-            join_at = len(frames) if indexes else len(frames) - 1
-            rmsd_active = None
-            if not shared:
-                rmsd_active = (
-                    geometry.aligned_rmsd(
-                        _subset(previous.rows, active), _subset(head.rows, active)
-                    )
-                    if active
-                    else rmsd_all
-                )
-            ok = True
-            if shared and difference is not None and abs(difference) > ENERGY_AGREES:
-                ok = False
-                marks.append(
-                    Mark(
-                        join_at,
-                        "energies",
-                        f"The two files give the shared structure energies "
-                        f"{abs(difference):.2f} kcal/mol apart; were they run with the same "
-                        "settings (grid, SCF)?",
-                        True,
-                    )
-                )
-            if not shared and rmsd_all is not None and max(rmsd_all, rmsd_active or 0) > JUMP:
-                ok = False
-            joins.append(
-                Join(
-                    n - 1,
-                    join_at,
-                    shared,
-                    None if shared else rmsd_all,
-                    rmsd_active,
-                    difference,
-                    ok,
-                )
-            )
-        for k in indexes:
-            point = scan.points[k]
+        for index in indexes:
+            point = scan.points[index]
             rows = point.rows
             if frames:
                 rows = geometry.place(frames[-1].rows, rows).rows
-            source = point.source or (
-                f"{scan.file}, step {scan.step}, point {point.number}"
-                + (" (reversed)" if piece.reversed else "")
-            )
             frames.append(
                 Frame(
-                    rows,
-                    point.energy,
-                    point.value,
-                    n,
-                    scan.key,
-                    k,
-                    point.number,
-                    point.structure,
-                    source,
+                    rows=rows,
+                    energy=point.energy,
+                    x=point.value,
+                    piece=number,
+                    scan=scan.key,
+                    index=index,
+                    number=point.number,
+                    structure=point.structure,
+                    source=_source(scan, piece, point),
                 )
             )
+    return frames, joins
 
-    # The x axis: the coordinate, else the distance along the path.
-    if shared_axis:
-        xs = _unwrapped([f.x for f in frames]) if len(atoms) == 4 else [f.x for f in frames]
+
+def _source(scan: Scan, piece: Piece, point: Point) -> str:
+    """Where a frame came from, as the saved file says it."""
+    if point.source:
+        return point.source
+    source = f"{scan.file}, step {scan.step}, point {point.number}"
+    return f"{source} (reversed)" if piece.reversed else source
+
+
+def _meet(
+    scans: dict[str, Scan],
+    pieces: list[Piece],
+    number: int,
+    frames: list[Frame],
+    active: list[int],
+) -> Join:
+    """How piece `number` meets the last of the frames before it: at the same structure, whose
+    energies in the two files should agree, or at another one, which should not lie far off."""
+    piece = pieces[number]
+    scan, scan_before = scans[piece.scan], scans[pieces[number - 1].scan]
+    before, head = frames[-1], scan.points[piece.first]
+    rmsd = geometry.aligned_rmsd(before.rows, head.rows)
+    if _same(before.rows, head.rows, scan.atoms, scan_before.atoms):
+        difference = _kcal(before.energy, head.energy)
+        energies_differ = difference is not None and abs(difference) > ENERGY_AGREES
+        nothing_more = piece.first == piece.last  # the shared structure is the whole piece
+        return Join(
+            after=number - 1,
+            at=len(frames) - 1 if nothing_more else len(frames),
+            shared=True,
+            rmsd=None,
+            rmsd_active=None,
+            energy_difference=difference,
+            ok=not energies_differ,
+        )
+    rmsd_active = _active_rmsd(before.rows, head.rows, active, rmsd)
+    jumps = rmsd is not None and max(rmsd, rmsd_active or 0) > JUMP
+    return Join(
+        after=number - 1,
+        at=len(frames),
+        shared=False,
+        rmsd=rmsd,
+        rmsd_active=rmsd_active,
+        energy_difference=None,
+        ok=not jumps,
+    )
+
+
+def _active_rmsd(a: Rows, b: Rows, active: list[int], over_all: float | None) -> float | None:
+    """The fitted RMSD over the reacting atoms; `over_all`, the one over all atoms, when no atom
+    reacts."""
+    if not active:
+        return over_all
+    return geometry.aligned_rmsd(_subset(a, active), _subset(b, active))
+
+
+def _place_on_axis(joined: Joined) -> None:
+    """Each frame's place on the x axis: its coordinate, else the distance along the path."""
+    frames = joined.frames
+    if joined.axis == "coordinate":
+        xs = [frame.x for frame in frames]
+        if len(joined.atoms) == 4:
+            xs = _unwrapped(xs)
     else:
         masses = irc._masses(frames[0].rows)
         xs = [0.0]
-        for a, b in zip(frames, frames[1:], strict=False):
-            xs.append(xs[-1] + irc.mass_weighted_distance(a.rows, b.rows, masses))
-    for f, x in zip(frames, xs, strict=True):
-        f.x = x
+        for before, frame in zip(frames, frames[1:], strict=False):
+            xs.append(xs[-1] + irc.mass_weighted_distance(before.rows, frame.rows, masses))
+    for frame, x in zip(frames, xs, strict=True):
+        frame.x = x
 
-    # Jumps and energy steps along the whole path.
-    for k in range(1, len(frames)):
-        a, b = frames[k - 1], frames[k]
-        jump = geometry.aligned_rmsd(a.rows, b.rows) or 0.0
-        jump_active = (
-            geometry.aligned_rmsd(_subset(a.rows, active), _subset(b.rows, active))
-            if active
-            else jump
-        ) or 0.0
+
+def _energy_disagreement_marks(joins: list[Join]) -> list[Mark]:
+    """The shared structures whose energies differ between the two files."""
+    return [
+        Mark(
+            join.at,
+            "energies",
+            f"The two files give the shared structure energies "
+            f"{abs(join.energy_difference):.2f} kcal/mol apart; were they run with the same "
+            "settings (grid, SCF)?",
+            True,
+        )
+        for join in joins
+        if join.shared and not join.ok
+    ]
+
+
+def _jump_marks(frames: list[Frame], active: list[int]) -> list[Mark]:
+    """Where the structure changes too much from one frame to the next."""
+    marks = []
+    for at in range(1, len(frames)):
+        before, rows = frames[at - 1].rows, frames[at].rows
+        jump = geometry.aligned_rmsd(before, rows) or 0.0
+        jump_active = _active_rmsd(before, rows, active, jump) or 0.0
         if max(jump, jump_active) > JUMP:
-            marks.append(
-                Mark(
-                    k,
-                    "jump",
-                    f"The structure jumps {jump:.2f} Å here "
-                    f"({jump_active:.2f} Å over the reacting atoms).",
-                    True,
-                )
+            text = (
+                f"The structure jumps {jump:.2f} Å here "
+                f"({jump_active:.2f} Å over the reacting atoms)."
             )
-    energies = [f.energy for f in frames]
-    steps = [_kcal(energies[k - 1], energies[k]) for k in range(1, len(frames))]
-    for k, step in enumerate(steps):
+            marks.append(Mark(at, "jump", text, True))
+    return marks
+
+
+def _energy_step_marks(frames: list[Frame]) -> list[Mark]:
+    """Where the energy drops or climbs far more in one step than in the steps beside it."""
+    energies = [frame.energy for frame in frames]
+    # None where a step has an end without an energy.
+    steps = [_kcal(energies[at - 1], energies[at]) for at in range(1, len(energies))]
+    marks = []
+    for index, step in enumerate(steps):
         if step is None or abs(step) <= STEP_KCAL:
             continue
-        beside = [
-            abs(s)
-            for s in (steps[k - 1] if k > 0 else None, steps[k + 1] if k + 1 < len(steps) else None)
-            if s is not None
-        ]
+        before = steps[index - 1] if index > 0 else None
+        after = steps[index + 1] if index + 1 < len(steps) else None
+        beside = [abs(other) for other in (before, after) if other is not None]
         if beside and abs(step) > STEP_RATIO * max(beside):
             word = "drops" if step < 0 else "climbs"
-            marks.append(
-                Mark(
-                    k + 1,
-                    "step",
-                    f"The energy {word} {abs(step):.1f} kcal/mol in one step here.",
-                    True,
-                )
-            )
-    if shared_axis and len(xs) > 2:
-        overall = math.copysign(1.0, xs[-1] - xs[0]) if xs[-1] != xs[0] else 0.0
-        tolerance = 1e-3 if len(atoms) == 2 else 0.05
-        turning = False
-        for k in range(1, len(xs)):
-            back = overall and (xs[k] - xs[k - 1]) * overall < -tolerance
-            if back and not turning:
-                marks.append(Mark(k, "back", f"The path turns back on {label} here.", True))
-            turning = bool(back)
-        if (
-            len(atoms) == 4
-            and abs(xs[-1] - xs[0]) >= 360 - 0.5
-            and _same(frames[0].rows, frames[-1].rows, atoms)
-        ):
-            marks.append(
-                Mark(
-                    len(frames) - 1,
-                    "closed",
-                    f"The path turns {label} a full 360° back to its first structure.",
-                    False,
-                )
-            )
-    for j in joins:
-        kind = "shared" if j.shared else "join"
-        if j.shared and j.ok:
-            text = "The pieces meet at the same structure, kept once."
-        elif j.shared:
-            text = "The pieces meet at the same structure, but its energies differ."
-        else:
-            text = (
-                f"The pieces meet {j.rmsd:.2f} Å apart ({j.rmsd_active:.2f} Å over the reacting "
-                "atoms)."
-                if j.rmsd is not None and j.rmsd_active is not None
-                else "The pieces meet here."
-            )
-        marks.append(Mark(j.at, kind, text, not j.ok))
-    marks.sort(key=lambda m: m.at)
+            text = f"The energy {word} {abs(step):.1f} kcal/mol in one step here."
+            marks.append(Mark(index + 1, "step", text, True))
+    return marks
 
-    top = None
-    barrier = None
-    if len(frames) > 2 and all(e is not None for e in energies):
-        found = xtb_representative(energies)
-        # D112's rule falls back on the middle point; only a real top is named one.
-        if 0 < found < len(energies) - 1 and energies[found] > max(
-            energies[found - 1], energies[found + 1]
-        ):
-            top = found
-            barrier = _kcal(energies[0], energies[top])
-    joined = Joined(
-        frames,
-        "coordinate" if shared_axis else "path",
-        atoms,
-        unit,
-        label,
-        joins,
-        marks,
-        top,
-        barrier,
-        first.level_label,
-        notes,
+
+def _turning_marks(joined: Joined) -> list[Mark]:
+    """Where the path turns back on its coordinate, marked at the first frame of each stretch
+    that runs back; and a dihedral that ends a full turn on, at the structure it started from."""
+    frames, atoms = joined.frames, joined.atoms
+    if joined.axis != "coordinate" or len(frames) <= 2:
+        return []
+    xs = [frame.x for frame in frames]
+    marks = []
+    if xs[-1] != xs[0]:
+        way = math.copysign(1.0, xs[-1] - xs[0])
+        tolerance = 1e-3 if len(atoms) == 2 else 0.05  # Å or degrees
+        was_back = False
+        for at in range(1, len(xs)):
+            back = (xs[at] - xs[at - 1]) * way < -tolerance
+            if back and not was_back:
+                text = f"The path turns back on {joined.label} here."
+                marks.append(Mark(at, "back", text, True))
+            was_back = back
+    full_turn = len(atoms) == 4 and abs(xs[-1] - xs[0]) >= 360 - 0.5
+    if full_turn and _same(frames[0].rows, frames[-1].rows, atoms):
+        text = f"The path turns {joined.label} a full 360° back to its first structure."
+        marks.append(Mark(len(frames) - 1, "closed", text, False))
+    return marks
+
+
+def _join_marks(joins: list[Join]) -> list[Mark]:
+    """Where the pieces meet, a warning when the join is not a good one."""
+    marks = []
+    for join in joins:
+        if join.shared and join.ok:
+            text = "The pieces meet at the same structure, kept once."
+        elif join.shared:
+            text = "The pieces meet at the same structure, but its energies differ."
+        elif join.rmsd is not None and join.rmsd_active is not None:
+            text = (
+                f"The pieces meet {join.rmsd:.2f} Å apart ({join.rmsd_active:.2f} Å over the "
+                "reacting atoms)."
+            )
+        else:
+            text = "The pieces meet here."
+        marks.append(Mark(join.at, "shared" if join.shared else "join", text, not join.ok))
+    return marks
+
+
+def _top_and_barrier(frames: list[Frame]) -> tuple[int | None, float | None]:
+    """The frame of the path's highest top and its height above the first frame (kcal/mol).
+    None without one, or when an energy is missing."""
+    energies = [frame.energy for frame in frames]
+    if len(frames) <= 2 or any(energy is None for energy in energies):
+        return None, None
+    found = xtb_representative(energies)
+    # Where a scan has no top, D112's rule for the point that stands for it gives the middle
+    # point; only a real top, higher than the points on either side, is named one.
+    is_top = 0 < found < len(energies) - 1 and energies[found] > max(
+        energies[found - 1], energies[found + 1]
     )
-    joined.text = file_text(joined, first)
-    joined.offers = finer_offers(scans, pieces, joined)
-    return joined
+    if not is_top:
+        return None, None
+    return found, _kcal(energies[0], energies[found])
 
 
 def xtb_representative(energies: list[float | None]) -> int:
