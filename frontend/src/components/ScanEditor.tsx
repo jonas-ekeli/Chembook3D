@@ -1257,6 +1257,9 @@ function JoinChecks({ session, shown }: { session: Session; shown: Shown }) {
   )
 }
 
+/** D135: the window that puts one or more scans together into one path: the list of scans with
+ * their chart, the strip of pieces the path is made of, and the path's structures and energies.
+ * Nothing is written until the path is saved or imported. */
 export function ScanEditor({
   targets,
   settings,
