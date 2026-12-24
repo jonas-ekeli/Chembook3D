@@ -406,7 +406,14 @@ def minimize(
             # still large, and the next Minimize then moves on (D145): go on until the forces
             # are gone or a round no longer lowers the energy.
             before = ff.CalcEnergy()
-            if ff.Minimize(maxIts=STEPS) == 0 and (
+            try:
+                stalled = ff.Minimize(maxIts=STEPS) == 0
+            except RuntimeError:
+                # Its line search found no way down and moved nothing: a structure already at
+                # its minimum (a bare Cl–Ru–Cl), whose forces are only rounding errors.
+                converged = max(map(abs, ff.CalcGrad())) < SETTLED
+                break
+            if stalled and (
                 max(map(abs, ff.CalcGrad())) < SETTLED or before - ff.CalcEnergy() < STILL
             ):
                 converged = True

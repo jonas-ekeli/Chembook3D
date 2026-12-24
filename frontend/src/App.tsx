@@ -1346,7 +1346,8 @@ function useBuildStart(
 
 type SharingParts = {
   dialogs: ReturnType<typeof useDialogs>
-  setNotice: (notice: string) => void
+  messages: ReturnType<typeof useMessages>
+  identity: RefObject<string | null | undefined>
   views: ReturnType<typeof useViewChoices>
   energy: ReturnType<typeof useEnergyChoices>
   drawer: ReturnType<typeof useDrawer>
@@ -1354,8 +1355,9 @@ type SharingParts = {
 }
 
 /** The read-only copy: its dialog's error and choice, and saving it. */
-function useSharing({ dialogs, setNotice, views, energy, drawer, openCanvas }: SharingParts) {
+function useSharing({ dialogs, messages, identity, views, energy, drawer, openCanvas }: SharingParts) {
   const { show, hide } = dialogs
+  const { setError, setNotice } = messages
   const [shareError, setShareError] = useState<string | null>(null)
   // D310, A225: Whether the copy says where its files came from; ticked each time the dialog opens, never
   // remembered.
@@ -1363,6 +1365,9 @@ function useSharing({ dialogs, setNotice, views, energy, drawer, openCanvas }: S
   const saveSnapshot = () => {
     show('sharing', 'saving')
     setShareError(null)
+    // The dialog closes when another investigation is opened meanwhile, and stays closed.
+    const folder = identity.current
+    const stillShown = () => identity.current === folder
     // D128: The copy opens on what is shown here.
     const view = {
       mode: views.mode,
@@ -1377,10 +1382,14 @@ function useSharing({ dialogs, setNotice, views, energy, drawer, openCanvas }: S
     api.exportSnapshot(drawer.drawerPaths, energy.referenceId, view, drawer.drawerReference, shareOrigins).then(
       ({ blob, name }) => {
         downloadBlob(blob, name)
-        hide('sharing')
+        if (stillShown()) hide('sharing')
         setNotice(`Saved “${name}”. It opens in a browser, offline, and cannot be edited.`)
       },
       (err: unknown) => {
+        if (!stillShown()) {
+          setError(`The read-only copy was not saved: ${errorText(err)}`)
+          return
+        }
         show('sharing', 'ask')
         setShareError(errorText(err))
       },
@@ -1967,7 +1976,7 @@ function useAppPage() {
   const syncing = syncActions({ shownInvestigation, sync, dialogs, messages, switching, openFailed: opening.openFailed })
   const creation = useFolderCreation(openingParts)
   const build = useBuildStart(investigation, hide, panels.setSideTab, playground.makePlayground)
-  const sharing = useSharing({ dialogs, setNotice, views, energy, drawer, openCanvas })
+  const sharing = useSharing({ dialogs, messages, identity, views, energy, drawer, openCanvas })
 
   // Editing.
   const edits = useGroupAndNoteEdits({ setCanvas: records.setCanvas, show, setError, fetchRecords })
@@ -2945,10 +2954,14 @@ function WorkArea({ page, handlers }: { page: OpenPage; handlers: ReturnType<typ
 }
 
 /** Offers to apply the archive report a terminal named, with the run it belongs to if known. */
-function offerArchiveReport(show: Show, server: string, path: string) {
+function offerArchiveReport({ dialogs, shownInvestigation, investigation }: OpenPage, server: string, path: string) {
+  const offer = (run: number | null) => {
+    // Not in another investigation, opened before the answer came.
+    if (shownInvestigation.identity.current === investigation.folder) dialogs.show('archiveOffer', { server, run })
+  }
   void api.archiveState().then(
-    (found) => show('archiveOffer', { server, run: runOfReport(found.runs, server, path)?.id ?? null }),
-    () => show('archiveOffer', { server, run: null }),
+    (found) => offer(runOfReport(found.runs, server, path)?.id ?? null),
+    () => offer(null),
   )
 }
 
@@ -2968,7 +2981,7 @@ function SideSection({ page }: { page: OpenPage }) {
         onInspect={inspect}
         onScanEditor={openScanEditor}
         onArchive={(server) => show('archiving', { server: server.id, run: null })}
-        onArchiveReport={(server, path) => offerArchiveReport(show, server, path)}
+        onArchiveReport={(server, path) => offerArchiveReport(page, server, path)}
         onCwd={remote.followCwd}
         playground={investigation.playground != null}
         onPlaygroundFirst={(job_limit, cloud, saga_jobs) =>

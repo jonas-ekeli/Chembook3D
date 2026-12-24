@@ -179,11 +179,26 @@ def test_requests_it_refuses(open_client, three):
         response = open_client.post("/api/measurements", json=body)
         assert response.status_code == 422, body
         assert message in response.text, response.text
-    missing = open_client.post(
-        "/api/measurements", json={"node_ids": [imported], "measurements": [{"atoms": [1, 999]}]}
-    ).json()
-    assert missing["rows"][0]["values"] == [None]
-    assert missing["rows"][0]["notes"] == ["d(1–999): there is no atom 999"]
+    for reference in (None, imported):  # with the numbering of a reference as without
+        missing = measure(
+            open_client,
+            node_ids=[three[1]],
+            measurements=[{"atoms": [1, 999]}],
+            reference_node_id=reference,
+        )
+        assert missing["rows"][0]["values"] == [None]
+        assert missing["rows"][0]["notes"] == ["d(1–999): there is no atom 999"]
+
+    # An angle or a dihedral through two atoms in one place has no value; their distance is 0.
+    stacked = node(open_client, label="stacked", xyz="4\n\nO 0 0 0\nH 0 0 0\nH 1 0 0\nH 1 1 0\n")
+    found = measure(
+        open_client,
+        node_ids=[stacked["id"]],
+        measurements=[{"atoms": [1, 2, 3]}, {"atoms": [1, 2, 3, 4]}, {"atoms": [1, 2]}],
+    )
+    assert found["rows"][0]["values"] == [None, None, 0.0]
+    assert "angle are on top of each other" in found["rows"][0]["notes"][0]
+    assert found["summary"][0]["n"] == 0
 
 
 def test_dihedrals_are_summarised_round_their_mean():

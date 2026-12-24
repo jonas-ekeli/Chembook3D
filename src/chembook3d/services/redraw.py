@@ -206,6 +206,16 @@ def _hydrogens(mol: Chem.Mol, atom: int) -> list[int]:
     )
 
 
+def _only_hydrogens(mol: Chem.Mol) -> list[tuple[int, ...]]:
+    """The molecules of hydrogen alone: an H2, or an H left with no bond (one that bridges the
+    two B of diborane, which are drawn with four bonds at most)."""
+    return [
+        piece
+        for piece in Chem.GetMolFrags(mol)
+        if all(mol.GetAtomWithIdx(atom).GetAtomicNum() == 1 for atom in piece)
+    ]
+
+
 def _bonds(mol: Chem.Mol, atom: int) -> dict[int, Chem.BondType]:
     """An atom's bonds to heavy atoms, a dative bond counted as a single one."""
     found = {}
@@ -284,6 +294,15 @@ def _pieces(graph: list[set[int]], atoms: set[int]) -> list[set[int]]:
     return pieces
 
 
+def _drop_cut_stereo(mol: Chem.Mol) -> None:
+    """Take the E or Z off each double bond that lost the atoms it is counted from when `mol` was
+    cut out of the drawing: RDKit crashes the whole app on it (a segmentation fault). Both ends
+    of such a bond are held where they are, so its geometry stays."""
+    for bond in mol.GetBonds():
+        if bond.GetStereo() > Chem.BondStereo.STEREOANY and len(bond.GetStereoAtoms()) < 2:
+            bond.SetStereo(Chem.BondStereo.STEREONONE)
+
+
 def _embed(new: Chem.Mol, atoms: list[int], held: dict[int, np.ndarray]) -> np.ndarray:
     """3D positions for `atoms` of the drawing, made together with those `held` where they are.
     Returns the positions in the order of `atoms`, fitted onto the held atoms."""
@@ -296,6 +315,7 @@ def _embed(new: Chem.Mol, atoms: list[int], held: dict[int, np.ndarray]) -> np.n
     for a in sorted(set(range(new.GetNumAtoms())) - set(atoms), reverse=True):
         part.RemoveAtom(a)
     mol = part.GetMol()
+    _drop_cut_stereo(mol)
     mol.UpdatePropertyCache(strict=False)
     Chem.FastFindRings(mol)
     index = {a: n for n, a in enumerate(atoms)}
@@ -382,12 +402,16 @@ class _Redrawing:
         self.old_graph = _graph(old)
         # The matched atoms (drawing's numbers) whose bonds, charge or hydrogens changed.
         self.changed = _changed(old, new, pairs)
-        # The structure's atom for each drawn one that stays: the matched atoms and, on those
-        # that did not change, their hydrogens.
+        # The structure's atom for each drawn one that stays: the matched atoms, on those that
+        # did not change their hydrogens, and the hydrogens bonded to no other element.
         self.kept = dict(pairs)
         for drawn, atom in pairs.items():
             if drawn not in self.changed:
                 self.kept.update(zip(_hydrogens(new, drawn), _hydrogens(old, atom), strict=True))
+        drawn_alone, alone = _only_hydrogens(new), _only_hydrogens(old)
+        if [len(piece) for piece in drawn_alone] == [len(piece) for piece in alone]:
+            for drawn_piece, piece in zip(drawn_alone, alone, strict=True):
+                self.kept.update(zip(drawn_piece, piece, strict=True))
         # The drawing's atoms to be made, and the structure's atoms to be deleted.
         self.fresh = [a for a in range(new.GetNumAtoms()) if a not in self.kept]
         self.gone = set(range(old.GetNumAtoms())) - set(self.kept.values())

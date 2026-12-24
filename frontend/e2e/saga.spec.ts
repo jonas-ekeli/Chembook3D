@@ -283,6 +283,34 @@ test('import outputs from the directory the Saga terminal is in', async ({ page 
   await expect(archive.getByRole('button', { name: 'Discard…' })).toHaveCount(0)
   await archive.getByRole('button', { name: 'Close' }).click()
 
+  // D315b: the terminal names an archive report, and the app offers to apply it.
+  const report = 'archive-report /cluster/work/run.report.tsv'
+  const offer = page.getByText('The terminal wrote an archive report.')
+  await panel.getByTestId('server-terminal').click()
+  await page.keyboard.type(report)
+  await page.keyboard.press('Enter')
+  await expect(offer).toBeVisible()
+  await page.getByRole('status').filter({ has: offer }).getByRole('button', { name: 'Dismiss' }).click()
+  // Not in another investigation, opened before the app knows which run the report is of.
+  let answer = () => {}
+  const switched = new Promise<void>((done) => (answer = done))
+  await page.route('**/api/archive', async (route) => {
+    await switched
+    await route.continue()
+  })
+  const asked = page.waitForRequest('**/api/archive')
+  await panel.getByTestId('server-terminal').click()
+  await page.keyboard.type(report)
+  await page.keyboard.press('Enter')
+  await asked
+  const other = await page.request.post('/api/investigations', { data: { folder: join(E2E_DIR, 'other-than-saga'), name: 'Other than Saga' } })
+  expect(other.ok()).toBeTruthy()
+  await expect(page.locator('.investigation')).toHaveText('Other than Saga')
+  const answered = page.waitForResponse('**/api/archive')
+  answer()
+  await answered
+  await expect(offer).toHaveCount(0)
+
   await panel.getByRole('button', { name: 'Log out' }).click()
   await expect(panel).toContainText('Not logged in')
 })

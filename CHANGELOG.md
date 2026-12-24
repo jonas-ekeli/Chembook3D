@@ -25,6 +25,14 @@ artifacts and publishes nothing.
   deletes something starts on Cancel. When a deletion is refused, the reason stands in that
   dialog instead of behind it, and a double click no longer sends it twice. Pull, rebuild and
   restart.
+- Drawing a change near a C=C with E or Z no longer crashes the app: F on the carbon beside the
+  double bond of hex-2-ene ended it at once. A conformer equilibrium with a very high barrier or
+  conformer, or at a very low temperature, gives its populations with a note instead of an error,
+  and gives no verdict against the next step while part of it is too slow to resolve. A barrier of
+  0 shows as 0. An IRC of other atoms than its TS opens with a warning, a measurement with an atom
+  that is not there or through two atoms in one place has no value, building from a bare RuCl2
+  SMILES works, and a scan can drive the angles 1-2-3 and 1-3-2 together. Pull, rebuild and
+  restart.
 - Importing an output is easier (D326). A new node goes to a free spot and the canvas moves to it,
   instead of onto the last imported one. The preview has "Import onto", to attach the file to a
   node you already have, such as an xTB frequency job that prints no coordinates. When Import is

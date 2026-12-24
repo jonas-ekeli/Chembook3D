@@ -67,6 +67,11 @@ test('a scan path to a TS guess asks for its coordinates and starts on this comp
   }
   const edge = await page.request.post('/api/transitions', { data: { source_id: ids[0], target_id: ids[1] } })
   expect(edge.ok()).toBeTruthy()
+  // A pair fixed the last time these two were scanned, let go below to ask for a new plan.
+  await page.evaluate(
+    ([start, end]) => localStorage.setItem('chembook3d.scanPathPairs', JSON.stringify({ [`${start}:${end}`]: [[1, 14]] })),
+    ids,
+  )
   await page.reload()
   await canvasNode(page, 'guess').click()
   await canvasNode(page, 'start').click({ modifiers: ['Control'] })
@@ -99,7 +104,13 @@ test('a scan path to a TS guess asks for its coordinates and starts on this comp
   // A coordinate typed by hand is held too.
   await dialog.getByLabel('Atoms to hold').fill('1 2 3')
   await dialog.getByRole('button', { name: 'Add', exact: true }).click()
-  await expect(held.getByRole('checkbox', { name: 'Hold angle 1–2–3' })).toBeChecked()
+  const typed = held.getByRole('checkbox', { name: 'Hold angle 1–2–3' })
+  await expect(typed).toBeChecked()
+  // A new plan, here without the fixed pair, keeps it.
+  await dialog.getByRole('button', { name: 'Review' }).click()
+  await dialog.getByRole('button', { name: 'Clear all' }).click()
+  await expect(dialog.getByLabel('Fixed pairs')).toHaveCount(0)
+  await expect(typed).toBeChecked()
   // Two points keep the stand-in job short; it runs for real and is listed under Local jobs.
   await dialog.getByLabel('Points').fill('2')
   await send.click()

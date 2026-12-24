@@ -1410,12 +1410,16 @@ def _failure_ok(result, request: dict) -> bool:
         and result.keys() <= FAILURE_FIELDS
         and result["attempt"] == request["attempt"]
         and result["revision"] == request["revision"]
+        and isinstance(result["class"], str)
         and result["class"] in FAILURE_CLASSES
         and isinstance(result["evidence"], str)
         and type(result["retry"]) is bool
         and (
             "job_id" not in result
-            or re.fullmatch(r"[1-9][0-9]{0,19}", result["job_id"]) is not None
+            or (
+                isinstance(result["job_id"], str)
+                and re.fullmatch(r"[1-9][0-9]{0,19}", result["job_id"]) is not None
+            )
         )
         and _time_limit_ok(result)
     )

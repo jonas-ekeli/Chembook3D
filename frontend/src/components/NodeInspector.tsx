@@ -646,9 +646,10 @@ function NodeMeta({ node, canvas }: { node: Node; canvas: Canvas }) {
 }
 
 /** The stat for the number of imaginary frequencies, marked when it is wrong for the node's role. */
-function FrequencyStat({ node, frequencyJob }: { node: Node; frequencyJob: Calculation | null }) {
+function FrequencyStat({ node, frequencyJob, loading }: { node: Node; frequencyJob: Calculation | null; loading: boolean }) {
   const warning = findFrequencyWarning(node, frequencyJob)
-  const source = frequencyJob ? `From the frequency job at ${frequencyJob.composite_label}` : 'No frequency job on this node'
+  const missing = loading ? 'Loading the calculations…' : 'No frequency job on this node'
+  const source = frequencyJob ? `From the frequency job at ${frequencyJob.composite_label}` : missing
   return (
     <div title={warning?.message ?? source}>
       <dt>Imaginary freq.</dt>
@@ -732,7 +733,7 @@ function NodeStats(stats: StatInputs) {
   return (
     <dl className={`node-stats${isSpecies ? ' species' : ''}`} aria-label="Energies">
       {!isSpecies && <RelativeStat {...stats} />}
-      <FrequencyStat node={node} frequencyJob={findFrequencyJob(calculations, checkedBy)} />
+      <FrequencyStat node={node} frequencyJob={findFrequencyJob(calculations, checkedBy)} loading={calculations === null} />
       <LevelStat {...stats} />
     </dl>
   )

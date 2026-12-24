@@ -147,6 +147,9 @@ def _value(coords: np.ndarray, m: Measurement, atoms: list[Point]) -> float:
         if m.lines:
             cos = abs(cos)
         return float(np.degrees(np.arccos(np.clip(cos, -1.0, 1.0))))
+    steps = np.linalg.norm(np.diff(points, axis=0), axis=1)
+    if m.kind != "distance" and steps.min() < 1e-9:
+        raise RecordError(f"two points of the {m.kind} are on top of each other")
     value = builder.measure(points, list(range(len(points))))
     assert value is not None
     return value
@@ -317,12 +320,12 @@ def _atoms(
     if measurement.smarts is not None:
         found = finder.match(node, measurement.smarts)
         return [[found[atom] for atom in point] for point in measurement.points]
-    if numbering is not None:
-        return [[numbering[atom] for atom in point] for point in measurement.points]
     for point in measurement.points:
         for atom in point:
             if not 0 <= atom < count:
                 raise RecordError(f"there is no atom {atom + 1}")
+    if numbering is not None:
+        return [[numbering[atom] for atom in point] for point in measurement.points]
     return measurement.points
 
 

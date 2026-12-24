@@ -2099,10 +2099,10 @@ export type EquilibriumConformer = {
 export type EquilibriumDirection = {
   from_id: string
   to_id: string
-  /** Hartree; rate in 1/s, half-life in s. */
+  /** Hartree; rate in 1/s, half-life in s (null when it is out of a number's range). */
   barrier: number
   rate: number
-  half_life: number
+  half_life: number | null
 }
 
 export type EquilibriumBarrier = {

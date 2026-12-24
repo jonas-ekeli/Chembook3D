@@ -917,6 +917,12 @@ MAX_GRID_SIDE = 30
 MAX_GRID_POINTS = 400
 
 
+def _coordinate_key(atoms: list[int]) -> tuple[int, ...]:
+    """The same for a coordinate's atoms read either way (1-2-3 and 3-2-1), and only then: the
+    angles 1-2-3 and 1-3-2 are two coordinates."""
+    return min(tuple(atoms), tuple(reversed(atoms)))
+
+
 def check_scan(
     scan: dict[str, Any],
     count: int,
@@ -936,8 +942,7 @@ def check_scan(
     if not 1 <= len(coordinates) <= most:
         raise LocalJobError(f"A scan drives 1 to {most} coordinates")
     checked = [_check_scanned(c, count, constraints) for c in coordinates]
-    keys = [(c["kind"], tuple(sorted(c["atoms"]))) for c in checked]
-    if len(set(keys)) != len(keys):
+    if len({_coordinate_key(c["atoms"]) for c in checked}) != len(checked):
         raise LocalJobError("A coordinate is scanned twice")
     return {"coordinates": checked, "points": points}
 
@@ -956,10 +961,7 @@ def _check_grid(
         checked.append({**_check_scanned(c, count, constraints), "points": side})
     if checked[0]["points"] * checked[1]["points"] > MAX_GRID_POINTS:
         raise LocalJobError(f"A grid has at most {MAX_GRID_POINTS} points in all")
-    if (checked[0]["kind"], sorted(checked[0]["atoms"])) == (
-        checked[1]["kind"],
-        sorted(checked[1]["atoms"]),
-    ):
+    if _coordinate_key(checked[0]["atoms"]) == _coordinate_key(checked[1]["atoms"]):
         raise LocalJobError("A coordinate is scanned twice")
     return {
         "coordinates": checked,
@@ -991,7 +993,7 @@ def _check_scanned(
     if kind == "angle" and not (0 < min(start, end) and max(start, end) <= 180):
         raise LocalJobError("A scanned angle stays between 0° and 180°")
     for item in (constraints or {}).get(kind + "s", []):
-        if sorted(item.get("atoms", [])) == sorted(atoms):
+        if _coordinate_key(item.get("atoms", [])) == _coordinate_key(atoms):
             raise LocalJobError(f"The scanned {kind} is also held by a constraint")
     if set(atoms) & set((constraints or {}).get("frozen") or []) == set(atoms):
         raise LocalJobError(f"The scanned {kind}'s atoms are all frozen")
