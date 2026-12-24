@@ -18,6 +18,7 @@ import contextlib
 import json
 import secrets
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -496,24 +497,117 @@ def _typed(data: str) -> bool:
     return data == "\x1b" or (bool(data) and not data.startswith("\x1b"))
 
 
+async def _accept_terminal(websocket: WebSocket, panel: Panel) -> tuple[_Launch, str] | None:
+    """Accept the connection if it may start a terminal, and return what to launch and the
+    `claude` program; else close it and return None."""
+    launch = panel.take(websocket.query_params.get("token", ""))  # spent by any attempt
+    if launch is None or _refusal(websocket.scope, websocket.headers) is not None:
+        await websocket.close(code=POLICY)
+        return None
+    if len(panel.terminals) >= MAX_TERMINALS:
+        await websocket.close(code=BUSY)
+        return None
+    executable = claude_panel.find_claude()
+    if executable is None:
+        await websocket.close(code=POLICY)
+        return None
+    await websocket.accept()
+    return launch, executable
+
+
+def _start_claude(
+    websocket: WebSocket,
+    launch: _Launch,
+    executable: str,
+    on_output: Callable[[str | None], None],
+) -> claude_panel.Terminal:
+    """Claude Code running in the launch's folder, in a terminal of the page's size."""
+    work = claude_panel.prepare(
+        launch.folder, launch.name, launch.app_url, launch.alone, launch.playground
+    )
+    return claude_panel.Terminal(
+        claude_panel.command(executable, launch.resume),
+        work,
+        rows=_size(websocket.query_params.get("rows"), 24),
+        cols=_size(websocket.query_params.get("cols"), 80),
+        on_output=on_output,
+    )
+
+
+async def _send_output(
+    websocket: WebSocket, process: claude_panel.Terminal, queue: asyncio.Queue[str | None]
+) -> None:
+    """Send the terminal's output to the page, and the exit code when None ends the queue."""
+    while True:
+        text = await queue.get()
+        # Join what has piled up, so a burst of output is one message.
+        chunks: list[str] = []
+        while text is not None:
+            chunks.append(text)
+            if queue.empty():
+                break
+            text = queue.get_nowait()
+        if chunks:
+            await websocket.send_json({"type": "output", "data": "".join(chunks)})
+        if text is None:
+            await websocket.send_json({"type": "exit", "code": process.exit_code})
+            return
+
+
+def _pass_on(app, process: claude_panel.Terminal, message: dict) -> None:
+    """Give the terminal the page's input or new size; any other message is ignored."""
+    if message.get("type") == "input" and isinstance(message.get("data"), str):
+        if _typed(message["data"]):
+            app.state.live.panel_typed += 1  # D272g: ends a wait for Saga
+        process.write(message["data"])
+    elif message.get("type") == "resize":
+        rows, cols = message.get("rows"), message.get("cols")
+        if isinstance(rows, int) and isinstance(cols, int):
+            process.resize(rows, cols)
+
+
+async def _receive_input(websocket: WebSocket, process: claude_panel.Terminal) -> None:
+    """Pass the page's messages on to the terminal until the page goes away; text that is not
+    a JSON object is ignored."""
+    while True:
+        try:
+            message = json.loads(await websocket.receive_text())
+        except ValueError:
+            continue
+        if isinstance(message, dict):
+            _pass_on(websocket.app, process, message)
+
+
+async def _stop_terminal(
+    websocket: WebSocket,
+    panel: Panel,
+    process: claude_panel.Terminal,
+    tasks: tuple[asyncio.Task, asyncio.Task],
+) -> None:
+    """End both directions of the connection, the program and the socket."""
+    for task in tasks:
+        task.cancel()
+    panel.terminals.discard(process)
+    # Stopping can wait a moment for the program to exit, so not on the event loop; and it
+    # goes on even if this handler is cancelled (the server shutting down).
+    await asyncio.shield(asyncio.to_thread(process.close))
+    for task in tasks:
+        with contextlib.suppress(asyncio.CancelledError, WebSocketDisconnect, RuntimeError):
+            await task
+    with contextlib.suppress(RuntimeError, WebSocketDisconnect):  # the page may be gone
+        await websocket.close()
+
+
 @router.websocket("/terminal")
-async def terminal(websocket: WebSocket) -> None:  # noqa: C901
+async def terminal(websocket: WebSocket) -> None:
     """Messages from the page: {"type": "input", "data": text} and
     {"type": "resize", "rows": n, "cols": n}. To the page: {"type": "output", "data": text},
     then {"type": "exit", "code": n} when Claude Code has ended."""
     panel = _panel(websocket.app)
-    launch = panel.take(websocket.query_params.get("token", ""))  # spent by any attempt
-    if launch is None or _refusal(websocket.scope, websocket.headers) is not None:
-        await websocket.close(code=POLICY)
+    accepted = await _accept_terminal(websocket, panel)
+    if accepted is None:
         return
-    if len(panel.terminals) >= MAX_TERMINALS:
-        await websocket.close(code=BUSY)
-        return
-    executable = claude_panel.find_claude()
-    if executable is None:
-        await websocket.close(code=POLICY)
-        return
-    await websocket.accept()
+    launch, executable = accepted
 
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[str | None] = asyncio.Queue()
@@ -522,16 +616,7 @@ async def terminal(websocket: WebSocket) -> None:  # noqa: C901
         loop.call_soon_threadsafe(queue.put_nowait, text)
 
     try:
-        work = claude_panel.prepare(
-            launch.folder, launch.name, launch.app_url, launch.alone, launch.playground
-        )
-        process = claude_panel.Terminal(
-            claude_panel.command(executable, launch.resume),
-            work,
-            rows=_size(websocket.query_params.get("rows"), 24),
-            cols=_size(websocket.query_params.get("cols"), 80),
-            on_output=on_output,
-        )
+        process = _start_claude(websocket, launch, executable, on_output)
     except OSError as exc:
         await websocket.send_json({"type": "output", "data": f"Could not start Claude Code: {exc}"})
         await websocket.send_json({"type": "exit", "code": None})
@@ -539,56 +624,13 @@ async def terminal(websocket: WebSocket) -> None:  # noqa: C901
         return
     panel.terminals.add(process)
 
-    async def send_output() -> None:
-        while True:
-            text = await queue.get()
-            # Join what has piled up, so a burst of output is one message.
-            chunks: list[str] = []
-            while text is not None:
-                chunks.append(text)
-                if queue.empty():
-                    break
-                text = queue.get_nowait()
-            if chunks:
-                await websocket.send_json({"type": "output", "data": "".join(chunks)})
-            if text is None:
-                await websocket.send_json({"type": "exit", "code": process.exit_code})
-                return
-
-    async def receive_input() -> None:
-        while True:
-            try:
-                message = json.loads(await websocket.receive_text())
-            except ValueError:
-                continue
-            if not isinstance(message, dict):
-                continue
-            if message.get("type") == "input" and isinstance(message.get("data"), str):
-                if _typed(message["data"]):
-                    websocket.app.state.live.panel_typed += 1  # D272g: ends a wait for Saga
-                process.write(message["data"])
-            elif message.get("type") == "resize":
-                rows, cols = message.get("rows"), message.get("cols")
-                if isinstance(rows, int) and isinstance(cols, int):
-                    process.resize(rows, cols)
-
-    sender = asyncio.create_task(send_output())
-    receiver = asyncio.create_task(receive_input())
+    sender = asyncio.create_task(_send_output(websocket, process, queue))
+    receiver = asyncio.create_task(_receive_input(websocket, process))
     try:
         # Claude Code ended (the sender told the page), or the page went away.
         await asyncio.wait({sender, receiver}, return_when=asyncio.FIRST_COMPLETED)
     finally:
-        for task in (sender, receiver):
-            task.cancel()
-        panel.terminals.discard(process)
-        # Stopping can wait a moment for the program to exit, so not on the event loop; and it
-        # goes on even if this handler is cancelled (the server shutting down).
-        await asyncio.shield(asyncio.to_thread(process.close))
-        for task in (sender, receiver):
-            with contextlib.suppress(asyncio.CancelledError, WebSocketDisconnect, RuntimeError):
-                await task
-        with contextlib.suppress(RuntimeError, WebSocketDisconnect):  # the page may be gone
-            await websocket.close()
+        await _stop_terminal(websocket, panel, process, (sender, receiver))
 
 
 # ---------- a cloud job's launch waiting for an answer (D93) ----------

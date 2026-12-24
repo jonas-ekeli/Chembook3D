@@ -1338,14 +1338,23 @@ def forget_recent(folder: str, request: Request):
     return get_settings(request)
 
 
-@router.put("/settings", response_model=SettingsOut)
-def put_settings(body: SettingsIn, request: Request):  # noqa: C901
-    # Checked first and saved at the end in one update, which holds the settings lock: the
-    # investigation's session below must not be waited for while holding it.
+def _check_choice(value: str, choices: tuple[str, ...], what: str) -> None:
+    if value not in choices:
+        raise HTTPException(422, f"Unknown {what} '{value}'")
+
+
+def _check_range(value: int, bounds: tuple[int, int], what: str, unit: str) -> None:
+    low, high = bounds
+    if not low <= value <= high:
+        raise HTTPException(422, f"The {what} must be from {low} to {high} {unit}")
+
+
+def _unit_device_and_tolerance_changes(body: SettingsIn) -> dict[str, Any]:
+    """The app settings to change for the energy unit, the last device and the duplicate
+    tolerance, checked. The geometry tolerance is checked here too, but `_save_thermo` saves it."""
     changes: dict[str, Any] = {}
     if body.energy_unit is not None:
-        if body.energy_unit not in app_settings.ENERGY_UNITS:
-            raise HTTPException(422, f"Unknown energy unit '{body.energy_unit}'")
+        _check_choice(body.energy_unit, app_settings.ENERGY_UNITS, "energy unit")
         changes["energy_unit"] = body.energy_unit
     if body.last_device is not None:
         changes["last_device"] = body.last_device.strip()
@@ -1356,48 +1365,63 @@ def put_settings(body: SettingsIn, request: Request):  # noqa: C901
                 raise HTTPException(422, f"{key.replace('_', ' ')} must be above zero")
             if key == "duplicate_tolerance":
                 changes[key] = value
-    # D159, D252: the thermochemistry and the geometry tolerance are the open investigation's,
-    # else the app's default for new ones
+    return changes
+
+
+def _save_thermo(body: SettingsIn, request: Request) -> dict[str, Any]:
+    """D159, D252: the thermochemistry and the geometry tolerance are the open investigation's,
+    else the app's default for new ones. Saves the open investigation's and returns what is to
+    change in the app's settings."""
     thermo = {f: getattr(body, f) for f in thermo_settings.SAVED}
 
-    def change_thermo(session: Session | None) -> None:
+    def change(session: Session | None) -> dict[str, Any]:
         if session is None:
-            for field, value in thermo.items():
-                if value is not None:
-                    changes[field] = thermo_settings.check(field, value)
-            return
+            return {
+                field: thermo_settings.check(field, value)
+                for field, value in thermo.items()
+                if value is not None
+            }
         found = thermo_settings.update(session, thermo)
-        if body.thermo_as_default:
-            changes.update(found)
+        return found if body.thermo_as_default else {}
 
     if body.thermo_as_default or any(v is not None for v in thermo.values()):
-        _with_investigation(request, change_thermo)
+        return _with_investigation(request, change)
+    return {}
+
+
+def _other_changes(body: SettingsIn) -> dict[str, Any]:
+    """The app settings to change for the fields from `crest_count` to `theme`, checked."""
+    changes: dict[str, Any] = {}
     if body.crest_count is not None:
         if body.crest_count < 1:
             raise HTTPException(422, "The number of CREST conformers must be at least 1")
         changes["crest_count"] = body.crest_count
     if body.hydrogens is not None:
-        if body.hydrogens not in app_settings.HYDROGEN_MODES:
-            raise HTTPException(422, f"Unknown hydrogen display '{body.hydrogens}'")
+        _check_choice(body.hydrogens, app_settings.HYDROGEN_MODES, "hydrogen display")
         changes["hydrogens"] = body.hydrogens
     if body.steric_colours is not None:
-        if body.steric_colours not in app_settings.STERIC_COLOURS:
-            raise HTTPException(422, f"Unknown steric map colours '{body.steric_colours}'")
+        _check_choice(body.steric_colours, app_settings.STERIC_COLOURS, "steric map colours")
         changes["steric_colours"] = body.steric_colours
     if body.tidy_arrow_room is not None:
-        low, high = app_settings.TIDY_ARROW_ROOM_RANGE
-        if not low <= body.tidy_arrow_room <= high:
-            raise HTTPException(422, f"The arrow room must be from {low} to {high} px")
+        _check_range(body.tidy_arrow_room, app_settings.TIDY_ARROW_ROOM_RANGE, "arrow room", "px")
         changes["tidy_arrow_room"] = body.tidy_arrow_room
     if body.idle_hours is not None:
-        low, high = app_settings.IDLE_HOURS_RANGE
-        if not low <= body.idle_hours <= high:
-            raise HTTPException(422, f"The login time must be from {low} to {high} hours")
+        _check_range(body.idle_hours, app_settings.IDLE_HOURS_RANGE, "login time", "hours")
         changes["idle_hours"] = body.idle_hours
     if body.theme is not None:
-        if body.theme not in app_settings.THEMES:
-            raise HTTPException(422, f"Unknown theme '{body.theme}'")
+        _check_choice(body.theme, app_settings.THEMES, "theme")
         changes["theme"] = body.theme
+    return changes
+
+
+@router.put("/settings", response_model=SettingsOut)
+def put_settings(body: SettingsIn, request: Request):
+    # Checked first and saved at the end in one update, which holds the settings lock: the
+    # investigation's session in `_save_thermo` must not be waited for while holding it. A
+    # value refused by `_other_changes` leaves the investigation's thermochemistry saved.
+    changes = _unit_device_and_tolerance_changes(body)
+    changes.update(_save_thermo(body, request))
+    changes.update(_other_changes(body))
 
     def apply(s: app_settings.Settings) -> None:
         for field, value in changes.items():
