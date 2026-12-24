@@ -165,6 +165,16 @@ def test_an_irc_run_from_another_structure_is_flagged(open_client):
     # The checkpoint's TS is in another frame; fitted, the right one starts at the TS.
     ts2 = import_ts(open_client, again=True)
     assert "IRC-START" not in codes(add(open_client, ts2, "irc2.out", g.irc()))
+    # On a TS with other atoms it is shown as its file has it, with a warning.
+    own = [p["coordinate"] for p in read(open_client, ts2)["points"]]
+    for elements in ("OHH", "IHHHC"):  # another count, and the same atoms in another order
+        rows = [(element, 0, n * 1.5, 0.0, 0.0) for n, element in enumerate(elements)]
+        body = {"label": elements, "role": "transition_state", "xyz": xyz(rows)}
+        other = open_client.post("/api/nodes", json=body).json()["id"]
+        add(open_client, other, "irc3.out", g.irc())
+        found = read(open_client, other)
+        assert ["other atoms than the TS" in w for w in found["warnings"]] == [True]
+        assert [p["coordinate"] for p in found["points"]] == pytest.approx(own)
 
 
 def test_endings_are_warned(open_client):
