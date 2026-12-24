@@ -197,6 +197,45 @@ def test_levels_keep_only_the_jobs_behind_their_energies(open_client, tmp_path):
         planned("nonsense")
 
 
+def test_a_job_left_out_holds_no_other_file(open_client, tmp_path):
+    """T-ARC-07 (D331a): with the folder's first job left out, a file ticked in the folder and
+    the checkpoint both jobs name go with the next job; with no job to go with, or when its job
+    is left out after all, a ticked file is named in a warning."""
+    stored = tmp_path / "stored.log"
+    stored.write_text(" %chk=shared\n", encoding="utf-8")
+    work, names = "/work", ("a.log", "b.log")
+    outputs = [
+        archive.Output(n, n, "Saga", f"saga:{work}/{n}", "", 10, stored, f"{work}/{n}")
+        for n in names
+    ]
+    listed = ("a.log", "a.gjf", "b.log", "b.gjf", "shared.chk", "notes[1].txt", "notes_1_.txt")
+    notes, twin = f"{work}/notes[1].txt", f"{work}/notes_1_.txt"
+
+    def planned(missing=(), location="/nird/NS1", **ticks):
+        collected = archive.Collected(SAGA, archive.parse_location(location), "Test", outputs)
+        files = [archive.Listed(f"{work}/{n}", 10) for n in listed if n not in missing]
+        with open_client.app.state.investigation.sessions() as session:
+            found = archive.plan(session, collected, {work: files}, **ticks)
+        return found, {job.stem: sorted(f.name for f in job.files) for job in found.planned}
+
+    found, files = planned(include=[notes])
+    assert files == {"a": ["a.gjf", "a.log", "notes[1].txt", "shared.chk"], "b": ["b.gjf", "b.log"]}
+    left_out = ({"missing": ["a.log"]}, {"exclude": [f"{work}/a.log"]})
+    for reason in left_out:
+        found, files = planned(include=[notes], **reason)
+        assert files == {"b": ["b.gjf", "b.log", "notes[1].txt", "shared.chk"]}, reason
+        assert found.warnings == []
+        assert [c.path for c in found.planned[0].choices] == [twin]  # a.gjf stays with its job
+
+    found, files = planned(include=[notes], exclude=[f"{work}/{n}" for n in names])
+    assert files == {} and found.warnings == [
+        f"{notes} is not one of the plan's choices; not added."
+    ]
+    found, files = planned(location="host:/nird", include=[notes, twin])
+    assert files == {"b": ["b.gjf", "b.log"]}  # both would be notes_1_.txt there
+    assert [w.split(" was ticked")[0] for w in found.warnings] == [notes, twin]
+
+
 # ---------- one run end to end (Linux: bash and rsync) ----------
 
 needs_bash = pytest.mark.skipif(

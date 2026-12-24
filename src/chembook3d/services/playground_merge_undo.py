@@ -426,6 +426,20 @@ def _owned_field(merge: _Merge, table: str, row: dict[str, Any] | None) -> Owned
     return (kind, key), name
 
 
+def _owned_field_of_updated(merge: _Merge, table: str, key: Key) -> OwnedField | None:
+    """The owned field of a row the merge updated. One gone since is known by the owner kept
+    with what the merge wrote, while that owner is there (then the field was changed); merges
+    made before the owner was kept say nothing."""
+    row = merge.now[table].get(key)
+    if row is not None:
+        return _owned_field(merge, table, row)
+    owned = _owned_field(merge, table, _wrote(merge.updated_to, table, key))
+    if owned is None:
+        return None
+    (kind, owner_key), _name = owned
+    return owned if owner_key in merge.now[kind.table] else None
+
+
 def _owned_changes(merge: _Merge) -> dict[OwnedField, _OwnedChanges]:
     """What the merge did to the owned fields of the records it kept, in the order its entry
     first names them."""
@@ -438,7 +452,7 @@ def _owned_changes(merge: _Merge) -> dict[OwnedField, _OwnedChanges]:
                 changes[owned].inserted.append((table, key))
     for table, updated in merge.updated.items():
         for key, before in updated.items():
-            if owned := _owned_field(merge, table, merge.now[table].get(key)):
+            if owned := _owned_field_of_updated(merge, table, key):
                 changes[owned].updated.append((table, key, before))
     for table, deleted in merge.deleted.items():
         for key, row in deleted.items():

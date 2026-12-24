@@ -453,6 +453,13 @@ def _is_irc(staged: imports.StagedFile) -> bool:
     )
 
 
+def _row_kind(staged: imports.StagedFile) -> str:
+    """`RowPlan.kind`: what the file is, whether it is imported or not."""
+    if isinstance(staged.parsed, crest.Ensemble):
+        return "ensemble"
+    return "irc" if _is_irc(staged) else "steps"
+
+
 def _order(batch: Batch, ends: Collection[str] = ()) -> list[BatchFile]:
     """Files with an optimization first, so the files that create or finish nodes come before
     the files that attach to them (D97), IRCs last, after the TSs they go to (D134), and the
@@ -912,7 +919,7 @@ class _BatchRun:
             program=staged.parsed.program,
             version=getattr(staged.parsed, "version", None),
             size=staged.size,
-            kind="ensemble" if isinstance(staged.parsed, crest.Ensemble) else "steps",
+            kind=_row_kind(staged),
             included=False,
             skipped=skipped,
             skipped_detail=skipped_detail,
@@ -945,8 +952,6 @@ class _BatchRun:
         """The row of a file that is imported, or would be but for its blockers."""
         row = self._row_left_out(item)
         row.included = True
-        if _is_irc(item.staged):
-            row.kind = "irc"
         row.order = self.position
         row.match = target.match
         row.target = self._shown_target(item, target, options, plan)

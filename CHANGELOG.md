@@ -6,6 +6,13 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Archiving no longer drops a file you ticked (D331). When the first job of a folder was left out,
+  the other files ticked in that folder, and a checkpoint shared with another job, were left out
+  with it without a word. They now go with the next job, and a ticked file that cannot go is named
+  in a warning. Merging two nodes that are in one conformer equilibrium keeps the kept node's
+  count, and merging two in different outcomes of one selectivity warns and keeps the kept node's
+  outcome, instead of making the selectivity unusable. Undoing a playground's merge says so when a
+  free species was taken off an edge since. Pull, rebuild and restart.
 - Small fixes for everyday use (D330). Settings say when a save failed or a number was changed to
   fit, and the field shows what is stored. Dragging in a colour picker is one change in the
   history, not dozens. History has "Show older" beyond the newest 200 changes. Deleting a node

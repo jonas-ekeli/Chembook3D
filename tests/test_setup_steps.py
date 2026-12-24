@@ -49,6 +49,14 @@ def test_setup_steps_onto_a_pre_optimized_node_are_only_previewed(open_client):
     assert {"SETUP", "PRE-OPT"} <= codes(plan)
     setup = next(w for w in plan["warnings"] if w["code"] == "SETUP")
     assert "D307" in setup["message"]
+    # Step numbers are listed as numbers: 2 before 10.
+    frequencies = g.step(f"{PBE} Freq", [DFT_END], -76.4, frequencies=[1650.0, 3700.0, 3800.0])
+    optimization = g.step(f"{PBE} Opt", [PRE_END, DFT_END], -76.4, converged=True)
+    setup_step = g.step("#P HF/STO-3G SP", [PRE_END], -74.9)
+    ten = g.output(setup_step, optimization, *[frequencies] * 6, setup_step, optimization)
+    longer = upload(open_client, "A_ten.log", ten, node_id)
+    message = next(w for w in longer["warnings"] if w["code"] == "SETUP")["message"]
+    assert "Steps 1, 9 only prepare the optimization in step 2, 10 " in message
 
     commit(open_client, plan, target_node_id=node_id)
     assert not [c for c in calculations(open_client, node_id) if c["type"] == "single_point"]

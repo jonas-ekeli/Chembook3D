@@ -199,6 +199,14 @@ BY_TYPE = {kind.record_type: kind for kind in KINDS}
 CHILD_TABLES = {
     c.table for kind in KINDS for top in kind.children for c in (top, top.nested) if c is not None
 }
+# The column of each owned table that names the row's owner.
+OWNER_COLUMN = {
+    c.table: c.parent
+    for kind in KINDS
+    for top in kind.children
+    for c in (top, top.nested)
+    if c is not None
+}
 SECTIONS = (
     ("edges", "Edges"),
     ("steps", "Reaction steps"),
@@ -1464,7 +1472,8 @@ def _undo_data(before: Rows, after: Rows) -> dict[str, Any]:
     columns with their values before, deleted rows whole (cascades included). And what it wrote,
     so the undo tells later work apart: inserted rows whole ("inserted_rows"; levels, files
     and pictures left out, which the undo never compares) and the updated columns' new values
-    ("updated_to"). Merges made before these two keys fall back to the history."""
+    ("updated_to"), with the owner of a row a record owns, so that one gone since is still
+    known. Merges made before these two keys fall back to the history."""
     inserted: dict[str, list] = {}
     inserted_rows: dict[str, list] = {}
     updated: dict[str, dict] = {}
@@ -1484,6 +1493,8 @@ def _undo_data(before: Rows, after: Rows) -> dict[str, Any]:
                 name = json.dumps(list(key), default=str)
                 changed[name] = _json_safe(columns)
                 changed_to[name] = _json_safe({c: row.get(c) for c in columns})
+                if table in OWNER_COLUMN:
+                    changed_to[name][OWNER_COLUMN[table]] = row[OWNER_COLUMN[table]]
         if new_keys:
             inserted[table] = new_keys
             if table not in HIDDEN:

@@ -637,6 +637,11 @@ def test_a_batch_sends_an_irc_end_optimization_into_its_ts(open_client, tmp_path
     assert end["target"]["file_id"] == rows["TS.out"]["id"]
     assert end["order"] > rows["TS_IRC_forward.out"]["order"]
     assert rows["end_opt.out"]["match"] != "irc_end"
+    unticked = {rows["TS_IRC_forward.out"]["id"]: {"included": False}}
+    left_out = open_client.post(
+        f"/api/batch-imports/{plan['token']}/preview", json={"rows": unticked}
+    ).json()
+    assert {r["path"]: r["kind"] for r in left_out["rows"]}["TS_IRC_forward.out"] == "irc"
     result = open_client.post(f"/api/batch-imports/{plan['token']}/commit", json={})
     assert result.status_code == 200, result.text
     labels = {n["label"]: n["id"] for n in open_client.get("/api/canvas").json()["nodes"]}
