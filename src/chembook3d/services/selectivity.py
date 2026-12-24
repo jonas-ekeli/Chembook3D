@@ -326,14 +326,14 @@ def _formula(counts: dict[str, int]) -> str:
 
 
 def _check_atoms(
-    session: Session, rows: list[tuple[Node, str]], balances: dict[str, species_service.Balance]
+    session: Session, nodes: list[Node], balances: dict[str, species_service.Balance]
 ) -> str | None:
     """S3: every TS has the same atoms and charge, with the free species of its balance when
     there is a reference (D103). The reason it is refused, or None."""
     counts: dict[str, dict[str, int]] = {}
     charges: dict[str, int | None] = {}
     named: dict[str, str] = {}
-    for node, _ in rows:
+    for node in nodes:
         if not node.geometry:
             return f"“{_name_of(node)}” has no structure, so its atoms cannot be compared."
         atoms = dict(Counter(row[0] for row in node.geometry))
@@ -358,15 +358,15 @@ def _check_atoms(
         text = species_service.text(species_service.describe(session, balance))
         named[node.id] = f"“{_name_of(node)}” {text}" if text else f"“{_name_of(node)}”"
     with_species = " with their free species" if balances else ""
-    first = rows[0][0]
-    for node, _ in rows[1:]:
+    first = nodes[0]
+    for node in nodes[1:]:
         if counts[node.id] != counts[first.id]:
             return (
                 f"The transition states{with_species} must have the same atoms: "
                 f"{named[first.id]} is {_formula(counts[first.id])}, "
                 f"{named[node.id]} is {_formula(counts[node.id])}."
             )
-    charged = [node for node, _ in rows if charges[node.id] is not None]
+    charged = [node for node in nodes if charges[node.id] is not None]
     for node in charged[1:]:
         if charges[node.id] != charges[charged[0].id]:
             return (
@@ -377,13 +377,17 @@ def _check_atoms(
     return None
 
 
-def _experiment(outcomes: list[dict[str, Any]], temperature: float) -> str | None:
-    """S6: the experimental ratio as percentages, and the ΔΔG‡ it corresponds to."""
-    amounts = [o["experimental"] for o in outcomes]
-    if all(a is None for a in amounts):
-        return None
-    if any(a is None for a in amounts) or sum(amounts) <= 0:
-        return "Give an experimental amount for every outcome to compare with the experiment."
+def _add_experiment(outcomes: list[dict[str, Any]], temperature: float, notes: list[str]) -> None:
+    """S6: the experimental ratio as percentages, and the ΔΔG‡ it corresponds to. Nothing with
+    fewer than two outcomes, or when no experimental amount was given."""
+    amounts = [outcome["experimental"] for outcome in outcomes]
+    if len(outcomes) < 2 or all(amount is None for amount in amounts):
+        return
+    if any(amount is None for amount in amounts) or sum(amounts) <= 0:
+        notes.append(
+            "Give an experimental amount for every outcome to compare with the experiment."
+        )
+        return
     total = sum(amounts)
     largest = max(amounts)
     for outcome, amount in zip(outcomes, amounts, strict=True):
@@ -391,7 +395,6 @@ def _experiment(outcomes: list[dict[str, Any]], temperature: float) -> str | Non
         outcome["experimental_ddg"] = (
             -R_HARTREE * temperature * math.log(amount / largest) if amount > 0 else None
         )
-    return None
 
 
 def _excess(selectivity: Selectivity, outcomes: list[dict[str, Any]]) -> dict | None:
@@ -414,12 +417,11 @@ def _excess(selectivity: Selectivity, outcomes: list[dict[str, Any]]) -> dict | 
     }
 
 
-def result(  # noqa: C901
-    session: Session, selectivity: Selectivity, settings: app_settings.Settings | None = None
+def _empty_result(
+    selectivity: Selectivity, settings: app_settings.Settings, temperature: float
 ) -> dict[str, Any]:
-    settings = settings or thermo_settings.settings(session)  # D159: the investigation's
-    temperature = selectivity.temperature or settings.qh_temperature
-    found: dict[str, Any] = {
+    """The result before anything is computed; what stays empty could not be."""
+    return {
         "status": "ok",
         "message": None,
         "level": selectivity.level,
@@ -437,96 +439,269 @@ def result(  # noqa: C901
         "excess": None,
         "notes": [],
     }
+
+
+def _empty_outcome(outcome: SelectivityOutcome) -> dict[str, Any]:
+    return {
+        "id": outcome.id,
+        "name": outcome.name,
+        "experimental": outcome.experimental,
+        "members": [],
+        "boltzmann_ddg": None,
+        "boltzmann_percent": None,
+        "lowest_ddg": None,
+        "lowest_percent": None,
+        "experimental_percent": None,
+        "experimental_ddg": None,
+    }
+
+
+def _empty_member(node: Node, group: GroupNode | None) -> dict[str, Any]:
+    """The entry of one TS of an outcome, with the group it is in when that was chosen."""
+    return {
+        "node_id": node.id,
+        "label": _name_of(node),
+        "group_id": group.id if group else None,
+        "group_label": (group.label or "Group") if group else None,
+        "role": node.role,
+        "value": None,
+        "relative": None,
+        "share": None,
+        "share_in_outcome": None,
+        "species": [],
+        "species_value": None,
+        "message": None,
+        "check": None,
+    }
+
+
+def _list_outcomes(
+    session: Session, selectivity: Selectivity, found: dict[str, Any]
+) -> tuple[list[Node], str | None]:
+    """Enter every outcome with its TSs into `found`. Returns the TSs of all outcomes, and why
+    the selectivity is refused when one TS is in two outcomes (that outcome and any after it
+    are then not entered)."""
+    nodes: list[Node] = []
+    outcome_of: dict[str, str] = {}  # {node id: the name of its outcome}
+    for outcome in selectivity.outcomes:
+        members, member_notes = _members(session, outcome)
+        found["notes"].extend(member_notes)
+        entry = _empty_outcome(outcome)
+        for node, group in members:
+            entry["members"].append(_empty_member(node, group))
+            name = _name_of(node)
+            if node.role != Role.TRANSITION_STATE:
+                found["notes"].append(f"“{name}” is not marked as a transition state.")
+            other = outcome_of.get(node.id, outcome.name)
+            if other != outcome.name:
+                return nodes, f"“{name}” is in both “{other}” and “{outcome.name}”."
+            outcome_of[node.id] = outcome.name
+            nodes.append(node)
+        found["outcomes"].append(entry)
+    return nodes, None
+
+
+def _balance_from_reference(
+    session: Session, reference_id: str | None, nodes: list[Node], found: dict[str, Any]
+) -> tuple[dict[str, species_service.Balance], tuple[str, str] | None]:
+    """D103: the balance of every TS along its route from the reference (D72), by node id, and
+    the status and message when a TS or the reference itself has none. The reference's label
+    and the free species of each TS are entered into `found`. Without a reference no TS is
+    balanced."""
+    if reference_id is None:
+        return {}, None
+    reference = session.get(Node, reference_id) or session.get(GroupNode, reference_id)
+    if reference is None:
+        gone = "The reference is no longer in the investigation. Choose another, or none."
+        return {}, ("n/a", gone)
+    unnamed = "Group" if isinstance(reference, GroupNode) else "Untitled node"
+    found["reference_label"] = reference.label or unnamed
+
+    joined = species_service.balances_from(session, reference.id)
+    apart = [_name_of(node) for node in nodes if node.id not in joined]
+    if apart:
+        names = ", ".join(f"“{name}”" for name in apart)
+        verb, own = ("is", "its") if len(apart) == 1 else ("are", "their")
+        return {}, (
+            "refused",
+            f"{names} {verb} not joined to the reference “{found['reference_label']}” by "
+            f"transitions, so {own} free species are not known. Choose another reference, "
+            "or none.",
+        )
+    for outcome in found["outcomes"]:
+        for member in outcome["members"]:
+            member["species"] = species_service.describe(session, joined[member["node_id"]])
+    return {node.id: joined[node.id] for node in nodes}, None
+
+
+class _ValueReader:
+    """Reads the energy of every TS at one level and energy type, with the free species of its
+    balance (D103), and keeps what the result says about them all."""
+
+    def __init__(
+        self,
+        session: Session,
+        energies: Energies,
+        key: LevelKey,
+        energy_type: str,
+        balances: dict[str, species_service.Balance],
+        notes: list[str],
+    ):
+        self.session = session
+        self.energies = energies
+        self.key = key
+        self.energy_type = energy_type
+        self.balances = balances  # by node id; empty without a reference
+        self.notes = notes
+        self.missing: list[str] = []  # the TSs without a value, each with the reason
+        self.job_temperatures: set[float] = set()  # D160: of the TSs' frequency jobs
+
+    def read(self, outcomes: list[dict[str, Any]]) -> None:
+        for outcome in outcomes:
+            for member in outcome["members"]:
+                self._read_member(member)
+
+    def _read_member(self, member: dict[str, Any]) -> None:
+        """Enter the member's value, or the message that says why it has none."""
+        value = self.energies.value(member["node_id"], self.key, self.energy_type)
+        # D154: a TS the frequency job at this level does not show to be one is noted. D160: a
+        # job at another temperature (W-TEMP) is noted once for every TS, by
+        # `_note_energy_type`.
+        member["check"] = value.check
+        shown = check_text(value.check, ("W-TEMP",))
+        if shown is not None:
+            self.notes.append(f"“{member['label']}”: {shown}.")
+        if value.value is None:
+            self._set_missing(member, value.message)
+            return
+        if value.details.get("job_temperature") is not None:
+            self.job_temperatures.add(value.details["job_temperature"])
+
+        balance = self.balances.get(member["node_id"], {})
+        added, message = species_service.energy(
+            self.session, self.energies, balance, self.key, self.energy_type
+        )
+        if message is not None:
+            self._set_missing(member, message)
+            return
+        self._note_species_issues(balance)
+        member["value"] = value.value
+        if balance:
+            member["species_value"] = added
+            member["value"] = value.value + added
+
+    def _set_missing(self, member: dict[str, Any], reason: str | None) -> None:
+        member["message"] = reason
+        self.missing.append(f"“{member['label']}” ({reason})")
+
+    def _note_species_issues(self, balance: species_service.Balance) -> None:
+        """D249: what the free species' calculations say, once per species and issue."""
+        for issue in species_service.issues(
+            self.session, self.energies, balance, self.key, self.energy_type, ("W-TEMP",)
+        ):
+            note = f"{issue['message'][0].upper()}{issue['message'][1:]}."
+            if note not in self.notes:
+                self.notes.append(note)
+
+    def note_standard_state(self) -> None:
+        """D160: note free species that join or leave at 1 atm in a solvation model."""
+        note = species_service.standard_state_note(
+            self.session, self.energies, list(self.balances.values()), self.key, self.energy_type
+        )
+        if note is not None:
+            self.notes.append(note["message"])
+
+
+def _drop_duplicate_members(
+    found: dict[str, Any], nodes: list[Node], tolerance: float, geometry_level_id: str | None
+) -> None:
+    """D156: a TS imported twice into one outcome counts once; the notes name it."""
+    by_id = {node.id: node for node in nodes}
+    for outcome in found["outcomes"]:
+        rows = [{**member, "id": member["node_id"]} for member in outcome["members"]]
+        _, twins, dropped = drop_duplicates(rows, by_id, tolerance, geometry_level_id)
+        outcome["members"] = [m for m in outcome["members"] if m["node_id"] not in twins]
+        found["notes"].extend(dropped)
+
+
+def _note_energy_type(
+    energy_type: str, job_temperatures: list[float], temperature: float, notes: list[str]
+) -> None:
+    """Note what the energy type leaves out: E the thermal correction, H and G the
+    selectivity's own temperature when the frequency jobs ran at another one."""
+    if energy_type == "E":
+        notes.append("E is the electronic energy, with no thermal correction.")
+    elif energy_type in ("H", "G"):
+        other = [t for t in job_temperatures if not same_temperature(t, temperature)]
+        if other:
+            notes.append(
+                f"W-TEMP: {energy_type} is read from the files at the job "
+                f"temperature ({temperatures_text(other)}); only the Boltzmann factors use "
+                f"{temperature:g} K. G_qh is recomputed at {temperature:g} K."
+            )
+
+
+def _add_ratio(outcomes: list[dict[str, Any]], method: str, temperature: float) -> None:
+    """S2, S5: each outcome's ΔΔG‡ from the most favoured one and its predicted percentage,
+    counting all its TSs ("boltzmann") or only its lowest one ("lowest")."""
+    lowest = min(member["value"] for outcome in outcomes for member in outcome["members"])
+    log_weights = []
+    for outcome in outcomes:
+        values = [member["value"] for member in outcome["members"]]
+        if method == "lowest":
+            values = [min(values)]
+        log_weights.append(_log_weight(values, lowest, temperature))
+    largest = max(log_weights)
+    total = sum(math.exp(log_weight - largest) for log_weight in log_weights)
+    for outcome, log_weight in zip(outcomes, log_weights, strict=True):
+        outcome[f"{method}_ddg"] = -(R_HARTREE * temperature) * (log_weight - largest)
+        outcome[f"{method}_percent"] = 100.0 * math.exp(log_weight - largest) / total
+
+
+def _add_shares(outcomes: list[dict[str, Any]], temperature: float) -> None:
+    """Each TS's energy above the lowest one, and its share in % of all TSs and of the TSs of
+    its outcome."""
+    every = [member["value"] for outcome in outcomes for member in outcome["members"]]
+    lowest = min(every)
+    all_together = _log_weight(every, lowest, temperature)
+    for outcome in outcomes:
+        values = [member["value"] for member in outcome["members"]]
+        outcome_together = _log_weight(values, lowest, temperature)
+        for member in outcome["members"]:
+            log_weight = -(member["value"] - lowest) / (R_HARTREE * temperature)
+            member["relative"] = member["value"] - lowest
+            member["share"] = 100.0 * math.exp(log_weight - all_together)
+            member["share_in_outcome"] = 100.0 * math.exp(log_weight - outcome_together)
+
+
+def result(
+    session: Session, selectivity: Selectivity, settings: app_settings.Settings | None = None
+) -> dict[str, Any]:
+    """The predicted product ratio of a saved selectivity, beside the experimental one. When it
+    cannot be computed, "status" is "incomplete", "refused" or "n/a", "message" says why and
+    the rest holds what was found until then."""
+    settings = settings or thermo_settings.settings(session)  # D159: the investigation's
+    temperature = selectivity.temperature or settings.qh_temperature
+    found = _empty_result(selectivity, settings, temperature)
     notes: list[str] = found["notes"]
+    outcomes: list[dict[str, Any]] = found["outcomes"]
 
     def stop(status: str, message: str) -> dict[str, Any]:
         found["status"] = status
         found["message"] = message
-        found["excess"] = _excess(selectivity, found["outcomes"])
+        found["excess"] = _excess(selectivity, outcomes)
         return found
 
-    rows: list[tuple[Node, str]] = []  # every TS with its outcome's id
-    owner: dict[str, str] = {}
-    for outcome in selectivity.outcomes:
-        members, member_notes = _members(session, outcome)
-        notes.extend(member_notes)
-        entry = {
-            "id": outcome.id,
-            "name": outcome.name,
-            "experimental": outcome.experimental,
-            "members": [],
-            "boltzmann_ddg": None,
-            "boltzmann_percent": None,
-            "lowest_ddg": None,
-            "lowest_percent": None,
-            "experimental_percent": None,
-            "experimental_ddg": None,
-        }
-        for node, group in members:
-            entry["members"].append(
-                {
-                    "node_id": node.id,
-                    "label": _name_of(node),
-                    "group_id": group.id if group else None,
-                    "group_label": (group.label or "Group") if group else None,
-                    "role": node.role,
-                    "value": None,
-                    "relative": None,
-                    "share": None,
-                    "share_in_outcome": None,
-                    "species": [],
-                    "species_value": None,
-                    "message": None,
-                    "check": None,
-                }
-            )
-            if node.role != Role.TRANSITION_STATE:
-                notes.append(f"“{_name_of(node)}” is not marked as a transition state.")
-            if node.id in owner and owner[node.id] != outcome.name:
-                return stop(
-                    "refused",
-                    f"“{_name_of(node)}” is in both “{owner[node.id]}” and “{outcome.name}”.",
-                )
-            owner[node.id] = outcome.name
-            rows.append((node, outcome.id))
-        found["outcomes"].append(entry)
-
-    if len(found["outcomes"]) >= 2:
-        message = _experiment(found["outcomes"], temperature)
-        if message:
-            notes.append(message)
-    if len(found["outcomes"]) < 2 or any(not o["members"] for o in found["outcomes"]):
+    nodes, refused = _list_outcomes(session, selectivity, found)
+    if refused:
+        return stop("refused", refused)
+    _add_experiment(outcomes, temperature, notes)
+    if len(outcomes) < 2 or any(not outcome["members"] for outcome in outcomes):
         return stop("incomplete", "Add at least two outcomes, each with a transition state.")
-    # D103: the balance of every TS along its route from the reference (D72).
-    balances: dict[str, species_service.Balance] = {}
-    if selectivity.reference_id is not None:
-        reference = session.get(Node, selectivity.reference_id) or session.get(
-            GroupNode, selectivity.reference_id
-        )
-        if reference is None:
-            return stop(
-                "n/a",
-                "The reference is no longer in the investigation. Choose another, or none.",
-            )
-        found["reference_label"] = reference.label or (
-            "Group" if isinstance(reference, GroupNode) else "Untitled node"
-        )
-        graph = species_service.balances_from(session, reference.id)
-        apart = [_name_of(node) for node, _ in rows if node.id not in graph]
-        if apart:
-            names = ", ".join(f"“{name}”" for name in apart)
-            verb, own = ("is", "its") if len(apart) == 1 else ("are", "their")
-            return stop(
-                "refused",
-                f"{names} {verb} not joined to the reference “{found['reference_label']}” by "
-                f"transitions, so {own} free species are not known. Choose another reference, "
-                "or none.",
-            )
-        balances = {node.id: graph[node.id] for node, _ in rows}
-        for outcome in found["outcomes"]:
-            for member in outcome["members"]:
-                member["species"] = species_service.describe(session, balances[member["node_id"]])
-    refused = _check_atoms(session, rows, balances)
+    balances, problem = _balance_from_reference(session, selectivity.reference_id, nodes, found)
+    if problem is not None:
+        return stop(*problem)
+    refused = _check_atoms(session, nodes, balances)
     if refused:
         return stop("refused", refused)
     if selectivity.level is None:
@@ -539,99 +714,19 @@ def result(  # noqa: C901
 
     # S3, S4: one level and type, no fallback; G_qh at this selectivity's temperature.
     energies = Energies(session, settings, temperature=temperature)
-    missing = []
-    job_temperatures = set()
-    for outcome in found["outcomes"]:
-        for member in outcome["members"]:
-            value = energies.value(member["node_id"], key, selectivity.energy_type)
-            member["value"] = value.value
-            # D154: a TS the frequency job at this level does not show to be one is noted.
-            member["check"] = value.check
-            # D160: W-TEMP is noted once below, for every TS.
-            shown = check_text(value.check, ("W-TEMP",))
-            if shown is not None:
-                notes.append(f"“{member['label']}”: {shown}.")
-            if value.value is None:
-                member["message"] = value.message
-                missing.append(f"“{member['label']}” ({value.message})")
-                continue
-            if value.details.get("job_temperature") is not None:
-                job_temperatures.add(value.details["job_temperature"])
-            balance = balances.get(member["node_id"], {})
-            added, message = species_service.energy(
-                session, energies, balance, key, selectivity.energy_type
-            )
-            if message is not None:
-                member["value"] = None
-                member["message"] = message
-                missing.append(f"“{member['label']}” ({message})")
-                continue
-            # D249: what the free species' calculations say, once per species and issue.
-            for issue in species_service.issues(
-                session, energies, balance, key, selectivity.energy_type, ("W-TEMP",)
-            ):
-                note = f"{issue['message'][0].upper()}{issue['message'][1:]}."
-                if note not in notes:
-                    notes.append(note)
-            if balance:
-                member["species_value"] = added
-                member["value"] = value.value + added
+    reader = _ValueReader(session, energies, key, selectivity.energy_type, balances, notes)
+    reader.read(outcomes)
     if selectivity.energy_type in ("H", "G"):
-        found["job_temperatures"] = distinct_temperatures(job_temperatures)
-    if missing:
-        return stop("n/a", f"No {selectivity.energy_type} at this level for {', '.join(missing)}.")
-    nodes = {node.id: node for node, _ in rows}
-    for outcome in found["outcomes"]:
-        _, twins, dropped = drop_duplicates(
-            [{**member, "id": member["node_id"]} for member in outcome["members"]],
-            nodes,
-            settings.duplicate_tolerance,
-            key.geometry_level_id,
-        )
-        outcome["members"] = [m for m in outcome["members"] if m["node_id"] not in twins]
-        notes.extend(dropped)
-    # D160: free species at 1 atm in a solvation model.
-    note = species_service.standard_state_note(
-        session, energies, list(balances.values()), key, selectivity.energy_type
-    )
-    if note is not None:
-        notes.append(note["message"])
-    if selectivity.energy_type == "E":
-        notes.append("E is the electronic energy, with no thermal correction.")
-    elif selectivity.energy_type in ("H", "G"):
-        other = [t for t in found["job_temperatures"] if not same_temperature(t, temperature)]
-        if other:
-            # D160, W-TEMP: once for every TS.
-            notes.append(
-                f"W-TEMP: {selectivity.energy_type} is read from the files at the job "
-                f"temperature ({temperatures_text(other)}); only the Boltzmann factors use "
-                f"{temperature:g} K. G_qh is recomputed at {temperature:g} K."
-            )
+        found["job_temperatures"] = distinct_temperatures(reader.job_temperatures)
+    if reader.missing:
+        names = ", ".join(reader.missing)
+        return stop("n/a", f"No {selectivity.energy_type} at this level for {names}.")
+    _drop_duplicate_members(found, nodes, settings.duplicate_tolerance, key.geometry_level_id)
+    reader.note_standard_state()
+    _note_energy_type(selectivity.energy_type, found["job_temperatures"], temperature, notes)
 
-    # S2, S5: ΔΔG‡ from the lowest outcome and the predicted ratio, both ways.
-    every = [m["value"] for o in found["outcomes"] for m in o["members"]]
-    base = min(every)
-    rt = R_HARTREE * temperature
     for method in CONFORMERS:
-        logs = []
-        for outcome in found["outcomes"]:
-            values = [m["value"] for m in outcome["members"]]
-            if method == "lowest":
-                values = [min(values)]
-            logs.append(_log_weight(values, base, temperature))
-        top = max(logs)
-        total = sum(math.exp(w - top) for w in logs)
-        for outcome, weight in zip(found["outcomes"], logs, strict=True):
-            outcome[f"{method}_ddg"] = -rt * (weight - top)
-            outcome[f"{method}_percent"] = 100.0 * math.exp(weight - top) / total
-    total_weight = _log_weight(every, base, temperature)
-    for outcome in found["outcomes"]:
-        values = [m["value"] for m in outcome["members"]]
-        own = _log_weight(values, base, temperature)
-        for member in outcome["members"]:
-            weight = -(member["value"] - base) / rt
-            member["relative"] = member["value"] - base
-            member["share"] = 100.0 * math.exp(weight - total_weight)
-            member["share_in_outcome"] = 100.0 * math.exp(weight - own)
-    found["excess"] = _excess(selectivity, found["outcomes"])
+        _add_ratio(outcomes, method, temperature)
+    _add_shares(outcomes, temperature)
+    found["excess"] = _excess(selectivity, outcomes)
     return found

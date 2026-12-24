@@ -380,194 +380,290 @@ def _partner_mirrors(
     return holes
 
 
-def _ts_end_holes(  # noqa: C901
+@dataclass
+class _OpenTs:
+    """A TS that no edge joins on one side or on both."""
+
+    unit: _Unit
+    sides: list[str]  # the open ones: "reactant", "product"
+    joined: set[str]  # the units its edges join it to
+
+    @property
+    def node(self) -> Node | None:
+        return self.unit.node
+
+    @property
+    def side_text(self) -> str:
+        return " and ".join(self.sides)
+
+    @property
+    def linked(self) -> bool:
+        """Whether an edge joins it on its other side."""
+        return len(self.sides) == 1
+
+    @property
+    def is_guess(self) -> bool:
+        """A TS Claude made to fill a gap: it was built between two minima that are known."""
+        if self.node is None:
+            return False
+        named_so = (self.node.label or "").startswith("TS guess")
+        return named_so or MACE_GUESS in (self.node.tags or [])
+
+
+def _ts_end_holes(
     session: Session, folder: Path, mechanism: _Mechanism, tolerance: float
 ) -> list[Hole]:
+    """The open sides of the mechanism's TSs, with what is known to lie there."""
+    finder = _TsEndFinder(session, folder, mechanism, tolerance)
     holes = []
-    made: dict[Any, Any] = {}  # D267: the candidates `_partner_mirrors` makes, once per call
-    minima = [u for u in mechanism.units.values() if not u.ts]
     for unit in mechanism.units.values():
-        if not unit.ts:
-            continue
-        before, after = mechanism.incoming[unit.id], mechanism.outgoing[unit.id]
-        if before and after:
-            continue
-        sides = [s for s, edges in (("reactant", before), ("product", after)) if not edges]
-        side_text = " and ".join(sides)
-        node = unit.node
-        involved = [unit.ref()]
-        guess = (node is not None and (node.label or "").startswith("TS guess")) or (
-            node is not None and MACE_GUESS in (node.tags or [])
-        )
-        if guess:
-            holes.append(
-                Hole(
-                    "ts_end",
-                    hole_id("ts_end", unit.id, side_text),
-                    involved,
-                    f"“{unit.label}” is a TS guess with no edge on its {side_text} side.",
-                    "propose_mechanism with its edges to the two minima it was made between "
-                    "(low, with the hole id of the gap it fills).",
-                    tier=EDGE_ONLY,
-                )
-            )
-            continue
-        job_id = _follow_job(folder, node.id) if node is not None else None
-        if job_id is not None:
-            try:
-                ends = follow_mode.ends(session, folder, job_id)
-            except (RecordError, compare.StructureError):
-                ends = None
-            if ends is not None:
-                rows = _follow_rows(session, folder, job_id)
-                for name, end in ends["ends"].items():
-                    shown = follow_mode.SHOWN[name]
-                    bonds = {
-                        "formed": [b["bond"] for b in end["formed"]],
-                        "broken": [b["bond"] for b in end["broken"]],
-                    }
-                    if end["matches"]:
-                        linked = {m["node_id"] for m in end["matches"]}
-                        linked = {mechanism.of_node.get(i, i) for i in linked}
-                        if linked & mechanism.neighbours(unit.id):
-                            continue
-                        first = end["matches"][0]
-                        holes.append(
-                            Hole(
-                                "ts_end",
-                                hole_id("ts_end", unit.id, name),
-                                [*involved, {"id": first["node_id"], "label": first["label"]}],
-                                f"The {shown} end of “{unit.label}”'s mode-follow (job "
-                                f"{job_id}) matches “{first['label']}” ({first['rmsd']:.2f} Å), "
-                                "but no edge joins them.",
-                                "No structure is needed: propose the edge with the confidence "
-                                "the mode-follow gives (not a filled gap).",
-                                bonds=bonds,
-                                evidence=ends["verdict"],
-                                tier=EDGE_ONLY,
-                            )
-                        )
-                        continue
-                    if end.get("mirror_of"):
-                        holes.append(
-                            _mirror_hole(
-                                unit,
-                                end["mirror_of"],
-                                f"the {shown} end of its mode-follow (job {job_id})",
-                                ends["verdict"],
-                            )
-                        )
-                        continue
-                    holes.append(
-                        _follow_end_hole(
-                            unit,
-                            involved,
-                            job_id,
-                            name,
-                            end,
-                            ends,
-                            bonds,
-                            rows.get(name),
-                            bool(before or after),
-                        )
-                    )
-                continue
-        ircs = _irc_ends(session, folder, node, tolerance) if node is not None else {}
-        if ircs:
-            ts_structure = _structure(session, folder, unit, tolerance)
-            for direction, end in ircs.items():
-                matches = _matching_units(end.rows, minima)
-                if matches and {m[0].id for m in matches} & mechanism.neighbours(unit.id):
-                    continue
-                bonds = None
-                if ts_structure is not None and compare.same_atoms(ts_structure.rows, end.rows):
-                    found = compare.compare(ts_structure, end, count_weak=True)
-                    bonds = {
-                        "formed": _bond_names(found["formed"]),
-                        "broken": _bond_names(found["broken"]),
-                    }
-                if matches:
-                    first, rmsd = matches[0]
-                    holes.append(
-                        Hole(
-                            "ts_end",
-                            hole_id("ts_end", unit.id, direction),
-                            [*involved, first.ref()],
-                            f"The IRC's {direction} end of “{unit.label}” matches "
-                            f"“{first.label}” ({rmsd:.2f} Å), but no edge joins them.",
-                            "No structure is needed: propose the edge, high from the IRC "
-                            "(not a filled gap).",
-                            bonds=bonds,
-                            tier=EDGE_ONLY,
-                        )
-                    )
-                    continue
-                image = _matching_units(atom_matching.mirrored(end.rows), minima)
-                if image:
-                    first, rmsd = image[0]
-                    holes.append(
-                        _mirror_hole(
-                            unit,
-                            {"node_id": first.id, "label": first.label, "rmsd": rmsd},
-                            f"the IRC's {direction} end",
-                            "IRC end compared with every minimum and their mirror images (A184, "
-                            "D267)",
-                        )
-                    )
-                    continue
-                holes.append(
-                    Hole(
-                        "ts_end",
-                        hole_id("ts_end", unit.id, direction),
-                        involved,
-                        f"The IRC's {direction} end of “{unit.label}” matches no minimum.",
-                        "make_irc_end_node for that end (or create_node with its structure, "
-                        f"compare_structures gives it), then {REFINE}, then propose_mechanism "
-                        "with the edge, low, hole set, and filled naming the new node.",
-                        bonds=bonds,
-                        evidence="IRC end compared with every minimum (A184: same bonds, "
-                        "RMSD under 0.5 Å)",
-                        weight=_end_weight(bool(before or after)),
-                        tier=CERTAIN,
-                        rows=end.rows,
-                        linked=bool(before or after),
-                    )
-                )
-            continue
-        mode = None
-        structure = _structure(session, folder, unit, tolerance)
-        if structure is not None:
-            mode = compare._active(structure)
-        if mode is not None and node is not None and structure is not None:
-            mirrors = _partner_mirrors(session, folder, mechanism, unit, structure, tolerance, made)
-            holes += mirrors
-            if len(mirrors) >= len(sides):
-                continue
-        bonds = None
-        if mode is not None and structure is not None:
-            bonds = {"along_mode": [compare._bond(structure.rows, i, j) for i, j, _ in mode.active]}
-        holes.append(
-            Hole(
-                "ts_end",
-                hole_id("ts_end", unit.id, side_text),
-                involved,
-                f"No edge joins “{unit.label}” on its {side_text} side. Only that is known: "
-                "no IRC or finished mode-follow says what lies there"
-                + ("" if mode is not None else ", and it has no imaginary mode to follow")
-                + ".",
-                "start_local_follow_mode on it first (cheapest evidence), then find_gaps again: "
-                "an end that matches nothing becomes the filled minimum (make_node_from_end; "
-                f"a converged end carries its MACE optimization, an unconverged one needs "
-                f"{REFINE})."
-                if mode is not None
-                else "Flag it: without an imaginary mode there is nothing to follow.",
-                bonds=bonds,
-                tier=EVIDENCE_FIRST,
-                weak=None if mode is not None else "no imaginary mode to follow",
-            )
-        )
+        ts = _open_ts(mechanism, unit) if unit.ts else None
+        if ts is not None:
+            holes += finder.holes(ts)
     _shared_ends(holes)
     return holes
+
+
+def _open_ts(mechanism: _Mechanism, unit: _Unit) -> _OpenTs | None:
+    """The TS with its open sides; None when edges join it on both."""
+    sides = []
+    if not mechanism.incoming[unit.id]:
+        sides.append("reactant")
+    if not mechanism.outgoing[unit.id]:
+        sides.append("product")
+    if not sides:
+        return None
+    return _OpenTs(unit, sides, mechanism.neighbours(unit.id))
+
+
+class _TsEndFinder:
+    """Finds the holes at the open sides of one TS after another, from the cheapest evidence
+    there is: a finished mode-follow, else an IRC, else only the TS's imaginary mode."""
+
+    def __init__(self, session: Session, folder: Path, mechanism: _Mechanism, tolerance: float):
+        self.session = session
+        self.folder = folder
+        self.mechanism = mechanism
+        self.tolerance = tolerance
+        self.minima = [unit for unit in mechanism.units.values() if not unit.ts]
+        # D267: the candidates `_partner_mirrors` makes, kept for every TS of the call.
+        self.made: dict[Any, Any] = {}
+
+    def holes(self, ts: _OpenTs) -> list[Hole]:
+        if ts.is_guess:
+            return [_guess_hole(ts)]
+        # None: there is no such evidence. An empty list: there is, and it shows no hole.
+        holes = self._from_mode_follow(ts)
+        if holes is None:
+            holes = self._from_irc(ts)
+        if holes is None:
+            holes = self._from_mode(ts)
+        return holes
+
+    # ---------- a finished mode-follow ----------
+
+    def _from_mode_follow(self, ts: _OpenTs) -> list[Hole] | None:
+        """A hole for each end of the TS's latest mode-follow that no edge joins it to; None
+        without a finished one that can be read."""
+        job_id = _follow_job(self.folder, ts.node.id) if ts.node is not None else None
+        if job_id is None:
+            return None
+        try:
+            follow = follow_mode.ends(self.session, self.folder, job_id)
+        except (RecordError, compare.StructureError):
+            return None
+        rows = _follow_rows(self.session, self.folder, job_id)
+        holes = []
+        for name in follow["ends"]:
+            hole = self._mode_follow_hole(ts, job_id, name, follow, rows.get(name))
+            if hole is not None:
+                holes.append(hole)
+        return holes
+
+    def _mode_follow_hole(
+        self,
+        ts: _OpenTs,
+        job_id: str,
+        name: str,
+        follow: dict[str, Any],
+        rows: compare.Rows | None,
+    ) -> Hole | None:
+        """The hole at the end `name` of a mode-follow (`follow`: what `follow_mode.ends` gives,
+        `rows`: the end's structure); None when an edge already joins it."""
+        end = follow["ends"][name]
+        shown = follow_mode.SHOWN[name]
+        bonds = {"formed": _bond_names(end["formed"]), "broken": _bond_names(end["broken"])}
+        if end["matches"]:
+            matched = {match["node_id"] for match in end["matches"]}
+            if {self.mechanism.of_node.get(i, i) for i in matched} & ts.joined:
+                return None
+            first = end["matches"][0]
+            return Hole(
+                "ts_end",
+                hole_id("ts_end", ts.unit.id, name),
+                [ts.unit.ref(), {"id": first["node_id"], "label": first["label"]}],
+                f"The {shown} end of “{ts.unit.label}”'s mode-follow (job {job_id}) matches "
+                f"“{first['label']}” ({first['rmsd']:.2f} Å), but no edge joins them.",
+                "No structure is needed: propose the edge with the confidence the mode-follow "
+                "gives (not a filled gap).",
+                bonds=bonds,
+                evidence=follow["verdict"],
+                tier=EDGE_ONLY,
+            )
+        if end.get("mirror_of"):
+            return _mirror_hole(
+                ts.unit,
+                end["mirror_of"],
+                f"the {shown} end of its mode-follow (job {job_id})",
+                follow["verdict"],
+            )
+        return _follow_end_hole(
+            ts.unit, [ts.unit.ref()], job_id, name, end, follow, bonds, rows, ts.linked
+        )
+
+    # ---------- an IRC ----------
+
+    def _from_irc(self, ts: _OpenTs) -> list[Hole] | None:
+        """A hole for each end of the TS's IRC that no edge joins it to; None without an IRC."""
+        if ts.node is None:
+            return None
+        ends = _irc_ends(self.session, self.folder, ts.node, self.tolerance)
+        if not ends:
+            return None
+        structure = _structure(self.session, self.folder, ts.unit, self.tolerance)
+        holes = []
+        for direction, end in ends.items():
+            hole = self._irc_hole(ts, structure, direction, end)
+            if hole is not None:
+                holes.append(hole)
+        return holes
+
+    def _irc_hole(
+        self,
+        ts: _OpenTs,
+        structure: compare.Structure | None,
+        direction: str,
+        end: compare.Structure,
+    ) -> Hole | None:
+        """The hole at one end of an IRC (`structure`: the TS's own); None when an edge already
+        joins it."""
+        matches = _matching_units(end.rows, self.minima)
+        if {unit.id for unit, _ in matches} & ts.joined:
+            return None
+        bonds = _bonds_to_end(structure, end)
+        if matches:
+            first, rmsd = matches[0]
+            return Hole(
+                "ts_end",
+                hole_id("ts_end", ts.unit.id, direction),
+                [ts.unit.ref(), first.ref()],
+                f"The IRC's {direction} end of “{ts.unit.label}” matches “{first.label}” "
+                f"({rmsd:.2f} Å), but no edge joins them.",
+                "No structure is needed: propose the edge, high from the IRC (not a filled gap).",
+                bonds=bonds,
+                tier=EDGE_ONLY,
+            )
+        reflected = _matching_units(atom_matching.mirrored(end.rows), self.minima)
+        if reflected:
+            first, rmsd = reflected[0]
+            return _mirror_hole(
+                ts.unit,
+                {"node_id": first.id, "label": first.label, "rmsd": rmsd},
+                f"the IRC's {direction} end",
+                "IRC end compared with every minimum and their mirror images (A184, D267)",
+            )
+        return Hole(
+            "ts_end",
+            hole_id("ts_end", ts.unit.id, direction),
+            [ts.unit.ref()],
+            f"The IRC's {direction} end of “{ts.unit.label}” matches no minimum.",
+            "make_irc_end_node for that end (or create_node with its structure, "
+            f"compare_structures gives it), then {REFINE}, then propose_mechanism "
+            "with the edge, low, hole set, and filled naming the new node.",
+            bonds=bonds,
+            evidence="IRC end compared with every minimum (A184: same bonds, RMSD under 0.5 Å)",
+            weight=_end_weight(ts.linked),
+            tier=CERTAIN,
+            rows=end.rows,
+            linked=ts.linked,
+        )
+
+    # ---------- only the TS itself ----------
+
+    def _from_mode(self, ts: _OpenTs) -> list[Hole]:
+        """The sides whose minimum is there only reflected (D267); unless those are all the
+        open ones, also one hole for the TS, with the bonds its imaginary mode moves."""
+        structure = _structure(self.session, self.folder, ts.unit, self.tolerance)
+        mode = compare._active(structure) if structure is not None else None
+        if structure is None or mode is None:
+            return [_no_mode_hole(ts)]
+        mirrors = _partner_mirrors(
+            self.session,
+            self.folder,
+            self.mechanism,
+            ts.unit,
+            structure,
+            self.tolerance,
+            self.made,
+        )
+        if len(mirrors) >= len(ts.sides):
+            return mirrors
+        along_mode = [compare._bond(structure.rows, i, j) for i, j, _ in mode.active]
+        return [*mirrors, _unfollowed_hole(ts, along_mode)]
+
+
+def _bonds_to_end(
+    structure: compare.Structure | None, end: compare.Structure
+) -> dict[str, list[str]] | None:
+    """The bonds that change from the TS to an IRC's end; None when they cannot be compared."""
+    if structure is None or not compare.same_atoms(structure.rows, end.rows):
+        return None
+    found = compare.compare(structure, end, count_weak=True)
+    return {"formed": _bond_names(found["formed"]), "broken": _bond_names(found["broken"])}
+
+
+def _guess_hole(ts: _OpenTs) -> Hole:
+    return Hole(
+        "ts_end",
+        hole_id("ts_end", ts.unit.id, ts.side_text),
+        [ts.unit.ref()],
+        f"“{ts.unit.label}” is a TS guess with no edge on its {ts.side_text} side.",
+        "propose_mechanism with its edges to the two minima it was made between "
+        "(low, with the hole id of the gap it fills).",
+        tier=EDGE_ONLY,
+    )
+
+
+def _unfollowed_hole(ts: _OpenTs, along_mode: list[str]) -> Hole:
+    """A TS of which only the bonds along its imaginary mode are known."""
+    return Hole(
+        "ts_end",
+        hole_id("ts_end", ts.unit.id, ts.side_text),
+        [ts.unit.ref()],
+        f"No edge joins “{ts.unit.label}” on its {ts.side_text} side. Only that is known: "
+        "no IRC or finished mode-follow says what lies there.",
+        "start_local_follow_mode on it first (cheapest evidence), then find_gaps again: "
+        "an end that matches nothing becomes the filled minimum (make_node_from_end; "
+        "a converged end carries its MACE optimization, an unconverged one needs "
+        f"{REFINE}).",
+        bonds={"along_mode": along_mode},
+        tier=EVIDENCE_FIRST,
+    )
+
+
+def _no_mode_hole(ts: _OpenTs) -> Hole:
+    """A TS without an imaginary mode: nothing says what it links, so its hole is weak."""
+    return Hole(
+        "ts_end",
+        hole_id("ts_end", ts.unit.id, ts.side_text),
+        [ts.unit.ref()],
+        f"No edge joins “{ts.unit.label}” on its {ts.side_text} side. Only that is known: "
+        "no IRC or finished mode-follow says what lies there, and it has no imaginary mode "
+        "to follow.",
+        "Flag it: without an imaginary mode there is nothing to follow.",
+        tier=EVIDENCE_FIRST,
+        weak="no imaginary mode to follow",
+    )
 
 
 def _follow_end_hole(
