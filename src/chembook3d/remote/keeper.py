@@ -155,6 +155,7 @@ MAX_WRITTEN = 200  # files written in one login
 MAX_DEPTH = 8  # folders below the current directory
 WRITE_PART = re.compile(r"^[^./\x00-\x1f\x7f][^/\x00-\x1f\x7f]{0,254}$")  # no hidden names
 WRITE_MODE = 0o644  # never executable
+PILOT_GEOMETRIES = LOCAL_WORK + "/geometries"  # all Claude may write on the local pilot
 # X11 forwarding (D123a): a display as DISPLAY names one, [host]:number[.screen]; the X server
 # listens on TCP port 6000 + number, or on a local socket when there is no host (Linux).
 X11_DISPLAY = re.compile(
@@ -629,6 +630,121 @@ async def _free(sftp: asyncssh.SFTPClient, path: str) -> str | None:
     return None
 
 
+# ---------- writing a file for Claude (D126), the steps of `Keeper._write` ----------
+
+
+class WriteRefused(Exception):
+    """Claude may not write this file; the message says why. A path that leads outside the
+    directory Claude may write in is `Outside` instead."""
+
+
+async def _check_in_pilot_geometries(sftp: asyncssh.SFTPClient, path: str) -> None:
+    """Refuse a full path on the pilot server that is not below its geometries directory: Claude
+    creates files only there, even if the user moves the terminal."""
+    if await sftp.realpath(PILOT_GEOMETRIES) != PILOT_GEOMETRIES:
+        raise Outside("Invalid pilot geometry directory.")
+    if not path.startswith(PILOT_GEOMETRIES + "/"):
+        raise Outside("Agent file creation on the pilot is limited to its geometries directory.")
+
+
+def _relative_to(path: str, roots: list[str]) -> str | None:
+    """The part of `path` below the first of `roots` it is in, or None when it is in none. A
+    path that does not start with "/" is relative already."""
+    if not path.startswith("/"):
+        return path
+    for root in roots:
+        if path.startswith(root + "/"):
+            return path[len(root) + 1 :]
+    return None
+
+
+def _names_to_write(relative: str) -> list[str]:
+    """The folders on the way and the file name that `relative` consists of, each one a name
+    Claude may write."""
+    names = [name for name in relative.split("/") if name not in ("", ".")]
+    if not names or len(names) > MAX_DEPTH + 1:
+        raise WriteRefused("Name a file in the current directory or below it.")
+    for name in names:
+        if name == "..":
+            raise Outside("Claude writes only in the terminal's current directory and below.")
+        if not WRITE_PART.match(name) or len(name.encode("utf-8")) > 255:
+            raise WriteRefused(
+                f'"{name}" is not a name Claude may write: no names starting '
+                "with a dot, no control characters."
+            )
+    return names
+
+
+async def _make_folders(
+    sftp: asyncssh.SFTPClient, root: str, names: list[str]
+) -> tuple[str, list[str]]:
+    """Go down from `root` through the folders `names`, making those that are missing. Returns
+    the full path of the last one, links followed, and the folders made."""
+    folder = root
+    made: list[str] = []
+    for name in names:
+        step = posixpath.join(folder, name)
+        try:
+            attrs = await sftp.stat(step)
+        except asyncssh.SFTPNoSuchFile:
+            await sftp.mkdir(step)  # refused by the server if it appeared meanwhile
+            made.append(step)
+            folder = step
+            continue
+        if attrs.type != asyncssh.FILEXFER_TYPE_DIRECTORY:
+            raise WriteRefused(f"{step} is a file, not a directory.")
+        folder = await sftp.realpath(step)
+        if folder != root and not folder.startswith(root.rstrip("/") + "/"):
+            raise Outside(f"{step} leads outside the terminal's current directory {root}.")
+    return folder, made
+
+
+async def _create_file(sftp: asyncssh.SFTPClient, target: str, data: bytes) -> bool:
+    """Create `target` with `data`, or return False when something is there already, also when it
+    appeared after the check: the exclusive create ("x") then fails."""
+    if await _taken(sftp, target):
+        return False
+    try:
+        attrs = asyncssh.SFTPAttrs(permissions=WRITE_MODE)
+        async with sftp.open(target, "xb", attrs) as handle:
+            await handle.write(data)
+    except asyncssh.SFTPFailure:
+        if await _taken(sftp, target):
+            return False
+        raise
+    return True
+
+
+# ---------- the fields of a Saga node message ----------
+
+
+def _wrong_node_fields(op: str, msg: dict) -> str | None:
+    """What is wrong with the fields of a Saga node message, or None when it has exactly those
+    its operation takes."""
+    fields = {"op", "token", "server", "target"}
+    if op == "saga_node_budget":  # D272b: of the whole pilot, so it carries no request
+        return None if msg.keys() == fields else "Invalid fields for the Saga budget."
+    fields.add("request")
+    if op in {"saga_prepare_node", "saga_node_job"}:
+        fields.add("lease")
+        try:
+            saga_access.check_by(msg.get("lease"))
+        except ValueError as exc:
+            return str(exc)
+    if op == "saga_node_job":
+        fields.update(("key_id", "directory"))
+    if op == "saga_node_pause":  # D312e: of the whole account, so it names no attempt
+        allowed = [{"operation": operation} for operation in saga_access.PAUSE_OPERATIONS]
+        if msg.keys() != fields or msg["request"] not in allowed:
+            return "Invalid fields for the Saga pause."
+    if msg.keys() != fields or not isinstance(msg["request"], dict):
+        return "Invalid fields for the Saga node request."
+    return None
+
+
+# ---------- the connection ----------
+
+
 class _Client(asyncssh.SSHClient):
     def __init__(self, keeper: "Keeper", login: Login):
         self._keeper = keeper
@@ -828,204 +944,227 @@ class Keeper:
         finally:
             _QUIET.reset(token)
 
-    async def dispatch(self, op: str, msg: dict) -> dict:  # noqa: C901
-        if op == "ping":
-            return {
-                "ok": True,
-                "protocol": PROTOCOL,
-                "pid": os.getpid(),
-                "saga_file_operations": True,
-            }
-        if op == "status":
-            return {
-                "ok": True,
-                "protocol": PROTOCOL,
-                "saga_file_operations": True,
-                "sessions": await self._status(),
-                "lost": dict(self.lost),
-            }
-        if op == "login":
-            server = clean_server(msg.get("server"))
-            if server is None:
-                return {"ok": False, "error": "The server is not described completely."}
-            session = self.sessions.get(server["id"])
-            if session is not None:
-                return {"ok": True, "kind": "connected", "login": None}
-            for login in [x for x in self.logins.values() if x.server["id"] == server["id"]]:
-                login.cancel()
-            login = Login(
-                self,
-                server,
-                _int(msg.get("rows"), 24),
-                _int(msg.get("cols"), 80),
-                x11=clean_display(msg.get("x11")),
-            )
-            self.logins[login.id] = login
-            self.lost.pop(server["id"], None)
-            login.start()
-            return await login.next()
-        if op in ("answer", "next", "trust", "cancel"):
-            login = self.logins.get(str(msg.get("login")))
-            if login is None:
-                return {"ok": False, "error": "That login is no longer waiting. Log in again."}
-            if op == "cancel":
-                login.cancel()
-                return {"ok": True}
-            if op == "answer":
-                answers = msg.get("answers")
-                if not isinstance(answers, list) or not all(isinstance(a, str) for a in answers):
-                    return {"ok": False, "error": "The answers must be text."}
-                login.answers.put_nowait(answers)
-            elif op == "trust":
-                try:
-                    login.trust()
-                except (ValueError, OSError) as exc:
-                    return {"ok": False, "error": str(exc)}
-            return await login.next()
-        if op == "logout":
-            session = self.sessions.get(str(msg.get("server")))
-            if session is not None:
-                log.info("logged out of %s", session.server["host"])
-                self.close(session, "Logged out.")
-            self.lost.pop(str(msg.get("server")), None)
-            return {"ok": True}
-        if op == "shell":
-            session = self.sessions.get(str(msg.get("server")))
-            if session is None:
-                return {"ok": False, "error": "Not logged in."}
-            if "x11" in msg:
-                session.x11 = clean_display(msg.get("x11"))
-            restart = msg.get("restart") is True
-            if restart or session.shell is None or session.shell.ended is not None:
-                try:
-                    await self.open_shell(
-                        session, _int(msg.get("rows"), 24), _int(msg.get("cols"), 80)
-                    )
-                except (OSError, asyncssh.Error) as exc:
-                    return {"ok": False, "error": f"Could not start a shell: {_reason(exc)}"}
-            return {"ok": True}
-        if op == "writes":
-            session = self.sessions.get(str(msg.get("server")))
-            if session is None:
-                return {"ok": False, "error": "Not logged in."}
-            session.writes = msg.get("allow") is True
-            allowed = "may" if session.writes else "may not"
-            log.info("Claude %s write on %s", allowed, session.server["host"])
-            return {"ok": True, "writes": session.writes}
-        if op == "saga_probe":
-            from chembook3d.remote import probe
+    async def dispatch(self, op: str, msg: dict) -> dict:
+        """Do what one message of the app asks and return the reply. `_OPERATIONS`, below the
+        methods, names the one that answers each operation; each is given the operation too,
+        since some answer several."""
+        answer = self._OPERATIONS.get(op)
+        if answer is None:
+            return {"ok": False, "error": f"Unknown operation {op!r}."}
+        return await answer(self, op, msg)
 
-            if msg.keys() - {"op", "token", "server"}:
-                return {"ok": False, "error": "The capability check accepts only a server ID."}
-            session = self.sessions.get(str(msg.get("server")))
-            if session is None:
-                return {"ok": False, "error": "Log in to Saga in Chembook's HPC tab first."}
-            host = session.server["host"].lower()
-            if not saga_access.is_saga(host):
-                return {"ok": False, "error": "Select the connected Saga server."}
-            reply = await probe.check(session.conn)
-            if reply["ok"]:
-                _use(session)
-            return reply
-        if op in {"saga_prepare_minimum", "saga_prepare_ts", "saga_minimum_job", "saga_ts_job"}:
-            return await self._saga_job(op, msg)
-        if op in {
-            "saga_prepare_node",
-            "saga_node_job",
-            "saga_node_budget",
-            "saga_node_pause",
-            "saga_node_lease",
-        }:
-            return await self._saga_node(op, msg)
-        if op == "job_pilot":
-            session = self.sessions.get(str(msg.get("server")))
-            if session is None:
-                return {"ok": False, "error": "Not logged in."}
-            target = [session.server[k] for k in ("host", "port", "username")]
-            if target[0] not in {"127.0.0.1", "::1"} or target != msg.get("target"):
-                return {"ok": False, "error": "The connected server is not the local pilot."}
-            try:
-                result = await session.conn.run(
-                    subsystem=SUBSYSTEM,
-                    input=json.dumps(msg["envelope"]) + "\n",
-                    encoding="utf-8",
-                    timeout=90,
-                    check=True,
-                )
-                reply = json.loads(result.stdout)
-                if not isinstance(reply, dict) or not isinstance(reply.get("ok"), bool):
-                    raise ValueError("Malformed helper response.")
-                _use(session)
-                return reply
-            except (OSError, ValueError, TimeoutError, asyncssh.Error) as exc:
-                return {"ok": False, "error": f"Local job helper unavailable: {_reason(exc)}"}
-        if op == "place":
-            session = self.sessions.get(str(msg.get("server")))
-            if session is None:
-                return {"ok": False, "error": "Not logged in."}
-            try:
-                return await self._place(
-                    session, msg.get("root"), msg.get("path"), msg.get("local")
-                )
-            except (OSError, asyncssh.Error) as exc:
-                session.sftp = None
-                return {"ok": False, "error": f"{session.server['name']}: {_reason(exc)}"}
-        if op in ("list", "download", "upload", "read", "write"):
-            session = self.sessions.get(str(msg.get("server")))
-            if session is None:
-                return {"ok": False, "error": "Not logged in."}
-            inside = msg.get("within") is True  # D124: only the shell's directory and below
-            try:
-                if inside or op in {"read", "write"}:
-                    # Detect enrollment through the account's SFTP home, including when
-                    # the user has multiple saved names for the same host. Manual transfers
-                    # continue to use the user's own file scope.
-                    await refresh_saga_scope(session)
-                if (
-                    (inside or op in {"read", "write"})
-                    and session.server["host"] in {"127.0.0.1", "::1"}
-                    and not session.pilot_scope
-                ):
-                    try:
-                        profile = json.loads(
-                            (self.folder / "local-job-pilot.json").read_text("utf-8")
-                        )
-                        session.pilot_scope = profile["target"] == [
-                            session.server[k] for k in ("host", "port", "username")
-                        ]
-                    except FileNotFoundError:
-                        pass
-                    except (ValueError, KeyError, TypeError) as exc:
-                        raise Outside("Invalid local pilot file policy.") from exc
-                if op == "list":
-                    return await self._list(session, msg.get("path"), inside)
-                if op == "upload":
-                    return await self._upload(
-                        session,
-                        msg.get("name"),
-                        msg.get("text"),
-                        msg.get("replace") is True,
-                        msg.get("free") is True,
-                    )
-                if op == "read":
-                    return await self._read(
-                        session, msg.get("path"), msg.get("offset"), msg.get("length")
-                    )
-                if op == "write":
-                    async with session.write_lock:
-                        return await self._write(
-                            session, msg.get("path"), msg.get("text"), msg.get("based_on")
-                        )
-                return await self._download(session, msg.get("paths"), msg.get("folder"), inside)
-            except Outside as exc:
-                return {"ok": False, "error": str(exc), "outside": True}
-            except (OSError, asyncssh.Error) as exc:
-                session.sftp = None  # opened again next time
-                return {"ok": False, "error": f"{session.server['name']}: {_reason(exc)}"}
-        if op == "quit":
-            self.stopping.set()
+    def _session(self, msg: dict) -> Session | None:
+        """The login on the server the message names, or None when there is none."""
+        return self.sessions.get(str(msg.get("server")))
+
+    async def _ping(self, op: str, msg: dict) -> dict:
+        return {
+            "ok": True,
+            "protocol": PROTOCOL,
+            "pid": os.getpid(),
+            "saga_file_operations": True,
+        }
+
+    async def _report_status(self, op: str, msg: dict) -> dict:
+        return {
+            "ok": True,
+            "protocol": PROTOCOL,
+            "saga_file_operations": True,
+            "sessions": await self._status(),
+            "lost": dict(self.lost),
+        }
+
+    async def _quit(self, op: str, msg: dict) -> dict:
+        self.stopping.set()
+        return {"ok": True}
+
+    async def _start_login(self, op: str, msg: dict) -> dict:
+        """Start logging in to a server, in place of a login to it still at a prompt, and
+        return the first thing the login says. A server already logged in to stays as it is."""
+        server = clean_server(msg.get("server"))
+        if server is None:
+            return {"ok": False, "error": "The server is not described completely."}
+        if server["id"] in self.sessions:
+            return {"ok": True, "kind": "connected", "login": None}
+        waiting = [login for login in self.logins.values() if login.server["id"] == server["id"]]
+        for login in waiting:
+            login.cancel()
+        login = Login(
+            self,
+            server,
+            _int(msg.get("rows"), 24),
+            _int(msg.get("cols"), 80),
+            x11=clean_display(msg.get("x11")),
+        )
+        self.logins[login.id] = login
+        self.lost.pop(server["id"], None)
+        login.start()
+        return await login.next()
+
+    async def _continue_login(self, op: str, msg: dict) -> dict:
+        """The next step of a login under way: `answer` its prompts, `trust` the server's new
+        host key, `cancel` it, or only wait for what it says `next`."""
+        login = self.logins.get(str(msg.get("login")))
+        if login is None:
+            return {"ok": False, "error": "That login is no longer waiting. Log in again."}
+        if op == "cancel":
+            login.cancel()
             return {"ok": True}
-        return {"ok": False, "error": f"Unknown operation {op!r}."}
+        if op == "answer":
+            answers = msg.get("answers")
+            if not isinstance(answers, list) or not all(isinstance(a, str) for a in answers):
+                return {"ok": False, "error": "The answers must be text."}
+            login.answers.put_nowait(answers)
+        elif op == "trust":
+            try:
+                login.trust()
+            except (ValueError, OSError) as exc:
+                return {"ok": False, "error": str(exc)}
+        return await login.next()
+
+    async def _logout(self, op: str, msg: dict) -> dict:
+        session = self._session(msg)
+        if session is not None:
+            log.info("logged out of %s", session.server["host"])
+            self.close(session, "Logged out.")
+        self.lost.pop(str(msg.get("server")), None)
+        return {"ok": True}
+
+    async def _ensure_shell(self, op: str, msg: dict) -> dict:
+        """Start a shell when none is running, or when the app asks to `restart` it. `x11`, when
+        the message has it, is the display the next shell forwards its windows to (D123a)."""
+        session = self._session(msg)
+        if session is None:
+            return {"ok": False, "error": "Not logged in."}
+        if "x11" in msg:
+            session.x11 = clean_display(msg.get("x11"))
+        restart = msg.get("restart") is True
+        if restart or session.shell is None or session.shell.ended is not None:
+            try:
+                await self.open_shell(session, _int(msg.get("rows"), 24), _int(msg.get("cols"), 80))
+            except (OSError, asyncssh.Error) as exc:
+                return {"ok": False, "error": f"Could not start a shell: {_reason(exc)}"}
+        return {"ok": True}
+
+    async def _allow_writes(self, op: str, msg: dict) -> dict:
+        """D126: the user lets Claude write new files on the server, or no longer does."""
+        session = self._session(msg)
+        if session is None:
+            return {"ok": False, "error": "Not logged in."}
+        session.writes = msg.get("allow") is True
+        allowed = "may" if session.writes else "may not"
+        log.info("Claude %s write on %s", allowed, session.server["host"])
+        return {"ok": True, "writes": session.writes}
+
+    async def _probe_saga(self, op: str, msg: dict) -> dict:
+        """What the connected Saga account can do, from a fixed check that takes no input."""
+        from chembook3d.remote import probe
+
+        if msg.keys() - {"op", "token", "server"}:
+            return {"ok": False, "error": "The capability check accepts only a server ID."}
+        session = self._session(msg)
+        if session is None:
+            return {"ok": False, "error": "Log in to Saga in Chembook's HPC tab first."}
+        host = session.server["host"].lower()
+        if not saga_access.is_saga(host):
+            return {"ok": False, "error": "Select the connected Saga server."}
+        reply = await probe.check(session.conn)
+        if reply["ok"]:
+            _use(session)
+        return reply
+
+    async def _run_pilot_job(self, op: str, msg: dict) -> dict:
+        """D266: hand the message's `envelope` to the job helper of the pilot server on this
+        computer, and return the helper's reply."""
+        session = self._session(msg)
+        if session is None:
+            return {"ok": False, "error": "Not logged in."}
+        target = [session.server[key] for key in ("host", "port", "username")]
+        if target[0] not in {"127.0.0.1", "::1"} or target != msg.get("target"):
+            return {"ok": False, "error": "The connected server is not the local pilot."}
+        try:
+            result = await session.conn.run(
+                subsystem=SUBSYSTEM,
+                input=json.dumps(msg["envelope"]) + "\n",
+                encoding="utf-8",
+                timeout=90,
+                check=True,
+            )
+            reply = json.loads(result.stdout)
+            if not isinstance(reply, dict) or not isinstance(reply.get("ok"), bool):
+                raise ValueError("Malformed helper response.")
+            _use(session)
+            return reply
+        except (OSError, ValueError, TimeoutError, asyncssh.Error) as exc:
+            return {"ok": False, "error": f"Local job helper unavailable: {_reason(exc)}"}
+
+    async def _place_file(self, op: str, msg: dict) -> dict:
+        session = self._session(msg)
+        if session is None:
+            return {"ok": False, "error": "Not logged in."}
+        try:
+            return await self._place(session, msg.get("root"), msg.get("path"), msg.get("local"))
+        except (OSError, asyncssh.Error) as exc:
+            session.sftp = None  # opened again next time
+            return {"ok": False, "error": f"{session.server['name']}: {_reason(exc)}"}
+
+    async def _use_files(self, op: str, msg: dict) -> dict:
+        """List, download, upload, read or write files on a server. `within` (D124) keeps a list
+        or a download to the shell's current directory and below; `read` and `write` are Claude's
+        and always kept there. A path outside is refused with `outside` in the reply."""
+        session = self._session(msg)
+        if session is None:
+            return {"ok": False, "error": "Not logged in."}
+        inside = msg.get("within") is True
+        try:
+            if inside or op in {"read", "write"}:
+                # Detect enrollment through the account's SFTP home, including when
+                # the user has multiple saved names for the same host. Manual transfers
+                # continue to use the user's own file scope.
+                await refresh_saga_scope(session)
+                self._refresh_pilot_scope(session)
+            return await self._file_reply(op, session, msg, inside)
+        except Outside as exc:
+            return {"ok": False, "error": str(exc), "outside": True}
+        except (OSError, asyncssh.Error) as exc:
+            session.sftp = None  # opened again next time
+            return {"ok": False, "error": f"{session.server['name']}: {_reason(exc)}"}
+
+    def _refresh_pilot_scope(self, session: Session) -> None:
+        """Keep Claude to the pilot's results directory when the login is on this computer and
+        `local-job-pilot.json` in the keeper's folder names it as the job pilot (D266)."""
+        if session.server["host"] not in {"127.0.0.1", "::1"} or session.pilot_scope:
+            return
+        try:
+            profile = json.loads((self.folder / "local-job-pilot.json").read_text("utf-8"))
+            session.pilot_scope = profile["target"] == [
+                session.server[key] for key in ("host", "port", "username")
+            ]
+        except FileNotFoundError:
+            pass
+        except (ValueError, KeyError, TypeError) as exc:
+            raise Outside("Invalid local pilot file policy.") from exc
+
+    async def _file_reply(self, op: str, session: Session, msg: dict, inside: bool) -> dict:
+        """Pass the fields each file operation takes to the method that does it."""
+        if op == "list":
+            return await self._list(session, msg.get("path"), inside)
+        if op == "upload":
+            return await self._upload(
+                session,
+                msg.get("name"),
+                msg.get("text"),
+                msg.get("replace") is True,
+                msg.get("free") is True,
+            )
+        if op == "read":
+            return await self._read(session, msg.get("path"), msg.get("offset"), msg.get("length"))
+        if op == "write":
+            async with session.write_lock:
+                return await self._write(
+                    session, msg.get("path"), msg.get("text"), msg.get("based_on")
+                )
+        return await self._download(session, msg.get("paths"), msg.get("folder"), inside)
 
     async def _saga_job(self, op: str, msg: dict) -> dict:
         fields = {"op", "token", "server"}
@@ -1097,39 +1236,20 @@ class Keeper:
             _use(session)
         return reply
 
-    async def _saga_node(self, op: str, msg: dict) -> dict:  # noqa: C901
+    async def _saga_node(self, op: str, msg: dict) -> dict:
         """D271: a parent the agent prepares for one node request, and its signed submission;
         D303c-e: a read of a running job's output, its signed snapshot and its stop to salvage;
         D312e: the person's signed Pause and Resume of every submission; D320c-d: each
         preparation and job names the acting computer and investigation (`lease`), and the
         lease's own operations."""
-        fields = {"op", "token", "server", "target", "request"}
-        if op in {"saga_prepare_node", "saga_node_job"}:
-            fields.add("lease")
-            try:
-                saga_access.check_by(msg.get("lease"))
-            except ValueError as exc:
-                return {"ok": False, "error": str(exc)}
-        if op == "saga_node_job":
-            fields.update(("key_id", "directory"))
-        elif op == "saga_node_budget":  # D272b: of the whole pilot, no attempt or directory
-            if msg.keys() != fields - {"request"}:
-                return {"ok": False, "error": "Invalid fields for the Saga budget."}
-            msg = {**msg, "request": {}}
-        elif op == "saga_node_pause" and (  # D312e: of the whole account, no attempt
-            msg.keys() != fields
-            or msg["request"] not in [{"operation": o} for o in saga_access.PAUSE_OPERATIONS]
-        ):
-            return {"ok": False, "error": "Invalid fields for the Saga pause."}
-        if msg.keys() != fields or not isinstance(msg["request"], dict):
-            return {"ok": False, "error": "Invalid fields for the Saga node request."}
-        session = self.sessions.get(str(msg.get("server")))
+        wrong = _wrong_node_fields(op, msg)
+        if wrong is not None:
+            return {"ok": False, "error": wrong}
+        session = self._session(msg)
         if session is None or not saga_access.is_saga(session.server["host"]):
             return {"ok": False, "error": "Connect to the enrolled Saga server in the HPC tab."}
-        target = [session.server[k] for k in ("host", "port", "username")]
-        if msg["target"] != target:
+        if msg["target"] != [session.server[key] for key in ("host", "port", "username")]:
             return {"ok": False, "error": "The connected Saga target has changed."}
-        request = msg["request"]
         try:
             await refresh_saga_scope(session)
             root = session.saga_work
@@ -1142,39 +1262,99 @@ class Keeper:
                     "error": "Ask the operator to enroll the project job descriptions on Saga "
                     "(saga_prepare.py enroll-jobs).",
                 }
-            if op == "saga_node_budget":
-                reply = await saga_access.node_budget(session.conn)
-            elif op == "saga_node_pause":
-                reply = await saga_access.node_pause(session.conn, policy, request["operation"])
-            elif op == "saga_node_lease":  # D320c-d
-                reply = await saga_access.node_lease(session.conn, root, policy, request)
-                if reply["ok"] and request.get("operation") == "node_attempts":
-                    reply["result"]["key_id"] = policy.key_id  # for a record rebuilt from it
-            elif op == "saga_prepare_node":
-                if "operation" in request:
-                    return {"ok": False, "error": "Invalid fields for the Saga node request."}
-                reply = await saga_access.prepare_node(
-                    session.conn, root, policy, request, msg["lease"]
-                )
-                if reply["ok"]:  # the result carries the job settings it was prepared with (D278)
-                    reply["result"].update(submission_enabled=True, key_id=policy.key_id)
-                    reply["target"] = target
-            else:
-                attempt = request.get("attempt")
-                if msg["key_id"] != policy.key_id:
-                    return {"ok": False, "error": "The Saga submission enrollment has changed."}
-                if not isinstance(attempt, str) or msg["directory"] != posixpath.join(
-                    root, "node-" + attempt, "submission"
-                ):
-                    return {"ok": False, "error": "The Saga node destination has changed."}
-                reply = await saga_access.node_job(
-                    session.conn, root, policy, request, msg["lease"]
-                )
+            reply = await self._node_reply(op, session, root, policy, msg)
         except (ValueError, OSError, asyncssh.Error) as exc:
             return {"ok": False, "error": _reason(exc)}
         if reply["ok"]:
             _use(session)
         return reply
+
+    async def _node_reply(
+        self, op: str, session: Session, root: str, policy: saga_access.NodePolicy, msg: dict
+    ) -> dict:
+        """Do one Saga node operation, its fields and the enrollment in `root` checked."""
+        if op == "saga_node_budget":
+            return await saga_access.node_budget(session.conn)
+        if op == "saga_node_pause":
+            return await saga_access.node_pause(session.conn, policy, msg["request"]["operation"])
+        if op == "saga_node_lease":
+            return await self._node_lease(session, root, policy, msg["request"])
+        if op == "saga_prepare_node":
+            return await self._prepare_node(session, root, policy, msg)
+        return await self._node_job(session, root, policy, msg)
+
+    async def _node_lease(
+        self, session: Session, root: str, policy: saga_access.NodePolicy, request: dict
+    ) -> dict:
+        """D320c-d: an operation of the Saga lease, or the list of the investigation's attempts."""
+        reply = await saga_access.node_lease(session.conn, root, policy, request)
+        if reply["ok"] and request.get("operation") == "node_attempts":
+            reply["result"]["key_id"] = policy.key_id  # for a record rebuilt from it
+        return reply
+
+    async def _prepare_node(
+        self, session: Session, root: str, policy: saga_access.NodePolicy, msg: dict
+    ) -> dict:
+        """The preview of a node job prepared on Saga, with what its submission has to name."""
+        request = msg["request"]
+        if "operation" in request:
+            return {"ok": False, "error": "Invalid fields for the Saga node request."}
+        reply = await saga_access.prepare_node(session.conn, root, policy, request, msg["lease"])
+        if reply["ok"]:  # the result carries the job settings it was prepared with (D278)
+            reply["result"].update(submission_enabled=True, key_id=policy.key_id)
+            reply["target"] = [session.server[key] for key in ("host", "port", "username")]
+        return reply
+
+    async def _node_job(
+        self, session: Session, root: str, policy: saga_access.NodePolicy, msg: dict
+    ) -> dict:
+        """An operation on a prepared node job, such as its submission or its status, once the
+        message names the enrolled key and the attempt's own directory."""
+        request = msg["request"]
+        attempt = request.get("attempt")
+        if msg["key_id"] != policy.key_id:
+            return {"ok": False, "error": "The Saga submission enrollment has changed."}
+        if not isinstance(attempt, str) or msg["directory"] != posixpath.join(
+            root, "node-" + attempt, "submission"
+        ):
+            return {"ok": False, "error": "The Saga node destination has changed."}
+        return await saga_access.node_job(session.conn, root, policy, request, msg["lease"])
+
+    # Which method answers each operation of the protocol (`attach` is `handle`'s own).
+    _OPERATIONS = {
+        "ping": _ping,
+        "status": _report_status,
+        "quit": _quit,
+        # logging in and out
+        "login": _start_login,
+        "answer": _continue_login,
+        "next": _continue_login,
+        "trust": _continue_login,
+        "cancel": _continue_login,
+        "logout": _logout,
+        # the shell, and what Claude may do
+        "shell": _ensure_shell,
+        "writes": _allow_writes,
+        # files
+        "list": _use_files,
+        "download": _use_files,
+        "upload": _use_files,
+        "read": _use_files,
+        "write": _use_files,
+        "place": _place_file,
+        # jobs
+        "job_pilot": _run_pilot_job,
+        "saga_probe": _probe_saga,
+        "saga_prepare_minimum": _saga_job,
+        "saga_prepare_ts": _saga_job,
+        "saga_minimum_job": _saga_job,
+        "saga_ts_job": _saga_job,
+        "saga_prepare_node": _saga_node,
+        "saga_node_job": _saga_node,
+        "saga_node_budget": _saga_node,
+        "saga_node_pause": _saga_node,
+        "saga_node_lease": _saga_node,
+    }
 
     async def _list(self, session: Session, path: object, inside: bool = False) -> dict:
         """The files in a directory, by default the shell's current one (D122e). `inside`
@@ -1408,7 +1588,7 @@ class Keeper:
             return {"ok": True, "path": target, "sent": True, "exists": True}
         return {"ok": False, "error": f"No free name like {posixpath.basename(path)}."}
 
-    async def _write(self, session: Session, path: object, text: object, based_on: object) -> dict:  # noqa: C901
+    async def _write(self, session: Session, path: object, text: object, based_on: object) -> dict:
         """D126: a new text file for Claude in the shell's current directory or below, with any
         new folders on the way, only while the user allows it. A file that is there already
         (a link too) is never opened: SFTP's exclusive create refuses it, so nothing is
@@ -1438,90 +1618,54 @@ class Keeper:
         if not isinstance(path, str) or not path.strip():
             return {"ok": False, "error": "Name the file to write."}
         if session.saga_work is not None:
-            if session.saga_work and _bare_xyz(path):
-                # D290: a bare XYZ name means the geometries folder, wherever the terminal is
-                target = posixpath.join(session.saga_work, "geometries", path)
-            else:
-                target = _saga_path(session, path)
-            reply = await saga_access.file_request(
-                session.conn,
-                {"operation": "create_xyz", "path": target, "text": text},
-                session.saga_work,
-            )
-            if not reply["ok"] or not reply["written"]:
-                return reply
-            return self._record_write(session, shell, target, reply["size"], based_on, [])
+            return await self._write_on_saga(session, shell, path, text, based_on)
+        try:
+            return await self._write_over_sftp(session, shell, path, data, based_on)
+        except WriteRefused as exc:
+            return {"ok": False, "error": str(exc)}
+
+    async def _write_on_saga(
+        self, session: Session, shell: Shell, path: str, text: str, based_on: object
+    ) -> dict:
+        """`_write` for the enrolled Saga pilot, where the installed helper makes the file."""
+        if session.saga_work and _bare_xyz(path):
+            # D290: a bare XYZ name means the geometries folder, wherever the terminal is
+            target = posixpath.join(session.saga_work, "geometries", path)
+        else:
+            target = _saga_path(session, path)
+        reply = await saga_access.file_request(
+            session.conn,
+            {"operation": "create_xyz", "path": target, "text": text},
+            session.saga_work,
+        )
+        if not reply["ok"] or not reply["written"]:
+            return reply
+        return self._record_write(session, shell, target, reply["size"], based_on, [])
+
+    async def _write_over_sftp(
+        self, session: Session, shell: Shell, path: str, data: bytes, based_on: object
+    ) -> dict:
+        """`_write` for every other server: find where `path` leads, make the missing folders
+        and create the file. When the name is taken, the reply suggests a `free` one instead."""
         sftp = await session.files()
         root = await sftp.realpath(shell.cwd)
+        roots = [shell.cwd.rstrip("/"), root.rstrip("/")]
         if session.pilot_scope:
-            approved = LOCAL_WORK + "/geometries"
-            if await sftp.realpath(approved) != approved:
-                raise Outside("Invalid pilot geometry directory.")
-            # Resolve relative requests against the terminal, then create files only
-            # below the fixed geometry root even if the user moves the terminal.
             path = posixpath.join(root, path)
-            if not path.startswith(approved + "/"):
-                raise Outside(
-                    "Agent file creation on the pilot is limited to its geometries directory."
-                )
-            root = approved
-        relative = path
-        if path.startswith("/"):
-            for base in (
-                [root] if session.pilot_scope else [shell.cwd.rstrip("/"), root.rstrip("/")]
-            ):
-                if path.startswith(base + "/"):
-                    relative = path[len(base) + 1 :]
-                    break
-            else:
-                raise Outside(
-                    f"{path} is outside the terminal's current directory {root}; Claude writes "
-                    f"only there and below. The user can cd there in the {name} tab."
-                )
-        parts = [p for p in relative.split("/") if p not in ("", ".")]
-        if not parts or len(parts) > MAX_DEPTH + 1:
-            return {"ok": False, "error": "Name a file in the current directory or below it."}
-        for part in parts:
-            if part == "..":
-                raise Outside("Claude writes only in the terminal's current directory and below.")
-            if not WRITE_PART.match(part) or len(part.encode("utf-8")) > 255:
-                return {
-                    "ok": False,
-                    "error": f'"{part}" is not a name Claude may write: no names starting '
-                    "with a dot, no control characters.",
-                }
-        folder = root
-        made: list[str] = []
-        for part in parts[:-1]:
-            step = posixpath.join(folder, part)
-            try:
-                attrs = await sftp.stat(step)
-            except asyncssh.SFTPNoSuchFile:
-                await sftp.mkdir(step)  # refused by the server if it appeared meanwhile
-                made.append(step)
-                folder = step
-                continue
-            if attrs.type != asyncssh.FILEXFER_TYPE_DIRECTORY:
-                return {"ok": False, "error": f"{step} is a file, not a directory."}
-            folder = await sftp.realpath(step)
-            if folder != root and not folder.startswith(root.rstrip("/") + "/"):
-                raise Outside(f"{step} leads outside the terminal's current directory {root}.")
-        target = posixpath.join(folder, parts[-1])
-        if await _taken(sftp, target):
+            await _check_in_pilot_geometries(sftp, path)
+            root = PILOT_GEOMETRIES
+            roots = [root]
+        relative = _relative_to(path, roots)
+        if relative is None:
+            raise Outside(
+                f"{path} is outside the terminal's current directory {root}; Claude writes "
+                f"only there and below. The user can cd there in the {session.server['name']} tab."
+            )
+        *folders, filename = _names_to_write(relative)
+        folder, made = await _make_folders(sftp, root, folders)
+        target = posixpath.join(folder, filename)
+        if not await _create_file(sftp, target, data):
             return {"ok": True, "path": target, "written": False, "free": await _free(sftp, target)}
-        try:
-            attrs = asyncssh.SFTPAttrs(permissions=WRITE_MODE)
-            async with sftp.open(target, "xb", attrs) as handle:
-                await handle.write(data)
-        except asyncssh.SFTPFailure:
-            if await _taken(sftp, target):
-                return {
-                    "ok": True,
-                    "path": target,
-                    "written": False,
-                    "free": await _free(sftp, target),
-                }
-            raise
         return self._record_write(session, shell, target, len(data), based_on, made)
 
     async def _place(self, session: Session, root: object, path: object, local: object) -> dict:
