@@ -450,6 +450,11 @@ class Job:
             return posixpath.basename(self.key)
         return stem(self.outputs[0].name)
 
+    def skip(self, reason: str) -> None:
+        """Leaves the job out of the script; the first reason given stays."""
+        if self.skipped is None:
+            self.skipped = reason
+
 
 @dataclass
 class Plan:
@@ -593,7 +598,10 @@ def _jobs(collected: Collected) -> list[Job]:
 
 class _ServerFolder:
     """Shares out the listed files of one folder on the server among the jobs whose outputs
-    are in it: first each job's outputs, then their siblings, then the checkpoints they name."""
+    are in it: first each job's outputs, then their siblings, then the checkpoints they name.
+
+    A skipped job keeps its own outputs and siblings, which are left out with it, but it takes
+    no checkpoint and never holds the folder's choices: a file ticked there would be lost."""
 
     def __init__(self, folder: str, listed: list[Listed], jobs: list[Job]):
         self.folder = folder  # its full path on the server
@@ -601,23 +609,25 @@ class _ServerFolder:
         self.files = {posixpath.basename(f.path): f for f in listed}  # name → as listed
         # The names of every job's outputs: no job takes another's output as a sibling.
         self.outputs = {o.name for job in jobs for o in job.outputs}
-        self.claimed: set[str] = set()  # names some job has taken
+        self.claimed: dict[str, Job] = {}  # name → the job that has taken it
 
     def fill(self) -> None:
-        """Fills each job's files, or says why it is skipped; the first job also gets what
-        is to be said about the folder, and the files no job took, as choices."""
+        """Fills each job's files, or says why it is skipped; the first job not skipped also
+        gets what is to be said about the folder, and the files no job took, as choices."""
         for job in self.jobs:
             self._take_outputs(job)
         self._take_siblings()
-        for job in self.jobs:
+        planned = [job for job in self.jobs if job.skipped is None]
+        for job in planned:
             self._take_checkpoint(job)
-        self._report_rest(self.jobs[0])
+        if planned:
+            self._report_rest(planned[0])
 
     def _take(self, job: Job, name: str, why: str) -> File:
         seen = self.files[name]
         file = File(seen.path, name, seen.size, why)
         job.files.append(file)
-        self.claimed.add(name)
+        self.claimed[name] = job
         return file
 
     def _take_outputs(self, job: Job) -> None:
@@ -625,9 +635,9 @@ class _ServerFolder:
         for output in job.outputs:
             seen = self.files.get(output.name)
             if seen is None:
-                job.skipped = f"{output.remote} is not on the server any more"
+                job.skip(f"{output.remote} is not on the server any more")
             elif seen.link:
-                job.skipped = f"{output.remote} is a link; the archive takes no links"
+                job.skip(f"{output.remote} is a link; the archive takes no links")
             else:
                 if seen.size is not None and seen.size != output.size:
                     job.warnings.append(
@@ -651,7 +661,8 @@ class _ServerFolder:
                     break
 
     def _take_checkpoint(self, job: Job) -> None:
-        """The %chk file the job's first output names, if it is in this folder and free."""
+        """The %chk file the job's first output names, if it is in this folder and free: no
+        output, and taken by no job but a skipped one."""
         wanted = _checkpoint(job.outputs[0])
         if not wanted:
             return
@@ -664,7 +675,10 @@ class _ServerFolder:
             names.append(names[0] + ".chk")  # Gaussian adds .chk to a bare name
         for name in names:
             seen = self.files.get(name)
-            if seen is not None and not seen.link and name not in self.claimed:
+            if seen is None or seen.link or name in self.outputs:
+                continue
+            holder = self.claimed.get(name)
+            if holder is None or holder.skipped is not None:
                 self._take(job, name, "checkpoint")
                 break
 
@@ -699,7 +713,7 @@ def _fill_server_jobs(jobs: list[Job], listings: Listings, location: Location) -
             _ServerFolder(folder, listed, here).fill()
         else:
             for job in here:
-                job.skipped = f"{folder} could not be listed: {listed or 'not listed'}"
+                job.skip(f"{folder} could not be listed: {listed or 'not listed'}")
     for job in jobs:
         for f in job.files:
             f.name = _destination_name(f.name, location)
@@ -711,15 +725,15 @@ def _fill_helper_jobs(jobs: list[Job], listings: Listings, location: Location) -
             continue
         listed = listings.get(job.key)
         if not isinstance(listed, list):
-            job.skipped = f"{job.key} could not be listed: {listed or 'not listed'}"
+            job.skip(f"{job.key} could not be listed: {listed or 'not listed'}")
             continue
         paths = {f.path: f for f in listed}
         for output in job.outputs:
             seen = paths.get(output.remote or "")
             if seen is None:
-                job.skipped = f"{output.remote} is not on the server any more"
+                job.skip(f"{output.remote} is not on the server any more")
             elif seen.link:
-                job.skipped = f"{output.remote} is a link; the archive takes no links"
+                job.skip(f"{output.remote} is a link; the archive takes no links")
             elif seen.size is not None and seen.size != output.size:
                 job.warnings.append(
                     f"{output.name} is {seen.size:,} bytes on the server and was {output.size:,} "
@@ -753,34 +767,81 @@ def _fill_local_jobs(jobs: list[Job]) -> None:
         )
 
 
-def _apply_ticks(jobs: list[Job], include: Iterable[str], exclude: Iterable[str]) -> list[str]:
-    """Ticks name files by their full path on the server, as the plan listed them; any other
-    path is refused (the caller cannot add a path the plan did not list)."""
-    problems = []
+def _untick_outputs(jobs: list[Job], exclude: Iterable[str]) -> list[str]:
+    """Skips the whole job of each output unticked, before any job takes files. Returns the
+    other unticked paths, which are files of a job."""
     outputs = {o.remote: j for j in jobs for o in j.outputs if o.remote}
+    others = []
     for path in exclude:
         if path in outputs:
-            outputs[path].skipped = "unticked"
-            continue
-        for job in jobs:
-            kept = [f for f in job.files if not (f.source == path and not f.outputs)]
-            if len(kept) != len(job.files):
-                job.files = kept
-                job.choices.append(Listed(path, None))
-                break
+            outputs[path].skip("unticked")
         else:
-            problems.append(f"{path} is not a file of this plan; nothing unticked.")
-    for path in include:
-        for job in jobs:
-            choice = next((c for c in job.choices if c.path == path), None)
-            if choice is not None and choice.size is not None:
-                job.choices.remove(choice)
-                name = posixpath.basename(path)
-                job.files.append(File(path, name, choice.size, "ticked"))
-                break
-        else:
-            problems.append(f"{path} is not one of the plan's choices; not added.")
+            others.append(path)
+    return others
+
+
+def _untick_file(jobs: list[Job], path: str) -> bool:
+    """Takes a file that is no output out of its job, back to the job's choices; False when no
+    job has it."""
+    for job in jobs:
+        kept = [f for f in job.files if not (f.source == path and not f.outputs)]
+        if len(kept) != len(job.files):
+            job.files = kept
+            job.choices.append(Listed(path, None))
+            return True
+    return False
+
+
+def _tick_choice(jobs: list[Job], path: str, location: Location) -> bool:
+    """Adds a choice to the job it was listed on; False when no job has it."""
+    for job in jobs:
+        choice = next((c for c in job.choices if c.path == path), None)
+        if choice is not None and choice.size is not None:
+            job.choices.remove(choice)
+            name = _destination_name(posixpath.basename(path), location)
+            job.files.append(File(path, name, choice.size, "ticked"))
+            return True
+    return False
+
+
+def _apply_ticks(
+    jobs: list[Job], include: Iterable[str], exclude: Iterable[str], location: Location
+) -> list[str]:
+    """Ticks name files by their full path on the server, as the plan listed them; any other
+    path is refused (the caller cannot add a path the plan did not list)."""
+    planned = [job for job in jobs if job.skipped is None]
+    problems = [
+        f"{path} is not a file of this plan; nothing unticked."
+        for path in exclude
+        if not _untick_file(jobs, path)
+    ]
+    problems += [
+        f"{path} is not one of the plan's choices; not added."
+        for path in include
+        if not _tick_choice(planned, path, location)
+    ]
     return problems
+
+
+def _skip_unusable(jobs: list[Job]) -> list[str]:
+    """Skips the jobs whose files cannot go in one folder, or that have no output left. Returns
+    a warning for each file ticked by hand that is left out with its job."""
+    lost = []
+    for job in jobs:
+        if job.skipped is not None:
+            continue
+        names = [f.name for f in job.files]
+        if len(set(names)) != len(names):
+            job.skip("two of its files would get the same name")
+        elif not any(f.outputs for f in job.files):
+            job.skip("none of its outputs is left in it")
+        if job.skipped is not None:
+            lost += [
+                f"{f.source} was ticked but is not archived: its job is left out ({job.skipped})."
+                for f in job.files
+                if f.why == "ticked"
+            ]
+    return lost
 
 
 def _node_folders(session: Session, top: str) -> tuple[dict[str, str], dict[str, str], set[str]]:
@@ -854,16 +915,12 @@ def plan(
     exclude: Iterable[str] = (),
 ) -> Plan:
     jobs = _jobs(collected)
+    unticked_files = _untick_outputs(jobs, exclude)
     _fill_server_jobs(jobs, listings, collected.location)
     _fill_helper_jobs(jobs, listings, collected.location)
     _fill_local_jobs(jobs)
-    warnings = _apply_ticks(jobs, include, exclude)
-    for job in jobs:
-        names = [f.name for f in job.files]
-        if job.skipped is None and len(set(names)) != len(names):
-            job.skipped = "two of its files would get the same name"
-        if job.skipped is None and not any(f.outputs for f in job.files):
-            job.skipped = "none of its outputs is left in it"
+    warnings = _apply_ticks(jobs, include, unticked_files, collected.location)
+    warnings += _skip_unusable(jobs)
     _layout(session, jobs, collected.top)
     return Plan(
         collected.server.id,

@@ -896,43 +896,70 @@ def _plan_atom_lists(session: Session, merge: Merge) -> None:
         )
 
 
+def _outcomes_after(
+    session: Session, merge: Merge, selectivity: Selectivity
+) -> tuple[list[SelectivityOutcome], list[SelectivityOutcome]]:
+    """The outcomes B is in once merged, A's own places aside: by its name, and through the
+    group it is in then."""
+    named, through_group = [], []
+    for outcome in selectivity.outcomes:
+        if any(member.node_id == merge.into.id for member in outcome.members):
+            named.append(outcome)
+        groups = [session.get(GroupNode, m.group_id) for m in outcome.members if m.group_id]
+        if any(_in_group_after(merge, group) for group in groups):
+            through_group.append(outcome)
+    return named, through_group
+
+
+def _plan_outcomes(session: Session, merge: Merge, selectivity: Selectivity) -> None:
+    """A's places in one selectivity's outcomes (D83) become B's. B keeps one place: a transition
+    state in two outcomes makes the selectivity refused, so where B is in another outcome
+    already it stays there, A's place goes, and the preview warns."""
+    into, source = merge.into, merge.source
+    named, through_group = _outcomes_after(session, merge, selectivity)
+    own = {outcome.id: outcome for outcome in [*named, *through_group]}
+    clash = None
+    for outcome in selectivity.outcomes:
+        for member in outcome.members:
+            if member.node_id != source.id:
+                continue
+            this_member = SelectivityMember.id == member.id
+            if own and outcome.id not in own:
+                clash = outcome
+            if clash is outcome or outcome in named:
+                _write_later(merge, delete(SelectivityMember).where(this_member))
+            else:
+                _write_later(
+                    merge, update(SelectivityMember).where(this_member).values(node_id=into.id)
+                )
+    if clash is not None:
+        stays = next(iter(own.values()))
+        merge.warnings.append(
+            f"{_quoted(source)} is in outcome “{clash.name}” of selectivity "
+            f"“{selectivity.name}” and {_quoted(into)} in “{stays.name}”: only "
+            f"{_quoted(into)}'s place stays"
+        )
+    joins_group = into.group_id is None and source.group_id is not None
+    if joins_group and named and any(outcome not in named for outcome in through_group):
+        merge.warnings.append(
+            f"{_quoted(into)} joins {_quoted(source)}'s group, which puts it in two outcomes of "
+            f"selectivity “{selectivity.name}”: take it out of one of them afterwards"
+        )
+
+
 def _plan_selectivities(session: Session, merge: Merge) -> None:
-    """Selectivities with A among an outcome's transition states (D83) or as the reference their
-    free species are balanced from (D103). An outcome that lists both keeps B once."""
+    """Selectivities with A among an outcome's transition states, itself or with its group (D83),
+    or as the reference their free species are balanced from (D103)."""
     source_id, into_id = merge.source.id, merge.into.id
-    members = list(
-        session.scalars(select(SelectivityMember).where(SelectivityMember.node_id == source_id))
-    )
-    outcomes_with_into = set(
-        session.scalars(
-            select(SelectivityMember.outcome_id).where(SelectivityMember.node_id == into_id)
-        )
-    )
-    balanced_from_source = Selectivity.reference_id == source_id
-    balanced = list(session.scalars(select(Selectivity).where(balanced_from_source)))
-
-    through_members = {
-        session.get(SelectivityOutcome, member.outcome_id).selectivity_id for member in members
-    }
-    for selectivity_id in through_members | {selectivity.id for selectivity in balanced}:
-        selectivity = session.get(Selectivity, selectivity_id)
-        merge.changes.append(f"Selectivity “{selectivity.name}” names {_quoted(merge.into)}")
-
-    dropped = [member.id for member in members if member.outcome_id in outcomes_with_into]
-    moved = [member.id for member in members if member.outcome_id not in outcomes_with_into]
-    if dropped:
-        _write_later(merge, delete(SelectivityMember).where(SelectivityMember.id.in_(dropped)))
-    if moved:
-        _write_later(
-            merge,
-            update(SelectivityMember)
-            .where(SelectivityMember.id.in_(moved))
-            .values(node_id=into_id),
-        )
-    if balanced:
-        _write_later(
-            merge, update(Selectivity).where(balanced_from_source).values(reference_id=into_id)
-        )
+    for selectivity in session.scalars(select(Selectivity).order_by(Selectivity.seq)):
+        _plan_outcomes(session, merge, selectivity)
+        members = [member for outcome in selectivity.outcomes for member in outcome.members]
+        is_reference = selectivity.reference_id == source_id
+        if is_reference or any(member.node_id == source_id for member in members):
+            merge.changes.append(f"Selectivity “{selectivity.name}” names {_quoted(merge.into)}")
+        if is_reference:
+            this_one = Selectivity.id == selectivity.id
+            _write_later(merge, update(Selectivity).where(this_one).values(reference_id=into_id))
 
 
 def _plan_saved_profiles(session: Session, merge: Merge) -> None:
@@ -981,18 +1008,15 @@ def _names_in_equilibrium(equilibrium: ConformerEquilibrium) -> set[Any]:
 
 
 def _members_with_one(members: list[Any], source_id: str, into_id: str) -> list[Any]:
-    """An equilibrium's members with A named as B; of the two, only the first listed stays, with
-    its own count of equivalent structures."""
-    kept = []
-    listed = False
-    for member in members:
-        if isinstance(member, dict) and member.get("id") in (source_id, into_id):
-            if listed:
-                continue
-            listed = True
-            member = {**member, "id": into_id}
-        kept.append(member)
-    return kept
+    """An equilibrium's members with A named as B. Where both are listed B's entry stays, with
+    its own count of equivalent structures, and A's goes."""
+    named = {member.get("id") for member in members if isinstance(member, dict)}
+    if into_id in named:
+        return [m for m in members if not (isinstance(m, dict) and m.get("id") == source_id)]
+    return [
+        {**m, "id": into_id} if isinstance(m, dict) and m.get("id") == source_id else m
+        for m in members
+    ]
 
 
 def _plan_equilibria(session: Session, merge: Merge) -> None:

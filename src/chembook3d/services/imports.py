@@ -1597,7 +1597,7 @@ class _StepsPlanner(_Planner):
             subject = f"Steps {numbers} only prepare"
         else:
             subject = f"Step {numbers} only prepares"
-        prepared = ", ".join(sorted({str(step_plan.prepares) for step_plan in kept_out}))
+        prepared = ", ".join(map(str, sorted({step_plan.prepares for step_plan in kept_out})))
         self._warn(
             "SETUP",
             f"{subject} the optimization in step {prepared} "

@@ -251,6 +251,54 @@ def test_edges_and_records_move_to_the_kept_node(open_client):
     assert open_client.get("/api/view-state").json()["reference_id"] == b
 
 
+def test_analyses_naming_both_nodes_keep_the_kept_one(open_client):
+    """T-ID-23 (D331b): where both nodes are in one conformer equilibrium or selectivity, the
+    kept node's count and outcome stay, whichever is listed first; two outcomes warn first."""
+
+    def ok(method, path, **body):
+        response = open_client.request(method, f"/api{path}", json=body)
+        assert response.status_code < 300, response.text
+        return response.json()
+
+    a, b, c = (planned(open_client, label) for label in "ABC")
+    counted = [{"id": a, "count": 1}, {"id": c, "count": 1}, {"id": b, "count": 2}]
+    ok("POST", "/equilibria", name="Rotamers", members=counted)
+    for name, r, s in (("Facial", [a, c], [b]), ("Both", [b, a], [c])):
+        outcomes = [{"name": "R", "members": r}, {"name": "S", "members": s}]
+        ok("POST", "/selectivities", name=name, outcomes=outcomes)
+    before = everything(open_client)
+
+    [warning] = preview(open_client, a, b)["warnings"]
+    assert warning == (
+        "“A” is in outcome “R” of selectivity “Facial” and “B” in “S”: only “B”'s place stays"
+    )
+    assert merge(open_client, a, b).status_code == 409
+    assert merge(open_client, a, b, anyway=True).status_code == 200
+    [rotamers] = ok("GET", "/equilibria")
+    assert rotamers["members"] == counted[1:]
+    members = {
+        found["name"]: [outcome["members"] for outcome in found["outcomes"]]
+        for found in ok("GET", "/selectivities")
+    }
+    assert members == {"Facial": [[c], [b]], "Both": [[b], [c]]}
+
+    ok("POST", f"/node-merges/{merge_entry(open_client, b)['id']}/undo")
+    after = everything(open_client)
+    for table in before:
+        assert after[table] == before[table], table
+
+
+def test_joining_a_group_in_another_outcome_warns(open_client):
+    """T-ID-23 (D331b): the kept node joins the merged one's group, which is in an outcome."""
+    a, b, c = (planned(open_client, label) for label in "ABC")
+    group = open_client.post("/api/groups/reconnect", json={"member_ids": [a, c]}).json()
+    outcomes = [{"name": "R", "members": [group["id"]]}, {"name": "S", "members": [b]}]
+    made = open_client.post("/api/selectivities", json={"name": "Facial", "outcomes": outcomes})
+    assert made.status_code == 201, made.text
+    [warning] = preview(open_client, a, b)["warnings"]
+    assert "puts it in two outcomes of selectivity “Facial”" in warning
+
+
 def test_claude_asks_before_merging(open_client):
     """D262i: merge_nodes is a confirm action; the merge waits for the user's confirm."""
     b = water(open_client, "B")

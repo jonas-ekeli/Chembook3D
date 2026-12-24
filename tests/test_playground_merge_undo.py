@@ -224,6 +224,33 @@ def test_later_work_blocks_the_undo_and_later_changes_are_kept(page, tmp_path):
     assert nodes[ids["INT1"]]["label"] == "INT1-X" and nodes[ids["INT1"]]["status"] != "done"
 
 
+def test_a_species_taken_off_an_edge_since_the_merge_is_reported(page, tmp_path):
+    # T-OPS-26 (D331c): the merge changed its count, and later work removed it from the edge
+    folder = tmp_path / "Original"
+    _ok(page.post("/api/investigations", json={"folder": str(folder), "name": "Original"}))
+    x, y = _node(page, "X"), _node(page, "Y")
+    ethene = _ok(page.post("/api/nodes", json={"label": "ethene", "kind": "species"}))["id"]
+    edge = _ok(page.post("/api/transitions", json={"source_id": x, "target_id": y}))["id"]
+    species = f"/api/transitions/{edge}/species"
+    leaves = {"species_id": ethene, "direction": "leaves"}
+    _ok(page.put(species, json={**leaves, "count": 1}))
+    made = _ok(page.post("/api/playgrounds", json={"folder": str(folder), "name": "Try"}))
+    _ok(page.put(species, json={**leaves, "count": 2}))
+    _ok(page.post("/api/investigations/close"))
+    body = {"folder": made["folder"]}
+    _ok(page.post("/api/playgrounds/merge/start", json=body, headers=ORIGIN))
+    body["ticked"] = [f"transition:{edge}"]
+    merged = _ok(page.post("/api/playgrounds/merge", json=body, headers=ORIGIN))
+    url = f"/api/playgrounds/merge/{merged['history_id']}/undo"
+    [put_back] = page.get(url).json()["put_back"]
+    assert put_back == {"label": "Edge X → Y", "fields": ["species"]}
+
+    assert page.delete(f"{species}/{ethene}").status_code == 200
+    shown = page.get(url).json()
+    assert shown["blockers"] == [] and shown["put_back"] == []
+    assert shown["kept"] == [{"label": "Edge X → Y", "field": "species"}]
+
+
 def test_an_older_merge_entry_tells_later_work_from_the_history(page, tmp_path):
     # T-OPS-17: a merge made before the entry kept what it wrote
     original, _playground, ids, _before, merged = _merge(page, tmp_path)

@@ -237,6 +237,9 @@ def test_xtb_single_point():
 
 
 def test_xtb_optimization():
+    # A Fortran D exponent reads as an E one (none seen in a real output).
+    fortran = read("xtb", "dvb_opt.out").replace("E-0", "D-0").splitlines()
+    assert xtb.thresholds_of(fortran) == (5e-6, 1e-3)
     (step,) = xtb.parse(read("xtb", "dvb_opt.out")).steps
     assert step.job_type == "optimization" and step.optimization_converged is True
     assert len(step.final_geometry) == 20

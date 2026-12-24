@@ -223,14 +223,19 @@ def criteria(change: float | None, gnorm: float | None, thresholds: tuple[float,
     return found
 
 
+def _number(text: str) -> float:
+    """A number `_FLOAT` matched; `float` refuses the D of a Fortran exponent."""
+    return float(text.replace("D", "E").replace("d", "e"))
+
+
 def thresholds_of(lines: list[str]) -> tuple[float, float] | None:
     """The optimization thresholds an output's SETUP block prints, if it has one."""
     energy = gradient = None
     for line in lines:
         if energy is None and (match := _ENERGY_THRESHOLD.match(line)):
-            energy = float(match.group(1))
+            energy = _number(match.group(1))
         elif gradient is None and (match := _GRADIENT_THRESHOLD.match(line)):
-            gradient = float(match.group(1))
+            gradient = _number(match.group(1))
         if energy is not None and gradient is not None:
             return energy, gradient
     return None
@@ -304,10 +309,10 @@ class _StepReader:
 
     def _read_cycle(self, line: str) -> bool:
         if match := _CYCLE_ENERGY.match(line):
-            self.cycle_change = float(match.group(1))
+            self.cycle_change = _number(match.group(1))
             self.cycle_gnorm = None  # this cycle's is still to come
         elif self.cycle_change is not None and (match := _CYCLE_GNORM.match(line)):
-            self.cycle_gnorm = float(match.group(1))
+            self.cycle_gnorm = _number(match.group(1))
         else:
             return False
         return True
@@ -369,7 +374,7 @@ class _StepReader:
             match = pattern.match(line)
             if match is None:
                 continue
-            value = float(match.group(1))
+            value = _number(match.group(1))
             if key == "energy":
                 self.summary_energy = value
             elif key == "total":
@@ -470,7 +475,7 @@ def _charge_multiplicity(lines: list[str], args: list[str]) -> tuple[int | None,
 def _printed_charge(lines: list[str]) -> int | None:
     for line in lines:
         if match := re.match(r"^\s+:: total charge\s+(" + _FLOAT + ") e", line):
-            return round(float(match.group(1)))
+            return round(_number(match.group(1)))
     return None
 
 
