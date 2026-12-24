@@ -47,6 +47,37 @@ def test_round_trip_changes_nothing(name):
         redraw.from_drawing(structure, redraw.to_drawing(structure))
 
 
+def test_round_trip_of_hydrogens_bonded_to_no_other_element():
+    # T-BLD-19: an H2 beside ethanol, and diborane, one of whose bridging H is left without a
+    # bond (its B would have five), stay where they are.
+    ethanol = smiles.build("CCO").rows
+    hydrogen = [["H", 8.0, 0.0, 0.0], ["H", 8.74, 0.0, 0.0]]
+    diborane = [["B", 0.885, 0.0, 0.0], ["B", -0.885, 0.0, 0.0]]
+    diborane += [["H", 0.0, y, 0.0] for y in (0.993, -0.993)]
+    diborane += [["H", x, 0.0, z] for x in (1.454, -1.454) for z in (1.045, -1.045)]
+    for rows in (ethanol + hydrogen, diborane):
+        structure = Structure(rows)
+        with pytest.raises(BuildError, match="has not changed"):
+            redraw.from_drawing(structure, redraw.to_drawing(structure))
+    s = Structure(ethanol + hydrogen)
+    out = redraw.from_drawing(s, edited(redraw.to_drawing(s), trifluoro)).structure
+    assert all(row in out.rows for row in hydrogen)
+
+
+@pytest.mark.parametrize(("text", "torsion"), [("C/C=C/CCC", 180.0), ("C/C=C\\CCC", 0.0)])
+def test_a_change_two_bonds_from_a_double_bond(text, torsion):
+    # T-BLD-20: F on the carbon beside C=C, whose far substituent is left out of the piece made
+    # 3D. RDKit ended the whole process here (a segmentation fault) while the bond was E or Z.
+    s = Structure(smiles.build(text).rows)
+
+    def fluorinate(mol: Chem.RWMol) -> None:
+        mol.AddBond(3, mol.AddAtom(Chem.Atom(9)), Chem.BondType.SINGLE)
+
+    out = redraw.from_drawing(s, edited(redraw.to_drawing(s), fluorinate)).structure
+    assert builder.formula(out.rows) == "C6H11F"
+    assert abs(builder.measure(out.coords, [0, 1, 2, 3])) == pytest.approx(torsion, abs=10)
+
+
 def test_drawing_of_a_ru_complex():
     # T-BLD-19: neutral ligands are drawn with dative bonds to Ru, chloride with a plain bond,
     # hydrogens left out.

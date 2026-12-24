@@ -111,6 +111,17 @@ def test_a_relaxation_too_slow_to_resolve_is_said():
     assert solved.unresolved == 1 and len(solved.resolved) == 1
     assert solved.time_to_equilibrium(0) is None
 
+    # Two conformers over 300 kcal/mol still have a time (e^506 times longer than over none).
+    solved = Relaxation(rate_matrix([0.0, 0.0], [1, 1], [(0, 1, 300.0 / KCAL, 1)], T), [0.5, 0.5])
+    expected = math.log(0.5 / 0.01) / (2 * k(300.0))
+    assert solved.time_to_equilibrium(0) == pytest.approx(expected, rel=1e-6)
+
+    # A conformer so high that rounding outweighs its share does not come back as it started.
+    values = [v / KCAL for v in (0.0, 50.5, 1.5, 6.0)]
+    links = [(0, 1, 55.0 / KCAL, 1), (1, 2, 52.0 / KCAL, 1), (2, 3, 14.0 / KCAL, 1)]
+    solved = Relaxation(rate_matrix(values, [1] * 4, links, T), shares(values, [1] * 4, T))
+    assert solved.can_start_from(0) and not solved.can_start_from(1)
+
 
 # ---------- through the API ----------
 
@@ -242,6 +253,46 @@ def test_a_ts_below_its_conformer_counts_at_its_energy(open_client):
     assert "“TS” is 0.50 kcal/mol below “B”, so it counts at that conformer's energy" in " ".join(
         found["notes"]
     )
+    # A TS below both is set beside the higher one, whose energy it counts at.
+    low = conformer(open_client, "Low TS", -0.5, role="transition_state")
+    edge(open_client, a, low)
+    edge(open_client, low, b)
+    found = result(open_client, equilibrium(open_client, [a, b, low], name="Low")["id"])
+    assert "“Low TS” is 5.50 kcal/mol below “B”" in " ".join(found["notes"])
+
+
+def test_energies_out_of_range_have_no_time(open_client):
+    # T-EQ-09: rates and shares too small for a floating-point number, at 298 K and at 10 K.
+    a = conformer(open_client, "A", 0.0)
+    b = conformer(open_client, "B", 1.0)
+    high = conformer(open_client, "High", 500.0)
+    for label, energy, end in (("TS", 20.0, b), ("Slow", 500.0, b), ("Up", 505.0, high)):
+        ts = conformer(open_client, label, energy, role="transition_state")
+        edge(open_client, a, ts)
+        edge(open_client, ts, end)
+    ids = {n["label"]: n["id"] for n in get(open_client, "/nodes")}
+
+    slow = equilibrium(open_client, [a, b, ids["Slow"]], next_ids=[ids["Up"]])
+    cold = equilibrium(open_client, [a, b, ids["TS"]], name="Cold", temperature=10.0)
+    for made in (slow, cold):
+        found = result(open_client, made["id"])
+        assert [d["half_life"] for d in found["barriers"][0]["directions"]] == [None, None]
+        [joined] = found["sets"]
+        assert joined["unresolved"] == 1 and joined["slowest"] is None and joined["curve"] is None
+        assert "is too slow for a time to be computed" in " ".join(found["notes"])
+    step = result(open_client, slow["id"])["next_step"]
+    assert step["time"] is None and "too far from zero" in step["message"]
+    patch(open_client, f"/equilibria/{slow['id']}", {"next_ids": [ids["TS"]]})
+    step = result(open_client, slow["id"])["next_step"]
+    assert step["time"] and step["faster"] is None and "is not resolved" in step["message"]
+    patch(open_client, f"/equilibria/{cold['id']}", {"temperature": 0.5})
+    assert "more than 10³⁰⁰ at 0.5 K" in result(open_client, cold["id"])["notes"][-1]
+
+    spread = equilibrium(open_client, [a, high, ids["Up"]], name="Spread")
+    found = result(open_client, spread["id"])
+    assert [c["population"] for c in found["conformers"]] == [100.0, 0.0]
+    assert found["sets"][0]["equilibrium_time"] is None
+    assert any(n.startswith("“High” lies too far above “A” at 298.15 K") for n in found["notes"])
 
 
 def test_what_makes_it_na_refused_or_incomplete(open_client):
@@ -383,6 +434,17 @@ def test_curtin_hammett_against_the_next_step(open_client):
     patch(open_client, f"/equilibria/{created['id']}", {"members": [a, slow, b]})
     found = result(open_client, created["id"])["next_step"]
     assert found["faster"] == "next step" and found["ratio"] < 1 and found["ddg"] < 0
+
+    # Two conformers of one energy with their TS below them: the barrier is 0, not missing.
+    moved = xyz(*ATOMS).replace("1.500 0.000", "1.500 0.900")
+    level_with_a = node(open_client, label="A2", role="minimum", charge=0, xyz=moved)["id"]
+    add_energies(open_client, level_with_a, E0)
+    below = conformer(open_client, "R below", -1.0, role="transition_state")
+    edge(open_client, a, below)
+    edge(open_client, below, level_with_a)
+    patch(open_client, f"/equilibria/{created['id']}", {"members": [a, below, level_with_a]})
+    found = result(open_client, created["id"])["next_step"]
+    assert found["interconversion_barrier"] == 0.0 and found["faster"] == "interconversion"
 
     # Without a TS between the conformers, how fast they interconvert is not known.
     patch(open_client, f"/equilibria/{created['id']}", {"members": [a, b]})

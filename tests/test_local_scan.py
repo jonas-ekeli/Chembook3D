@@ -10,7 +10,7 @@ import json
 import numpy as np
 import pytest
 
-from chembook3d import local_worker
+from chembook3d import local_jobs, local_worker
 from tests.conftest import WATER
 from tests.test_local_jobs import (  # noqa: F401 - the fixtures
     PAGE,
@@ -131,6 +131,34 @@ def test_a_scan_that_cannot_run_says_why(open_client, scan, extra, words):
         "/api/local/jobs", json={"node_id": node_id, "method": "stub", "scan": scan, **extra}
     )
     assert refused.status_code == 422 and words in refused.json()["detail"], refused.json()
+
+
+@pytest.mark.parametrize("grid", [False, True])
+def test_a_coordinate_is_the_same_read_either_way(grid):
+    """T-LOC-20: 1-2-3 and 3-2-1 are one angle, 1-2-3 and 1-3-2 two; so with dihedrals."""
+
+    def refusal(*coordinates, held=()) -> str | None:
+        driven = [
+            {"kind": kind, "atoms": atoms, "start": 60.0, "end": 80.0, "points": 4}
+            for kind, atoms in coordinates
+        ]
+        constraints = {"angles": [{"atoms": atoms} for atoms in held]}
+        try:
+            local_jobs.check_scan(
+                {"coordinates": driven, "points": 4, "grid": grid}, 6, constraints
+            )
+        except local_jobs.LocalJobError as exc:
+            return str(exc)
+        return None
+
+    angle, dihedral = ("angle", [0, 1, 2]), ("dihedral", [0, 1, 2, 3])
+    assert "twice" in refusal(angle, ("angle", [2, 1, 0]))
+    assert "twice" in refusal(dihedral, ("dihedral", [3, 2, 1, 0]))
+    assert refusal(angle, ("angle", [0, 2, 1])) is None
+    assert refusal(dihedral, ("dihedral", [0, 2, 1, 3])) is None
+    assert refusal(dihedral, ("dihedral", [4, 1, 2, 5])) is None  # about the same bond
+    assert "held" in refusal(angle, dihedral, held=[[2, 1, 0]])
+    assert refusal(angle, dihedral, held=[[0, 2, 1]]) is None
 
 
 @pytest.mark.skipif(not REAL, reason="needs the installed local tools (CHEMBOOK3D_REAL_TOOLS=1)")

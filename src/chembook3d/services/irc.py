@@ -416,7 +416,6 @@ def _path_through_ts(node: Node, chains: dict[str, list[_Run]], tolerance: float
     starts = [chain[0] for chain in chains.values() if chain and chain[0].ts]
     ts_run = starts[0] if starts else None  # the TS point is this run's
     reference = node.geometry or (ts_run.ts if ts_run else None)
-    masses = _masses(reference) if reference else None
 
     path = _Path(ts_energy=ts_run.ts_energy if ts_run else None)
     points_of: dict[str, list[Point]] = {}
@@ -424,7 +423,7 @@ def _path_through_ts(node: Node, chains: dict[str, list[_Run]], tolerance: float
         chain = chains[direction]
         if chain:
             path.warnings += _start_warnings(node, direction, chain[0], tolerance)
-        points = _side_points(direction, chain, reference, masses)
+        points = _side_points(direction, chain, reference)
         points_of[direction] = points
         path.sides.append(_side(direction, chain, points))
         if points:
@@ -442,7 +441,12 @@ def _start_warnings(node: Node, direction: str, first: _Run, tolerance: float) -
     if not first.ts or not node.geometry:
         return []
     distance = geometry.aligned_rmsd(first.ts, node.geometry)
-    if distance is None or distance <= tolerance:
+    if distance is None:
+        return [
+            f"The {direction} IRC ({first.file}) has other atoms than the TS node, or the same "
+            "in another order, so it cannot be compared with the TS's structure."
+        ]
+    if distance <= tolerance:
         return []
     return [
         f"The {direction} IRC ({first.file}) starts {distance:.3f} Å from the TS "
@@ -454,7 +458,6 @@ def _side_points(
     direction: str,
     chain: list[_Run],
     reference: geometry.Rows | None,
-    masses: np.ndarray | None,
 ) -> list[Point]:
     """The points of one side from the TS outwards, each with the distance travelled to it."""
     if not chain:
@@ -462,7 +465,10 @@ def _side_points(
     points: list[Point] = []
     sign = -1 if direction == "reverse" else 1
     travelled = 0.0
-    before = _placed(reference, chain[0].ts)  # the structure the next step is measured from
+    ts = chain[0].ts
+    if ts and reference and geometry.elements(ts) != geometry.elements(reference):
+        reference = ts  # another molecule, or another atom order: fitted onto its own TS
+    before = _placed(reference, ts)  # the structure the next step is measured from
     last_read: geometry.Rows | None = None  # the point before, as its file gives it
     for run in chain:
         for number, rows, energy, coordinate in run.points:
@@ -470,8 +476,8 @@ def _side_points(
                 continue  # a continuation repeats the point it starts from
             last_read = rows
             placed = _placed(reference, rows) or rows
-            if before is not None and masses is not None and len(before) == len(placed):
-                travelled += mass_weighted_distance(before, placed, masses)
+            if before is not None and len(before) == len(placed):
+                travelled += mass_weighted_distance(before, placed, _masses(placed))
             before = placed
             relative = None
             if energy is not None and run.ts_energy is not None:
