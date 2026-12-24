@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import {
   api,
   geometryToXyz,
@@ -136,6 +136,8 @@ function useStructureHistory(start: BuilderStructure) {
 /** The picked atoms, with everything that belongs to one pick and starts afresh with the next. */
 function useSelection() {
   const [picks, setPicks] = useState<number[]>([])
+  // The same as a ref, so that a tool still running can tell whether atoms were picked meanwhile.
+  const latestPicks = useRef(picks)
   const [typed, setTyped] = useState('')
   // The new distance or angle as typed; null shows the measured one. Kept apart from it, so
   // that a measurement arriving late never replaces what was typed.
@@ -146,6 +148,7 @@ function useSelection() {
 
   const pick = (next: number[]) => {
     if (next.join() !== picks.join()) setTypedValue(null)
+    latestPicks.current = next
     setPicks(next)
     setMove(null)
     setIgnore([])
@@ -157,7 +160,7 @@ function useSelection() {
     else pick(picks.length >= 4 ? [index] : [...picks, index])
   }
 
-  return { picks, pick, toggle, typed, setTyped, typedValue, setTypedValue, move, setMove, ignore, setIgnore }
+  return { picks, latestPicks, pick, toggle, typed, setTyped, typedValue, setTypedValue, move, setMove, ignore, setIgnore }
 }
 
 /** The names of the built-in fragments and molecules, fetched once. */
@@ -178,9 +181,10 @@ function useDescription(
   picks: number[],
   node: Node,
   ignore: Bond[],
-  setError: (error: string) => void,
 ) {
   const [described, setDescribed] = useState<BuilderDescription | null>(null)
+  // Why the last measurement failed; kept apart from the tools' error, so the next one clears it.
+  const [error, setError] = useState<string | null>(null)
   // What `described` was measured on.
   const [measured, setMeasured] = useState<{ structure: BuilderStructure; picks: number[]; ignore: Bond[] } | null>(null)
 
@@ -190,6 +194,7 @@ function useDescription(
       (answer) => {
         if (!current) return
         setDescribed(answer)
+        setError(null)
         setMeasured({ structure, picks, ignore })
       },
       (err: unknown) => current && setError(errorText(err)),
@@ -197,11 +202,14 @@ function useDescription(
     return () => {
       current = false
     }
-  }, [structure, picks, node.charge, node.multiplicity, ignore, setError])
+  }, [structure, picks, node.charge, node.multiplicity, ignore])
 
   const isCurrent = measured?.structure === structure && measured.picks === picks && measured.ignore === ignore
-  return { described, isCurrent }
+  return { described, isCurrent, error }
 }
+
+/** The tools that may take atoms away, after which a number can mean another atom. */
+const RENUMBERING_TOOLS: BuilderTool[] = ['delete', 'redraw']
 
 /** What changes the structure: the backend's tools, Undo and Redo. */
 function useStructureTools(
@@ -210,19 +218,22 @@ function useStructureTools(
   status: ReturnType<typeof useStatus>,
 ) {
   const { structure } = history
-  const { picks, pick, typedValue, setTypedValue } = selection
+  const { picks, latestPicks, pick, typedValue, setTypedValue } = selection
   const { setMessage, setError, setBusy } = status
 
   /** Run a tool on the atoms `on`; returns whether it worked. */
   const run = async (tool: BuilderTool, options: BuilderOptions = {}, on: number[] = picks): Promise<boolean> => {
+    const picksBefore = latestPicks.current
     setBusy(true)
     setError(null)
     try {
       const result = await api.builderEdit(structure, on, tool, options)
       const { rows, added, removed, changed, holds, minimized_from, minimized_metals } = result
       history.record({ rows, added, removed, changed, holds, minimized_from, minimized_metals })
+      // Atoms picked while the tool ran stay picked, unless it numbered the atoms anew.
+      const keepsPicks = latestPicks.current !== picksBefore && !RENUMBERING_TOOLS.includes(tool)
       // Minimize and the list of holds leave the picked atoms as they were.
-      if (tool !== 'minimize' && on === picks) pick(result.picks)
+      if (tool !== 'minimize' && on === picks && !keepsPicks) pick(result.picks)
       // Back to the measured value, unless another was typed while the tool ran.
       setTypedValue((now) => (now === typedValue ? null : now))
       setMessage(result.message)
@@ -1088,7 +1099,7 @@ export function StructureEditor({
   const { picks } = selection
 
   const parts = useBuilderParts(status.setError)
-  const { described, isCurrent } = useDescription(structure, picks, node, selection.ignore, status.setError)
+  const { described, isCurrent, error: measuringError } = useDescription(structure, picks, node, selection.ignore)
   const tools = useStructureTools(history, selection, status)
   const sketcher = useSketcher(structure, status)
 
@@ -1123,7 +1134,7 @@ export function StructureEditor({
           <AddMoleculeSection picks={picks} parts={parts} nodes={nodes} busy={busy} atomName={atomName} run={run} onDraw={sketcher.drawNew} />
           <MinimizeSection structure={structure} picks={picks} busy={busy} atomName={atomName} run={run} />
           <BondChanges structure={structure} atomName={atomName} />
-          <Notices message={status.message} error={status.error} electronsNote={described?.electrons_note} />
+          <Notices message={status.message} error={status.error ?? measuringError} electronsNote={described?.electrons_note} />
         </div>
       </div>
       <SketcherWindow sketcher={sketcher} picks={picks} atomName={atomName} status={status} run={run} />

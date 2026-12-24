@@ -578,21 +578,28 @@ async def _prepare_node_job(
     return answer
 
 
+def _first_step_atoms(contents: str) -> list[tuple[str, list[float]]]:
+    """The element and coordinates of each atom in an input's first step. Raises AttributeError,
+    IndexError or ValueError when the input cannot be read so."""
+    step = saga_prepare.linked_steps(contents)[0]
+    sections = re.split(r"\n(?:[ \t]*\n)+", step.strip())
+    atoms = []
+    for line in sections[2].splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 4:
+            break
+        element = re.match(r"[A-Za-z]+", parts[0])
+        atoms.append((element.group(0).capitalize(), [float(v) for v in parts[-3:]]))
+    return atoms
+
+
 def _frozen_values(contents: str, freeze: list[list[int]]) -> list[dict] | None:
     """D292, D302f: each frozen coordinate as the input's first step holds it, so the agent
     sees what it freezes: a bond in Å, an angle or a dihedral in degrees. A bond already
     formed there, or far apart, is named, since a TS guess keeps the forming or breaking bond
     stretched. None when the input cannot be read so."""
     try:
-        step = saga_prepare.linked_steps(contents)[0]
-        sections = re.split(r"\n(?:[ \t]*\n)+", step.strip())
-        atoms = []
-        for line in sections[2].splitlines()[1:]:
-            parts = line.split()
-            if len(parts) < 4:
-                break
-            element = re.match(r"[A-Za-z]+", parts[0])
-            atoms.append((element.group(0).capitalize(), [float(v) for v in parts[-3:]]))
+        atoms = _first_step_atoms(contents)
         found = []
         for coordinate in freeze:
             elements = [atoms[n - 1][0] for n in coordinate]
@@ -670,6 +677,24 @@ class BondIn(BaseModel):
         if pair[0] == pair[1]:
             raise ValueError("Specify two distinct atom indices.")
         return pair
+
+
+def _check_further_bonds(bonds: list[BondIn], contents: str | None) -> None:
+    """D272d: refuse a further bond to check on a TS child when it names an atom the molecule
+    of the job it comes from (`contents`, its input) does not have. An input that cannot be
+    read is let through: the check of the child's output refuses the bond then."""
+    if not bonds:
+        return
+    try:
+        count = len(_first_step_atoms(contents))
+    except (AttributeError, IndexError, TypeError, ValueError):
+        return
+    highest = max(atom for bond in bonds for atom in bond.atoms)
+    if count and highest > count:
+        raise HTTPException(
+            422,
+            f"Atom {highest} of a further bond is not in the molecule, which has {count} atoms.",
+        )
 
 
 class PrepareTSIn(BaseModel):
@@ -1640,6 +1665,7 @@ async def submit(server_id: str, attempt: str, request: Request):
 
 async def _prepare_saga_child(server_id: str, parent_attempt: str, parent: dict, body):
     """D271b: the unconstrained TS child of a Saga node parent, from a mode the agent chose."""
+    _check_further_bonds(body.bonds, parent["input"])
     # D278: the operator's set-resources values on Saga, not the request's cores and hours
     with tempfile.TemporaryDirectory(prefix="chembook3d-parent-") as folder:
         inspection, job_id = await _saga_parent_evidence(
@@ -1842,6 +1868,7 @@ async def _prepare_top(
     salvage snapshot of a scan stopped to salvage, and store its review. D306: on a standing
     rule, the helper's top must be the clear top the app checked (`expect_top`), and only then
     is the scan stopped to salvage (`stop`), before the review is stored."""
+    _check_further_bonds(body.bonds, scan["input"])
     attempt = secrets.token_hex(16)
     drops = [d.model_dump() for d in body.drops]
     wire = {
@@ -2130,6 +2157,7 @@ def describe_exception(session, params: dict) -> tuple[str, str | None]:
         params["server_id"], params["attempt"], folder, info.uuid if info else None,
         body.exception,
     )  # fmt: skip
+    _check_further_bonds(body.bonds, record.get("input"))  # before the person is asked
     return _exception_summary(record, params["attempt"], body), None
 
 
@@ -3576,6 +3604,14 @@ class VerifyIn(BaseModel):
     bonds: list[BondIn] = Field(default_factory=list, max_length=8)
 
 
+def _refuse_unknown_atoms(bonds: list[BondIn], verdict: dict) -> None:
+    """A bond named in this request with an atom the molecule lacks is a slip in the request:
+    refuse it, rather than record the TS as not verified."""
+    named = {atom for bond in bonds for atom in bond.atoms}
+    if named.intersection(verdict.get("unknown_atoms", [])):
+        raise HTTPException(422, f"Nothing was recorded: {verdict['reason']}.")
+
+
 @router.post("/{server_id}/attempts/{attempt}/verify")
 async def verify_saga_node_result(
     server_id: str, attempt: str, request: Request, body: VerifyIn | None = None
@@ -3604,6 +3640,7 @@ async def verify_saga_node_result(
             409,
             "A constrained parent is a TS guess: it is not verified (D272d–e).",
         )
+    _refuse_unknown_atoms(body.bonds, verdict)
     verdict["follow_up"] = _verdict_follow_up(attempt, record, verdict)
     line = saga_verify.note(verdict)
 

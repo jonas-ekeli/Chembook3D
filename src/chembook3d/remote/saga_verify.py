@@ -230,6 +230,7 @@ class _OutputCheck:
 
         optimized = optimization.geometries[optimization.converged_geometries[-1]]
         elements = [atom.element for atom in optimized]
+        self._check_bonds_in_molecule(len(elements))
         lines = self.text[endings[at].end() :].splitlines()
         point_group = self.frequency_step.thermo.get("point_group")
         # Reading the evidence of a bond also checks the frequency table and its geometry, so
@@ -245,6 +246,17 @@ class _OutputCheck:
         self.frame = evidence[0]["frequency_geometry"]
         self.verdict["frequency_geometry"] = self.frame
         self.evidence = evidence[: len(self.bonds)]
+
+    def _check_bonds_in_molecule(self, count: int) -> None:
+        """Every bond to check joins two of the molecule's `count` atoms. The verdict keeps the
+        numbers that do not, so that the app can tell a mistyped bond from a failed check."""
+        unknown = sorted({a for bond in self.bonds for a in bond["atoms"] if a > count})
+        if unknown:
+            self.verdict["unknown_atoms"] = unknown
+            numbers = ", ".join(str(atom) for atom in unknown)
+            raise _Refused(
+                f"a bond to check names atom {numbers}, but the molecule has {count} atoms"
+            )
 
     def _converged_optimization(self, steps: list[gaussian.ParsedStep]) -> int:
         """The index of the last optimization of the kind this job runs, which must have

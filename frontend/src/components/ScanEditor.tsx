@@ -241,7 +241,7 @@ type Session = ReturnType<typeof useScanSession>
 
 /** Changing the path's pieces, and undoing and redoing those changes (also Ctrl+Z, Ctrl+Y). */
 function usePathHistory(session: Session, hidden: boolean) {
-  const { editor, pieces, undo, setUndo, redo, setRedo, setPreview, join } = session
+  const { editor, busy, pieces, undo, setUndo, redo, setRedo, setPreview, join } = session
 
   const change = useCallback(
     (next: ScanPiece[], extra: Omit<JoinRequest, 'pieces'> = {}) => {
@@ -252,20 +252,22 @@ function usePathHistory(session: Session, hidden: boolean) {
     [editor, join, pieces, setPreview],
   )
 
+  // Neither runs while the backend still joins the path: the keys reach here when the buttons are
+  // off, and the two answers could come back in the wrong order.
   const back = useCallback(() => {
-    if (!editor || undo.length === 0) return
+    if (!editor || busy || undo.length === 0) return
     const previous = undo[undo.length - 1]
     setUndo(undo.slice(0, -1))
     setRedo((lists) => [...lists, pieces])
     void join(editor.id, { pieces: previous }, null)
-  }, [editor, undo, pieces, join, setUndo, setRedo])
+  }, [editor, busy, undo, pieces, join, setUndo, setRedo])
   const forward = useCallback(() => {
-    if (!editor || redo.length === 0) return
+    if (!editor || busy || redo.length === 0) return
     const next = redo[redo.length - 1]
     setRedo(redo.slice(0, -1))
     setUndo((lists) => [...lists, pieces])
     void join(editor.id, { pieces: next }, null)
-  }, [editor, redo, pieces, join, setUndo, setRedo])
+  }, [editor, busy, redo, pieces, join, setUndo, setRedo])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

@@ -14,9 +14,9 @@ from chembook3d.settings import config_dir
 SERVERS_FILE = "servers.json"
 # A69: Saga's round-robin login name; a fixed login node can be set instead.
 SAGA = {"id": "saga", "name": "Saga", "host": "saga.sigma2.no", "port": 22, "username": ""}
-HOST = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$|^[0-9A-Fa-f:.]{2,45}$")
-USERNAME = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._@-]{0,63}$")
-SERVER_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+HOST = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\Z|^[0-9A-Fa-f:.]{2,45}\Z")
+USERNAME = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._@-]{0,63}\Z")
+SERVER_ID = re.compile(r"^[A-Za-z0-9_-]{1,40}\Z")
 MAX_SERVERS = 20
 X11_DISPLAY = "localhost:0.0"  # A70: where Xming listens by default
 

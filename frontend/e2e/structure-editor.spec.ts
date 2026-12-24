@@ -121,6 +121,18 @@ test('edit a structure in 3D, undo, add a node beside it and save', async ({ pag
   expect((await nodes(page)).find((n) => n.label === 'ethane')?.formula).toBe('C3H10O')
 })
 
+/** Clicks along the middle of the 3D view until a second atom is picked. */
+async function clickAnAtom(dialog: Locator) {
+  const view = dialog.getByTestId('viewer3d')
+  const { width, height } = (await view.boundingBox())!
+  const field = dialog.getByLabel('Picked atoms')
+  for (let step = 0; step <= 20; step++) {
+    await view.click({ position: { x: width * (0.3 + 0.02 * step), y: height / 2 } })
+    if ((await field.inputValue()).includes(' ')) return
+  }
+  throw new Error('No atom was hit')
+}
+
 // T-UI-42, D140: freeze an atom, hold a distance, change the held value and minimize.
 test('hold, freeze and minimize', async ({ page }) => {
   test.slow() // software WebGL is slow on the Windows runners
@@ -137,11 +149,34 @@ test('hold, freeze and minimize', async ({ page }) => {
   const moves = dialog.getByRole('group', { name: 'What Minimize moves' })
   await expect(moves.getByLabel('Everything')).toBeChecked()
 
+  // A measurement that fails says so, until the next one succeeds.
+  await page.route('**/api/builder/describe', (route) =>
+    route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ detail: 'stand-in refusal' }) }),
+  )
+  await pick(dialog, '2')
+  await expect(dialog.getByRole('alert')).toContainText('stand-in refusal')
+  await page.unroute('**/api/builder/describe')
+
   // A hydrogen frozen; the C–C distance stretched, then held at 1.6 Å in the list.
   await pick(dialog, '3')
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  // An atom clicked while the tool runs stays picked beside it: here the one in front, in the
+  // middle of the view.
+  let finish = () => {}
+  const clicked = new Promise<void>((resolve) => (finish = resolve))
+  await page.route('**/api/builder/edit', async (route) => {
+    await clicked
+    await route.continue()
+  })
   await dialog.getByRole('button', { name: 'Freeze', exact: true }).click()
+  await clickAnAtom(dialog)
+  const both = await dialog.getByLabel('Picked atoms').inputValue()
+  expect(both).toMatch(/^3 \d$/)
+  finish()
   const held = dialog.getByRole('list', { name: 'Held' })
   await expect(held).toContainText('H3 frozen')
+  await expect(dialog.getByLabel('Picked atoms')).toHaveValue(both)
+  await page.unroute('**/api/builder/edit')
   await pick(dialog, '1 2')
   await dialog.getByLabel('New distance').fill('1.75')
   // The measurement that follows Hold answers late: what is typed meanwhile stays in the field.

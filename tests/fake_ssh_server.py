@@ -517,6 +517,8 @@ class _FakeShell:
             self._write("  ".join(names) + ("\n" if names else ""))
         elif command == "echo":
             self._write(" ".join(args) + "\n")
+        elif command == "archive-report":  # what an archive script prints at its end (D315b)
+            self.process.stdout.write(f"\x1b]1337;ArchiveReport={args[0]}\x07".encode())
         elif command in ("inspect", "scans"):  # as the keeper's RC has them (D123c, D138)
             report = "Inspect" if command == "inspect" else "Scans"
             for name in self._glob(args):
