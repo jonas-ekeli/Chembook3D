@@ -126,14 +126,18 @@ Put these in the summary's review list and in the edge's evidence where there is
 Skip this with `--no-gaps`. After linking, call `find_gaps`; it lists the holes, most useful
 first across kinds, each with an id and a suggested fill (`kind` lists one kind). Fill the
 certain ones in that order up to 10 a run (the 11th is refused), not a sample: start their
-refines together, propose each fill as its job ends, then call `find_gaps` again (a node you
-made may now match other TSs' ends: link those, no fill) and go on while certain holes remain
-under the 10. Flag the rest, and every `weak` one (a failed follow), which is never filled.
+refines together, propose each fill as its job ends, then call `find_direct_links` for what
+the new minima bind or release (step 5) and `find_gaps` again (a node you made may now match
+other TSs' ends: link those, no fill), and go on while certain holes remain under the 10. A
+finished job that stays not imported for a minute has no open page: `import_local_result`. Flag the rest, and every `weak` one (a failed follow), which is never filled.
 Only between structures you have, and never a new branch.
-- A missing minimum: the end that matches nothing (`make_node_from_end`, or the IRC's end),
-  refined with `start_local_refine` at `mace-omol`. One that is another conformer of a
-  molecule you have, or of another fill, goes into that molecule's group (`propose_mechanism`
-  `groups`; `group_structures` tells), or its two steps stay apart.
+- A missing minimum: the mode-follow end that matches nothing (`make_node_from_end`), refined
+  with `start_local_refine` at `mace-omol` when it did not converge. An IRC's end that the
+  files optimized (`make_irc_end_node`) holds the program's own result: no refine, no `hole`,
+  no `filled`, its edge high from the IRC. Conformers of one molecule go into one group
+  (`propose_mechanism` `groups`; `group_structures` tells), or their steps stay apart: the
+  fills of a molecule together, and with nodes you have only where the names do not keep
+  those as a family of their own (another isomer or rotamer), else in a new group.
 - A missing mirror image (a mirror image is another molecule, D267): `build_structure` from
   that node with the step `mirror`, `create_node` with its build_id, refined with `mace-omol`.
 - A missing TS: a planned edge between the minima (if none), then `start_local_ts_guess`;

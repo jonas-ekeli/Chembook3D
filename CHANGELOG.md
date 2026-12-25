@@ -26,7 +26,9 @@ artifacts and publishes nothing.
   binding to the metal or a chelate opening, are no longer listed as gaps (D335), so the real gaps
   come first. For a group, the conformer that was followed or lies nearest is used (A237), and
   the gap names it. A minimum found by following a transition state's mode is no longer refused
-  because some other transition state lies near it (A238). Pull and restart.
+  because some other transition state lies near it (A238). An end of an IRC that your files
+  optimized becomes a node of that result, with a high-confidence edge, instead of a refined guess
+  (A240). Pull and restart.
 - Archiving no longer drops a file you ticked (D331). When the first job of a folder was left out,
   the other files ticked in that folder, and a checkpoint shared with another job, were left out
   with it without a word. They now go with the next job, and a ticked file that cannot go is named
