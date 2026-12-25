@@ -378,7 +378,7 @@ To try it with some data, create a demo investigation and open that folder from 
 uv run python scripts/make_demo.py demo-investigation
 ```
 
-For a real catalytic cycle, `scripts/make_showcase_demo.py` builds one from published calculations: olefin metathesis with the Ru catalysts H2IMes and C1Ph (a CAAC) from Occhipinti et al., *Chem. Sci.* 2022, 13, 5107, deposited in ioChem-BD ([doi:10.19061/iochem-bd-6-113](https://doi.org/10.19061/iochem-bd-6-113)) under CC BY 4.0. It downloads about 40 MB once, checks every file against `scripts/showcase_manifest.json`, and builds both branches with rotamer groups, ethylene joining and leaving, the closed cycle, energy profiles, the energetic span, two selectivities, a rotamer equilibrium, steric maps and notes:
+For a real catalytic cycle, `scripts/make_showcase_demo.py` builds one from published calculations: olefin metathesis with the Ru catalysts H2IMes and C2Me (a CAAC) from Occhipinti et al., *Chem. Sci.* 2022, 13, 5107, deposited in ioChem-BD ([doi:10.19061/iochem-bd-6-113](https://doi.org/10.19061/iochem-bd-6-113)) under CC BY 4.0. It downloads about 40 MB once, checks every file against `scripts/showcase_manifest.json`, and builds both branches with rotamer groups, ethylene joining and leaving, the closed cycle, energy profiles, the energetic span, two selectivities, a rotamer equilibrium, steric maps and notes:
 
 ```sh
 uv run python scripts/make_showcase_demo.py showcase-investigation

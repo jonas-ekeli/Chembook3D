@@ -160,6 +160,22 @@ it started keep running; cancel them under **Local jobs**. The switch is for the
 investigation only and is off again when the app restarts. Creating and opening investigations,
 Sync, installing the local tools and shutting the app down stay yours either way.
 
+### Build a mechanism from a paper
+
+**Build mechanism from a paper…** (the panel's **⋯** menu, the command palette, or the start page)
+asks for the paper as a PDF, any supporting information (PDF, XYZ or text; save Word files as PDF
+first) and, if you want, which part to build, such as "the cycle of catalyst 2a, Figure 4". The
+files are read from this computer and nothing is downloaded. **Start…** shows the Work on its own
+warning, makes a playground and starts Claude there. Claude makes nodes from the coordinates
+printed in the files (the app reads them, Claude never copies a number), proposes the steps the
+paper draws for you to review, and records the energies it reports.
+
+What a paper reports is shown as the paper's and is never used as an energy of your
+investigation. A card gets its own line, such as "paper 31.5 kcal/mol", and the node's panel has
+**Reported in papers** with the citation, level, zero, page and how far the number could be
+checked. Check the values marked in that way against the paper; **Correct…** and **Remove** are
+there. A summary note on the first node lists what to check.
+
 ### Calculations in the cloud
 
 Since the change recorded as D318, the only calculation that goes to a

@@ -261,11 +261,75 @@ export type Node = {
   on_edge: boolean
   /** D160: a free species' own concentration; null follows the investigation's standard state. */
   concentration?: Concentration | null
+  /** D343c: what papers report for this node, never an energy of the app; absent in an older
+   * read-only copy. */
+  reported?: ReportedValue[]
   created_at: string
   updated_at: string
 }
 
 /** D160: what a free species' G and G_qh are taken at, on top of the 1 M standard state. */
+/** D343d: how far the app could check a reported number. */
+export type ReportedCheck = 'text' | 'not_in_text' | 'picture' | 'not_read' | 'unchecked' | 'user'
+
+/** D343c: one value a paper reports for a node; entries of one `set_id` were recorded
+ * together. `value` is in kcal/mol, null when not read. */
+export type ReportedValue = {
+  id: string
+  set_id: string
+  citation: string
+  doi: string | null
+  quantity: string
+  energy_type: EnergyType | null
+  level: string
+  conditions: string
+  zero: string
+  file: string | null
+  is_zero: boolean
+  name: string
+  printed: string | null
+  unit: string
+  value: number | null
+  page: number | null
+  place: string
+  check: ReportedCheck
+  note: string
+}
+
+export type ReportedSet = {
+  set_id: string
+  citation: string
+  quantity: string
+  level: string
+  entries: (Pick<ReportedValue, 'id' | 'name' | 'printed'> & { node_id: string })[]
+}
+
+export type ReportedComparison = {
+  set_id: string
+  citation: string
+  quantity: string
+  paper_type: string | null
+  paper_level: string
+  paper_conditions: string
+  paper_zero: string
+  own_level: { key: string; label: string } | null
+  own_type: EnergyType
+  zero_node: { id: string; label: string } | null
+  unit: string
+  rows: {
+    name: string
+    node_id: string
+    node_label: string
+    entry_id: string
+    reported: Pick<ReportedValue, 'value' | 'printed' | 'unit' | 'check' | 'page' | 'place' | 'file' | 'note' | 'is_zero'>
+    /** kcal/mol, relative to `zero_node`. */
+    own: number | null
+    own_message: string | null
+    own_check: string | null
+  }[]
+  notes: { code: string | null; message: string }[]
+}
+
 export type Concentration =
   | { kind: '1 M' }
   | { kind: 'neat'; solvent?: string | null; molarity?: number }
@@ -3349,6 +3413,13 @@ export type RemoteSent = { path: string; sent: boolean; exists: boolean }
 const serverPath = (id: string) => `/remote/servers/${encodeURIComponent(id)}`
 const loginPath = (id: string) => `/remote/logins/${encodeURIComponent(id)}`
 
+function comparisonQuery(level: string | null, type: EnergyType | null): string {
+  const query = new URLSearchParams()
+  if (level) query.set('level', level)
+  if (type) query.set('type', type)
+  return query.toString()
+}
+
 export const api = {
   remoteStatus: () => request<RemoteStatus>('GET', '/remote'),
   saveServers: (servers: ServerFields[]) => request<RemoteServer[]>('PUT', '/remote/servers', { servers }),
@@ -3548,6 +3619,17 @@ export const api = {
     const text = query.toString()
     return request<FolderListing>('GET', text ? `/folders?${text}` : '/folders')
   },
+
+  reportedSets: async () => (await request<{ sets: ReportedSet[] }>('GET', '/reported-energies')).sets,
+  compareReported: (setId: string, level: string | null, type: EnergyType | null) =>
+    request<ReportedComparison>('GET', `/reported-energies/${setId}/compare?${comparisonQuery(level, type)}`),
+  reportedCsv: async (setId: string, level: string | null, type: EnergyType | null): Promise<Blob> =>
+    (await requestBlob(`/reported-energies/${setId}/table.csv?${comparisonQuery(level, type)}`, {}, true)).blob,
+  correctReported: (nodeId: string, entryId: string, changes: { printed?: string | null; note?: string }) =>
+    request<unknown>('PATCH', `/reported-energies/nodes/${nodeId}/${entryId}`, changes),
+  removeReported: (nodeId: string, entryId: string) =>
+    request<void>('DELETE', `/reported-energies/nodes/${nodeId}/${entryId}`),
+  removeReportedSet: (setId: string) => request<void>('DELETE', `/reported-energies/${setId}`),
 
   setNodeKind: (id: string, kind: NodeKind) => request<Node>('PUT', `/nodes/${id}/kind`, { kind }),
   /** D121: show a scan path node on an edge (null: on none); `on_edge_only` hides its box. */

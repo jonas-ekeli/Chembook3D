@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from chembook3d.models import Node
+from chembook3d.models import Calculation, Node
 from chembook3d.services.records import RecordError
 from chembook3d.services.reported_energies import parse_printed
 from tests.pdf_text import write_pdf
@@ -171,6 +171,9 @@ def test_reported_values_beside_the_own_ones(open_client, energetic):  # noqa: F
     add_energies(open_client, apart, -3.0)
     with open_client.app.state.investigation.sessions.begin() as session:
         session.get(Node, zero).geometry = [["H", 0.0, 0.0, 0.0]]
+        session.get(Node, far).role = "minimum"
+        for calculation in session.query(Calculation).filter_by(node_id=far, type="frequency"):
+            calculation.result.imaginary_count = 1  # a minimum has none: the value says so
 
     level = svp(open_client)
     shown = view(open_client, level, "G")
@@ -192,6 +195,7 @@ def test_reported_values_beside_the_own_ones(open_client, energetic):  # noqa: F
     assert table["own_level"]["key"] == level and table["own_type"] == "G"
     assert table["paper_level"] == HEADER["level"] and table["zero_node"]["id"] == zero
     rows = {r["node_id"]: r for r in table["rows"]}
+    assert "imaginary" in rows[far]["own_check"] and rows[zero]["own_check"] is None
     canvas = _ok(open_client.get(f"/api/energies/view?level={level}&type=G&reference={zero}"))
     assert canvas["relative"][far]["species"]  # balanced by the free species on the route
     for node_id in (zero, far):

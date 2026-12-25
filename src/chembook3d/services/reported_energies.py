@@ -342,7 +342,7 @@ def _own(
             message = f"not joined to the zero by transitions, and not its atoms: {differs}"
     if message is not None:
         return {**empty, "own_message": message}
-    checks = [(value.check or {}).get("message"), found.check]
+    checks = [value.check.message if value.check else None, found.check]
     return {
         "own": found.value * units.HARTREE_IN[TABLE_UNIT],
         "own_message": None,

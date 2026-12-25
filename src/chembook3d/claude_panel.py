@@ -391,6 +391,11 @@ The whole build (D263g): `/build-mechanism <folder>`, which the person types or 
 "Build mechanism from folder…" (that makes the working copy it runs in), loads the playbook
 for it: survey, import, group, link, propose, tidy and a summary note.
 
+The whole build from a paper (D343): `/build-from-paper <paper> [<supporting information> …]`,
+which the person types or starts with "Build mechanism from a paper…", loads the playbook for
+it: read, find the printed coordinates, make the nodes, propose and record what the paper
+reports.
+
 Building a mechanism from a folder (D263): `survey_folder` reads every output in it first
 without importing (per step the level, energy, imaginary frequencies; files ending on the same
 geometry; restarts; what is imported already). `compare_structures` says which bonds change

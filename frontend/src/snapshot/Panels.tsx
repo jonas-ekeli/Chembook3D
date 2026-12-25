@@ -1,6 +1,7 @@
 // The side panel of the read-only copy (D79): what the app's inspectors show, as text, with
 // nothing that edits. Links select other records, as in the app.
 
+import { ReportedSection } from '../components/ReportedEnergies'
 import { useState } from 'react'
 import Markdown from 'react-markdown'
 import {
@@ -416,6 +417,8 @@ export function NodePanel({
           </ul>
         )}
       </section>
+
+      <ReportedSection node={node} />
 
       <section aria-label="Calculations section">
         <h3>Calculations</h3>

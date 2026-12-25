@@ -46,6 +46,7 @@
   --rep: #f59f00; /* a group's representative */
   --sub-edge: #7048e8; /* D193: a sub-investigation's box */
   --sub-fill: rgb(112 72 232 / 6%);
+  --paper-text: #7a4a21; /* D343: what a paper reports, apart from the app's own energies */
   --play-text: #0e7090; /* D235: the playground band and icons */
   --play-bg: #ecfdff;
   --play-border: #a5f0fc;
@@ -229,6 +230,7 @@
   --flow-control-bg: #1c222b;
   --flow-control-hover: #262d38;
   --flow-control-border: #2b323d;
+  --paper-text: #e3b08a;
   --play-text: #67e3f9;
   --play-bg: #0b2a33;
   --play-border: #155b6b;
@@ -6171,4 +6173,143 @@ button.build-step.before {
   stroke-linecap: round;
   opacity: 0.4;
   pointer-events: none;
+
+/* D343: what papers report, on a card, the node panel, the comparison and the start dialog. */
+.cnode-paper {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-style: italic;
+  line-height: 16px;
+  color: var(--paper-text);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.cnode-paper .ic {
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+.reported-list {
+  display: grid;
+  gap: 0.6rem;
+}
+.reported-entry {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.4rem 0 0.4rem 0.6rem;
+  border-left: 3px solid var(--paper-text);
+  overflow-wrap: anywhere;
+}
+.reported-entry a {
+  color: var(--accent);
+}
+.reported-value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+.reported-value strong {
+  color: var(--paper-text);
+}
+.reported-facts {
+  margin: 0;
+  font-size: 12.5px;
+}
+.reported-facts > div {
+  display: grid;
+  grid-template-columns: 6rem minmax(0, 1fr);
+}
+.reported-facts dt {
+  color: var(--muted);
+}
+.reported-facts dd {
+  margin: 0;
+}
+.reported-check {
+  font-size: 12px;
+  color: var(--muted);
+}
+.reported-check.look,
+.reported-mark.look {
+  color: var(--warn);
+}
+.reported-form {
+  display: grid;
+  gap: 0.4rem;
+}
+.reported-compare p {
+  margin: 0;
+}
+.reported-warning {
+  color: var(--text-2);
+  font-weight: 600;
+}
+.reported-notes {
+  margin: 0;
+  padding-left: 1.2rem;
+  font-size: 12.5px;
+  color: var(--warn-text);
+}
+.reported-scroll {
+  overflow-x: auto;
+}
+table.reported-table {
+  width: 100%;
+  font-size: 13px;
+}
+table.reported-table th {
+  vertical-align: bottom;
+}
+table.reported-table th.level-head {
+  width: 32%;
+  text-align: right;
+  white-space: normal;
+}
+table.reported-table th.level-head span {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 400;
+}
+table.reported-table td.reported-none {
+  text-align: right;
+  white-space: normal;
+  font-size: 12px;
+  color: var(--muted);
+}
+.reported-mark {
+  display: inline-block;
+  width: 1.3em;
+  text-align: right;
+  color: var(--muted);
+}
+.chosen-files {
+  font-size: 12.5px;
+}
+.chosen-files li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.chosen-files li span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.build-command code {
+  overflow-wrap: anywhere;
+}
+.reported-sets li {
+  display: grid;
+  justify-items: start;
+  margin-bottom: 0.4rem;
+}
+.reported-sets button.link {
+  text-align: left;
+}
+/* FR-PANEL-17: with the two build cards, New takes the first row and the rest pair up. */
+.start-actions button.start-action.primary {
+  grid-column: 1 / -1;
 }

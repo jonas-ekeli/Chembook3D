@@ -198,6 +198,13 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 - `api/reported_energies.py`: `POST /api/reported-energies`, `GET /api/reported-energies` and `GET /api/reported-energies/{set_id}/compare` (MCP `record_reported_energies`, `list_reported_energies`, `compare_reported_energies`); `PATCH`/`DELETE /api/reported-energies/nodes/{node_id}/{entry_id}` and `DELETE /api/reported-energies/{set_id}` are the app's page only.
 - Tests: `tests/test_reported_energies.py` (T-EN-67, T-EN-68, T-OPS-27).
 
+### Interface
+
+- Start action (FR-PANEL-17): `components/BuildMechanism.tsx` `BuildDialog` (`BuildKind` 'folder' or 'paper'; both share `StartFrame`), `util.ts` `buildPaperCommand`, files picked with `ImportDialog.tsx` `FileBrowser`; offered in the Claude panel's menu (`ClaudePanel.tsx`), the palette and the start page. The playbook is `assets/commands/build-from-paper.md` (T-PANEL-26).
+- `reported.ts`: the words for a check, the card's line and a history line. Card: `Canvas.tsx` `CardPaperLine` (`PAPER_LINE` adds to the estimated card and group cell heights), token `--paper-text`.
+- `components/ReportedEnergies.tsx`: `ReportedSection` (node panel; read-only copy without its buttons) and `ReportedComparisonView` (Analyses, listed by `Analyses.tsx` `ReportedList`); CSV from `POST /api/reported-energies/{set_id}/table.csv`.
+- Tests: `e2e/paper.spec.ts` (T-UI-134).
+
 ## Undoing an import (D102, A49)
 
 - `services/import_undo.py` reads back from the history what one imported file wrote. `imports.commit` (`_StepsWriter`) writes it in a fixed order: the node created or the target's changed fields, a derived node, then each calculation with its incomplete tag, an ensemble's group last.

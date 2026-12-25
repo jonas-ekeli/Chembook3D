@@ -30,6 +30,7 @@ import { UndoNodeMergeDialog } from './MergeNodesDialog'
 import { ConfirmDialog } from './ConfirmDialog'
 import { PinnedNotesSection } from './NoteContent'
 import { NodeHandover } from './NodeHandover'
+import { ReportedSection } from './ReportedEnergies'
 import { SplitDialog } from './PathwayInspectors'
 import { StericsSection } from './Sterics'
 import { recordNames } from '../names'
@@ -327,13 +328,14 @@ function useNodeEdits(node: Node, onChanged: NodeInspectorProps['onChanged']) {
   return { error, setError, update, setKind, restore }
 }
 
-/** The node's history entries, as many as have been asked for. */
-function useNodeHistory(nodeId: string, refreshKey: number, setError: (error: string) => void) {
+/** The node's history entries, as many as have been asked for; fetched again when the node
+ * changed (`updatedAt`), also by a change that only fetched the canvas again. */
+function useNodeHistory(nodeId: string, updatedAt: string, refreshKey: number, setError: (error: string) => void) {
   const [entries, setEntries] = useState<HistoryEntry[]>([])
   const [asked, setAsked] = useState(HISTORY_PAGE)
   useEffect(() => {
     api.history(nodeId, asked).then(setEntries, (failure: unknown) => setError(String(failure)))
-  }, [nodeId, refreshKey, asked, setError])
+  }, [nodeId, updatedAt, refreshKey, asked, setError])
   return { entries, asked, setAsked }
 }
 
@@ -1499,7 +1501,7 @@ export function NodeInspector({
   const [calculations, setCalculations] = useState<Calculation[] | null>(null)
   const jumpBar = useJumpBar()
   const edits = useNodeEdits(node, onChanged)
-  const history = useNodeHistory(node.id, refreshKey, edits.setError)
+  const history = useNodeHistory(node.id, node.updated_at, refreshKey, edits.setError)
   const irc = useIrcSummary(node, refreshKey)
   // Only a node that is a TS or already has IRC files says anything about IRC.
   const shownIrc = !isSpecies && irc && (irc.is_ts || irc.count > 0) ? irc : null
@@ -1584,6 +1586,8 @@ export function NodeInspector({
         onLoaded={setCalculations}
         onFixMode={onFixMode}
       />
+
+      <ReportedSection node={node} onChanged={onRefresh} />
 
       <NodeHandover nodeId={node.id} refreshKey={refreshKey} />
 

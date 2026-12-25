@@ -16,14 +16,23 @@ artifacts and publishes nothing.
   printed number, page and place; the app looks for each number in the text of the page named
   and marks one it does not find, one read from a figure and one that could not be read. Claude
   can set them beside your own relative energies at one level, without ever subtracting the two.
-  Only relative energies are kept. There is no table in the app yet. Opening an investigation
-  updates its database after backing it up.
+  Only relative energies are kept. A card and the node's panel show them as the paper's, where
+  you can correct or remove them, and **Analyses → Reported by papers** puts them in a table beside
+  your own, with CSV export. Opening an investigation updates its database after backing it up.
+- "Build mechanism from a paper…" (D343, FR-PANEL-17), in the Claude panel's menu, the command
+  palette and on the start page: it asks for the paper, its supporting information and which part
+  to build, makes a playground, turns on Work on its own and starts Claude with
+  `/build-from-paper` typed in. Pull and restart.
 - Claude can make nodes of the coordinates printed in a paper or its supporting information
   (D343). The app finds every coordinate set in a PDF, XYZ or text file, with its page, the
   lines above it and any doubt (atoms missing, atoms on top of each other, a lone atom far off),
   and reads the coordinates straight from the file into planned nodes that say where they come
   from, so Claude never copies a number. Word files must be saved as PDF first. Pull and
   restart.
+- The showcase demo named its CAAC catalyst C1Ph, but the published files it is built from are the
+  paper's C2Me; its labels now say C2Me. The structures and energies were right and are unchanged.
+  A demo built before keeps the old labels: build it again in a new folder (nothing is
+  downloaded twice).
 - The app says when a Saga minimum became another structure (D342). It compares the bonds with the
   geometry the work started from and names those that formed or broke, with both lengths, in the
   check, the calculation's notes and what Claude is told; Claude then compares it with the nodes

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, serverFields, type RemoteServer, type RemoteStatus } from '../api'
 import { CLUSTER_PRESETS, HPC } from '../hpc'
+import type { BuildKind } from './BuildMechanism'
 import { ClaudePanel, type BuildRun } from './ClaudePanel'
 import { ServerPanel } from './ServerPanel'
 
@@ -129,8 +130,8 @@ export function SidePanel({
   /** D263a: a build for the Claude panel to start (ClaudePanel's `build`). */
   build: BuildRun | null
   onBuildTaken: () => void
-  /** D263a: "Build mechanism from folder…" in the Claude panel's menu. */
-  onBuildMechanism: () => void
+  /** D263a, D343: "Build mechanism from …" in the Claude panel's menu. */
+  onBuildMechanism: (from: BuildKind) => void
 }) {
   const [width, setWidth] = useState(560)
   const [picked, setPicked] = useState<string | null>(null)
