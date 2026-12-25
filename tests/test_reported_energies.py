@@ -6,7 +6,7 @@ import pytest
 
 from chembook3d.models import Calculation, Node
 from chembook3d.services.records import RecordError
-from chembook3d.services.reported_energies import parse_printed
+from chembook3d.services.reported_energies import _holds_number, parse_printed
 from tests.pdf_text import write_pdf
 from tests.test_energies import add_energies, energetic, svp, view  # noqa: F401
 from tests.test_playground_merge import ORIGIN, _node, _ok, _state, _without_times, page  # noqa: F401
@@ -47,11 +47,32 @@ def _reported(client, node_id: str) -> list[dict]:
 
 
 def test_a_printed_number_is_read_strictly():
-    for printed, number in (("\u221212,3", -12.3), ("+ 4.0", 4.0), (" .5 ", 0.5), ("12", 12.0)):
+    for printed, number in (
+        ("\u221212,3", -12.3),
+        ("\u2014\u20091.2", -1.2),
+        ("+ 4.0", 4.0),
+        (" .5 ", 0.5),
+        ("12", 12.0),
+    ):
         assert parse_printed(printed) == number
     for printed in ("23.1/24.5", "ca. 20", "1,234", "", "nan"):
         with pytest.raises(RecordError, match="put the rest in the note"):
             parse_printed(printed)
+    # D346: whatever the text holds for a minus sign, the number without it is not on the page.
+    for minus in (
+        "-",
+        "\u2014",
+        "\xad",
+        "\x02",
+        "\ufffe",
+        "\u2212\n",
+        "\u2212\u00a0",
+        "\u2212\u2009",
+    ):
+        assert _holds_number(f"TS1 {minus}1.2 kcal", "-1.2"), ascii(minus)
+        assert not _holds_number(f"TS1 {minus}1.2 kcal", "1.2"), ascii(minus)
+    for text in ("12\u201415", "12\xad15", "a well-\n15"):  # a range, a hyphenated word
+        assert _holds_number(text, "15"), text
 
 
 def test_values_are_recorded_checked_replaced_and_corrected(page, tmp_path):  # noqa: F811
@@ -145,7 +166,12 @@ def test_values_are_recorded_checked_replaced_and_corrected(page, tmp_path):  # 
     assert page.patch(url, json={"printed": "13.0"}).status_code == 403
     assert page.delete(url).status_code == 403
     assert page.delete(f"/api/reported-energies/{done['set_id']}").status_code == 403
-    fixed = _ok(page.patch(url, json={"printed": "13.0"}, headers=ORIGIN))
+    noted = {"printed": "12.3", "note": "from the table"}  # the page sends both (D346)
+    noted = _ok(page.patch(url, json=noted, headers=ORIGIN))
+    assert (noted["note"], noted["check"]) == ("from the table", "unchecked")
+    for path in ("a\0b", "~nosuchuser/x"):
+        assert "Cannot read" in _record(page, [_zero(a)], path=path).json()["detail"]
+    fixed = _ok(page.patch(url, json={"printed": "13.0", "note": ""}, headers=ORIGIN))
     assert (fixed["value"], fixed["check"]) == (13.0, "user")
     assert page.patch(url, json={"printed": None}, headers=ORIGIN).status_code == 422
     assert page.delete(url, headers=ORIGIN).status_code == 204

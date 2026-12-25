@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from chembook3d import units
 from chembook3d.models import Node, new_id
 from chembook3d.services import history, nodes, pdfs, species
+from chembook3d.services.paper_lines import PLAIN_MINUS, RARE_MINUS
 from chembook3d.services.records import RecordError, RecordNotFound
 from chembook3d.settings import CONFIG_REFUSED, inside_config
 
@@ -30,7 +31,11 @@ TABLE_UNIT = "kcal/mol"  # A243-3: every value is converted to it, and kept as p
 # A printed number: a sign, digits, and a decimal point or a decimal comma. A comma followed by
 # three digits would separate thousands, so it is not taken for a decimal comma.
 NUMBER = re.compile(r"[+-]?[ ]*(\d+(\.\d+|,\d{1,2})?|\.\d+)")
-MINUS_SIGNS = str.maketrans(dict.fromkeys("\u2212\u2012\u2013\ufe63\uff0d\u2010\u2011", "-"))
+_MINUS = str.maketrans(dict.fromkeys(PLAIN_MINUS + RARE_MINUS, "-"))
+_RANGE = re.compile(rf"(?<=\d)[{RARE_MINUS}](?=\d)")  # "12—15": two numbers, no sign
+# What may stand between a minus sign and its number: any space, or a line's end when the minus
+# ends no word ("well-" at a line's end is hyphenated).
+_APART = re.compile(r"-[^\S\n]+(?=\.?\d)|(?<!\w)-\s+(?=\.?\d)")
 
 
 # ---------- numbers ----------
@@ -38,7 +43,7 @@ MINUS_SIGNS = str.maketrans(dict.fromkeys("\u2212\u2012\u2013\ufe63\uff0d\u2010\
 
 def parse_printed(printed: str) -> float:
     """The number as the paper prints it; anything that is not one plain number is refused."""
-    text = printed.translate(MINUS_SIGNS).strip()
+    text = _normalised(printed).strip()
     if not NUMBER.fullmatch(text):
         raise RecordError(
             f"“{printed}” is not one number: record what is meant and put the rest in the note"
@@ -65,7 +70,7 @@ def _unit_problem(unit: str) -> str | None:
 
 def _normalised(text: str) -> str:
     """Text with every minus sign as "-", joined to the number after it."""
-    return re.sub(r"-[ \t]+(?=\d)", "-", text.translate(MINUS_SIGNS))
+    return _APART.sub("-", _RANGE.sub(" ", text).translate(_MINUS))
 
 
 def _holds_number(text: str, printed: str) -> bool:
@@ -81,8 +86,8 @@ def _holds_number(text: str, printed: str) -> bool:
 def _local_file(path: str) -> Path:
     try:
         local = Path(path).expanduser().resolve()
-    except OSError as exc:
-        raise RecordError(f"Cannot read {path}") from exc
+    except (OSError, ValueError, RuntimeError) as exc:  # a NUL in it, "~" of an unknown user
+        raise RecordError(f"Cannot read {path!r}") from exc
     if inside_config(local):  # D312b
         raise RecordError(CONFIG_REFUSED)
     if not local.is_file():
@@ -403,13 +408,15 @@ def _find(node: Node, entry_id: str) -> dict:
 def update_entry(
     session: Session, node_id: str, entry_id: str, changes: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """The person's correction of one value: its printed number (None: not read) or note."""
+    """The person's correction of one value: its printed number (None: not read) or note. The
+    number is checked by the person only when they changed it, not with a note alone."""
     node = nodes.get(session, node_id)
     old = _find(node, entry_id)
     printed = changes.get("printed", old["printed"])
     note = (changes.get("note", old["note"]) or "").strip()
     value = _number_of(printed, old["unit"], note, old["is_zero"])
-    new = {**old, "printed": printed, "value": value, "note": note, "check": "user"}
+    check = old["check"] if printed == old["printed"] else "user"
+    new = {**old, "printed": printed, "value": value, "note": note, "check": check}
     _store(session, node, [new if e["id"] == entry_id else e for e in node.reported])
     session.flush()
     return _named(node, new)

@@ -6,6 +6,15 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Coordinates read from a paper say when they may be wrong or incomplete (D346). A set broken by an
+  unreadable line, a page or a column is doubted on both sides, and so are gaps in the printed atom
+  numbers, a number above it that is not its atom count, coordinates in bohr and elements guessed
+  from PDB atom names. Titles such as TS1 and TS2 at the tops of pages are no longer taken for
+  page headers, which could join two structures into one. Minus signs that a PDF holds as another
+  character or apart from their number are read, there and when a reported energy is looked for on
+  its page, and changing only the note of a reported value no longer marks it as checked by you.
+  Nodes made before are unchanged: ask Claude to list the file's sets again if in doubt. Pull and
+  restart.
 - Comparing structures no longer says that a small molecule exchanged hydrogens when it bound (A246).
   Its atoms were paired by position, so an ethylene could seem to swap hydrogens between its two
   carbons, and a sum of species was doubted for how far apart its parts lie. When Claude records a

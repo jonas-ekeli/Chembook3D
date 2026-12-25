@@ -1,18 +1,33 @@
 """Coordinates printed in a paper found by the app and made into nodes (D343, A243). All the
 material is synthetic: `tests/pdf_text.py` writes the PDFs, so no paper is copied."""
 
-from chembook3d.services.paper_structures import find_sets
+from chembook3d.services import paper_doubts
+from chembook3d.services.paper_structures import find_sets, read
 from tests.pdf_text import write_pdf
 
 WATER = ["O 0.000000 0.000000 0.117000", "H 0.000000 0.757000 -0.471000"]
 WATER += ["H 0.000000 -0.757000 -0.471000"]
 
 
+FAR_AWAY = ["C 40.000000 0.000000 0.000000", "C 41.400000 0.000000 0.000000"]
 FAR_WATER = [line.replace("0.000000", "2.800000", 1) for line in WATER]
+
+
+# Seven atoms in a chain, 1.4 Å apart.
+CHAIN = [f"{element} {1.4 * n:.6f} -0.500000 0.300000" for n, element in enumerate("CCOCNCC")]
+SERIALS = [f"{n} {line}" for n, line in enumerate(CHAIN, start=1)]
 
 
 def _sets(*lines: str):
     return find_sets(["\n".join(lines)], numbered=False)
+
+
+def _paged(*pages: list[str]):
+    return find_sets(["\n".join(page) for page in pages], numbered=True)
+
+
+def _said(found) -> str:
+    return " ".join(found.doubts)
 
 
 def test_every_line_form_and_what_is_no_coordinate_line():
@@ -79,6 +94,120 @@ def test_every_line_form_and_what_is_no_coordinate_line():
     assert "Atoms 2 and 4 are 0.00 Å apart" in sign.doubts[0]
     (broken,) = _sets("3", "broken", WATER[0], "H 0.000000 0.757 OOO", "x", *WATER[1:])
     assert len(broken.atoms) == 3 and "stand inside the set" in broken.doubts[0]
+
+
+def test_a_damaged_line_is_read_in_one_way_or_doubted():
+    """T-MCP-69 (D346): a sign or column that can be read in one way only is; else both pieces
+    of the set are doubted, and so are lost numbers, stray counts, bohr and guessed elements."""
+    readable = ["C 1.4 - 0.500000 0.300000", "C 1.400000-0.500000 0.300000"]
+    readable += [f"C 1.4 {dash}0.500000 0.3" for dash in "\u2014\xad\x02\ufffe"]
+    readable += ["C 1.400000 0.300000 -\n0.500000", "H12A 1.4 -0.500000 0.300000"]
+    for line in readable:
+        (found,) = _sets("TS1", CHAIN[0], line, *CHAIN[2:])
+        assert not found.doubts and -0.5 in (found.atoms[1].y, found.atoms[1].z), line
+
+    lost = ["C 4.20 -0.50 0.30", "C 4.2 -0.500000 OOO", "C1S 4.2 -0.500000 0.300000"]
+    lost += [f"{CHAIN[3]} {CHAIN[3]}", "ATOM 4 ?? 4.200 -0.500 0.300"]
+    for line in lost:
+        first, second = _sets("TS1", *CHAIN[:3], line, *CHAIN[4:])
+        assert "below the set looks like an atom" in _said(first), line
+        assert "above the set looks like an atom" in _said(second) and not second.label, line
+    (origin,) = _sets("TS1", "C 0 0 0", *CHAIN[1:])
+    assert "“C 0 0 0”" in _said(origin) and origin.label == "TS1"
+    (joined,) = _sets("intermediate 3 Ru 0.1000 0.2000 1.9000", *CHAIN)
+    assert "above the set" in _said(joined) and joined.label == "intermediate 3"
+    energies = ["Zero-point correction= 0.829533", *["E = -76.026760"] * 3]
+    assert "above the set" in _said(_sets("TS1", CHAIN[0], *energies, *CHAIN[1:])[0])
+    for after in ("TS2", "0 1", "C, 62.15; H, 5.21; N, 3.30", "At 298.15 K, 1 atm"):
+        assert not _sets("TS1", *CHAIN, after)[0].doubts, after
+
+    (gap,) = _sets("TS1", *SERIALS[:3], *SERIALS[4:])
+    assert "go from 3 to 5" in _said(gap)
+    (late,) = _sets("TS1", *SERIALS[2:])
+    assert "begin at 3" in _said(late)
+    per_element = ["C1 0.0 0.0 0.000", "C2 0.0 0.0 1.400", "H1 0.0 1.0 0.000", "H2 0.0 1.0 1.400"]
+    (one,) = _sets("TS1", *per_element)
+    assert len(one.atoms) == 4 and not one.doubts
+
+    # A number above that is no atom count neither cuts the set nor hides behind a multiple.
+    for number, atoms in (("5", 7), ("3", 6), ("1", 7)):
+        (whole,) = _sets(number, "S1", *CHAIN[:atoms])
+        assert f"says {number} atoms" in _said(whole) and len(whole.atoms) == atoms
+    (counted,) = _sets("7", "3", *CHAIN)  # the title is a compound's number
+    assert counted.declared_atoms == 7 and not counted.doubts
+    frames = _sets("3", "both", *WATER, *WATER, *WATER)
+    assert [len(s.atoms) for s in frames] == [3, 3, 3] and not any(s.doubts for s in frames)
+
+    bohr = [f"H {2.06 * n:.4f} {2.0 * (n % 2):.4f} 0.0000" for n in range(3)]
+    bohr = [f"C {2.06 * n:.4f} 0.0000 1.9000" for n in range(3)] + bohr
+    hydride = ["Al 0.0 0.0 0.000", "H 0.0 0.0 1.600", "H 1.6 0.0 0.000", "H 0.0 1.6 0.000"]
+    assert "bohr" in _said(_sets("TS1", *bohr)[0]) and not _sets("AlH3", *hydride)[0].doubts
+    for heading, doubted in (
+        ("Coordinates (bohr)", True),
+        ("Cartesian coordinates in a.u.", True),
+        ("Coordinates (Å) and energies (a.u.)", False),
+    ):
+        assert ("in bohr" in _said(_sets(heading, *CHAIN)[0])) == doubted, heading
+    names = [f"ATOM {n} {name} A 1 {n * 1.4:.3f} 0 0.000" for n, name in enumerate(["N", "CA"], 1)]
+    names = [line.replace(" 0 ", " 0.000 ") for line in names]
+    assert "read from the atoms' names" in _said(_sets("x", *names)[0])
+
+    for lines, state in (
+        (["total charge 0.35 e", "0 1"], (0, 1)),
+        (["charge 0.35 on Ru"], (None, None)),
+        (["charge: 1-", "Multiplicity: 2"], (-1, 2)),
+        (["Charge 2+, multiplicity 1"], (2, 1)),
+        (["\u22121 1"], (-1, 1)),
+        (["charge = 3", *["text"] * 6], (None, None)),
+    ):
+        (found,) = _sets(*lines, *CHAIN)
+        assert (found.charge, found.multiplicity) == state, lines
+
+
+def test_titles_and_page_breaks(tmp_path, monkeypatch):
+    """T-MCP-70 (D346): a title at a page's top is no running header, however it is numbered; a
+    set that a page may have broken is doubted on both sides."""
+    pages = [[f"TS{n}", "Charge = 0 Multiplicity = 1", *CHAIN, f"S{n + 3}"] for n in range(1, 6)]
+    found = _paged(*pages)
+    assert [s.label for s in found] == [f"TS{n}" for n in range(1, 6)]
+    assert all((s.charge, s.multiplicity) == (0, 1) and not s.doubts for s in found)
+    untitled = _paged(*([*CHAIN, f"S{n}"] for n in range(1, 4)))  # nothing between them
+    assert len(untitled) == 3 and all("page break" in _said(s) for s in untitled)
+
+    # Header and footer that follow the page number, or are the same: one set, no doubt.
+    header = ["J. Test 2026, page {}", "Supporting Information"]
+    text = [[header[0].format(n), header[1], "words", f"S{n}"] for n in range(1, 5)]
+    halves = [["TS1", *CHAIN[:4]], CHAIN[4:]]
+    split = [[header[0].format(n), header[1], *half, f"S{n}"] for n, half in enumerate(halves, 5)]
+    (whole,) = _paged(*text, *split)
+    assert (whole.label, len(whole.atoms), whole.doubts) == ("TS1", 7, [])
+    (apart,) = _paged(*text, split[0], [*split[1][:2], *FAR_AWAY, "S6"])
+    assert "Å from those before" in _said(apart)
+
+    for foot, top in (
+        ([], ["Atom X Y Z"]),
+        ([], ["Table S1 (continued)", "Atom X Y Z"]),
+        (["Supporting Information"], []),
+        (["S1"], ["Author et al."]),
+        (["1"], []),
+    ):
+        first, second = _paged(["TS1", *CHAIN[:4], *foot], [*top, *CHAIN[4:]])
+        assert "go on in set 2" in _said(first) and "rest of set 1" in _said(second), (foot, top)
+    first, second = _paged(
+        ["TS1", *SERIALS[:4]], ["A new title", "of", "the", "table", *SERIALS[4:]]
+    )
+    assert "numbers go on from 4 to 5" in _said(first)
+    first, second = _paged(["TS1", *CHAIN], ["TS2", *CHAIN])
+    assert not first.doubts + second.doubts
+
+    below = tmp_path / "below.txt"
+    below.write_text("\n".join(["Coordinates", *CHAIN, "TS1", *CHAIN, "TS2"]), encoding="utf-8")
+    assert "below their coordinates" in read(below).notes[0]
+    below.write_text("\n".join(["TS1", *CHAIN, "TS2", *CHAIN, "References"]), encoding="utf-8")
+    assert read(below).notes == []
+    monkeypatch.setattr(paper_doubts, "MAX_ATOMS", 5)
+    below.write_text("\n".join(["x " + "1" * 60_000, *CHAIN]), encoding="utf-8")
+    assert "too many" in _said(read(below).sets[0])
 
 
 def test_sets_of_a_pdf_listed_and_made_nodes(open_client, tmp_path):
@@ -155,3 +284,10 @@ def test_files_not_read(open_client, tmp_path, config_dir):
         path.write_bytes(b"PK\x03\x04")
         refused = open_client.get("/api/papers/structures", params={"path": str(path)})
         assert refused.status_code == 422 and reason in refused.json()["detail"], path
+    for path in ("a\0b", "~nosuchuser/x"):  # D346
+        refused = open_client.get("/api/papers/structures", params={"path": path})
+        assert refused.status_code == 422 and "Cannot read" in refused.json()["detail"], path
+    odd = tmp_path / "odd.txt"
+    odd.write_text("\n".join(["\u00b2", *WATER]), encoding="utf-8")
+    answer = open_client.get("/api/papers/structures", params={"path": str(odd)})
+    assert answer.json()["count"] == 1
