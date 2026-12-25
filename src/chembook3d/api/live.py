@@ -60,6 +60,7 @@ from chembook3d.services import calculation_removal, history, import_undo, node_
 from chembook3d.services import groups as group_service
 from chembook3d.services import nodes as node_service
 from chembook3d.services import species as species_service
+from chembook3d.services import steps as step_service
 from chembook3d.services import sub_investigations as sub_service
 from chembook3d.services import transitions as transition_service
 from chembook3d.services.records import RecordError, get
@@ -698,11 +699,24 @@ def _describe_sub_dissolve(session: Session, params: dict[str, Any]) -> str:
 
 def _describe_step(session: Session, params: dict[str, Any]) -> str:
     step = get(session, ReactionStep, params["step_id"], "Reaction step")
-    count = session.scalar(select(func.count()).select_from(Node).where(Node.step_id == step.id))
+    nodes, groups = _left_without_step(session, step.id)
+    left = [_count(len(nodes), "node")] if nodes else []
+    if groups:
+        left.append(_count(len(groups), "group"))
     text = f"Delete reaction step “{_label(step)}”"
-    if count:
-        text += f"; {_count(count, 'node')} will have no step"
+    if left:
+        text += f"; {_listing(left)} will have no step"
     return text
+
+
+def _left_without_step(session: Session, step_id: str) -> tuple[list[Node], list[GroupNode]]:
+    """D348: the nodes and groups deleting a step leaves with none. A member whose group is
+    in another step is in that one afterwards."""
+    groups = list(session.scalars(select(GroupNode).where(GroupNode.step_id == step_id)))
+    elsewhere = select(GroupNode.id).where(GroupNode.step_id != step_id)
+    moving = set(session.scalars(select(Node.id).where(Node.group_id.in_(elsewhere))))
+    nodes = [n for n in step_service.nodes_in(session, step_id) if n.id not in moving]
+    return nodes, groups
 
 
 def _describe_branch(session: Session, params: dict[str, Any]) -> str:
@@ -831,9 +845,11 @@ def _own_undo(session: Session, params: dict[str, Any], made: Autonomy) -> bool:
 
 
 def _own_step(session: Session, params: dict[str, Any], made: Autonomy) -> bool:
-    """The step, and the nodes that would be left with no step."""
-    nodes = session.scalars(select(Node.id).where(Node.step_id == params["step_id"]))
-    return made.owns(params["step_id"], *nodes)
+    """The step, and the nodes and groups that would lose it (D348)."""
+    step_id = params["step_id"]
+    nodes = [n.id for n in step_service.nodes_in(session, step_id)]
+    groups = session.scalars(select(GroupNode.id).where(GroupNode.step_id == step_id))
+    return made.owns(step_id, *nodes, *groups)
 
 
 def _own_branch(session: Session, params: dict[str, Any], made: Autonomy) -> bool:

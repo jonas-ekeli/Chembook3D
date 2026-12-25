@@ -156,4 +156,16 @@ test("a group's head marks its members' warnings, collapsed and expanded", async
   await box.getByRole('button', { name: 'Expand group' }).click()
   await expect(canvasNode(page, 'B-S2')).toBeVisible()
   await expect(box.locator('.cgroup-head').getByRole('img', { name: 'Members have warnings' })).toBeVisible()
+
+  // D348: members with no step of their own are in the group's, so hiding "No step" keeps them.
+  for (const label of ['A-S2', 'B-S2']) {
+    expect((await page.request.patch(`/api/nodes/${idOf(label)}`, { data: { step_id: null } })).ok()).toBe(true)
+  }
+  await page.reload()
+  await page.getByRole('button', { name: /^Filters/ }).click()
+  await page.getByRole('dialog', { name: 'Filters' }).getByLabel('No step').uncheck()
+  await expect(page.getByRole('button', { name: 'Filters (1 hidden)' })).toBeVisible()
+  await expect(box).toBeVisible()
+  await page.getByRole('dialog', { name: 'Filters' }).getByRole('button', { name: 'Close' }).click()
+  await expect(canvasNode(page, 'B-S2')).toBeVisible()
 })

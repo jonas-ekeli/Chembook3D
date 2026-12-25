@@ -6,6 +6,9 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- A group member with no step of its own now counts in its group's step: step counts, the "No step"
+  filter, the command palette, the panels and pathways no longer treat it as having none, and
+  dissolving a group gives its step to those members (D348). Pull and restart.
 - Comparing structures no longer says that a small molecule exchanged hydrogens when it bound (A246).
   Its atoms were paired by position, so an ethylene could seem to swap hydrogens between its two
   carbons, and a sum of species was doubted for how far apart its parts lie. When Claude records a

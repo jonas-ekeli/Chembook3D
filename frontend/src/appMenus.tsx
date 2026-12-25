@@ -27,7 +27,7 @@ import { nodeName } from './names'
 import { groupActions, selectionActions } from './panelActions'
 import { subName } from './subCanvas'
 import { TIDY_MODES } from './tidy'
-import { errorText } from './util'
+import { errorText, stepOf } from './util'
 
 export type InspectorSelection = Selection | { kind: 'branch'; id: string }
 
@@ -459,7 +459,7 @@ export function menuContent(
   if (target.kind === 'node') {
     const node = canvas.nodes.find((n) => n.id === target.id)
     if (!node) return null
-    const detail = [node.role === 'transition_state' ? 'TS' : null, stepName(canvas, node.step_id)].filter(Boolean).join(' · ')
+    const detail = [node.role === 'transition_state' ? 'TS' : null, stepName(canvas, stepOf(node, canvas.groups))].filter(Boolean).join(' · ')
     return {
       label: 'Node actions',
       heading: { title: nodeOrSpeciesName(node), detail: detail || undefined },

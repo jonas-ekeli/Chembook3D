@@ -26,6 +26,7 @@ from chembook3d.services import history
 from chembook3d.services import nodes as node_service
 from chembook3d.services import transitions as transition_service
 from chembook3d.services.records import RecordError, get, number_value, text_value
+from chembook3d.services.steps import step_of
 
 GROUP_OFFSET_X = 260.0
 LAYOUTS = ("grid", "vertical", "horizontal")  # A21
@@ -298,14 +299,19 @@ def delete_preview(session: Session, group_id: str) -> dict[str, Any]:
 
 def dissolve(session: Session, group_id: str, restore_branches: bool) -> list[Node]:
     """P4, A26: members stay as nodes, keeping their branch (or, with none, going back to the
-    one they came from) or with it cleared, by the user's choice. Edges to the group itself go
-    with it; edges between members stay."""
+    one they came from) or with it cleared, by the user's choice. A member with no step of its
+    own takes the group's (D348). Edges to the group itself go with it; edges between members
+    stay."""
     group = get(session, GroupNode, group_id, "Group")
     nodes = members(session, group.id)
     transition_service.remove(session, transition_service.touching(session, [group.id]))
     history.record(session, "group", group.id, "dissolve", old=snapshot(session, group))
     group.representative_id = None
     for node in nodes:
+        step_id = step_of(node, group)
+        if step_id != node.step_id:
+            history.record(session, "node", node.id, "update", "step_id", node.step_id, step_id)
+            node.step_id = step_id
         history.record(session, "node", node.id, "update", "group_id", group.id, None)
         node.group_id = None
         node.group_position = None

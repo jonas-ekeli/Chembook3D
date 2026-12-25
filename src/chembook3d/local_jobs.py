@@ -58,6 +58,7 @@ from chembook3d.services import atom_matching, conformer_search, history, import
 from chembook3d.services import nodes as node_service
 from chembook3d.services.geometry import matches as same_geometry
 from chembook3d.services.records import RecordError
+from chembook3d.services.steps import step_of_record
 
 if TYPE_CHECKING:
     from chembook3d.services.scan_path import Plan
@@ -1630,7 +1631,7 @@ def _import_result(
             duplicate_action="new",
             pos_x=node.pos_x + SCAN_OFFSET,
             pos_y=node.pos_y,
-            step_id=node.step_id,
+            step_id=step_of_record(session, node),  # D348
             branch_id=node.branch_id,
             canvas_id=node.canvas_id,
         )
@@ -1981,7 +1982,7 @@ def _import_ts_guess(
         _note_calculations(session, imported["calculation_ids"], ts_guess_notes(job, result))
         # a corrected frame becomes a node of its own beside the TS node
         placement = imports.ImportOptions(
-            step_id=ts.step_id,
+            step_id=step_of_record(session, ts),
             branch_id=ts.branch_id,
             canvas_id=ts.canvas_id,
             pos_x=ts.pos_x,

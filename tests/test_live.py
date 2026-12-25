@@ -393,6 +393,12 @@ def test_requests_are_checked_and_described(open_client):
     )
     group = open_client.post("/api/groups/reconnect", json={"member_ids": [a["id"], b["id"]]})
     group_id = group.json()["id"]
+    # D348: the members count in their group's step, and the group is named too.
+    open_client.patch(f"/api/nodes/{a['id']}", json={"step_id": None})
+    open_client.patch(f"/api/groups/{group_id}", json={"step_id": step["id"]})
+    assert ask(open_client, "delete_step", step_id=step["id"]).json()["summary"] == (
+        "Delete reaction step “Cycloaddition”; 2 nodes and 1 group will have no step"
+    )
     assert ask(open_client, "dissolve_group", group_id=group_id).json()["summary"] == (
         "Dissolve group “Group”: its 2 members stay as nodes"
     )

@@ -191,6 +191,18 @@ def test_steps_are_created_renamed_reordered_and_deleted(open_client):
     changes = [e for e in history(open_client, assigned["id"]) if e["field"] == "step_id"]
     assert changes[0]["old_value"] == first["id"] and changes[0]["new_value"] is None
 
+    # D348: a member without a step of its own counts in its group's; dissolving keeps it.
+    plain, own = node(open_client), node(open_client, step_id=second["id"])
+    group = post(open_client, "/groups/reconnect", {"member_ids": [plain["id"], own["id"]]})
+    patch(open_client, f"/groups/{group['id']}", {"step_id": second["id"]})
+    assert get(open_client, "/steps")[0]["node_count"] == 2
+    assert get(open_client, "/canvas")["steps"][0]["node_count"] == 2
+    post(open_client, f"/groups/{group['id']}/dissolve", {"restore_branches": True}, status=204)
+    assert get(open_client, f"/nodes/{plain['id']}")["step_id"] == second["id"]
+    changes = [e for e in history(open_client, plain["id"]) if e["field"] == "step_id"]
+    assert changes[0]["old_value"] is None and changes[0]["new_value"] == second["id"]
+    assert get(open_client, "/steps")[0]["node_count"] == 2
+
 
 def test_unknown_step_or_branch_is_refused(open_client):
     created = node(open_client)
@@ -767,6 +779,15 @@ def test_derived_node_keeps_its_step_and_branch(open_client):
     derived = response.json()["node"]
     assert response.json()["derived"] is True
     assert (derived["step_id"], derived["branch_id"]) == (step["id"], trunk["id"])
+
+    # D348: a group member's step through its group is the derived node's own.
+    patch(open_client, f"/nodes/{node_id}", {"step_id": None})
+    members = {"member_ids": [node_id, derived["id"]]}
+    group = post(open_client, "/groups/reconnect", members)
+    patch(open_client, f"/groups/{group['id']}", {"step_id": step["id"]})
+    url = f"/api/nodes/{node_id}/geometry"
+    again = open_client.put(url, json={"xyz": moved.replace(" 1.", " 2.", 1)}).json()["node"]
+    assert again["step_id"] == step["id"]
 
 
 def test_import_places_a_new_node_where_it_was_dropped(open_client):
