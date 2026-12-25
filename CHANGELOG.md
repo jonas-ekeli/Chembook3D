@@ -6,14 +6,6 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
-- Saga jobs are kept track of in five cases where they could be lost or mistaken (D345). A second
-  try at a minimum that became another structure no longer replaces a first one with the right
-  bonds, and nothing replaces a geometry that an IRC on the node was run from. A job that Slurm
-  starts again after a node failure stays in the budget and in the count of jobs at once. When the
-  reply to a submission is lost, Claude is told to ask again in a few minutes instead of giving the
-  job up, and when only the receipt could not be written, for example because the disk is full, the
-  answer names the Slurm job instead of saying that nothing was submitted. Pull, install the Saga
-  helper again, log out of the servers, and restart.
 - Comparing structures no longer says that a small molecule exchanged hydrogens when it bound (A246).
   Its atoms were paired by position, so an ethylene could seem to swap hydrogens between its two
   carbons, and a sum of species was doubted for how far apart its parts lie. When Claude records a
