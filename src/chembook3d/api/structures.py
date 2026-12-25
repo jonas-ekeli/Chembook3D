@@ -23,6 +23,7 @@ from chembook3d.services import (
     folder_survey,
     irc_ends,
     node_merge,
+    paper_nodes,
     thermo_settings,
     ts_partners,
 )
@@ -227,7 +228,9 @@ def find_ts_partners(body: PartnersIn, request: Request, session: DbSession) -> 
         if blocks and size > ts_partners.MAX_ANSWER:
             break
         blocks.append(block)
-    return ts_partners.batch(blocks, len(refs), body.offset, time.perf_counter() - started)
+    papers = len(paper_nodes.of_papers(session)) if body.candidates is None else 0
+    seconds = time.perf_counter() - started
+    return ts_partners.batch(blocks, len(refs), body.offset, seconds, papers)
 
 
 @router.post("/structures/group")

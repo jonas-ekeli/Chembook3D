@@ -25,7 +25,8 @@ one of them) and pairs inside one group are left out; for each pair of units (a 
 for its members) the nearest pair of members is kept, and of those only the nearest per pair of
 molecules (A193: conformers not grouped are one molecule, a group its own), with the number of
 other conformer pairs, so the answer is a line per step. It is cut at `MAX_ANSWER` characters
-with `more`. Energies are never read.
+with `more`. Energies are never read. A paper's nodes (`paper_nodes.of_papers`) are left out,
+and the answer says so (D347).
 """
 
 import json
@@ -40,7 +41,15 @@ from sqlalchemy.orm import Session
 
 from chembook3d.models import GroupNode, Node, NodeKind
 from chembook3d.pathtools import METALS
-from chembook3d.services import atom_matching, gaps, geometry, levels, thermo_settings, ts_partners
+from chembook3d.services import (
+    atom_matching,
+    gaps,
+    geometry,
+    levels,
+    paper_nodes,
+    thermo_settings,
+    ts_partners,
+)
 from chembook3d.services import nodes as node_service
 from chembook3d.services import structure_compare as compare
 from chembook3d.services.geometry import Rows
@@ -121,11 +130,13 @@ def small_molecule(rows: Rows, multiplicity: int | None) -> bool:
 
 def _items(session: Session, mechanism: Any, tolerance: float) -> tuple[list[_Item], list[_Item]]:
     """The true minima (ts_partners.left_out) and the species: free species nodes and small
-    molecules (`small_molecule`)."""
+    molecules (`small_molecule`); a paper's nodes left out (D347)."""
     groups = {g.id: g.label or "Untitled group" for g in session.scalars(select(GroupNode))}
     minima, species = [], []
     for node in node_service.list_nodes(session, with_calculations=True):
-        if not node.geometry or ts_partners.left_out(node, tolerance) is not None:
+        if node.id in mechanism.paper or not node.geometry:
+            continue
+        if ts_partners.left_out(node, tolerance) is not None:
             continue
         level = levels.node_geometry_level(node, tolerance)
         rows = [[r[0], float(r[1]), float(r[2]), float(r[3])] for r in node.geometry]
@@ -602,6 +613,8 @@ def find(
         }
     if to_make:
         out["make_species"] = to_make
+    if mechanism.paper:
+        out["notes"] = [paper_nodes.left_out_note(len(mechanism.paper))]
     out["summary"] = _summary(counts, to_make)
     out["next"] = (
         "Propose every association listed, at the `confidence` it gives (medium when the "

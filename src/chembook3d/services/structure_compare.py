@@ -1061,7 +1061,9 @@ def _links(
         set(atom_matching.stereo_flips(a.rows, ts.rows, ts_match.mapping, skip))
         | set(atom_matching.stereo_flips(a.rows, b.rows, mapping, skip))
     )
-    doubts = list(ts_match.doubts)
+    # How far apart a sum's species stand after fitting says nothing of the match (A246).
+    is_sum = a.parts > 1 or b.parts > 1 or ts.parts > 1
+    doubts = [d for d in ts_match.doubts if not (is_sum and d == ts_match.misfit)]
     if atom_matching.MIRROR_DOUBT in doubts and not flipped:
         # Only centres with like neighbours (a methyl's hydrogens) turned: a numbering detail,
         # not another stereoisomer (D267).

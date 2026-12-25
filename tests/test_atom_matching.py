@@ -121,6 +121,12 @@ def test_a_free_ethylene_keeps_its_hydrogens_on_their_carbons():
         whole = structure_compare.Structure("complex", [*molecule, *bound])
         answer = structure_compare.compare(structure_compare.summed(parts), whole)
         assert answer["formed"] == answer["broken"] == [] and "doubts" not in answer
+        # Nor of a TS matched to the sum (A249).
+        still = [[0.0, 0.0, 0.0]] * (len(whole.rows) - 1)
+        whole.frequencies, whole.modes = [-400.0], [[[1.0, 0.0, 0.0], *still]]
+        whole.mode_rows = whole.rows
+        check = structure_compare.compare(structure_compare.summed(parts), whole, whole)
+        assert not any("doubtful" in reason for reason in check["ts_check"]["reasons"])
 
 
 def test_the_same_numbering_is_kept_and_many_changes_are_doubtful():

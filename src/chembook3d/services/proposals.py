@@ -3,9 +3,10 @@
 - `propose` writes many edges at once, each with a confidence (high, medium or low, A184) and
   the evidence that settled it, and marks it open (`Transition.review`). It is refused outside
   a playground (D263a, D235): Claude builds a mechanism only in one. An edge already there in
-  the same direction is updated rather than made twice. Nodes may be put in reaction steps
-  (named; made when missing) and groups (named; made when missing) through the steps and
-  groups services, so their rules hold; no branch is made or changed here (D169).
+  the same direction is updated rather than made twice; one the user accepted keeps its
+  confidence, evidence and review unless the new confidence is higher (A249). Nodes may be put
+  in reaction steps (named; made when missing) and groups (named; made when missing) through
+  the steps and groups services, so their rules hold; no branch is made or changed here (D169).
 - Every write is the ordinary per-record history, so Claude's writes are Claude's (the request's
   `history.SOURCE`) and its own until someone else changes them (`autonomy.Autonomy`).
 - The review is the user's: `accept` (open → accepted; the confidence and evidence stay on the
@@ -57,6 +58,7 @@ class Proposed:
     edges: list[Transition] = field(default_factory=list)
     created: int = 0
     updated: int = 0
+    kept: int = 0  # accepted edges a proposal of no higher confidence left as they are (A249)
     steps: list[dict[str, Any]] = field(default_factory=list)
     groups: list[dict[str, Any]] = field(default_factory=list)
     filled: list[dict[str, Any]] = field(default_factory=list)
@@ -84,6 +86,12 @@ def _label(end: transition_service.Endpoint) -> str:
     return end.label or ("Untitled node" if isinstance(end, Node) else "Untitled group")
 
 
+def _is_ts(session: Session, end: transition_service.Endpoint) -> bool:
+    if isinstance(end, Node):
+        return transition_service.is_ts(end)
+    return gaps.is_ts_group(end, group_service.members(session, end.id))
+
+
 def _existing(session: Session, source_id: str, target_id: str) -> Transition | None:
     for transition in transition_service.touching(session, [source_id]):
         if transition.source_id == source_id and transition.target_id == target_id:
@@ -98,20 +106,8 @@ def _set(session: Session, transition: Transition, name: str, value: Any) -> Non
         history.record(session, "transition", transition.id, "update", name, old, value)
 
 
-def _edge(session: Session, item: Any) -> tuple[Transition, bool]:
-    """One proposed edge: made, or the one already there updated. True when made."""
-    if not isinstance(item, dict):
-        raise RecordError("Each proposed edge must be an object")
-    source_id, target_id = item.get("source_id"), item.get("target_id")
-    if not isinstance(source_id, str) or not isinstance(target_id, str):
-        raise RecordError("Each proposed edge needs a source_id and a target_id")
-    source = transition_service.endpoint(session, source_id)
-    target = transition_service.endpoint(session, target_id)
-    if transition_service.is_ts(source) and transition_service.is_ts(target):
-        raise RecordError(
-            f"“{_label(source)}” and “{_label(target)}” are both transition states; "
-            "an edge joins a TS to a minimum, or two minima for a step without a TS"
-        )
+def _proposed(item: dict[str, Any]) -> dict[str, Any]:
+    """The proposal an edge gets: its confidence and evidence, checked, open for review."""
     proposal = {
         "confidence": _confidence(item.get("confidence")),
         "evidence": _evidence(item.get("evidence")),
@@ -130,18 +126,45 @@ def _edge(session: Session, item: Any) -> tuple[Transition, bool]:
                 f"not {proposal['confidence']}"
             )
         proposal["evidence"] = gaps.filled_evidence(hole, proposal["evidence"])
+    return proposal
+
+
+def _is_no_better(transition: Transition, proposal: dict[str, Any]) -> bool:
+    """A249: whether the user accepted the edge at the proposal's confidence or a higher one."""
+    if transition.review != ACCEPTED or transition.confidence not in CONFIDENCES:
+        return False
+    return CONFIDENCES.index(proposal["confidence"]) >= CONFIDENCES.index(transition.confidence)
+
+
+def _edge(session: Session, item: Any) -> tuple[Transition, str]:
+    """One proposed edge, and what was done: created, or the one already there updated or, when
+    the user accepted it with no less confidence, kept."""
+    if not isinstance(item, dict):
+        raise RecordError("Each proposed edge must be an object")
+    source_id, target_id = item.get("source_id"), item.get("target_id")
+    if not isinstance(source_id, str) or not isinstance(target_id, str):
+        raise RecordError("Each proposed edge needs a source_id and a target_id")
+    source = transition_service.endpoint(session, source_id)
+    target = transition_service.endpoint(session, target_id)
+    if _is_ts(session, source) and _is_ts(session, target):
+        raise RecordError(
+            f"“{_label(source)}” and “{_label(target)}” are both transition states; "
+            "an edge joins a TS to a minimum, or two minima for a step without a TS"
+        )
+    proposal = _proposed(item)
     status = item.get("status")
     if status is not None:
         status = status_value(status)
     transition = _existing(session, source.id, target.id)
-    made = transition is None
+    done = "created"
     if transition is None:
         fields = {"source_id": source.id, "target_id": target.id}
         if status is not None:
             fields["status"] = status
         transition = transition_service.create(session, fields, proposal)
     else:
-        for name, value in proposal.items():
+        done = "kept" if _is_no_better(transition, proposal) else "updated"
+        for name, value in proposal.items() if done == "updated" else ():
             _set(session, transition, name, value)
         if status is not None:
             transition_service.update(session, transition.id, {"status": status})
@@ -156,7 +179,7 @@ def _edge(session: Session, item: Any) -> tuple[Transition, bool]:
             entry.get("count", 1),
         )
     session.flush()
-    return transition, made
+    return transition, done
 
 
 def _place_in_step(session: Session, item: Any) -> dict[str, Any]:
@@ -252,13 +275,12 @@ def propose(
     found = Proposed()
     seen: set[str] = set()
     for item in edges:
-        transition, made = _edge(session, item)
+        transition, done = _edge(session, item)
         if transition.id in seen:
             raise RecordError("The same edge is proposed twice")
         seen.add(transition.id)
         found.edges.append(transition)
-        found.created += made
-        found.updated += not made
+        setattr(found, done, getattr(found, done) + 1)
     for item in steps or []:
         found.steps.append(_place_in_step(session, item))
     for item in groups or []:

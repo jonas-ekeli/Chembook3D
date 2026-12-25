@@ -89,7 +89,8 @@ class ProposedGroupIn(BaseModel):
 class ProposeIn(BaseModel):
     edges: list[ProposedEdgeIn] = Field(
         description="The edges, each with its confidence and evidence. An edge already there "
-        "in the same direction is updated and opened for review again, not made twice."
+        "in the same direction is updated and opened for review again, not made twice; one the "
+        "user accepted stays as it is unless your confidence is higher."
     )
     steps: list[ProposedStepIn] = Field(
         default_factory=list, description="Optional: nodes placed in reaction steps by name."
@@ -125,6 +126,7 @@ class ProposedOut(BaseModel):
     edges: list[TransitionOut]
     created: int  # edges made
     updated: int  # edges already there, opened for review again
+    kept: int  # edges the user accepted, left as they are (A249)
     steps: list[PlacedOut]
     groups: list[PlacedOut]
     filled: list[FilledOut]  # D265: the nodes marked as MACE guesses, per hole
@@ -166,6 +168,7 @@ def propose(body: ProposeIn, request: Request, session: DbSession):
         edges=[_transition_out(session, t) for t in found.edges],
         created=found.created,
         updated=found.updated,
+        kept=found.kept,
         steps=[PlacedOut(**s) for s in found.steps],
         groups=[PlacedOut(id=g["id"], name=g["label"], created=g["created"]) for g in found.groups],
         filled=[FilledOut(**f) for f in found.filled],

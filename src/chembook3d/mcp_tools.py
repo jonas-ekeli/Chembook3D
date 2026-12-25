@@ -699,7 +699,9 @@ TOOLS: list[ToolSpec] = [
         "(Q38): its optimization's file, and the frequency job's, are imported again as a new "
         "node beside the TS, an ordinary import that undo_import undoes. Needs an end-point "
         "optimization in that direction (get_irc lists them). Use it when get_irc says the "
-        "end leads 'elsewhere' or to no node yet; it draws no edge, so connect the new node "
+        "end leads 'elsewhere' or to no node yet; refused when a node matches the end point "
+        "(the same bonds within 0.5 Å), naming it, unless anyway is true: join the TS to that "
+        "node instead. It draws no edge, so connect the new node "
         "yourself where that is what the IRC shows.",
         help={"direction": "'forward' or 'reverse', the program's labels as get_irc gives them."},
     ),
@@ -1976,7 +1978,8 @@ TOOLS: list[ToolSpec] = [
         "structure; medium from the bond check along the mode alone; low from names only or a "
         "gap filled with a MACE guess (D265). Link a TS to the minima on each side; join two "
         "minima only for a step without a TS on purpose; two TSs are refused. An edge already "
-        "there in the same direction is updated and opened again, not made twice. Optionally "
+        "there in the same direction is updated and opened again, not made twice; one the user "
+        "accepted is kept as it is unless your confidence is higher (`kept`). Optionally "
         "put nodes in reaction steps and conformers in groups, by name (made when missing); no "
         "branch is made or changed. All or nothing. The canvas is not laid out: call "
         "tidy_canvas next. D265: an edge that fills a find_gaps hole names it (hole; low "
@@ -2012,8 +2015,10 @@ TOOLS: list[ToolSpec] = [
         "usefulness across kinds (A195: an edge alone, then certain fills, then one TS guess, "
         "then evidence first, then choices), each kind kept in view; `kind` lists one kind "
         "(`offset` while `more`). `weak` holds no real holes (a mode-follow end that "
-        "returned to the TS or lies on another TS: a failed follow): flag those, never fill "
-        "them. Also how many holes you "
+        "returned to the TS or lies on another TS: a failed follow; both ends on one "
+        "structure): flag those, never fill them. A node with a `member_id` is a group: its "
+        "edges go to the group's id. A paper's nodes with nothing computed on them are left "
+        "out, said in `notes` (D347). Also how many holes you "
         "filled in this run (at most 10). Changes nothing.",
     ),
     T(
@@ -2034,8 +2039,9 @@ TOOLS: list[ToolSpec] = [
         "in `make_species`: make it a free species (set_node_kind) before proposing. Pairs an "
         "edge or one TS already joins, and pairs in one group, are left out; per pair of "
         "molecules (a group counts as its own) only the nearest conformers, `other_pairs` "
-        "counting the rest (A193). As many as fit in about 20,000 characters, then `more` "
-        "with the offset to call again with. Changes nothing.",
+        "counting the rest (A193). A paper's nodes are left out, said in `notes` (D347). As "
+        "many as fit in about 20,000 characters, then `more` with the offset to call again "
+        "with. Changes nothing.",
     ),
     T(
         "read_pdf",
@@ -2622,7 +2628,8 @@ TOOLS: list[ToolSpec] = [
         "calculation): start_local_refine on it. Asked again for a node this job made without a "
         "calculation, a converged end's optimization is imported onto it. Refused when the end "
         "matches a node, or has a node's bonds within 1.0 Å (another conformer of it, A193), "
-        "naming it, unless anyway is true. Only when get_follow_mode_ends says the end matches "
+        "naming it, unless anyway is true, and always when the end returned to the TS. Only "
+        "when get_follow_mode_ends says the end matches "
         "nothing and the mechanism needs it.",
         help={"end": "+ or - (plus or minus)."},
     ),
