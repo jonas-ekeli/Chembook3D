@@ -634,7 +634,7 @@ def read_plan(path: Path | None) -> list[Fault]:
 
 
 async def _serve(args: argparse.Namespace, monkeypatch) -> None:
-    from tests.fake_ssh_server import CODE, PASSWORD, USER, FakeSaga
+    from tests.fake_ssh_server import FakeSaga
 
     def say(text: str) -> None:
         print(text, flush=True)
@@ -652,7 +652,7 @@ async def _serve(args: argparse.Namespace, monkeypatch) -> None:
     )
     await fake.start_async()
     say(f"simulated Saga on 127.0.0.1:{fake.port}; work folder {WORK}")
-    say(f"log in as {USER} with password '{PASSWORD}' and code {CODE}")
+    say("log in with USER, PASSWORD and CODE at the top of tests/fake_ssh_server.py")
     for fault in faults:
         shown = {k: v for k, v in dataclasses.asdict(fault).items() if v}
         say(f"planned fault: {json.dumps(shown)}")
