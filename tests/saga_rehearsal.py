@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import itertools
 import json
-from collections.abc import Awaitable, Callable
+import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 import httpx
@@ -15,13 +16,17 @@ import numpy as np
 
 from chembook3d import keep_going, saga_watch
 from chembook3d.mcp_server import Bridge
-from tests import saga_cluster, saga_library
-from tests.saga_agent import Agent, Task
-from tests.test_remote import APP, ORIGIN, SAGA_WORK, _allow, _log_in, _point_at
+from chembook3d.parsers import gaussian
+from chembook3d.remote import client
+from chembook3d.services import levels
+from tests import saga_cluster, saga_gaussian, saga_library
+from tests.saga_agent import DISPERSION, OPTIMIZATION_BASIS, SINGLE_POINT_BASIS, Agent, Task
+from tests.test_remote import APP, ORIGIN, SAGA_WORK, _allow, _app, _log_in, _point_at
 
 HOOK = {"X-Chembook-Client": "claude-stop"}
 ON = {"on": True, "job_limit": 3600, "cloud": False, "saga_jobs": True}
 LOOK = saga_watch.EVERY + 1  # seconds between two looks of the watcher
+IDLE = 24 * 3600.0  # seconds to the next look when nothing will happen on the cluster
 STEPS = ("Association", "Cycloaddition", "Cycloreversion", "Dissociation")
 # label: (step, bonds the step changes)
 PATHWAY = {
@@ -57,8 +62,9 @@ class Rehearsal:
         self.ids: dict[str, str] = {}
         # the stop check answers "wait" at once; the time passes on the cluster's clock
         monkeypatch.setattr(keep_going, "WAIT", 0.0)
-        # done to the stage before a look: each once, at the first look for which it is due
-        self.interruptions: list[Callable[[], Awaitable[None] | None]] = []
+        self.interruptions: dict[int, Callable[[], object]] = {}  # done before the nth look
+        self.looks = 0
+        self.restarted = None  # the app that `app_restarts` started
 
     # ---------- what the person does ----------
 
@@ -74,15 +80,24 @@ class Rehearsal:
         assert _allow(self.local).status_code == 200
 
     async def __aenter__(self) -> Rehearsal:
-        transport = httpx.ASGITransport(app=self.local.app)
-        self.http = await httpx.AsyncClient(transport=transport, base_url=APP).__aenter__()
-        self.bridge = Bridge(APP, http=self.http)
-        response = await self.http.put("/api/claude/autonomy", json=ON, headers=ORIGIN)
-        assert response.json()["saga_jobs"] is True
+        self._reach_the_app()
+        await self.turn_on()
         return self
 
     async def __aexit__(self, *exc) -> None:
         await self.http.aclose()
+        if self.restarted is not None:
+            self.restarted.__exit__(None, None, None)
+
+    def _reach_the_app(self) -> None:
+        transport = httpx.ASGITransport(app=self.local.app)
+        self.http = httpx.AsyncClient(transport=transport, base_url=APP)
+        self.bridge = Bridge(APP, http=self.http)
+
+    async def turn_on(self) -> None:
+        """The person ticks "Work on its own" and its Saga jobs in the panel."""
+        response = await self.http.put("/api/claude/autonomy", json=ON, headers=ORIGIN)
+        assert response.json()["saga_jobs"] is True
 
     async def tool(self, name: str, /, **arguments):
         """A tool's answer as data, for the stage itself (building the cycle, reading it)."""
@@ -90,6 +105,48 @@ class Rehearsal:
         assert not answer.is_error, (name, arguments, answer.content[0].text)
         text = answer.content[0].text
         return json.loads(text[text.index("{") if "{" in text else 0 :])
+
+    def know_names(self) -> None:
+        """The names of the job descriptions' basis sets and dispersion correction, as the
+        first imports of an investigation give them."""
+        true = self.library["ts1"]
+        step = saga_gaussian.Step(f"#p PBEPBE/GenECP {saga_gaussian.DISPERSION}", "sp", "names")
+        names = {"DZ": OPTIMIZATION_BASIS, "QZ": SINGLE_POINT_BASIS}
+        with self.local.app.state.investigation.sessions.begin() as db:
+            for level, name in names.items():
+                job = saga_gaussian.Job(
+                    [step], true.elements, true.positions, 0, 1, level, [], None
+                )
+                text, _ = saga_gaussian.write_output(self.library, job, saga_gaussian.Ending())
+                [parsed] = gaussian.parse(text).steps
+                definition = parsed.resolved_basis_definition
+                prints = gaussian.basis_fingerprints(definition)
+                levels.register_basis(db, name, definition, prints)
+            route = parsed.route
+            iops = gaussian.dispersion_iops(route.iops, route.dispersion)
+            levels.register_dispersion(db, DISPERSION, route.dispersion or "", iops)
+
+    # ---------- what interrupts the work ----------
+
+    def app_restarts(self) -> None:
+        """The app's process ends and starts anew, and its page opens the investigation. The
+        login stays with the keeper; what the person ticked in the panel is gone."""
+        self.local.__exit__(None, None, None)
+        self.local = self.restarted = _app().__enter__()
+        folder = {"folder": str(self.tmp_path / "inv")}
+        response = self.local.post("/api/investigations/open", json=folder)
+        assert response.status_code == 200, response.text
+        self._reach_the_app()
+
+    def login_ends(self) -> None:
+        """The connection is lost; a new login needs the person's new code."""
+        self.saga.drop_connections()
+
+    def keeper_ends(self) -> None:
+        """The keeper's process ends, and the login with it."""
+        stopping = threading.Thread(target=client.stop_quietly)  # it has an event loop of its own
+        stopping.start()
+        stopping.join()
 
     # ---------- the start: guesses, edges, steps and a branch ----------
 
@@ -151,29 +208,33 @@ class Rehearsal:
         return response.json()
 
     async def look(self) -> list[dict]:
-        """Half an hour passes, or more when nothing happens sooner; the watcher looks."""
-        now = self.cluster.clock.now()
-        until = (self.cluster.next_time() or now) - now
-        self.cluster.clock.advance(max(LOOK, until + 1))
+        """Half an hour passes, or more when nothing happens sooner (the looks between would
+        find the same); then the watcher looks. An interruption due now comes first."""
+        self.looks += 1
+        if interruption := self.interruptions.get(self.looks):
+            interruption()
+        now, ahead = self.cluster.clock.now(), self.cluster.next_time()
+        until = IDLE if ahead is None else ahead - now + 1
+        self.cluster.clock.advance(max(LOOK, until))
         self.cluster.tick()
         when = datetime.fromtimestamp(self.cluster.clock.now(), UTC)
         return await saga_watch.check(self.local.app, when)
 
-    async def run(self, agent: Agent, looks: int = 200) -> None:
+    async def run(self, agent: Agent, looks: int = 200) -> bool:
         """Give the agent its first turn, then hold and wake it as the panel's Stop hook does,
-        until the hook lets it stop."""
+        until the hook lets it stop. False when it is still held after so many looks."""
         await agent.turn()
         self.cluster.tick()
-        for _ in range(looks):
-            answer = await self.stop_check()
-            if answer["decision"] == "stop":
-                return
+        last = self.looks + looks
+        while (answer := await self.stop_check())["decision"] != "stop":
             if answer["decision"] == "block":
                 await agent.turn(answer["reason"])
                 self.cluster.tick()
-                continue
-            await self.look()
-        raise AssertionError(f"Not finished after {looks} looks.\n" + "\n".join(self.events))
+            elif self.looks < last:
+                await self.look()
+            else:
+                return False
+        return True
 
     # ---------- checks against the library ----------
 

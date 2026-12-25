@@ -421,7 +421,7 @@ class Cluster:
             text = "\n".join([saga_gaussian.HEADER, f" {exc}", *saga_gaussian.CRASH]) + "\n"
         job.output = text.encode()
         if job.fault_kind == "truncated":
-            job.output = job.output[: job.output.rfind(b" Frequencies --")]
+            job.output = job.output[: int(0.9 * len(job.output))]
 
     def _start(self, job: Job, when: float, *, again: bool = False) -> None:
         when = float(int(when))  # the log and Slurm give whole seconds

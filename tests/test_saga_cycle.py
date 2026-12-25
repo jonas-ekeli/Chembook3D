@@ -13,6 +13,7 @@ import anyio
 import pytest
 
 from tests.saga_agent import Agent
+from tests.saga_cluster import Fault
 from tests.saga_rehearsal import PATHWAY, Rehearsal
 
 # fixtures of the server tests: a home and temp folder of its own, the app, the stand-in Saga
@@ -65,9 +66,172 @@ def test_clean_cycle_from_guesses_to_the_energy_profile(stage):
     async def exercise():
         async with rehearsal:
             agent = Agent(rehearsal.bridge.call, await rehearsal.build())
-            await rehearsal.run(agent)
+            assert await rehearsal.run(agent)
             await check_finished(rehearsal, agent)
             jobs = rehearsal.cluster.jobs.values()
             assert len(jobs) == 18 and all(job.state == "COMPLETED" for job in jobs)
+
+    anyio.run(exercise)
+
+
+RECOVERABLE = (
+    Fault("time_limit", "carbene", "parent", 1),  # retried once
+    Fault("slipped", "pi", "parent", 1),  # the request's second parent, from the first guess
+    Fault("slow_copy", "pi", "sp", 1),  # whole a few minutes later
+    Fault("wrong_mode", "ts1", "parent", 1),  # a relaxed scan and the TS child from its top
+    Fault("requeued_new_log", "metallacycle", "parent", 1),
+    Fault("unconverged", "ts2", "child", 1),  # retried once
+    Fault("long_queue", "pi2", "parent", 1),
+)
+
+
+# About 18 s: 22 jobs. One time limit is all the budget allows (960 of its 4000 core-hours).
+def test_a_cycle_with_recoverable_faults_still_finishes(stage):
+    rehearsal = stage(RECOVERABLE)
+
+    async def exercise():
+        async with rehearsal:
+            agent = Agent(rehearsal.bridge.call, await rehearsal.build())
+            rehearsal.saga.drop_submit_reply = True
+            slurm = rehearsal.cluster.slurm
+            rehearsal.interruptions = {3: slurm.fails, 5: lambda: slurm.fails(False)}
+            assert await rehearsal.run(agent)
+            await check_finished(rehearsal, agent)
+            jobs = rehearsal.cluster.jobs.values()
+            assert {job.fault for job in jobs if job.fault} == set(RECOVERABLE)
+            # what it had to find out by itself (saga_agent.py marks each place)
+            assert set(agent.went_around) == {1, 2, 3, 4, 5}
+
+    anyio.run(exercise)
+
+
+# ---------- one fault at a time ----------
+# What the agent is told, and whether that leads on. The agent takes no way around a finding
+# here, so a case that a fix makes finish will fail, and moves to RECOVERS.
+
+RECOVERS = {  # (fault, node, job): a part of what the agent hears
+    ("time_limit", "olefin-z", "sp"): "class wall time",
+    ("unconverged", "olefin-z", "parent"): "Retry once: retry_saga_node_job on this attempt",
+    ("one_mode", "olefin-z", "parent"): "run one more minimum with prepare_saga_node_parent",
+    ("long_queue", "olefin-z", "parent"): "verified minimum",
+    ("wrong_mode", "ts1", "parent"): "next prepare_saga_scan_top or prepare_saga_scan_next",
+}
+STOPS = {  # (fault, node, job): (days until it hears of it, a part of why it stopped)
+    # By design (D272c, D272d): never resubmitted
+    ("scf_failure", "olefin-z", "parent"): (0, "scf_failure: Error termination"),
+    ("truncated", "olefin-z", "parent"): (0, "crash: The output stops in step 5 of 5"),
+    ("time_limit", "ts1", "child"): (1, "Its retry needs its own checkpoint, which did not"),
+    # FINDING 2: the retry that the app proposed cannot be imported
+    ("unconverged", "ts1", "child"): (0, "The geometry of step 2 differs from the node 'ts1'"),
+    # FINDING 3: neither can the second parent of a minimum that slipped
+    ("slipped", "pi", "parent"): (0, "The geometry of step 5 differs from the node 'pi'"),
+    # FINDING 4: a part of an output is imported for good
+    ("slow_copy", "olefin-z", "sp"): (0, "not all 2 steps terminated normally"),
+    # FINDING 5: a node failure is told as the person's own cancellation
+    ("node_failure", "olefin-z", "parent"): (0, "cancelled: slurmstepd"),
+    ("requeued_new_log", "olefin-z", "parent"): (0, "cancelled: slurmstepd"),
+    # FINDING 6: nobody asks Slurm about a job whose log says nothing more
+    ("cancelled_pending", "olefin-z", "parent"): (8, "wrapper log is not in its submission"),
+    ("node_failure_silent", "olefin-z", "parent"): (8, "Nothing to retry"),
+    ("out_of_memory", "olefin-z", "parent"): (8, "crash: slurmstepd: error: Detected 1 oom_kill"),
+    # FINDING 10: "report it", although the request has a second child left
+    ("wrong_mode", "ts1", "child"): (0, "moves no frozen bond enough"),
+    ("two_modes", "ts1", "child"): (0, "2 imaginary frequencies"),
+    # FINDING 11: the TS that a constrained parent leads to is refused after a scan
+    ("wrong_mode", "ts2", "parent"): (0, "does not move atoms 1 and 8 enough"),
+}
+
+
+async def one_node(stage: Rehearsal, name: str) -> Agent:
+    """An agent with one node of the cycle, in an investigation that knows the basis sets."""
+    tasks = await stage.build((name,))
+    stage.know_names()
+    # through the stage, whose bridge is another one after a restart of the app
+    return Agent(lambda *call: stage.bridge.call(*call), tasks, workarounds=False)
+
+
+# 1 to 3 s each, about 35 s together: every case is an app, a login and one to four jobs.
+@pytest.mark.parametrize("case", [*RECOVERS, *STOPS], ids="-".join)
+def test_one_fault(stage, case):
+    rehearsal = stage([Fault(*case, attempt=1)])
+
+    async def exercise():
+        async with rehearsal:
+            agent = await one_node(rehearsal, case[1])
+            start = rehearsal.cluster.clock.now()
+            assert await rehearsal.run(agent, looks=30)
+            [task] = agent.tasks
+            if case in RECOVERS:
+                assert task.done, task.stopped
+                assert any(RECOVERS[case] in heard for heard in agent.heard), agent.heard
+                return
+            days, why = STOPS[case]
+            assert why in task.stopped
+            assert int((rehearsal.cluster.clock.now() - start) / 86400) == days
+
+    anyio.run(exercise)
+
+
+# ---------- interruptions ----------
+
+
+# About 2 s each: an app, a login and two jobs.
+@pytest.mark.parametrize("interruption", ["login_ends", "keeper_ends", "app_restarts"])
+def test_the_work_goes_on_after_the_person_puts_an_interruption_right(stage, interruption):
+    rehearsal = stage()
+
+    async def exercise():
+        async with rehearsal:
+            agent = await one_node(rehearsal, "olefin-z")
+            rehearsal.interruptions = {1: getattr(rehearsal, interruption)}
+            ended = await rehearsal.run(agent, looks=3)
+            # held for the login that is gone; let go when "Work on its own" is off again
+            assert ended is (interruption == "app_restarts")
+            assert not agent.tasks[0].done and not agent.tasks[0].stopped
+            if ended:
+                await rehearsal.turn_on()
+            else:
+                rehearsal.log_in()
+            assert await rehearsal.run(agent)
+            assert agent.tasks[0].done and len(rehearsal.cluster.jobs) == 2
+
+    anyio.run(exercise)
+
+
+def test_a_lost_reply_or_an_unreachable_slurm_costs_no_job(stage):
+    rehearsal = stage()
+
+    async def exercise():
+        async with rehearsal:
+            agent = await one_node(rehearsal, "olefin-z")
+            rehearsal.saga.drop_submit_reply = True
+            rehearsal.cluster.slurm.fails()
+            rehearsal.interruptions = {3: lambda: rehearsal.cluster.slurm.fails(False)}
+            assert await rehearsal.run(agent)
+            assert agent.tasks[0].done and len(rehearsal.cluster.jobs) == 2
+
+    anyio.run(exercise)
+
+
+def test_a_submission_that_slurm_refuses_stops_the_node(stage):
+    """The wrapper prints no receipt: the attempt is uncertain and never submitted again."""
+    rehearsal = stage()
+
+    async def exercise():
+        async with rehearsal:
+            agent = await one_node(rehearsal, "olefin-z")
+            rehearsal.cluster.slurm.refuses("Socket timed out on send/recv operation")
+            assert await rehearsal.run(agent)
+            [task] = agent.tasks
+            assert task.stopped.startswith("uncertain: The wrapper did not return")
+            # FINDING 7: the list still calls it prepared and says to submit it
+            listed = await rehearsal.tool(
+                "list_saga_node_attempts", server_id="saga", node_id=task.node_id
+            )
+            assert [a["state"] for a in listed["attempts"]] == ["prepared"]
+            assert "submit them with submit_prepared_job" in listed["next"]
+            # and it holds a job's place and core-hours
+            budget = (await rehearsal.tool("get_saga_budget", server_id="saga"))["budget"]
+            assert (budget["in_flight"], budget["spent"]) == (1, 960)
 
     anyio.run(exercise)
