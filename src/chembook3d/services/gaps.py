@@ -778,6 +778,11 @@ def _follow_end_hole(
                 else "."
             )
         )
+    if like := end.get("conformer_of"):  # A241
+        what += (
+            f" It is another conformer of “{like['label']}” ({like['rmsd']:.2f} Å), the other "
+            "end's minimum: a missing conformer of that molecule."
+        )
     return Hole(
         "ts_end",
         hole_id("ts_end", unit.id, name),

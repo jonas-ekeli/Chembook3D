@@ -43,6 +43,7 @@ import { UndoNodeMergeDialog } from './components/MergeNodesDialog'
 import { scanText, tsCheckText, useLocalJobs } from './localJobs'
 import { CanvasPane, type CanvasEnergy, type CanvasContextMenu, type TidySides } from './components/Canvas'
 import { EnergyDrawer, type DrawerPath, type DrawerView } from './components/EnergyDrawer'
+import type { BuildSide, CanvasBuild } from './canvasBuild'
 import { downloadBlob, errorText } from './util'
 import { SavedPositions, withPositions } from './savedPositions'
 import { BuildDialog, type BuildKind } from './components/BuildMechanism'
@@ -334,6 +335,8 @@ function useDrawer() {
   // are remembered in the investigation.
   const [drawerView, setDrawerView] = useState<DrawerView | null>(null)
   const [drawerKey, setDrawerKey] = useState(0)
+  // D344: the pathway being built in the drawer, marked on the canvas.
+  const [building, setBuilding] = useState<CanvasBuild | null>(null)
   const restart = () => setDrawerKey((key) => key + 1)
   /** Starts the drawer anew on another tab or saved profile. */
   const restartOn = (change: (current: DrawerView | null) => DrawerView) => {
@@ -350,7 +353,7 @@ function useDrawer() {
   }
   return {
     drawerOpen, setDrawerOpen, drawerPaths, drawerReference, drawerShown, drawerView, setDrawerView, drawerKey,
-    setDrawerKey, restart, restartOn, reset,
+    setDrawerKey, restart, restartOn, reset, building, setBuilding,
   }
 }
 
@@ -2293,6 +2296,8 @@ function useCanvasHandlers(page: Page) {
     figure: useStable(requests.figureMade),
     undoTidy: useStable(tidying.undoTidy),
     setGroupsOpen: useStable(groups.setGroupsOpen),
+    // D344: the drawer takes the way, as its own button does.
+    buildStep: useStable((side: BuildSide, id: string) => selection.ask('drawer', `build:${side}:${id}`)),
   }
 }
 
@@ -2703,7 +2708,7 @@ function OutlineSection({ page }: { page: Page }) {
 
 /** The canvas itself. */
 function CanvasSection({ page, handlers }: { page: Page; handlers: ReturnType<typeof useCanvasHandlers> }) {
-  const { canvas, openCanvas, views, selection: chosen, canvasEnergy, tidying, groups, edits, panels } = page
+  const { canvas, openCanvas, views, selection: chosen, canvasEnergy, tidying, groups, edits, panels, drawer } = page
   const { selection } = chosen
   const canvasSelection: Selection = selection && selection.kind !== 'branch' ? selection : null
   return (
@@ -2740,6 +2745,8 @@ function CanvasSection({ page, handlers }: { page: Page; handlers: ReturnType<ty
         onGroupsOpen={handlers.setGroupsOpen}
         onError={handlers.error}
         onImage={handlers.image}
+        build={drawer.building}
+        onBuildStep={handlers.buildStep}
         onOpenNote={edits.openNote}
         onLayoutNote={edits.layoutNote}
         tools={panels.canvasTools}
@@ -2836,6 +2843,7 @@ function DrawerSection({ page, onFigure }: { page: OpenPage; onFigure: (figure: 
         selectedId={selection && selection.kind !== 'edge' && selection.kind !== 'branch' ? selection.id : null}
         refreshKey={records.refreshKey}
         onPathsChange={drawer.drawerShown}
+        onBuildChange={drawer.setBuilding}
         key={drawer.drawerKey}
         saved={drawer.drawerView ?? undefined}
         onViewChange={drawer.setDrawerView}

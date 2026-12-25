@@ -11,6 +11,11 @@ artifacts and publishes nothing.
   carbons, and a sum of species was doubted for how far apart its parts lie. When Claude records a
   paper's energies it is also told which numbers were read off a figure and never looked for by the
   app. Pull and restart.
+- A pathway can be built on the canvas (D344). **Build** on a pathway in the drawer, already
+  pressed for one started from a node, marks its nodes and arrows and puts **+ Next** (or
+  **+ Before**) on the nodes it can go on to. The **Continue with** and **Start before** buttons
+  show each node's relative energy and **‡** for a transition state, and light the node on the
+  canvas when pointed at. Pull and restart.
 - A node can keep the energies a paper reports for it (D343), apart from everything computed: no
   profile, population or warning reads them. Claude records them with the citation, level, zero,
   printed number, page and place; the app looks for each number in the text of the page named
@@ -55,7 +60,8 @@ artifacts and publishes nothing.
   the gap names it. A minimum found by following a transition state's mode is no longer refused
   because some other transition state lies near it (A238). An end of an IRC that your files
   optimized becomes a node of that result, with a high-confidence edge, instead of a refined guess
-  (A240). Pull and restart.
+  (A240). When one end of a mode-follow only resembles the minimum its other end is, Claude now
+  sees a missing conformer there and makes it a node (A241). Pull and restart.
 - Archiving no longer drops a file you ticked (D331). When the first job of a folder was left out,
   the other files ticked in that folder, and a checkpoint shared with another job, were left out
   with it without a word. They now go with the next job, and a ticked file that cannot go is named

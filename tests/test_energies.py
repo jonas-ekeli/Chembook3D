@@ -822,6 +822,13 @@ def test_branch_pathway_follows_edges_and_lineage(open_client, energetic):
         "A1-S6",
     ]
     assert found["choices"] == []
+    # D344: the transition between each pair of neighbours, in the pathway's order.
+    edges = {
+        t["id"]: (t["source_id"], t["target_id"])
+        for t in get(open_client, "/canvas")["transitions"]
+    }
+    followed = [edges[i] for i in found["transitions"]]
+    assert followed == list(zip(found["path"], found["path"][1:], strict=False))
 
     # At a split the pathway stops and lists the choices; it never picks one (EN-10).
     fork = post(open_client, "/pathways/extend", {"path": [ex.nodes["T-pre"]]}, status=200)
@@ -979,6 +986,8 @@ def test_a_catalytic_cycle_closes_at_its_resting_state(open_client):
     # A closed pathway is complete: extending it changes nothing.
     again = post(client, "/pathways/extend", {"path": first["path"]}, status=200)
     assert again["path"] == first["path"] and again["closed"] is True
+    assert again["transitions"] == first["transitions"]
+    assert first["transitions"][-1] == closing["id"] and len(first["transitions"]) == 4
     # Only the last node may return to an earlier one; no second turnover (A13).
     twice = [*first["path"], ids["TS1"]]
     response = client.post("/api/pathways/extend", json={"path": twice})
@@ -1395,6 +1404,12 @@ def test_a_pathway_carries_on_through_edges_drawn_to_or_from_a_group(open_client
     found = extend("X")
     assert [label[i] for i in found["path"]] == ["X", "G", "TS", "Y"]
     assert found["choices"] == [] and found["before"] == []
+    # D344: an arrow drawn to or from a group is the one the step follows.
+    drawn = {
+        (t["source_id"], t["target_id"]): t["id"] for t in get(client, "/canvas")["transitions"]
+    }
+    steps = [("X", "G"), ("G", "TS"), ("TS", "Y")]
+    assert found["transitions"] == [drawn[ids[a], ids[b]] for a, b in steps]
     # Where it does not walk, the edge offers the group, not each of its members.
     stopped = post(client, "/pathways/extend", {"path": [ids["X"]], "follow": False}, status=200)
     assert [(c["label"], c["kind"]) for c in stopped["choices"]] == [("G", "group")]

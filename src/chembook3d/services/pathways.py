@@ -238,6 +238,18 @@ class Extended:
     choices: list[dict[str, Any]]  # the ways on from the last node
     closed: bool
     before: list[dict[str, Any]]  # the ways in to the first node (D228)
+    transitions: list[str]  # D344: the transition between each pair of neighbours of `path`
+
+
+def _extended(
+    session: Session,
+    path: list[str],
+    choices: list[dict[str, Any]] | None = None,
+    before: list[dict[str, Any]] | None = None,
+) -> Extended:
+    """The pathway found, with whether it closed a cycle and the transitions it follows."""
+    followed = [segment.transition.id for segment in resolve(session, path)]
+    return Extended(path, choices or [], closed(path), before or [], followed)
 
 
 def extend(
@@ -266,7 +278,7 @@ def extend(
     path = list(ids)
     resolve(session, path)
     if closed(path):
-        return Extended(path, [], True, [])
+        return _extended(session, path)
     related = None
     if branch_id is not None:
         branch = get(session, Branch, branch_id, "Branch")
@@ -313,10 +325,10 @@ def extend(
             on_against = [(t, e) for t, e in unvisited(ways(True, False)) if e.id not in offered]
             offered = {e.id for _, e in into}
             in_against = [(t, e) for t, e in unvisited(ways(False, True)) if e.id not in offered]
-        return Extended(
+        return _extended(
+            session,
             path,
             _choices(session, on) + _choices(session, on_against, against=True),
-            False,
             _choices(session, into) + _choices(session, in_against, against=True),
         )
 
@@ -329,7 +341,7 @@ def extend(
         else:
             path.append(options[0][1].id)
             if closed(path):
-                return Extended(path, [], True, [])
+                return _extended(session, path)
     return listed()
 
 

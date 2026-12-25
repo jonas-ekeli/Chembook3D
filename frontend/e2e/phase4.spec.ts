@@ -157,7 +157,7 @@ test('profile along branches with a "no TS" connection, the energy table and exp
   await expect(a).toContainText('T-S0 → A-S1')
   // A fork: the user chooses, the app never does (EN-10).
   const choices = a.getByRole('group', { name: 'Continue with' })
-  await expect(choices.getByRole('button')).toHaveText(['A-S2', 'A-S3'])
+  await expect(choices.getByRole('button')).toHaveText(['A-S2 ‡ 14.80', 'A-S3 −8.50'])
   await choices.getByRole('button', { name: 'A-S3' }).click()
   await expect(a).toContainText('T-S0 → A-S1 → A-S3')
   await drawer.getByLabel('Add branch pathway').selectOption({ label: 'B' })

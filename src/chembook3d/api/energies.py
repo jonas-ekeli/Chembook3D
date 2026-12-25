@@ -160,6 +160,7 @@ class PathOut(BaseModel):
     choices: list[ChoiceOut]  # the ways on from the last id
     closed: bool  # the last node closed a cycle (A13)
     before: list[ChoiceOut] = []  # D228: the ways in to the first id
+    transitions: list[str] = []  # D344: between each pair of neighbours of `path`
 
 
 def _path_out(found: pathways.Extended) -> PathOut:
@@ -168,6 +169,7 @@ def _path_out(found: pathways.Extended) -> PathOut:
         choices=[ChoiceOut(**c) for c in found.choices],
         closed=found.closed,
         before=[ChoiceOut(**c) for c in found.before],
+        transitions=found.transitions,
     )
 
 
