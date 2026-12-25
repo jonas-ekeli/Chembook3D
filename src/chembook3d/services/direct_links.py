@@ -59,7 +59,7 @@ KINDS = ("association", "same_atoms")
 class _Item:
     """A structure of the search: a node with what the search needs of it, made once."""
 
-    node: Node
+    node: Node | None  # None for bare coordinates (`placed`)
     unit: str  # its unit in the mechanism (its group, else itself)
     rows: Rows
     charge: int | None
@@ -308,45 +308,79 @@ def _associations(
             ]
             if not partners:
                 continue
-            places = _embeddings(s, b)
-            cores = []
-            elements = geometry.elements(b.rows)
-            for mapping in places:
-                inside = set(mapping)
-                cut = _bonds_to_core(b, inside)
-                if len(cut) > SPECIES_BONDS:
-                    continue
-                if any(elements[i] not in METALS and elements[j] not in METALS for i, j in cut):
-                    continue  # A193: a bond to a non-metal of the core is no association
-                kept = [j for j in range(len(b.rows)) if j not in inside]
-                core = [b.rows[j] for j in kept]
-                cores.append((cut, kept, core, compare._bond_counts(core)))
-            if not cores:
-                continue
+            cores = _cores(s, b)
             for a in partners:
-                best: _Found | None = None
-                for cut, kept, core, counts in cores:
-                    if not compare._could_be_same(a.counts(), counts, False):
-                        continue
-                    mapping = _core_mapping(a, core)
-                    if mapping is None or atom_matching.stereo_flips(a.rows, core, mapping):
-                        continue  # D267: a mirror image (another stereoisomer) is no partner
-                    rmsd = geometry.aligned_rmsd(a.rows, [core[j] for j in mapping])
-                    if rmsd is None or (best is not None and rmsd >= best.rmsd):
-                        continue
-                    best = _Found(
-                        "association",
-                        a,
-                        b,
-                        rmsd,
-                        s,
-                        [compare._bond(b.rows, i, j) for i, j in cut],
-                        other_level=None not in (a.level, b.level) and a.level != b.level,
-                        renumbered=any(kept[m] != i for i, m in enumerate(mapping)),
-                    )
+                best = _nearest_core(a, s, b, cores)
                 if best is not None:
                     found.append(best)
     return found
+
+
+def _cores(s: _Item, b: _Item) -> list[tuple]:
+    """What is left of B without S, for each place S lies in it bound to a metal alone: S's
+    bonds to the rest, the atoms left, their rows and their bond counts."""
+    cores = []
+    elements = geometry.elements(b.rows)
+    for mapping in _embeddings(s, b):
+        inside = set(mapping)
+        cut = _bonds_to_core(b, inside)
+        if len(cut) > SPECIES_BONDS:
+            continue
+        if any(elements[i] not in METALS and elements[j] not in METALS for i, j in cut):
+            continue  # A193: a bond to a non-metal of the core is no association
+        kept = [j for j in range(len(b.rows)) if j not in inside]
+        core = [b.rows[j] for j in kept]
+        cores.append((cut, kept, core, compare._bond_counts(core)))
+    return cores
+
+
+def _nearest_core(a: _Item, s: _Item, b: _Item, cores: list[tuple]) -> _Found | None:
+    """A + S → B through the core of B nearest to A with A's bonds; None when none has them."""
+    best: _Found | None = None
+    for cut, kept, core, counts in cores:
+        if not compare._could_be_same(a.counts(), counts, False):
+            continue
+        mapping = _core_mapping(a, core)
+        if mapping is None or atom_matching.stereo_flips(a.rows, core, mapping):
+            continue  # D267: a mirror image (another stereoisomer) is no partner
+        rmsd = geometry.aligned_rmsd(a.rows, [core[j] for j in mapping])
+        if rmsd is None or (best is not None and rmsd >= best.rmsd):
+            continue
+        best = _Found(
+            "association",
+            a,
+            b,
+            rmsd,
+            s,
+            [compare._bond(b.rows, i, j) for i, j in cut],
+            other_level=None not in (a.level, b.level) and a.level != b.level,
+            renumbered=any(kept[m] != i for i, m in enumerate(mapping)),
+        )
+    return best
+
+
+def placed(free: Rows, species: Rows, bound: Rows) -> tuple[list[int], bool] | None:
+    """`bound`'s atom for each of `free`'s and then `species`', when it is the two joined by new
+    bonds and nothing else, by the fewest such bonds; and whether those are the metal's alone.
+    None when more changes."""
+    a, s, b = (_Item(None, "", rows, None, None, None) for rows in (free, species, bound))
+    elements = geometry.elements(bound)
+    best = None
+    for place in _embeddings(s, b):
+        kept = [j for j in range(len(bound)) if j not in set(place)]
+        core = [bound[j] for j in kept]
+        if not compare._could_be_same(a.counts(), compare._bond_counts(core), False):
+            continue
+        mapping = _core_mapping(a, core)
+        if mapping is None:
+            continue
+        joining = _bonds_to_core(b, set(place))
+        if best is None or len(joining) < len(best[1]):
+            best = ([kept[m] for m in mapping] + place, joining)
+    if best is None:
+        return None
+    mapping, joining = best
+    return mapping, all(elements[i] in METALS or elements[j] in METALS for i, j in joining)
 
 
 def _adds_up(a: _Item, s: _Item, b: _Item) -> bool:

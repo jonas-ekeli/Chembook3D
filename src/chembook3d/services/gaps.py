@@ -19,13 +19,15 @@ TS, a TS with no imaginary mode) are listed apart, never counted. The kinds:
   missing; it is made exactly by the builder's `mirror` step on that node, then refined.
 - `missing_ts`: two minima joined by an edge, or next to each other in the steps' order with
   nothing joining them, one elementary step apart (one to three bonds formed or broken, A184),
-  with the same atoms or balanced by the edge's free species, and no TS between them.
+  with the same atoms or balanced by the edge's free species, and no TS between them; or two that
+  nothing joins, each the other's nearest conformer (D334, `open_steps`). An edge that only binds
+  a species or a ligand arm to a metal, or skips over steps there are, lacks nothing (D335).
 - `unbalanced`: an edge whose two sides, with its free species, differ in atoms (D69).
 - `missing_intermediate`: two minima linked in the same way but more than one step apart.
 - `cycle`: the chain of steps starts from a metal complex and its last minimum is not the same
   molecule as its first, so the catalyst is not given back.
 
-Only what edges and the steps' order already link is looked at: no branch is invented (D265d).
+No branch is invented (D265d).
 Each hole has a stable id (its kind and the records in it), which `propose_mechanism` takes
 when Claude fills it (`hole` on an edge, `filled` for its nodes): `mark_filled` marks a filled
 node planned, "MACE guess" (label and tag), and refuses one holding results above the MACE
@@ -132,6 +134,21 @@ class _Mechanism:
     def neighbours(self, unit_id: str) -> set[str]:
         out = {self.of_node.get(t.source_id, t.source_id) for t in self.incoming[unit_id]}
         return out | {self.of_node.get(t.target_id, t.target_id) for t in self.outgoing[unit_id]}
+
+    def leads_to(self, start: str, end: str) -> bool:
+        """Whether edges lead from `start` to `end` over at least one record between them."""
+        first = {self.of_node.get(t.target_id, t.target_id) for t in self.outgoing[start]}
+        seen = {start} | (first - {end})
+        todo = list(first - {end, start})
+        while todo:
+            for edge in self.outgoing[todo.pop()]:
+                other = self.of_node.get(edge.target_id, edge.target_id)
+                if other == end:
+                    return True
+                if other not in seen:
+                    seen.add(other)
+                    todo.append(other)
+        return False
 
     def component(self, unit_id: str) -> set[str]:
         seen, todo = {unit_id}, [unit_id]
@@ -894,8 +911,100 @@ def _edge_pairs(mechanism: _Mechanism) -> list[_Pair]:
         between = mechanism.neighbours(a.id) & mechanism.neighbours(b.id)
         if any(mechanism.units[u].ts for u in between if u in mechanism.units):
             continue  # a TS joins them too (a TS guess made for this edge, D238)
+        if mechanism.leads_to(a.id, b.id):
+            continue  # D335: a shortcut over steps that are there one by one
         pairs.append(_Pair(a, b, edge, "an edge joins them with no TS"))
     return pairs
+
+
+def _species_placed(
+    a: compare.Structure, b: compare.Structure, joins: list, leaves: list
+) -> tuple[list[int], bool] | None:
+    """D335: the match of an edge's two sides through its one free species, found in the larger
+    structure by its bonds, and whether the species only binds to the metal (or leaves it): a
+    complete step, with no TS to look for. None when the edge has no single such species."""
+    from chembook3d.services import direct_links  # it imports this module
+
+    if len(joins) + len(leaves) != 1:
+        return None
+    free, bound = (a, b) if joins else (b, a)
+    found = direct_links.placed(free.rows, (joins or leaves)[0], bound.rows)
+    if found is None or joins:
+        return found
+    mapping, binds_only = found  # here from the sum b to a: the match runs from a
+    return sorted(range(len(mapping)), key=mapping.__getitem__), binds_only
+
+
+def _is_coordination(a: compare.Structure, found: dict[str, Any]) -> bool:
+    """D335: whether an edge only binds a ligand arm or an olefin to the metal, or lets it go."""
+    from chembook3d.services import open_steps  # it imports this module
+
+    formed, broken = (
+        [(i - 1, j - 1) for i, j in (row["atoms"] for row in found.get(name, []))]
+        for name in ("formed", "broken")
+    )
+    return open_steps.is_coordination(a.rows, formed, broken)
+
+
+OPEN_STEP_WHY = "nothing joins them, and each is the other's nearest conformer"
+
+
+def _open_step_holes(
+    session: Session, folder: Path, mechanism: _Mechanism, tolerance: float, notes: list[str]
+) -> list[Hole]:
+    """D334: the TSs missing between minima that nothing joins, found by their structures."""
+    from chembook3d.services import direct_links, open_steps  # they import this module
+
+    items, _ = direct_links._items(session, mechanism, tolerance)
+    unlinked = []
+    for unit in mechanism.units.values():
+        ts = _open_ts(mechanism, unit) if unit.ts else None
+        structure = _structure(session, folder, unit, tolerance) if ts is not None else None
+        if structure is not None:
+            unlinked.append((unit.id, structure))
+    steps, note = open_steps.find(mechanism, items, unlinked)
+    if note is not None:
+        notes.append(note)
+    return [_open_step_hole(mechanism, step) for step in steps]
+
+
+def _open_step_hole(mechanism: _Mechanism, step: Any) -> Hole:
+    """The hole of an `open_steps.OpenStep`."""
+    a, b = step.a, step.b
+    involved = [
+        {"id": item.node.id, "label": item.label, "role": "minimum", **_group_of(item)}
+        for item in (a, b)
+    ]
+    ids = sorted([a.unit, b.unit])
+    hole = Hole(
+        "missing_ts",
+        hole_id("missing_ts", *ids),
+        involved,
+        f"“{a.label}” and “{b.label}”: {OPEN_STEP_WHY} ({step.rmsd:.2f} Å); {step.count} "
+        "bond(s) change, one elementary step, with no TS between them (D334).",
+        "propose_mechanism with a planned edge between them first (a grouped one as its "
+        "group; low, hole set), then " + TS_GUESS_FILL + ". When the guess finds no TS between "
+        "them, delete that edge and flag the pair.",
+        bonds=step.bonds(),
+        evidence="structures alone (D334): a suggestion the TS guess tests",
+        weight=step.count + step.rmsd,
+        tier=ONE_STEP if step.count == 1 else EVIDENCE_FIRST,
+    )
+    if step.ts_unit is not None:
+        ts = mechanism.units[step.ts_unit]
+        hole.nodes.append(ts.ref())
+        hole.what += f" “{ts.label}”, a TS not linked yet, links the two by the bond check (A184)."
+        hole.fill = (
+            f"No structure is needed: propose the two edges through “{ts.label}”, medium from "
+            "the bond check (not a filled gap)."
+        )
+        hole.tier = EDGE_ONLY
+    return hole
+
+
+def _group_of(item: Any) -> dict[str, str]:
+    """A grouped minimum's group, which its edges go to (A194)."""
+    return {"group_id": item.node.group_id, "group": item.group} if item.group else {}
 
 
 def _pair_holes(
@@ -921,6 +1030,9 @@ def _pair_holes(
                 continue  # `unbalanced` says so
         involved = [pair.a.ref(), pair.b.ref()]
         ids = sorted([pair.a.id, pair.b.id])
+        placed = _species_placed(a, b, joins, leaves)
+        if placed is not None and placed[1]:
+            continue
         if joins or leaves:
             a = compare.summed([a, *(compare.Structure("species", r) for r in joins)])
             b = compare.summed([b, *(compare.Structure("species", r) for r in leaves)])
@@ -942,12 +1054,15 @@ def _pair_holes(
                 )
             )
             continue
-        found = compare.compare(a, b, tolerance=tolerance)
+        mappings = (placed[0], None) if placed is not None else None
+        found = compare.compare(a, b, tolerance=tolerance, mappings=mappings)
         formed = [r["bond"] for r in found.get("formed", [])]
         broken = [r["bond"] for r in found.get("broken", [])]
         count = len(formed) + len(broken)
         if count == 0:
             continue  # a conformer change or an association by weak contacts
+        if pair.edge is not None and _is_coordination(a, found):
+            continue
         bonds = {"formed": formed, "broken": broken}
         species = joins or leaves
         if compare.LINK_BONDS[0] <= count <= compare.LINK_BONDS[1]:
@@ -1102,6 +1217,7 @@ def find(
     holes = (
         _ts_end_holes(session, folder, mechanism, tolerance)
         + _pair_holes(session, folder, mechanism, tolerance, notes)
+        + _open_step_holes(session, folder, mechanism, tolerance, notes)
         + _unbalanced_holes(session, mechanism)
         + _cycle_holes(session, folder, mechanism, tolerance)
     )
@@ -1161,9 +1277,10 @@ def find(
             "another TS, a TS without an imaginary mode): flag it, never fill it. bonds: formed "
             "and broken by A181's rule (weak and metal–hydrogen contacts left out; a TS "
             "against an end counts its partial bonds), or along_mode: the pairs the TS's "
-            "imaginary mode moves. Only what edges and the steps' order link is looked at; no "
-            "branch is invented. Fill the certain holes in order, up to 10 a run, each with "
-            "MACE guesses only, through propose_mechanism with the hole id (hole on its edges, "
+            "imaginary mode moves. A missing_ts that nothing joins rests on structures alone "
+            "(D334): the TS guess tests it. No branch is invented. Fill the certain holes in "
+            "order, up to 10 a run, each with MACE guesses only, through "
+            "propose_mechanism with the hole id (hole on its edges, "
             "filled for its nodes); flag the rest."
         ),
     }

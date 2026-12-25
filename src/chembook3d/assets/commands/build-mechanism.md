@@ -129,14 +129,16 @@ certain ones in that order up to 10 a run (the 11th is refused), not a sample: s
 refines together, propose each fill as its job ends, then call `find_gaps` again (a node you
 made may now match other TSs' ends: link those, no fill) and go on while certain holes remain
 under the 10. Flag the rest, and every `weak` one (a failed follow), which is never filled.
-Only between structures you have: never a new branch or a step the edges and steps do not
-already link.
+Only between structures you have, and never a new branch.
 - A missing minimum: the end that matches nothing (`make_node_from_end`, or the IRC's end),
   refined with `start_local_refine` at `mace-omol`.
 - A missing mirror image (a mirror image is another molecule, D267): `build_structure` from
   that node with the step `mirror`, `create_node` with its build_id, refined with `mace-omol`.
 - A missing TS: a planned edge between the minima (if none), then `start_local_ts_guess`;
-  `correct` only when the person asked for the PBE correction (D239).
+  `correct` only when the person asked for the PBE correction (D239). For minima that nothing
+  joined (D334) the structures only suggest the step and the guess tests it: when it finds no
+  TS between them, delete the planned edge and flag the pair. A hole that names a TS you have
+  needs its two edges only. Link every TS you can (step 4) before you guess a new one.
 - A missing intermediate: built with the structure tools (`build_structure` and its edits,
   `create_node`), refined with `mace-omol`, then its TSs as above. When the reaction class
   leaves it unclear, consult the literature first (unless `--no-literature`), else flag it.
