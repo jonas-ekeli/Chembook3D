@@ -6,15 +6,6 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
-- Finding gaps no longer mixes a paper's mechanism with your own (D347). Nodes made from a paper, with
-  nothing computed on them, are left out when Claude looks for missing steps and partners, and the
-  answer says so. A mechanism split over boxes is followed as one, and side paths with the same
-  steps stay apart.
-- Gap finding matches structures more strictly (A249). Charge and multiplicity count for IRC ends too,
-  every conformer of a group is compared, and the optimized end of an IRC decides over the path's
-  last point. Claude is asked only for the edges a transition state lacks, never lowers an edge you
-  accepted, never marks a node of yours as a guess, and does not make an IRC end a node twice. The
-  search is also several times faster on large molecules. Pull and restart.
 - Comparing structures no longer says that a small molecule exchanged hydrogens when it bound (A246).
   Its atoms were paired by position, so an ethylene could seem to swap hydrogens between its two
   carbons, and a sum of species was doubted for how far apart its parts lie. When Claude records a
