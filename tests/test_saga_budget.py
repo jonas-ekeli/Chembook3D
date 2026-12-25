@@ -139,6 +139,11 @@ def test_submissions_past_the_budget_are_refused_with_the_renewal(
         submit(pilot, second)
     assert "480 left, and this job holds 960 (1 x 40 cores x 24 h)" in str(e.value)
     assert "set-budget 3 1440" in str(e.value)
+    # D338: it fits once the running job ends, so wait; a job too large for that is not told to
+    assert "wait for one to end and submit this same attempt again" in str(e.value)
+    found = helper.read_budget(pilot.control)
+    for held, fits in ((FULL, True), (FULL * 2, False)):
+        assert helper.fits_after_a_job_ends(pilot.control, pilot.root, found, FULL, held) is fits
     # The first ended after 2 h 10 min: it counts 3 h of 40 cores.
     start = helper.parse_local(helper.read_budget(pilot.control)["renewed"])
     slurm["sacct"] = f"COMPLETED|{stamp(start)}|{stamp(start + 7800)}\n"

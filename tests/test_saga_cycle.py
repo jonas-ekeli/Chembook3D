@@ -65,7 +65,8 @@ def test_clean_cycle_from_guesses_to_the_energy_profile(stage):
 
     async def exercise():
         async with rehearsal:
-            agent = Agent(rehearsal.bridge.call, await rehearsal.build())
+            tasks = await rehearsal.build()
+            agent = Agent(rehearsal.bridge.call, tasks, workarounds=False)
             assert await rehearsal.run(agent)
             await check_finished(rehearsal, agent)
             jobs = rehearsal.cluster.jobs.values()
@@ -100,7 +101,7 @@ def test_a_cycle_with_recoverable_faults_still_finishes(stage):
             jobs = rehearsal.cluster.jobs.values()
             assert {job.fault for job in jobs if job.fault} == set(RECOVERABLE)
             # what it had to find out by itself (saga_agent.py marks each place)
-            assert set(agent.went_around) == {1, 2, 3, 4, 5}
+            assert set(agent.went_around) == {2, 3, 4, 5}
 
     anyio.run(exercise)
 
@@ -115,6 +116,10 @@ RECOVERS = {  # (fault, node, job): a part of what the agent hears
     ("one_mode", "olefin-z", "parent"): "run one more minimum with prepare_saga_node_parent",
     ("long_queue", "olefin-z", "parent"): "verified minimum",
     ("wrong_mode", "ts1", "parent"): "next prepare_saga_scan_top or prepare_saga_scan_next",
+    ("wrong_mode", "ts1", "child"): "moves no frozen bond enough",
+    ("two_modes", "ts1", "child"): "2 imaginary frequencies",
+    # FINDING 11 stands (the TS is refused after a scan); the second parent then leads on
+    ("wrong_mode", "ts2", "parent"): "does not move atoms 1 and 8 enough",
 }
 STOPS = {  # (fault, node, job): (days until it hears of it, a part of why it stopped)
     # By design (D272c, D272d): never resubmitted
@@ -134,11 +139,6 @@ STOPS = {  # (fault, node, job): (days until it hears of it, a part of why it st
     ("cancelled_pending", "olefin-z", "parent"): (8, "wrapper log is not in its submission"),
     ("node_failure_silent", "olefin-z", "parent"): (8, "Nothing to retry"),
     ("out_of_memory", "olefin-z", "parent"): (8, "crash: slurmstepd: error: Detected 1 oom_kill"),
-    # FINDING 10: "report it", although the request has a second child left
-    ("wrong_mode", "ts1", "child"): (0, "moves no frozen bond enough"),
-    ("two_modes", "ts1", "child"): (0, "2 imaginary frequencies"),
-    # FINDING 11: the TS that a constrained parent leads to is refused after a scan
-    ("wrong_mode", "ts2", "parent"): (0, "does not move atoms 1 and 8 enough"),
 }
 
 
@@ -224,12 +224,22 @@ def test_a_submission_that_slurm_refuses_stops_the_node(stage):
             assert await rehearsal.run(agent)
             [task] = agent.tasks
             assert task.stopped.startswith("uncertain: The wrapper did not return")
-            # FINDING 7: the list still calls it prepared and says to submit it
+            # D338: listed as uncertain, with the wrapper's words, never "submit it"
             listed = await rehearsal.tool(
                 "list_saga_node_attempts", server_id="saga", node_id=task.node_id
             )
-            assert [a["state"] for a in listed["attempts"]] == ["prepared"]
-            assert "submit them with submit_prepared_job" in listed["next"]
+            [attempt] = listed["attempts"]
+            assert attempt["state"] == "uncertain"
+            assert "It printed: " in attempt["detail"] and "Socket timed out" in attempt["detail"]
+            assert "never submit it again or prepare another" in listed["next"]
+            assert "submit them with" not in listed["next"]
+            again = await rehearsal.tool(
+                "submit_prepared_job", server_id="saga", attempt=attempt["attempt"]
+            )
+            assert "never submit it again" in str(again)
+            note = await rehearsal.tool("read_node_handover", node_id=task.node_id)
+            assert "uncertain, no Slurm job (The wrapper" in note["note"]
+            assert "Socket timed out" in note["note"]
             # and it holds a job's place and core-hours
             budget = (await rehearsal.tool("get_saga_budget", server_id="saga"))["budget"]
             assert (budget["in_flight"], budget["spent"]) == (1, 960)

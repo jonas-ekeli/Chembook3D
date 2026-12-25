@@ -361,6 +361,11 @@ class SchedulerReceiptTest(unittest.TestCase):
                 state, job_id, _ = helper.scheduler_outcome(stdout, stderr)
                 self.assertEqual(state, expected)
                 self.assertEqual(job_id, "1234" if state == "submitted" else None)
+        # D338: a receipt without a job keeps the wrapper's words, short and on one line
+        _, _, detail = helper.scheduler_outcome(b"a\x1b[31m\n" + b"b" * 999, b"caf\xc3\xa9 no\n")
+        said = detail.split(" It printed: ")[1]
+        self.assertEqual(len(said), helper.WRAPPER_SAID)
+        self.assertTrue(said.isprintable() and said.isascii() and said.endswith("b caf no"), said)
 
 
 if __name__ == "__main__":

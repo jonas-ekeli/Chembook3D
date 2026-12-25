@@ -263,6 +263,8 @@ def _rebuilt(found: dict, record: dict, text: str, key_id: str, label: str | Non
     }
     prepared.update(saga_records.unknowns(prepared))
     data = {"recovered": "Saga", "prepared": prepared}
+    if found["state"] in saga_records.NO_RECEIPT:
+        data["submission"] = {"state": found["state"], "detail": found["detail"]}
     if found["state"] == "submitted":
         data["watch"] = {
             "job_id": found["job_id"],

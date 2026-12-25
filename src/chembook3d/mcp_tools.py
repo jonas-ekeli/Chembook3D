@@ -1113,7 +1113,9 @@ TOOLS: list[ToolSpec] = [
         "The Saga node attempts prepared for this investigation, or for one node (D282), oldest "
         "first: attempt ID, kind (parent, child, sp, scan), node, request, the attempt it "
         "came from, and state: 'prepared' (never submitted from this app), 'submitted', "
-        "'running', how it ended, or 'imported', with the Slurm job ID and any verdict. Before "
+        "'running', how it ended, or 'imported', with the Slurm job ID and any verdict; "
+        "'uncertain' or 'rejected' means no Slurm job came of the submission (never submit it "
+        "again). Before "
         "you prepare a job for a node, look here: submit a prepared one with "
         "submit_prepared_job rather than preparing it again, which uses one more of the node "
         "request's starts. Reads this computer's records only; get_prepared_job asks Saga. "
@@ -1174,6 +1176,10 @@ TOOLS: list[ToolSpec] = [
             "preview": "true: only the import plan, nothing is written.",
             "create_derived": "Default false: the TS child continues the parent's geometry on "
             "the node. true makes a derived node instead, as an ordinary import does.",
+            "basis_names": "A name for each custom basis set the preview lists under `names` "
+            "with kind 'basis' and no name: {its key: name}.",
+            "dispersion_names": "The same for custom dispersion corrections, kind "
+            "'dispersion': {its key: name}.",
         },
     ),
     T(

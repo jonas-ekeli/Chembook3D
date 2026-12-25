@@ -54,6 +54,7 @@ SLURM_REFUSAL = re.compile(
     rb"access/permission denied\b)",
     re.I,
 )
+WRAPPER_SAID = 300  # characters of the wrapper's output kept in a receipt without a job
 LIMIT = 256_000
 FILE_LIMIT = 1024**2
 JSON_LIMIT = 6 * FILE_LIMIT + 32_768  # One MiB of JSON-escaped text and its path/header
@@ -543,6 +544,15 @@ def scheduler_output(args, cwd):
             raise
 
 
+def wrapper_said(stdout, stderr):
+    """The end of what the submission wrapper printed, on one line of printable ASCII, short
+    enough for its receipt."""
+    text = (stdout + b" " + stderr).decode("ascii", errors="replace")
+    printable = "".join(c if " " <= c <= "~" else " " for c in text)
+    said = " ".join(printable.split())[-WRAPPER_SAID:]
+    return " It printed: " + said if said else " It printed nothing."
+
+
 def scheduler_outcome(stdout, stderr):
     # Only the site's exact Slurm receipt on stdout identifies an accepted job. The
     # wrapper may exit zero on sbatch failure, so process exit status is insufficient.
@@ -565,8 +575,10 @@ def scheduler_outcome(stdout, stderr):
         and failures
         and all(SLURM_REFUSAL.match(message) for message in failures)
     ):
-        return "rejected", None, "Slurm reported that batch job submission failed."
-    return "uncertain", None, "The wrapper did not return one unambiguous Slurm receipt."
+        detail = "Slurm reported that batch job submission failed."
+        return "rejected", None, detail + wrapper_said(stdout, stderr)
+    detail = "The wrapper did not return one unambiguous Slurm receipt."
+    return "uncertain", None, detail + wrapper_said(stdout, stderr)
 
 
 def prepared_snapshot(folder, name, control, record):
@@ -4008,6 +4020,22 @@ def budget_state(control, root, budget):
     }
 
 
+def fits_after_a_job_ends(control, root, budget, spent, held):
+    """Whether `held` core-hours would fit the budget if the submitted jobs in flight gave
+    theirs back; an uncertain submission gives nothing back until the operator reconciles it."""
+    since = parse_local(budget["renewed"])
+    running = 0
+    for line in budget["ledger"]:
+        if line.get("type") != "charge":
+            continue
+        cost, in_flight = line_charge(control, root, line, since)
+        paths = node_paths(control, line["attempt"])
+        outcome = saved_outcome(paths["receipt"], paths["submit_claim"])
+        if in_flight and outcome["state"] == "submitted":
+            running += cost
+    return running > 0 and spent - running + held <= budget["core_hours"]
+
+
 def charge_budget(control, root, budget, attempt, values):
     """Inside the submit lock: refuse a node submission past the budget, saying what is spent
     and left and how to renew it; else add its charge, with the values its preparation pinned
@@ -4024,12 +4052,18 @@ def charge_budget(control, root, budget, attempt, values):
         )  # fmt: skip
     held = allocation(values)
     if found["spent"] + held > budget["core_hours"]:
+        advice = ""
+        if fits_after_a_job_ends(control, root, budget, found["spent"], held):
+            advice = (
+                "A running job's end gives back what it did not use: wait for one to end and "
+                "submit this same attempt again; do not prepare a new one. "
+            )
         raise ValueError(
             "The standing budget is spent: " + str(found["spent"]) + " of "
             + str(budget["core_hours"]) + " core-hours used or held by jobs in flight since "
             + budget["renewed"] + ", " + str(found["left"]) + " left, and this job holds "
             + str(held) + " (" + str(values["nodes"]) + " x " + str(values["cores"]) + " cores x "
-            + str(values["hours"]) + " h) while it runs (D272b, D278d). " + renew
+            + str(values["hours"]) + " h) while it runs (D272b, D278d). " + advice + renew
         )  # fmt: skip
     budget["ledger"].append({"type": "charge", "at": now_stamp(), "attempt": attempt,
                              **values})  # fmt: skip

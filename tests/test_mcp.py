@@ -392,8 +392,13 @@ def test_claude_talks_to_the_running_app_over_stdio(running_app):
             started = await client.initialize()
             assert started.server_info.name == "chembook3d"
             assert "X5" in (started.instructions or "")
-            tools = {t.name for t in (await client.list_tools()).tools}
+            listed = {t.name: t for t in (await client.list_tools()).tools}
+            tools = set(listed)
             assert {"get_selection", "create_node", "delete_node", "import_file"} <= tools
+            # D338: the names an import asks for are described where the import is
+            choices = listed["import_saga_node_result"].input_schema["properties"]
+            for name in ("basis_names", "dispersion_names"):
+                assert "key" in choices[name]["description"]
             assert "open_investigation" not in tools
             result = await client.call_tool("get_investigation", {})
             assert '"name": "Demo"' in result.content[0].text

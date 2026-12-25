@@ -12,6 +12,8 @@ attempt file holds, under one top-level `attempt`, `investigation_id`, `prepared
 - `watch`: the followed job (`saga_watch`: Slurm ID, state, ending, import result), once it
   was submitted;
 - `salvage`: an approved stop and salvage (D303e), written once;
+- `submission` (D338): the state and the wrapper's message of a submission that got no Slurm
+  job; with `place`, the attempt's place among those of its node request;
 - `verification`: the app's check of what was imported (D272d-e), which used to be in the
   import marker. Whether an attempt is imported is read from the database
   (`api/hpc_jobs._imported`), never from a file.
@@ -192,6 +194,35 @@ def prepared_at(folder: Path | str, attempt: str, data: dict) -> str:
     except OSError:
         return ""
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stamp))
+
+
+def next_place(folder: Path | str, request_id: str | None) -> int:
+    """The place a new attempt takes among those of its node request, from 1."""
+    return 1 + sum(
+        (data.get("prepared") or {}).get("request_id") == request_id
+        for _attempt, data in attempts(folder)
+    )
+
+
+def prepared_order(folder: Path | str, attempt: str, data: dict) -> tuple[str, int, str]:
+    """The sort key of attempts, oldest first: the time (whole seconds), then the place in the
+    request; the ID keeps records without a place in a stable order."""
+    return prepared_at(folder, attempt, data), data.get("place") or 0, attempt
+
+
+# D338: the states of a submission that got no Slurm job, and what is left to do with one
+NO_RECEIPT = ("uncertain", "rejected")
+NO_RECEIPT_NEXT = "report it; never submit it again or prepare another in its place."
+
+
+def keep_submission(folder: Path | str, attempt: str, result: dict) -> None:
+    """D338: keep in the attempt's file that its submission got no receipt, and why."""
+    submission = {"state": result["state"], "detail": result.get("detail")}
+
+    def edit(data: dict | None) -> dict | None:
+        return None if data is None else {**data, "submission": submission}
+
+    change(folder, attempt, edit)
 
 
 def load_request(folder: Path | str, request_id: str) -> dict | None:
