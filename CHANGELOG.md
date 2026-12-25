@@ -6,10 +6,6 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
-- The energy on **+ Next**, **+ Before**, **Continue with** and **Start before** is now the one the
-  profile shows after the click (A247). In a catalytic cycle a button could be off by the whole
-  reaction energy. Buttons of a pathway whose arrow was deleted are removed, and building stays on
-  when Claude changes a saved profile. Pull and restart.
 - Comparing structures no longer says that a small molecule exchanged hydrogens when it bound (A246).
   Its atoms were paired by position, so an ethylene could seem to swap hydrogens between its two
   carbons, and a sum of species was doubted for how far apart its parts lie. When Claude records a
