@@ -6,6 +6,12 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Claude can make nodes of the coordinates printed in a paper or its supporting information
+  (D343). The app finds every coordinate set in a PDF, XYZ or text file, with its page, the
+  lines above it and any doubt (atoms missing, atoms on top of each other, a lone atom far off),
+  and reads the coordinates straight from the file into planned nodes that say where they come
+  from, so Claude never copies a number. Word files must be saved as PDF first. Pull and
+  restart.
 - The app says when a Saga minimum became another structure (D342). It compares the bonds with the
   geometry the work started from and names those that formed or broke, with both lengths, in the
   check, the calculation's notes and what Claude is told; Claude then compares it with the nodes

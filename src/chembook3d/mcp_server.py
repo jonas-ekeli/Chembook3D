@@ -160,8 +160,10 @@ Rules:
   `pages`; `images` shows up to 4 pages as pictures (structures, schemes, tables) and `region`
   a part of one page larger. A page with no text layer is a picture: look at it rather than
   guessing. Say the file and page of what you take, and whether a structure was read from a
-  drawing (your reading) or from printed coordinates. Coordinates printed in an SI go into
-  build_structure as XYZ text; numbers from a paper stay in notes, never as calculations.
+  drawing (your reading) or from printed coordinates. Never copy coordinates printed in an SI:
+  find_paper_structures lists the sets with their doubts and create_paper_nodes makes nodes of
+  them straight from the file (D343); numbers from a paper stay in notes, never as
+  calculations.
   Check a structure read from a drawing with draw_structure (D233): draw your SMILES, compare
   it with the page, and draw the build again before saving it.
 - Crystal structures (D234): find_crystal_structures searches the open Crystallography Open

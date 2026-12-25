@@ -2012,7 +2012,8 @@ TOOLS: list[ToolSpec] = [
         "With `find` and no `pages`: only the pages a word or a compound's label is on, with "
         "their lines, to go straight to them in a long SI. With `images`: the pages named (at "
         "most 4) as pictures, for structures, schemes and tables; `region` draws a part of one "
-        "page larger. Nothing is written. Say the file and page of everything you take from it.",
+        "page larger. Nothing is written. Say the file and page of everything you take from it. "
+        "For coordinates printed in it use find_paper_structures; do not copy them yourself.",
         help={
             "path": "Full path of the PDF.",
             "pages": "Pages from 1, as a PDF reader numbers them: '3', '2-5' or '1,4,7-9'.",
@@ -2022,6 +2023,38 @@ TOOLS: list[ToolSpec] = [
             "region": "With images and one page: 'left,top,right,bottom' in fractions of the "
             "page from its top left, e.g. '0,0.5,1,1' for the lower half, drawn larger.",
         },
+    ),
+    T(
+        "find_paper_structures",
+        "read",
+        "GET",
+        "/api/papers/structures",
+        "The coordinate sets printed in a paper or its supporting information on this computer "
+        "(a PDF, an XYZ file or a text file, D343): per set its number, page, the lines printed "
+        "above it (label, energies, charge), a guessed label, formula, atom count and doubts, "
+        "without the coordinates. Never copy coordinates yourself: make nodes with "
+        "create_paper_nodes. A set with doubts must be looked at on its page with read_pdf "
+        "before it is taken. About 60 sets an answer, `more` being the next offset. Word files "
+        "are not read (save as PDF), archives must be unpacked. Nothing is written.",
+        help={
+            "path": "Full path of the file.",
+            "find": "Only sets with this word or label, whole and in any case, in the lines "
+            "above them.",
+            "offset": "The `more` of the answer before.",
+        },
+    ),
+    T(
+        "create_paper_nodes",
+        "write",
+        "POST",
+        "/api/papers/structures/nodes",
+        "Make planned nodes of coordinate sets find_paper_structures listed (D343): the app "
+        "reads the coordinates straight from the file, tags each node 'from a paper' and writes "
+        "file, page and set in its notes. Charge and multiplicity printed above a set are taken "
+        "when not given. A set with doubts needs `anyway`, the reason, after you looked at its "
+        "page with read_pdf. All or nothing: any refused entry refuses the call and says every "
+        "problem. At most 100 nodes a call; kind 'species' makes a free species.",
+        help={"canvas_id": "Id of the sub-investigation whose canvas they go on; none: main."},
     ),
     T(
         "find_crystal_structures",
