@@ -20,6 +20,7 @@ from chembook3d.api import proposals as proposals_api
 from chembook3d.app import create_app
 from chembook3d.mcp_tools import BY_NAME, PANEL_ALLOWED, READ_ONLY_TOOLS, input_schema
 from chembook3d.services import gaps
+from tests import gaussian_text as g
 from tests.test_local_follow_mode import TS, follow, import_ts, shifted, xyz_of
 from tests.test_local_jobs import (  # noqa: F401 - the fixtures
     finished,
@@ -420,7 +421,7 @@ def test_a_failed_follow_is_a_weak_hole_listed_apart(page, tmp_path):
     _, folder = _playground(page, tmp_path)
     ts, _ = import_ts(page)
     bonded = _node(page, "Bonded", atoms=shifted(-0.5), role="minimum")
-    _edge(page, bonded, ts)
+    joined = _edge(page, bonded, ts)
     u1 = _node(page, "U1", ETHYLENE, role="minimum")
     u2 = _node(page, "U2", ETHANE, role="minimum")
     _edge(page, u1, u2)  # an unbalanced edge
@@ -449,6 +450,58 @@ def test_a_failed_follow_is_a_weak_hole_listed_apart(page, tmp_path):
     assert [h["kind"] for h in only["holes"]] == ["unbalanced"] and only["more"] == 0
     wrong = page.get("/api/mechanism/gaps", params={"kind": "nonsense"}, headers=CLAUDE)
     assert wrong.status_code == 422
+
+    # A240: two ends on one structure do not say what the TS links either.
+    data["follow_mode"]["ends"]["+"] = data["follow_mode"]["ends"]["-"]
+    result.write_text(json.dumps(data), encoding="utf-8")
+    assert page.delete(f"/api/transitions/{joined}").status_code in (200, 204)
+    found = _gaps(page)
+    assert _holes(found, "ts_end") == []
+    assert found["weak"]["why"] == {"both ends of the mode-follow match the same structure": 2}
+    assert all("propose no edge" in weak["fill"] for weak in found["weak"]["holes"])
+
+
+def _import_files(client, folder, files: dict[str, str]) -> None:
+    """The files as a batch import takes them from a folder of their own."""
+    folder.mkdir()
+    for name, text in files.items():
+        (folder / name).write_text(text, encoding="utf-8")
+    plan = _ok(client.post("/api/batch-imports", json={"folder": str(folder)}))
+    _ok(client.post(f"/api/batch-imports/{plan['token']}/commit", json={}))
+
+
+def test_an_irc_end_the_files_optimized_is_no_guess(open_client, tmp_path):
+    """T-MCP-68 (A240): an IRC's end without an optimization is filled by a refined guess; one
+    whose optimization the files hold becomes a node of the program's own result, neither
+    refined nor counted as a fill, and its edge closes the hole."""
+    path_only = {
+        "TS.out": g.checkpoint_ts(-0.01),
+        "TS_IRC_forward.out": g.irc(points=6, ending="max_points"),
+    }
+    _import_files(open_client, tmp_path / "path", path_only)
+    (ts,) = [n["id"] for n in open_client.get("/api/canvas").json()["nodes"]]
+
+    def forward() -> list[dict]:
+        ends = _holes(_gaps(open_client), "ts_end")
+        return [h for h in ends if "forward end" in h["what"]]
+
+    (hole,) = forward()
+    assert "hold no optimization" in hole["fill"]
+    assert "mace-omol" in hole["fill"] and "make_irc_end_node" not in hole["fill"]
+
+    optimized = {"TS_IRC_forward_END_opt.out": g.end_point_opt_freq("forward", 6, -52.46)}
+    _import_files(open_client, tmp_path / "end", optimized)
+    (hole,) = forward()
+    assert "make_irc_end_node" in hole["fill"] and "(forward)" in hole["fill"]
+    assert "mace-omol" not in hole["fill"] and "not a filled gap" in hole["fill"]
+
+    made = _ok(open_client.post(f"/api/nodes/{ts}/irc/forward/node"))
+    (hole,) = forward()
+    assert "no edge joins them" in hole["what"] and "high from the IRC" in hole["fill"]
+    end = next(n for n in _ids(hole) if n != ts)
+    assert end in json.dumps(made)
+    _edge(open_client, ts, end)
+    assert forward() == []
 
 
 def test_ends_of_several_tss_on_one_structure_are_one_fill():
