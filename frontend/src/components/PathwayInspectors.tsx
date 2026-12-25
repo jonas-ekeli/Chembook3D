@@ -33,7 +33,7 @@ import { useRequest, type Request } from '../commands'
 import { ColourInput } from './ColourInput'
 import { groupActions, scanPathEnds, selectionActions, singlePointNodes } from '../panelActions'
 import { memberShare, populationSummary } from '../populations'
-import { errorText } from '../util'
+import { errorText, stepOf } from '../util'
 
 const nodeName = (n: Node | undefined) => (n ? n.label || 'Untitled node' : 'a deleted node')
 const branchName = (b: Branch | undefined) => (b ? b.name || 'Unnamed branch' : '—')
@@ -584,7 +584,7 @@ export function BranchInspector({
               <button className="link" onClick={() => onSelectNode(n.id)}>
                 {nodeName(n)}
               </button>
-              {n.step_id && <span className="muted small"> · {canvas.steps.find((s) => s.id === n.step_id)?.name}</span>}
+              {stepOf(n, canvas.groups) && <span className="muted small"> · {canvas.steps.find((s) => s.id === stepOf(n, canvas.groups))?.name}</span>}
             </li>
           ))}
         </ul>

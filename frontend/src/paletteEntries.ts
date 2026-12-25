@@ -38,7 +38,7 @@ import type { IconName } from './icons'
 import { SETTINGS_SECTIONS } from './settingsSections'
 import { contentsText, placeText, subName } from './subCanvas'
 import { TIDY_MODES } from './tidy'
-import { errorText } from './util'
+import { errorText, stepOf } from './util'
 
 /** The menus' context, and what only the palette lists. */
 export type PaletteContext = MenuContext & {
@@ -294,7 +294,7 @@ export function paletteEntries(app: PaletteContext): PaletteEntry[] {
     const branch = branchName(canvas, node.branch_id)
     const place = node.kind === 'species' ? '' : placeText(canvas, node.id)
     const detail = [
-      node.kind === 'species' ? 'free species' : stepName(canvas, node.step_id),
+      node.kind === 'species' ? 'free species' : stepName(canvas, stepOf(node, canvas.groups)),
       branch && `branch ${branch}`,
       place,
       energy?.value != null && energy.value !== '…' ? `${energy.type} ${minus(energy.value)}` : null,
@@ -307,7 +307,7 @@ export function paletteEntries(app: PaletteContext): PaletteEntry[] {
       ts: node.role === 'transition_state' && node.kind !== 'species',
       detail: detail.join(' · ') || undefined,
       keywords: [
-        stepName(canvas, node.step_id),
+        stepName(canvas, stepOf(node, canvas.groups)),
         branch,
         node.role === 'transition_state' ? 'TS transition state' : null,
         node.formula,
@@ -354,7 +354,7 @@ export function paletteEntries(app: PaletteContext): PaletteEntry[] {
     })
   }
   canvas.steps.forEach((step, index) => {
-    const members = canvas.nodes.filter((n) => n.step_id === step.id && !n.on_edge)
+    const members = canvas.nodes.filter((n) => stepOf(n, canvas.groups) === step.id && !n.on_edge)
     entries.push({
       id: `step:${step.id}`,
       group: 'Steps',

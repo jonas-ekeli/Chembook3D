@@ -467,11 +467,14 @@ def _group_out(session: Session, group: GroupNode) -> GroupOut:
     )
 
 
-def _step_counts(nodes: list[Node]) -> dict[str, int]:
+def _step_counts(session: Session, nodes: list[Node]) -> dict[str, int]:
+    """D348: a group's members count in its step; the group is not one more node."""
+    groups = {group.id: group for group in group_service.list_groups(session)}
     counts: dict[str, int] = {}
     for node in nodes:
-        if node.step_id:
-            counts[node.step_id] = counts.get(node.step_id, 0) + 1
+        step_id = step_service.step_of(node, groups.get(node.group_id))
+        if step_id:
+            counts[step_id] = counts.get(step_id, 0) + 1
     return counts
 
 
@@ -522,7 +525,7 @@ def canvas(request: Request, session: DbSession):
     paths = scan_edges.on_edges(session, _folder(request))
     everything = node_service.list_nodes(session, with_calculations=True)
     nodes = [n for n in everything if not species_service.is_species(n)]
-    counts = _step_counts(nodes)
+    counts = _step_counts(session, nodes)
     # Read once for every node: per node they cost queries and a read of the settings file.
     settings = thermo_settings.settings(session)
     calculations = node_service.calculation_counts(session)
@@ -568,7 +571,7 @@ def set_positions(body: PositionsIn, session: ChangeSession):
 
 @router.get("/steps", response_model=list[StepOut])
 def list_steps(session: DbSession):
-    counts = _step_counts(node_service.list_nodes(session))
+    counts = _step_counts(session, node_service.list_nodes(session))
     return [_step_out(session, s, counts) for s in step_service.list_steps(session)]
 
 
@@ -581,12 +584,12 @@ def create_step(body: StepIn, session: ChangeSession):
 @router.patch("/steps/{step_id}", response_model=StepOut)
 def update_step(step_id: str, body: StepIn, session: ChangeSession):
     step = step_service.update(session, step_id, body.model_dump(exclude_unset=True))
-    return _step_out(session, step, _step_counts(node_service.list_nodes(session)))
+    return _step_out(session, step, _step_counts(session, node_service.list_nodes(session)))
 
 
 @router.put("/steps/order", response_model=list[StepOut])
 def reorder_steps(body: StepOrderIn, session: ChangeSession):
-    counts = _step_counts(node_service.list_nodes(session))
+    counts = _step_counts(session, node_service.list_nodes(session))
     return [_step_out(session, s, counts) for s in step_service.reorder(session, body.ids)]
 
 

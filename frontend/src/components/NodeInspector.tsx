@@ -43,7 +43,7 @@ import { PathEdgeSection } from './ScanPathsOnEdge'
 import { MoreMenu, type MenuItem } from './MoreMenu'
 import { Icon } from '../icons'
 import { cardEnergy, levelWarnings, minus, type CanvasEnergy } from '../cardEnergy'
-import { errorText, hartree } from '../util'
+import { errorText, hartree, stepOf } from '../util'
 import { useRequest, type Request } from '../commands'
 
 const SYSTEM_TAGS = new Set(['optimization-incomplete'])
@@ -609,11 +609,18 @@ function NodeTitle({
   )
 }
 
+/** What a node without a step of its own is in: none, or its group's (D348). */
+function noOwnStepLabel(node: Node, canvas: Canvas): string {
+  const inherited = stepOf({ step_id: null, group_id: node.group_id }, canvas.groups)
+  const step = canvas.steps.find((other) => other.id === inherited)
+  return step ? `From the group: ${step.name || 'Unnamed step'}` : 'No step'
+}
+
 /** The header's second line: status, branch, step, formula and counts. */
 function NodeMeta({ node, canvas }: { node: Node; canvas: Canvas }) {
   const isSpecies = node.kind === 'species'
   const branch = canvas.branches.find((other) => other.id === node.branch_id)
-  const step = canvas.steps.find((other) => other.id === node.step_id)
+  const step = canvas.steps.find((other) => other.id === stepOf(node, canvas.groups))
   return (
     <div className="node-meta">
       <span>
@@ -629,6 +636,7 @@ function NodeMeta({ node, canvas }: { node: Node; canvas: Canvas }) {
       {!isSpecies && step && (
         <span>
           Step <b>{step.name || 'Unnamed step'}</b>
+          {!node.step_id && ' (from the group)'}
         </span>
       )}
       <span>
@@ -970,7 +978,7 @@ function DetailsFields({
         <label className="field">
           <span>Step</span>
           <select value={node.step_id ?? ''} onChange={(event) => update({ step_id: event.target.value || null })}>
-            <option value="">No step</option>
+            <option value="">{noOwnStepLabel(node, canvas)}</option>
             {canvas.steps.map((step) => (
               <option key={step.id} value={step.id}>
                 {step.name || 'Unnamed step'}

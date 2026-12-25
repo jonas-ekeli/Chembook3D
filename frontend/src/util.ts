@@ -1,6 +1,11 @@
 // Small helpers shared by the app and its read-only copy (D79).
 
-import { ApiError, type StepFrame, type StepGrid } from './api'
+import { ApiError, type Group, type Node, type StepFrame, type StepGrid } from './api'
+
+/** D348, as `step_of` in services/steps.py: the node's own step, or else its group's. */
+export function stepOf(node: Pick<Node, 'step_id' | 'group_id'>, groups: Group[]): string | null {
+  return node.step_id ?? groups.find((group) => group.id === node.group_id)?.step_id ?? null
+}
 
 // A13: a pathway may end at a node it visited earlier, closing a catalytic cycle once.
 export function closesCycle(ids: string[]): boolean {

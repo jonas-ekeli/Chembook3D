@@ -48,6 +48,7 @@ from chembook3d.services.energies import (
     key_label,
 )
 from chembook3d.services.records import RecordError, get
+from chembook3d.services.steps import step_of_record
 
 Endpoint = Node | GroupNode
 
@@ -305,10 +306,11 @@ def extend(
         """The ways in to the first node along the arrows. As in a branch's pathway, an arrow
         from a later reaction step is the one that closes a catalytic cycle, not a way in
         (A13): the cycle is closed at the pathway's end."""
-        first = steps.get(transition_service.endpoint(session, path[0]).step_id or "")
+        start = transition_service.endpoint(session, path[0])
+        first = steps.get(step_of_record(session, start) or "")
         found = []
         for t, e in unvisited(ways(False, False)):
-            position = steps.get(e.step_id or "")
+            position = steps.get(step_of_record(session, e) or "")
             if first is None or position is None or position <= first:
                 found.append((t, e))
         return found
@@ -520,12 +522,12 @@ def branch_pathway(session: Session, branch_id: str) -> Extended:
         )
 
     starts = [m for m in members if not comes_in(m)] or members
-    start = min(starts, key=lambda n: (steps.get(n.step_id or "", 10**6), n.seq))
+    start = min(starts, key=lambda n: (steps.get(step_of_record(session, n) or "", 10**6), n.seq))
 
     lineage = branch_service.ancestors(branch)
 
     def position(end: Endpoint) -> int | None:
-        return steps.get(end.step_id or "")
+        return steps.get(step_of_record(session, end) or "")
 
     def leads_in(t: Transition) -> bool:
         source = transition_service.endpoint(session, t.source_id)
@@ -594,7 +596,7 @@ def _point(
 ) -> dict[str, Any]:
     value = energies.value(end.id, key, energy_type)
     is_node = isinstance(end, Node)
-    step = steps.get(end.step_id or "")
+    step = steps.get(step_of_record(session, end) or "")
     branch_id = end.branch_id if is_node else end.outgoing_branch_id
     return {
         "id": end.id,

@@ -64,6 +64,7 @@ from chembook3d.services import groups as group_service
 from chembook3d.services import nodes as node_service
 from chembook3d.services.layout import COLUMN_WIDTH
 from chembook3d.services.records import RecordError, finite
+from chembook3d.services.steps import step_of_record
 from chembook3d.services.warnings import OPTIMIZATION_INCOMPLETE
 
 OPTIMIZATION_TYPES = levels.OPTIMIZATION_TYPES
@@ -2488,7 +2489,7 @@ def _new_node(
         node.pos_x = derived_from.pos_x + node_service.DERIVED_NODE_OFFSET
         node.pos_y = derived_from.pos_y + node_service.DERIVED_NODE_OFFSET
         # Like a coordinate edit (ID-5), the derived node keeps its place in the mechanism.
-        node.step_id = derived_from.step_id
+        node.step_id = step_of_record(session, derived_from)  # D348
         node.branch_id = derived_from.branch_id
         node.view_rotation = derived_from.view_rotation
         node.canvas_id = derived_from.canvas_id  # D193
