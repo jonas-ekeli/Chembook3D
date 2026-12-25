@@ -6,6 +6,39 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- The energy on **+ Next**, **+ Before**, **Continue with** and **Start before** is now the one the
+  profile shows after the click (A247). In a catalytic cycle a button could be off by the whole
+  reaction energy. Buttons of a pathway whose arrow was deleted are removed, and building stays on
+  when Claude changes a saved profile. Pull and restart.
+- A group member with no step of its own now counts in its group's step: step counts, the "No step"
+  filter, the command palette, the panels and pathways no longer treat it as having none, and
+  members that leave a group, or whose group is dissolved, keep its step (D348). Pull and restart.
+- Finding gaps no longer mixes a paper's mechanism with your own (D347). Nodes made from a paper, with
+  nothing computed on them, are left out when Claude looks for missing steps and partners, and the
+  answer says so. A mechanism split over boxes is followed as one, and side paths with the same
+  steps stay apart.
+- Gap finding matches structures more strictly (A249). Charge and multiplicity count for IRC ends too,
+  every conformer of a group is compared, and the optimized end of an IRC decides over the path's
+  last point. Claude is asked only for the edges a transition state lacks, never lowers an edge you
+  accepted, never marks a node of yours as a guess, and does not make an IRC end a node twice. The
+  search is also several times faster on large molecules. Pull and restart.
+- Coordinates read from a paper say when they may be wrong or incomplete (D346). A set broken by an
+  unreadable line, a page or a column is doubted on both sides, and so are gaps in the printed atom
+  numbers, a number above it that is not its atom count, coordinates in bohr and elements guessed
+  from PDB atom names. Titles such as TS1 and TS2 at the tops of pages are no longer taken for
+  page headers, which could join two structures into one. Minus signs that a PDF holds as another
+  character or apart from their number are read, there and when a reported energy is looked for on
+  its page, and changing only the note of a reported value no longer marks it as checked by you.
+  Nodes made before are unchanged: ask Claude to list the file's sets again if in doubt. Pull and
+  restart.
+- Saga jobs are kept track of in five cases where they could be lost or mistaken (D345). A second
+  try at a minimum that became another structure no longer replaces a first one with the right
+  bonds, and nothing replaces a geometry that an IRC on the node was run from. A job that Slurm
+  starts again after a node failure stays in the budget and in the count of jobs at once. When the
+  reply to a submission is lost, Claude is told to ask again in a few minutes instead of giving the
+  job up, and when only the receipt could not be written, for example because the disk is full, the
+  answer names the Slurm job instead of saying that nothing was submitted. Pull, install the Saga
+  helper again, log out of the servers, and restart.
 - Comparing structures no longer says that a small molecule exchanged hydrogens when it bound (A246).
   Its atoms were paired by position, so an ethylene could seem to swap hydrogens between its two
   carbons, and a sum of species was doubted for how far apart its parts lie. When Claude records a
