@@ -6,6 +6,14 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- The app says when a Saga minimum became another structure (D342). It compares the bonds with the
+  geometry the work started from and names those that formed or broke, with both lengths, in the
+  check, the calculation's notes and what Claude is told; Claude then compares it with the nodes
+  beside it instead of preparing its single point right away. It is a notice: a minimum is verified
+  as before. A submission refused for the budget no longer speaks of reconnecting, a transition
+  state no longer warns about the geometry of its own constrained pre-optimization's frequency job,
+  and Claude need not name cores and hours for a transition-state job on Saga. Pull, log out of the
+  servers, and restart.
 - Saga results that belong on a node now get there (D336). The retry of a transition-state or
   minimum job imports like the job it retries. When a minimum slipped into another structure,
   the second try takes over the node's geometry, the first one's calculations stay beside it, and

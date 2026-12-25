@@ -422,7 +422,7 @@ Routes for all of these are in `api/pathway.py`.
 - D162 W-SPIN: the parsers keep ⟨S²⟩ in `printed` under `parsers.common.S2`, `S2_AFTER`, `S2_IDEAL`. `services/spin.py` judges it against S(S+1), also for the calculation's own warning and the import preview. `CalculationOut.spin` shows it. Repair `spin_values`.
 - D245 W-ML-THERMO: `NodeEnergies.value` adds `machine_learned_thermo_issue` last to the check of an H, G or G_qh value (not n/a) whose `thermo_source` is at a level whose program is in `MACHINE_LEARNED_THERMO` (MACE). Not in the node's own warnings. Tests: `tests/test_ml_thermo.py`.
 - `warnings.node_warnings` checks the latest frequency job at each composite level (`NodeEnergies.frequency_jobs`), naming the level.
-- D299: `warnings.node_warnings` leaves out the own warnings of every optimization in `warnings.superseded` (all but `levels.node_geometry_optimization`, once the node's geometry came from a free one). `NodeEnergies._geometry_issues` adds W-CONSTRAINED and W-GEOM (`levels.off_node_geometries`, shared with the calculation's own W-GEOM) to a value's check. `cardEnergy.ts` keeps the value's `issues`; `cardWarnings`/`levelWarnings` add its W-CONSTRAINED, W-GEOM, W-TERM and W-SPIN to the card's ⚠ and the panel's header. Tests: `tests/test_pre_optimization.py` (T-EN-63), `frontend/tests/card-warnings.test.mjs`.
+- D299: `warnings.node_warnings` leaves out the own warnings of every optimization in `warnings.superseded` (all but `levels.node_geometry_optimization`, once the node's geometry came from a free one). `NodeEnergies._geometry_issues` adds W-CONSTRAINED and W-GEOM (`levels.off_node_geometries`, shared with the calculation's own W-GEOM) to a value's check. D342: `levels.frequency_of_held` keeps W-GEOM off a frequency job at a held optimization's end beside the node's geometry. `cardEnergy.ts` keeps the value's `issues`; `cardWarnings`/`levelWarnings` add its W-CONSTRAINED, W-GEOM, W-TERM and W-SPIN to the card's ⚠ and the panel's header. Tests: `tests/test_pre_optimization.py` (T-EN-63), `frontend/tests/card-warnings.test.mjs`.
 - `Canvas.tsx`'s group head shows its members' warnings (`memberWarnings`).
 
 ### Counterpoise and ONIOM (D161)
@@ -1053,7 +1053,12 @@ The cloud brief these once fed ended with D318c; the local recipe uses the same 
   take the parent's basis set, `_parent_basis`, A199) and writes the verdict
   (`_shown` drops the frequency geometry) to the notes and the import marker (`_write_marker`);
   `_verdict_follow_up` says what is left (for a TS child that is not verified,
-  `_ts_follow_up` with `_starts_left`, D338). `verify_saga_node_result`
+  `_ts_follow_up` with `_starts_left`, D338). D342, FR-SSH-57: `_verdict_on` runs the check for
+  both the import and a check again, and `saga_slip.say_bonds` adds the bonds a minimum changed
+  since its work started (`work_start`: the job's input, a retry's or displaced rerun's first job;
+  `structure_compare.changed_bonds`, the rule of `compare`) as `changed_bonds` and in the reason;
+  `saga_slip.follow_up` is then the next step. A notice: `verified` is not touched. Tests:
+  T-SSH-78. `verify_saga_node_result`
   (`/attempts/{attempt}/verify`, `VerifyIn`) checks again; `BondIn` on `PrepareTSIn` stores a
   child's named bonds. A bond outside the molecule is refused by `_check_further_bonds` (preparing)
   and `_refuse_unknown_atoms` (checking again, from the verdict's `unknown_atoms`; D333b).
@@ -1159,7 +1164,9 @@ The cloud brief these once fed ended with D318c; the local recipe uses the same 
 - The local preparation pilot (D266, FR-SSH-19) connects `api/hpc_jobs.py` and
   `api/live.py` to the keeper's fixed SSH subsystem. `remote/job_pilot.py` validates
   files, applies an optional one-distance freeze to the linked optimization step,
-  guards the one-time submission in SQLite and records the receipt.
+  guards the one-time submission in SQLite and records the receipt. D342: a refusing keeper reply
+  says whether the connection or the reply was `lost` (`Keeper._answer`, `saga_access._lost`,
+  `client.KeeperError.lost`); only then does `hpc_jobs._call` speak of reconnecting.
   `remote/preopt_modes.py` inspects the attributed pre-optimization result.
   `remote/checkpoint_ts.py` compares the formatted checkpoint geometry and electronic
   state with the parent result and validates the receiving TS input. See the scientific

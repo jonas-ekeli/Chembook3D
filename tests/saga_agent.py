@@ -234,10 +234,10 @@ class Agent:
                 await self._not_verified(task, last)
         elif last["kind"] == "parent" and last.get("freeze"):
             await self._ts_child(task, last)
+        elif "it may be another structure than the node" in (last.get("verdict") or ""):
+            await self._slip(task, last)
         elif not last.get("verified"):
             await self._not_verified(task, last)
-        elif last["kind"] == "parent" and (changed := await self._slipped(task, last)):
-            await self._slip(task, last, attempts, changed)
         else:
             await self._prepare(task, "prepare_saga_node_sp", attempt=last["attempt"])
 
@@ -279,8 +279,6 @@ class Agent:
             parent_attempt=parent,
             mode_index=mode["mode_index"],
             output_sha256=looked["output_sha256"],
-            cores=40,
-            hours=24,
             bonds=task.bonds,
         )
 
@@ -350,22 +348,16 @@ class Agent:
 
     # ---------- a minimum that ended as another structure (D280) ----------
 
-    async def _slipped(self, task: Task, last: dict) -> list[dict]:
-        """The bonds that formed or broke between the guess and the imported minimum."""
-        guess = _xyz_of(self.log, f"{task.name}.xyz")
-        found = await self.call(
-            "compare_structures", a={"xyz": guess, "label": "guess"}, b={"node_id": task.node_id}
-        )
-        if not found.ok:
-            return []
-        changes = found.data.get("changes") or found.data
-        return [*changes.get("formed", []), *changes.get("broken", [])]
-
-    async def _slip(self, task: Task, last: dict, attempts: list[dict], changed: list) -> None:
-        """Once more as the request's second parent, from the original guess; then report."""
-        parents = [a for a in attempts if a["kind"] == "parent" and not a.get("retry_of")]
-        if len(parents) > 1:
-            task.stopped = f"The minimum slipped twice: {changed}"
+    async def _slip(self, task: Task, last: dict) -> None:
+        """What the follow-up allows first: once more as the request's second parent, from the
+        original guess; else the agent reports."""
+        checked = await self.saga("verify_saga_node_result", attempt=last["attempt"])
+        if not checked.ok:
+            self._stop_or_wait(task, checked)
+            return
+        allowed = checked.data["follow_up"]
+        if "the request's second parent, from the original guess" not in allowed:
+            task.stopped = f"{checked.data['reason']}. {allowed}"
             return
         seed = {
             "source": "the node's original guess",

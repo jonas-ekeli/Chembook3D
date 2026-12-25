@@ -235,6 +235,15 @@ def at_held_beside(
     )
 
 
+def frequency_of_held(calculation: Calculation, node: Node, tolerance: float) -> bool:
+    """D309, D342: a frequency job that belongs to a held optimization kept beside the node's
+    geometry (a Saga constrained parent), whatever else the node holds: it is at that
+    optimization's end, as it should be, not astray on the node."""
+    return _unheld_frequency(calculation) and at_held_beside(
+        calculation, held_optimizations(node), node, tolerance
+    )
+
+
 def geometry_sources(node: Node) -> list[Calculation]:
     """D100: the calculations a geometry level comes from, oldest first: the node's
     optimizations (D157: never a held one). D204: a node with none, whose optimization was run

@@ -139,7 +139,8 @@ class Confirmation:
     preview: str | None = None
     result: Any = None
     error: str | None = None
-    crashed: bool = False  # failed on an unexpected error, not on the app's refusal
+    # failed on an unexpected error or a lost reply, not on the app's refusal
+    crashed: bool = False
     finished: float | None = None
     unasked: bool = False  # D223: Claude's own record, deleted without asking while it works alone
     # D303d (Q133 c): named ways the person picks one of in the dialog; Claude may suggest one,
@@ -402,7 +403,7 @@ class ConfirmationOut(BaseModel):
     seconds_left: float
     result: Any = None
     error: str | None = None
-    crashed: bool = False  # an unexpected error, so part of it may have been done
+    crashed: bool = False  # an unexpected error or a lost reply: part of it may be done
     unasked: bool = False
     choices: list[ChoiceOut] | None = None  # the person picks one in the dialog
     suggested: str | None = None  # Claude's suggestion among them, if any
@@ -1245,6 +1246,7 @@ async def _run(app: ASGIApp, state: LiveState, found: Confirmation) -> None:
         if done:
             found.result = response.json() if response.content else None
         else:
+            found.crashed = response.status_code == 504  # D342: a submission's reply was lost
             try:
                 found.error = str(response.json().get("detail"))
             except ValueError:

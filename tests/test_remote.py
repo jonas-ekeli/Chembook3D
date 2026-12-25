@@ -1538,6 +1538,9 @@ def test_enrolled_saga_minimum_requires_review_and_recovers_one_receipt(
             status, submitted = await decide("confirm")
             assert status == ("failed" if drop_reply else "done"), submitted.content
             assert submitted.is_error == drop_reply
+            assert ("after reconnecting" in submitted.content[0].text) == drop_reply  # D342
+            assert ("it did not finish" in submitted.content[0].text) == drop_reply
+            assert "the app refused" not in submitted.content[0].text
             follow_up = {"server_id": "saga", "job_id": "72410", "path": stage_path}
             for repeat in (False, True):
                 if repeat:
@@ -2242,6 +2245,11 @@ def test_preoptimization_checkpoint_to_ts_through_mcp(at_work, saga, config_dir,
                 {**args, **selection, "mode_index": 1, "output_sha256": "0" * 64},
             )
             assert stale.is_error
+            unsized = {**source, "mode_index": 1, "output_sha256": evidence["output_sha256"]}
+            told = await bridge.call(
+                "prepare_ts_from_preoptimization", {"server_id": "saga", **unsized, "cores": 2}
+            )
+            assert told.is_error and "Give cores and hours: the local" in told.content[0].text
             child = await result(
                 "prepare_ts_from_preoptimization", **source, **selection, mode_index=1
             )
@@ -3204,8 +3212,6 @@ def test_saga_node_parent_prepared_before_d302_keeps_its_one_pair(at_work, saga,
                 "prepare_ts_from_preoptimization",
                 **body,
                 output_sha256=modes["output_sha256"],
-                cores=40,
-                hours=24,
             )
             assert child["freeze"] == [[1, 2]]
 
@@ -4403,8 +4409,6 @@ def test_saga_node_ts_is_verified_then_its_single_point_prepared(at_work, saga, 
                 parent_attempt=parent["attempt"],
                 mode_index=1,
                 output_sha256=modes["output_sha256"],
-                cores=40,
-                hours=24,
                 bonds=outside,
             )
             child = await result(
@@ -4412,8 +4416,6 @@ def test_saga_node_ts_is_verified_then_its_single_point_prepared(at_work, saga, 
                 parent_attempt=parent["attempt"],
                 mode_index=1,
                 output_sha256=modes["output_sha256"],
-                cores=40,
-                hours=24,
                 bonds=bonds,
             )
             also = "Also checked on the imaginary mode when it ends: atoms 1 and 2 breaks"
@@ -4740,8 +4742,6 @@ def test_saga_constrained_parent_is_held_beside_and_its_ts_child_continues_it(
                 parent_attempt=parent["attempt"],
                 mode_index=1,
                 output_sha256=modes["output_sha256"],
-                cores=40,
-                hours=24,
             )
             status, _ = await _review_saga_node(http, bridge, child, True, [])
             assert status == "done"
@@ -4952,7 +4952,7 @@ def test_saga_node_jobs_go_unattended_within_the_budget_and_the_person_stops_the
                 )
             text = answer.content[0].text
             assert "allows 1 node jobs at once and 1 are in flight" in text, text
-            assert "set-budget 1 4000" in text
+            assert "set-budget 1 4000" in text and "reconnecting" not in text  # D342
 
             # D312e: Pause, Resume and Stop all: the person's, from the page only
             agent = {**ORIGIN, CLIENT_HEADER: AGENT}
@@ -5096,8 +5096,6 @@ def test_saga_node_import_never_writes_part_of_a_file(at_work, saga, monkeypatch
                 parent_attempt=parent["attempt"],
                 mode_index=1,
                 output_sha256=modes["output_sha256"],
-                cores=40,
-                hours=24,
                 bonds=[{"atoms": [1, 2], "change": "breaks"}],
             )
             status, _ = await _review_saga_node(http, bridge, child, True, ["atoms 1 and 2 breaks"])

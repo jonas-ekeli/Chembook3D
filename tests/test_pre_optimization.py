@@ -298,6 +298,22 @@ def test_a_replaced_held_optimization_warns_at_its_level_only(open_client):
     check = shown["values"][node_id]["check"] or {"issues": []}
     assert not {"W-CONSTRAINED", "W-GEOM"} & {i["code"] for i in check["issues"]}
 
+    # T-SSH-78, D342: a frequency job at the held one's end (a Saga constrained parent's) is that
+    # optimization's, linked to it or not; one at a structure of its own still warns.
+    def frequency_warns(rows, linked: bool) -> bool:
+        with open_client.app.state.investigation.sessions.begin() as session:
+            pre, dft, freq = session.get(Node, node_id).calculations
+            assert pre.constraints and freq.type == "frequency"
+            freq.geometry = [[a[0], *a[2:]] for a in rows]
+            freq.geometry_source = pre if linked else None
+        on_node = "W-GEOM" in codes(node(open_client, node_id)["warnings"])
+        assert on_node == ("W-GEOM" in codes(calculations(open_client, node_id)[2]["warnings"]))
+        return on_node
+
+    assert not frequency_warns(PRE_END, linked=True)
+    assert not frequency_warns(PRE_END, linked=False)
+    assert frequency_warns(OTHER, linked=False)
+
 
 def test_only_the_optimization_the_node_geometry_came_from_warns_on_the_node(open_client):
     planned = open_client.post("/api/nodes", json={"label": "A", "xyz": xyz(GUESS)}).json()
