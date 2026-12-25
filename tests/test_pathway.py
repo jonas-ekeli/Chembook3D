@@ -191,10 +191,15 @@ def test_steps_are_created_renamed_reordered_and_deleted(open_client):
     changes = [e for e in history(open_client, assigned["id"]) if e["field"] == "step_id"]
     assert changes[0]["old_value"] == first["id"] and changes[0]["new_value"] is None
 
-    # D348: a member without a step of its own counts in its group's; dissolving keeps it.
+    # D348: a member without a step of its own counts in its group's, and leaves with it.
     plain, own = node(open_client), node(open_client, step_id=second["id"])
-    group = post(open_client, "/groups/reconnect", {"member_ids": [plain["id"], own["id"]]})
+    taken = node(open_client)["id"]
+    members = {"member_ids": [plain["id"], own["id"], taken]}
+    group = post(open_client, "/groups/reconnect", members)
     patch(open_client, f"/groups/{group['id']}", {"step_id": second["id"]})
+    open_client.delete(f"/api/groups/{group['id']}/members/{taken}")
+    assert get(open_client, f"/nodes/{taken}")["step_id"] == second["id"]
+    open_client.delete(f"/api/nodes/{taken}")
     assert get(open_client, "/steps")[0]["node_count"] == 2
     assert get(open_client, "/canvas")["steps"][0]["node_count"] == 2
     post(open_client, f"/groups/{group['id']}/dissolve", {"restore_branches": True}, status=204)
