@@ -1001,7 +1001,10 @@ The cloud brief these once fed ended with D318c; the local recipe uses the same 
   into the file's current watch part, and `_looked` lets a result imported meanwhile stand;
   `_failed` keeps an unexpected error on its own entry; `gives_up` (start or submission, wall time,
   `STALE`) is also `saga_carry.unfinished`'s limit (D322b); `_renew` remembers only
-  `saga_lease.Elsewhere` (D322e).
+  `saga_lease.Elsewhere` (D322e). D337, FR-SSH-55: `_by_slurm` asks Slurm (`hpc_jobs._node_status`
+  with `slurm`) when the log does not say how the job ended; `slurm` in the watch part keeps what
+  Slurm said and a digest of the log until the next look. `saga_job.last_start` finds the start
+  that counts in a log with two.
   Its keeper calls run with `client.QUIET`, which marks them `watch` so `Keeper.quietly` leaves
   the idle time as it was (keeper `PROTOCOL` 9). D312d: `api/live.ChangeTracker` sets `client.QUIET` for every request with the agent header too, so nothing the agent asks counts as use; in the keeper, `quietly` sets its own `_QUIET` for that request and every `session.used` goes through `_use`, which skips quiet requests (the person's use meanwhile still counts). `keep_going.wait_for_jobs` reads
   `saga_watch.jobs`; A222: what Claude is told is short: `saga_watch.ended_text` is one line per
@@ -1052,7 +1055,9 @@ The cloud brief these once fed ended with D318c; the local recipe uses the same 
   `test_saga_node_ts_is_verified_then_its_single_point_prepared` in `tests/test_remote.py`.
 - What ended a Saga node job and its one retry (D272c, FR-SSH-29): in the helper,
   `classify_failure` (`log_ending`, `output_steps`, `optimization_step`) and `node_failure`
-  (operation `node_failure`), `prepare_node_retry` (`last_point`, `same_geometry`,
+  (operation `node_failure`), `ending_by_slurm` with `SLURM_ENDED` (D337: the class by Slurm's state
+  first, used by the watcher too; `node_status` gives that state when asked with `slurm`, keeper
+  PROTOCOL 23), `prepare_node_retry` (`last_point`, `same_geometry`,
   `checkpoint_atoms`); retries are kept in the request's `retries` and left out of `started`,
   and a TS child retry stages the retried child's own checkpoint at submission.
   `saga_access.node_job` checks the failure report and `check_retry_preview` the retry. In

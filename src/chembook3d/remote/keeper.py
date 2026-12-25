@@ -80,8 +80,10 @@ def _download_destination(folder: Path, name: str) -> Path:
 # (saga_node_pause, D312e); 21: the archive script's `ArchiveReport` report, `link` on listed
 # links, and `place`, a file from this computer created as a new file with new folders (D315);
 # 22: node preparations and jobs name the acting computer and investigation (`lease`), and the
-# Saga lease's Take over, renewal, Hand over, status and attempt list (saga_node_lease, D320c-d)
-PROTOCOL = 22
+# Saga lease's Take over, renewal, Hand over, status and attempt list (saga_node_lease, D320c-d);
+# 23: a node job's status with Slurm's state when asked for, and the failure class node_failure
+# (D337)
+PROTOCOL = 23
 KEEPER_FILE = "keeper.json"
 KNOWN_HOSTS = "known_hosts"
 LOG_FILE = "keeper.log"

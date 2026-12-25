@@ -171,7 +171,7 @@ def install_helper(root):
         or private.stat().st_mode & 0o022
     ):
         raise ValueError("Choose a user-owned, non-writable-by-others helper directory.")
-    atomic_write(private / "saga_prepare.py", read_file(Path(__file__)))
+    atomic_write(private / "saga_prepare.py", read_file(Path(__file__), FILE_LIMIT))
     return private
 
 
@@ -2642,19 +2642,28 @@ ORIENTATION = re.compile(r"^ +(Input|Standard) orientation: *$", re.M)
 GEOMETRY_MATCH = 2e-4  # Å between any two atoms; the output prints six decimals
 
 
+def last_start(log, job_id):
+    """The match of the log's last start line when every one names this job, else None: Slurm
+    starts a job whose node failed again under its own ID, perhaps in the same log (D337)."""
+    starts = list(STARTED.finditer(log))
+    return starts[-1] if starts and {m.group(1) for m in starts} == {job_id} else None
+
+
 def log_ending(log, job_id):
-    """What the wrapper log says ended the job: (ending, evidence)."""
-    if STARTED.findall(log) != [job_id]:
-        return "unknown", "The wrapper log does not name this job once."
+    """What the wrapper log says ended the job's last start: (ending, evidence)."""
+    start = last_start(log, job_id)
+    if start is None:
+        return "unknown", "The wrapper log does not name this job alone."
     ending, evidence = "running", "The wrapper log has no end yet."
-    for line in log.splitlines():
+    for line in log[start.end() :].splitlines():
         text = line.strip()
         marker = SLURM_CANCEL.search(line)
         if marker and marker.group(1) == job_id:
             if "DUE TO TIME LIMIT" in line.upper():
                 return "wall_time", text
-            ending, evidence = "cancelled", text
-        elif text == "Job was cancelled." and ending != "cancelled":
+            failed = "DUE TO NODE FAIL" in line.upper()
+            ending, evidence = "node_failure" if failed else "cancelled", text
+        elif text == "Job was cancelled." and ending not in ("cancelled", "node_failure"):
             ending, evidence = "cancelled", text
         elif re.search(r"\boom[-_ ]kill", text, re.I) and ending == "running":
             ending, evidence = "crash", text
@@ -2663,6 +2672,40 @@ def log_ending(log, job_id):
         ):
             ending, evidence = "ended", text
     return ending, evidence
+
+
+# D337: Slurm's states of a job that is over, each with the class of one whose wrapper log does
+# not say how it ended. `unknown` is never retried: a time limit is a wall-time stop only when
+# the log says so, as before.
+SLURM_ENDED = {"CANCELLED": "cancelled", "NODE_FAIL": "node_failure", "BOOT_FAIL": "node_failure",
+               "OUT_OF_MEMORY": "crash", "FAILED": "crash", "TIMEOUT": "unknown",
+               "DEADLINE": "unknown", "PREEMPTED": "unknown", "COMPLETED": "unknown"}  # fmt: skip
+# What a log says that Slurm may know better: no end, or a line Slurm also writes before it
+# starts the job again
+ASK_SLURM = ("running", "node_failure", "cancelled", "crash")
+
+
+def ending_by_slurm(ending, state):
+    """D337: how a job ended, by Slurm's state first and what its wrapper log says (`ending`,
+    one of ASK_SLURM) second: `running` while Slurm has it waiting or running, also after a line
+    that its node failed; the log's own ending when Slurm cannot say."""
+    if state in IN_FLIGHT:  # a cancelled job is COMPLETING for a moment
+        return ending if (ending, state) == ("cancelled", "COMPLETING") else "running"
+    if state not in SLURM_ENDED:
+        return ending
+    known = SLURM_ENDED[state]
+    lost = (ending, state) in (("node_failure", "COMPLETED"), ("cancelled", "PREEMPTED"))
+    if ending == "running" or known in ("cancelled", "node_failure") or lost:
+        return known
+    return ending
+
+
+def ask_slurm(job_id, ending, evidence):
+    """`ending_by_slurm` for a job as it is now: (class, evidence naming Slurm's state)."""
+    state = slurm_state(job_id)
+    if state not in IN_FLIGHT and state not in SLURM_ENDED:
+        return ending, evidence
+    return ending_by_slurm(ending, state), "Slurm says " + state + ". " + evidence
 
 
 def output_steps(text):
@@ -2688,9 +2731,10 @@ def optimization_step(record):
 def classify_failure(log, job_id, output, record):
     """D272c: (class, evidence) for an ended node job from its wrapper log and copied-back
     output (None when not copied back). Classes: completed, wall_time, wall_time_no_output,
-    cancelled, unconverged, scf_failure, crash, unknown; running while it has not ended."""
+    cancelled, node_failure, unconverged, scf_failure, crash, unknown; running while it has not
+    ended."""
     ending, evidence = log_ending(log, job_id)
-    if ending in ("unknown", "running", "cancelled", "crash"):
+    if ending in ("unknown", "running", "cancelled", "node_failure", "crash"):
         return ending, evidence
     if ending == "wall_time":
         return ("wall_time" if output is not None else "wall_time_no_output"), evidence
@@ -2796,7 +2840,8 @@ def with_input(root, record):
 
 def node_failure(control, root, record):
     """D272c: the class of an ended node job, its evidence and whether it may be retried; a
-    person's Stop is `cancelled`, a stop to salvage `salvaged` (D303e). A wall-time stop with
+    person's Stop is `cancelled`, a stop to salvage `salvaged` (D303e). A log with no end, or
+    none at all, is read with Slurm's own state (D337). A wall-time stop with
     no output copied back gets its time-limit copy here (A220): then `copy` names it, and a
     scan past its top in it has `top` and is not retried."""
     record = with_input(root, record)
@@ -2818,6 +2863,12 @@ def node_failure(control, root, record):
         return {"class": "cancelled", "evidence": "Stopped in Chembook at " + str(stop["at"])
                 + " (scancel " + outcome["job_id"] + ").", "retry": False,
                 "job_id": outcome["job_id"]}  # fmt: skip
+    if wrapper_log(root, record) is None:
+        found, evidence = ask_slurm(outcome["job_id"], "running", "It has no wrapper log, so it "
+                                    "was not seen to start.")  # fmt: skip
+        if evidence.startswith("Slurm says"):
+            return {"class": found, "evidence": evidence, "retry": False,
+                    "job_id": outcome["job_id"]}  # fmt: skip
     files = attempt_results(root, record)
     try:
         log = files[".log"].decode("utf-8")
@@ -2825,6 +2876,8 @@ def node_failure(control, root, record):
     except UnicodeDecodeError:
         raise ValueError("The wrapper log or output is not text.") from None
     found, evidence = classify_failure(log, outcome["job_id"], output, record)
+    if log_ending(log, outcome["job_id"])[0] in ASK_SLURM:
+        found, evidence = ask_slurm(outcome["job_id"], found, evidence)
     extra = {}
     if found == "wall_time_no_output":  # A220: the run directory's output, copied once
         copy, why_not = time_limit_copy(control, root, record)
@@ -3953,8 +4006,9 @@ def job_times(root, record, job_id):
     log = wrapper_log(root, record)
     if log is None:
         return queued is None, None, None
-    start = wrapper_start(log[0]) if STARTED.findall(log[0]) == [job_id] else None
-    if log_ending(log[0], job_id)[0] in ("running", "unknown"):
+    once = STARTED.findall(log[0]) == [job_id]  # started twice: its log does not end the charge
+    start = wrapper_start(log[0]) if once else None
+    if not once or log_ending(log[0], job_id)[0] in ("running", "unknown"):
         return queued is None, start, None
     return False, start, log[1]
 
@@ -4479,13 +4533,14 @@ def scratch_root(control):
 
 def work_space(log, job_id, stem):
     """The run directory the wrapper log names for this job (its `Work space:` line), as
-    parsers/saga_job.py reads it: the log names the job once, its JobName is the attempt's
-    stem and the directory is absolute, normalized and named `<job ID>-<stem>`."""
+    parsers/saga_job.py reads it, after the job's last start: the log names this job only, its
+    JobName is the attempt's stem and the directory is absolute, normalized and named
+    `<job ID>-<stem>`."""
     text = log.replace("\r\n", "\n")
-    starts = list(STARTED.finditer(text))
-    if [m.group(1) for m in starts] != [job_id]:
-        raise ValueError("The wrapper log does not name this attempt's Slurm job once.")
-    lines = text[starts[0].end() :].splitlines()
+    start = last_start(text, job_id)
+    if start is None:
+        raise ValueError("The wrapper log does not name this attempt's Slurm job alone.")
+    lines = text[start.end() :].splitlines()
     names = [line[len("JobName: ") :] for line in lines if line.startswith("JobName: ")]
     if not names:
         raise ValueError("The job has not started yet: its wrapper log names no job name.")
@@ -5076,6 +5131,8 @@ def node_operation(request, policy):
         keys = keys | {"purpose", "signature"}
     elif operation == "salvage_node":  # D303e: signed, as the person approved it
         keys = keys | {"exception", "signature"}
+    elif operation == "node_status" and request.get("slurm") is True:  # D337
+        keys = keys | {"slurm"}
     elif operation not in ("node_status", "node_failure"):
         raise ValueError("Unsupported node operation.")
     if set(request) != keys:
@@ -5127,6 +5184,9 @@ def node_operation(request, policy):
         "detail": None,
     }
     stored = saved_outcome(paths["receipt"], paths["submit_claim"])
+    if "slurm" in request:  # D337: what Slurm says of the job now, for a log with no end
+        known = stored is not None and stored["state"] == "submitted"
+        reply["slurm_state"] = slurm_state(stored["job_id"]) if known else "UNKNOWN"
     if stored is not None:
         return {**reply, **stored}
     check_root(root)

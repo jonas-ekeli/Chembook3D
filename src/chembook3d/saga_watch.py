@@ -7,9 +7,10 @@ folder. While the app is open, "Work on its own" is on for the attempt's
 investigation and the keeper's Saga login is live, the app looks at each followed attempt every
 `EVERY` (30 minutes): the helper's status operation confirms the receipt, and the wrapper log in
 the attempt's submission folder, read through the pilot's scoped reads, says whether the job has
-started or ended (`parsers/saga_job.py`). A job that completed with a normally terminated output
-copied home is imported into its node through the ordinary Saga import (D271e). Nothing is
-submitted, cancelled or changed on Saga: these are status reads.
+started or ended (`parsers/saga_job.py`); while it says no end, Slurm is asked (D337). A job that
+completed with a normally terminated output copied home is imported into its node through the
+ordinary Saga import (D271e). Nothing is submitted, cancelled or changed on Saga: these are status
+reads.
 
 The keeper is told the reads are the watcher's (`client.QUIET`), so they do not count as use: the
 login still ends after the idle time (A69), and with no login the watcher pauses until the person
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import sys
 from collections.abc import Callable
@@ -34,7 +36,8 @@ from chembook3d.remote import saga_prepare
 EVERY = 30 * 60.0  # seconds between looks at one followed job (D272g, Q115)
 TICK = 60.0  # seconds between the watcher's looks at whether a check is due
 # A job not seen to end is given up on this long after its wall time could have passed, counted
-# from its start, or from its submission while it was never seen running (`gives_up`).
+# from its start, or from its submission while it was never seen running (`gives_up`), unless
+# Slurm still has it waiting or running (`_by_slurm`, D337).
 STALE = 7 * 24 * 3600.0
 MAX_HOURS = float(saga_prepare.RESOURCE_BOUNDS["hours"][1])  # A205: a wall time not recorded
 ACTIVE = ("submitted", "queued", "running")  # followed; "ended" is not
@@ -113,8 +116,10 @@ def follow(attempt: str, record: dict, job_id: str, *, unattended: bool = False)
         "started": None,  # when it began to run, once a look saw it running (`_started`)
         "computer": saga_lease.computer()["name"],  # D320b: shown in the node's handover note
         "state": "submitted",
-        "ending": None,  # completed, timed_out, cancelled, abnormal or unknown
+        # completed, timed_out, cancelled, node_failure, out_of_memory, abnormal or unknown
+        "ending": None,
         "evidence": None,
+        "slurm": None,  # D337: Slurm said it was over, and what its log then held
         "imported": None,  # the calculations the output became
         "import_error": None,
         "failure": None,  # D272c: the helper's class of an ending that did not import
@@ -271,9 +276,10 @@ def _hours(record: dict | None) -> float | None:
 
 
 def gives_up(watch: dict, record: dict | None) -> datetime | None:
-    """When a followed job not seen to end is given up on: its start, or its submission while it
-    was never seen running, plus the wall time of its prepared record, plus `STALE`. None while
-    neither time is known (recovered from Saga and not seen running yet)."""
+    """When a followed job not seen to end is given up on, if Slurm does not say that it still
+    waits or runs (D337): its start, or its submission while it was never seen running, plus the
+    wall time of its prepared record, plus `STALE`. None while neither time is known (recovered
+    from Saga and not seen running yet)."""
     since = _when(watch.get("started")) or _when(watch.get("submitted"))
     if since is None:
         return None
@@ -375,8 +381,12 @@ def ended_text(entry: dict) -> str:
         "timed_out": "hit its wall-time limit",
         "cancelled": "was cancelled",
         "abnormal": "ended without a normally terminated output",
+        "node_failure": "was lost when its node failed; nobody cancelled it",
+        "out_of_memory": "ran out of memory",
     }.get(str(ending), "ended, cause unknown")
-    evidence = f" (wrapper log: {entry['evidence']})" if entry.get("evidence") else ""
+    found = str(entry.get("evidence") or "")
+    source = "" if found.startswith("Slurm says") else "wrapper log: "
+    evidence = f" ({source}{found})" if found else ""
     if failure and failure.get("top"):  # A220: its output came back by the time-limit copy
         return (
             f"{job} {what}; the helper copied its output from the run directory "
@@ -390,10 +400,12 @@ def ended_text(entry: dict) -> str:
             f"({failure['evidence']}). Retry once: retry_saga_node_job on this attempt"
         )
     if failure:
+        lost = failure["class"] == "node_failure"  # D337
+        whose = "Whether to run it again is the person's call. " if lost else ""
         return (
             f"{job} {what}{evidence}; class {failure['class'].replace('_', ' ')} "
             f"({failure['evidence']}), not retried (D272c), never resubmit. "
-            "Report it and stop this node"
+            f"{whose}Report it and stop this node"
         )
     return f"{job} {what}{evidence}. Read it with check_server_job; never resubmit"
 
@@ -570,9 +582,85 @@ async def _import(investigation, entry: dict) -> dict:
     )
 
 
+# D337: what a wrapper log says of the end, as the helper's `ending_by_slurm` takes it
+_LOG_ENDINGS = {
+    None: "running",
+    "cancelled": "cancelled",
+    "node_failure": "node_failure",
+    "out_of_memory": "crash",
+}
+_WAITING = {"PENDING", "REQUEUED", "REQUEUE_HOLD", "REQUEUE_FED", "CONFIGURING"}
+
+
+def _slurm_ending(said: str | None, state: str) -> str:
+    """The `ending` of a job Slurm says is over, whose log says `said` (None: no end)."""
+    found = saga_prepare.ending_by_slurm(_LOG_ENDINGS[said], state)
+    if found in ("cancelled", "node_failure"):
+        return found
+    if found == "crash" and "out_of_memory" in (said, state.lower()):
+        return "out_of_memory"
+    return "timed_out" if state == "TIMEOUT" else "unknown"
+
+
+async def _by_slurm(entry: dict, record: dict, log, changes: dict) -> tuple[dict, bool]:
+    """D337: what a look found (`changes`, from the wrapper log), put right by Slurm's own state
+    when the log is not there, has no end, or ends in a line Slurm also writes before it starts
+    the job again. A job Slurm has waiting or running is followed on; one it says is over ends
+    once the log has said nothing more for one further look, since the log may lag. Also gives
+    whether the job is followed whatever its age. When Slurm cannot answer, the log stands."""
+    from fastapi import HTTPException
+
+    from chembook3d.api import hpc_jobs
+    from chembook3d.remote import client
+
+    said = changes.get("ending")
+    # the log confirms the person's own Stop or stop to salvage: nothing to ask
+    stopped = said == "cancelled" and (entry.get("stopped") or entry.get("salvaged"))
+    if said not in _LOG_ENDINGS or stopped:
+        return changes, False
+    try:
+        status = await hpc_jobs._node_status(
+            entry["server_id"], entry["attempt"], record, slurm=True
+        )
+    except (HTTPException, client.KeeperError, KeyError, ValueError):
+        return changes, False
+    state = status.get("slurm_state") or "UNKNOWN"
+    over = state in saga_prepare.SLURM_ENDED
+    if not over and state not in saga_prepare.IN_FLIGHT:
+        return changes, False
+    going = {k: v for k, v in changes.items() if k not in ("ending", "evidence")}
+    if not over:
+        if saga_prepare.ending_by_slurm(_LOG_ENDINGS[said], state) != "running":
+            return changes, False
+        if said:
+            going["state"] = "queued" if state in _WAITING else "running"
+        return {**going, "slurm": None}, True
+    ending = _slurm_ending(said, state)
+    if said == ending == "cancelled":
+        return changes, False
+    text = "" if log is None else log[0]
+    seen = {"state": state, "log": hashlib.sha256(text.encode()).hexdigest()[:16]}
+    if (entry.get("slurm") or {}).get("log") != seen["log"]:
+        going["state"] = "queued" if log is None else "running"
+        return {**going, "slurm": seen}, True
+    line = changes.get("evidence") if said else None
+    if line is None:
+        line = "it wrote no wrapper log" if log is None else "its wrapper log has no end"
+    ended = {"state": "ended", "ending": ending, "evidence": f"Slurm says {state}; {line}"}
+    return {**going, **ended}, False
+
+
+def _started_again(entry: dict, report, now: datetime) -> bool:
+    """Whether the log's last start is later than the one known: Slurm started the job again
+    after its node failed (D337), so its wall time counts from there."""
+    known, stamp = _when(entry.get("started")), report.start_timestamp()
+    return known is not None and stamp is not None and known.timestamp() < stamp <= now.timestamp()
+
+
 async def check_one(investigation, entry: dict, now: datetime | None = None) -> dict:
-    """One look at a followed attempt: its receipt, then its wrapper log. Returns the entry as
-    it is now. An error leaves the state as it was and is tried again at the next look."""
+    """One look at a followed attempt: its receipt, then its wrapper log, then Slurm when the log
+    does not say how the job ended (D337). Returns the entry as it is now. An error leaves the
+    state as it was and is tried again at the next look."""
     from fastapi import HTTPException
 
     from chembook3d.api import hpc_jobs
@@ -622,7 +710,7 @@ async def check_one(investigation, entry: dict, now: datetime | None = None) -> 
         report = saga_job.parse(log[0], entry["job_id"], log[1])
         if report.state == "started":
             changes = {"state": "running", "progress": await _progress(entry, record)}
-            if not entry.get("started"):
+            if not entry.get("started") or _started_again(entry, report, now):
                 changes["started"] = _started(entry, report, now)
         elif report.state in {"completed", "ended"}:
             if report.wrapper_termination == "normal" and report.copy_announced:
@@ -630,12 +718,13 @@ async def check_one(investigation, entry: dict, now: datetime | None = None) -> 
                 changes.update(await _import(investigation, entry))
             else:
                 changes = {"state": "ended", "ending": "abnormal", "evidence": report.evidence}
-        elif report.state in {"timed_out", "cancelled"}:
+        elif report.state in {"timed_out", "cancelled", "node_failure", "out_of_memory"}:
             changes = {"state": "ended", "ending": report.state, "evidence": report.evidence}
         else:
             changes = {"state": "ended", "ending": "unknown", "evidence": report.evidence}
+    changes, under_way = await _by_slurm(entry, record, log, changes)
     watch = {**entry, **changes}
-    limit = gives_up(watch, record)
+    limit = None if under_way else gives_up(watch, record)
     if changes["state"] in ACTIVE and limit is not None and now > limit:
         changes = {
             "state": "ended",

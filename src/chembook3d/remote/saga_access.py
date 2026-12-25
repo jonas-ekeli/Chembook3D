@@ -30,7 +30,7 @@ from pathlib import Path
 path = Path.home() / ".local/lib/chembook3d/saga_prepare.py"
 try:
     with path.open("rb") as stream:
-        source = stream.read(262145).replace(b"\\r\\n", b"\\n")
+        source = stream.read({saga_prepare.FILE_LIMIT + 1}).replace(b"\\r\\n", b"\\n")
 except OSError:
     sys.exit(3)
 if hashlib.sha256(source).hexdigest() != "{_sha}":
@@ -495,6 +495,7 @@ FAILURE_CLASSES = {
     "wall_time",
     "wall_time_no_output",
     "cancelled",
+    "node_failure",  # D337: Slurm's node failed; nobody cancelled the job
     "salvaged",  # D303e: stopped to salvage at the person's approval
     "unconverged",
     "scf_failure",
@@ -1349,6 +1350,8 @@ def _node_request_ok(request: dict) -> bool:
         fields.add("purpose")
     elif operation == "salvage_node":
         fields.add("exception")
+    elif operation == "node_status" and request.get("slurm") is True:  # D337
+        fields.add("slurm")
     if (
         request.keys() != fields
         or not isinstance(request["attempt"], str)
@@ -1427,17 +1430,19 @@ def _failure_ok(result, request: dict) -> bool:
 
 def _submission_ok(result: dict, request: dict, root: str) -> bool:
     """Whether the result is this attempt's receipt: after its submission, with the resources
-    that were asked for; on a status request, perhaps of an attempt not submitted yet. Only a
-    submitted job has a job ID."""
+    that were asked for; on a status request, perhaps of an attempt not submitted yet, and with
+    Slurm's state when that was asked for (D337). Only a submitted job has a job ID."""
     directory = posixpath.join(root, "node-" + request["attempt"], "submission")
     submitting = request["operation"] == "submit_node"
     states = ("submitted", "rejected", "uncertain")
     if not submitting:
         states += ("prepared",)
+    asked = {"slurm_state"} if "slurm" in request else set()
     try:
         state = result["state"]
         if (
-            result.keys() != {*NODE_JOB_FIELDS, "state"}
+            result.keys() != {*NODE_JOB_FIELDS, "state", *asked}
+            or any(not saga_prepare.SLURM_STATE.fullmatch(result[name]) for name in asked)
             or result["attempt"] != request["attempt"]
             or result["revision"] != request["revision"]
             or not job_pilot.ATTEMPT.fullmatch(result["request"])

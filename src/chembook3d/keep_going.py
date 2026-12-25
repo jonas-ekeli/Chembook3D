@@ -40,8 +40,9 @@ WAIT = 45 * 60.0  # seconds one stop check may wait for a job
 # takes to end (saga_watch.gives_up, D272g), since the hook asks again while only those run: at
 # most its wall time (7 days, A205) and saga_watch.STALE in the queue, then its wall time, 21
 # days. It cannot be much longer: Claude Code hands it to a JavaScript timer, and one past 2**31
-# ms (24.8 days) ends the hook at once in some versions. Only a job whose end is never seen may
-# be followed longer (28 days at most); Claude is then told at the end of its next turn.
+# ms (24.8 days) ends the hook at once in some versions. Only a job whose end is never seen, or
+# that Slurm still has waiting or running after that (D337), may be followed longer; Claude is
+# then told at the end of its next turn.
 HOOK_TIMEOUT = int(24 * 24 * 3600)
 AGAIN_AFTER = 60.0  # seconds the hook waits before asking again after a quick "wait"
 LOCAL_EVERY = 2.0  # seconds between looks at the local jobs

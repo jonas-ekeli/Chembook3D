@@ -165,6 +165,10 @@ def test_what_claude_is_told_names_the_next_step():
     told = saga_watch.ended_text({**sp, "verification": unverified})
     assert "Single point on TS1: not verified (SCF did not converge). Next: Tell the person" in told
     assert "ended, cause unknown" in saga_watch.ended_text({**base, "ending": "unknown"})
+    failure = {"class": "node_failure", "evidence": "e", "retry": False}  # D337
+    lost = saga_watch.ended_text({**base, "ending": "node_failure", "failure": failure})
+    assert "nobody cancelled it" in lost and "the person's call" in lost and "not retried" in lost
+    assert "the person's call" in hpc_jobs._failure_follow_up(failure)
 
 
 def test_the_hook_asks_again_while_the_app_says_wait(monkeypatch, capsys):
@@ -188,12 +192,14 @@ def test_the_hook_asks_again_while_the_app_says_wait(monkeypatch, capsys):
     assert keep_going.HOOK_TIMEOUT * 1000 < 2**31  # past it Claude Code may end the hook at once
 
 
-def _look(monkeypatch, record: dict, log):
+def _look(monkeypatch, record: dict, log, slurm=lambda: "UNKNOWN"):
     """`check_one` without a server: the attempt's record, its receipt and its wrapper log, which
-    `log` gives (None while queued) after whatever happens while the look runs."""
+    `log` gives (None while queued) after whatever happens while the look runs, and the state
+    Slurm gives (`slurm`)."""
 
-    async def receipt(*_args):
-        return {"state": "submitted", "job_id": "72412"}
+    async def receipt(_server, request, *_args):
+        asked = {"slurm_state": slurm()} if request.get("slurm") else {}
+        return {"state": "submitted", "job_id": "72412", **asked}
 
     async def read(*_args):
         text = log()
@@ -287,6 +293,99 @@ def test_a_job_is_given_up_after_its_wall_time_from_its_start(local, monkeypatch
     assert f"or Discard after {limit:%Y-%m-%d %H:%M} UTC, 7 days after its wall time" in told
     jobs.append({**jobs[0], "gives_up": None})
     assert "Discard" not in saga_carry.unfinished_text("P", jobs, merged=True)
+
+
+NODE_FAILED = "slurmstepd: *** JOB 72412 ON c1-1 CANCELLED AT noon DUE TO NODE FAILURE ***"
+CANCELLED = NODE_FAILED.replace(" DUE TO NODE FAILURE", "")
+OUT_OF_MEMORY = "slurmstepd: error: Detected 1 oom_kill event in StepId=72412.batch."
+# (the log's last line, None without a log; Slurm's state): the state after one look, and the
+# state and ending after a second look that finds the same
+SLURM_SAYS = {
+    (None, "PENDING"): ("queued", "queued", None),
+    (None, "CANCELLED"): ("queued", "ended", "cancelled"),
+    (None, "UNKNOWN"): ("queued", "queued", None),
+    ("", "RUNNING"): ("running", "running", None),
+    ("", "NODE_FAIL"): ("running", "ended", "node_failure"),
+    ("", "OUT_OF_MEMORY"): ("running", "ended", "out_of_memory"),
+    ("", "TIMEOUT"): ("running", "ended", "timed_out"),
+    ("", "FAILED"): ("running", "ended", "unknown"),
+    ("", "COMPLETED"): ("running", "ended", "unknown"),
+    ("", "UNKNOWN"): ("running", "running", None),
+    (NODE_FAILED, "PENDING"): ("queued", "queued", None),
+    (NODE_FAILED, "RUNNING"): ("running", "running", None),
+    (NODE_FAILED, "NODE_FAIL"): ("running", "ended", "node_failure"),
+    (NODE_FAILED, "UNKNOWN"): ("ended", "ended", "node_failure"),
+    (OUT_OF_MEMORY, "RUNNING"): ("running", "running", None),
+    (OUT_OF_MEMORY, "COMPLETED"): ("running", "ended", "out_of_memory"),
+    (OUT_OF_MEMORY, "UNKNOWN"): ("ended", "ended", "out_of_memory"),
+    (CANCELLED, "CANCELLED"): ("ended", "ended", "cancelled"),
+    (CANCELLED, "COMPLETING"): ("ended", "ended", "cancelled"),
+    (CANCELLED, "REQUEUED"): ("queued", "queued", None),
+    (CANCELLED, "NODE_FAIL"): ("running", "ended", "node_failure"),
+}
+
+
+def test_slurm_decides_when_the_log_does_not_say_how_a_job_ended(local, monkeypatch):  # noqa: F811
+    """T-SSH-76, D337: a job Slurm has waiting or running is followed on, whatever its age and
+    also after its node failed; one Slurm says is over ends once its log has said nothing more
+    for one further look; when Slurm cannot answer, the log decides as before."""
+    entry, start = _follow(local), "Tue Nov 24 09:00:00 CET 2026"
+    now = saga_watch._when(entry["submitted"])
+    said: dict = {}
+    look = _look(monkeypatch, {"hours": 24}, lambda: said["log"], lambda: said["slurm"])
+
+    def tell(line, state):
+        said.update(log=None if line is None else _log_text(start, line), slurm=state)
+
+    def again() -> dict:  # as it was submitted, for the next case
+        return saga_watch.update(entry, **saga_watch._part(entry))
+
+    for (line, state), (first, second, ending) in SLURM_SAYS.items():
+        tell(line, state)
+        one = look(again(), now)
+        assert one["state"] == first and one["ending"] == (ending if first == "ended" else None)
+        two = look(one, now) if first != "ended" else one
+        assert (two["state"], two["ending"]) == (second, ending), (line, state)
+        if ending and first != "ended":
+            assert two["evidence"].startswith(f"Slurm says {state}; ")
+            assert f"(Slurm says {state}; " in saga_watch.ended_text(two)
+
+    tell(CANCELLED, "RUNNING")  # the person's own Stop, and the log confirms it: not asked
+    stopped = saga_watch.update(again(), stopped="2026-11-24T10:00:00+00:00")
+    assert look(stopped, now)["ending"] == "cancelled"
+    saga_watch.update(entry, stopped=None)
+
+    tell("", "NODE_FAIL")  # the log says more between the looks: one more look
+    one = look(again(), now)
+    tell("more", "NODE_FAIL")
+    two = look(one, now)
+    assert two["state"] == "running"
+    tell("more", "UNKNOWN")  # Slurm out of reach for a look does not count as one
+    three = look(two, now)
+    assert three["state"] == "running"
+    tell("more", "NODE_FAIL")
+    assert look(three, now)["ending"] == "node_failure"
+
+    late = now + timedelta(days=30)  # past `gives_up`
+    for line, state in ((None, "PENDING"), ("", "RUNNING"), (NODE_FAILED, "PENDING")):
+        tell(line, state)
+        assert look(again(), late)["state"] in saga_watch.ACTIVE
+    tell(None, "UNKNOWN")
+    assert "No end of this job was seen" in look(again(), late)["evidence"]
+
+
+def test_a_job_started_again_counts_its_wall_time_from_there(local, monkeypatch):  # noqa: F811
+    """D337: the log's last start, when it fits this computer's clock, replaces the first."""
+    entry = saga_watch.update(_follow(local), submitted="2026-11-24T07:00:00+00:00")
+    text = _log_text("Tue Nov 24 09:00:00 CET 2026", NODE_FAILED)
+    look = _look(monkeypatch, {"hours": 24}, lambda: text, lambda: "RUNNING")
+    now = saga_watch._when("2026-11-26T00:00:00+00:00")
+    text = _log_text("Tue Nov 24 09:00:00 CET 2026")
+    first = look(entry, now)
+    assert first["started"] == "2026-11-24T08:00:00+00:00"
+    text += NODE_FAILED + "\n" + _log_text("Wed Nov 25 12:00:00 CET 2026")
+    second = look(first, now)
+    assert second["started"] == "2026-11-25T11:00:00+00:00" and second["state"] == "running"
 
 
 def test_one_bad_entry_does_not_stop_the_others(local, monkeypatch, capsys):  # noqa: F811
