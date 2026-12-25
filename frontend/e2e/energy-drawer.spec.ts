@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { expect, test, type Page } from '@playwright/test'
-import { DEMO_MISMATCH_TEMPLATE, deferred, openDemo, pageSettled, inPicker } from './helpers.ts'
+import { DEMO_MISMATCH_TEMPLATE, canvasNode, deferred, openDemo, pageSettled, inPicker } from './helpers.ts'
 
 // T-UI-58, D181 (UI9): the energy drawer's head is one compact row (Pathways with an icon,
 // Profile | Table, the zoom as one group, Style…, one Export menu); on screen the profile's text
@@ -234,7 +234,7 @@ test('energy drawer: a pathway can always go on after Undo step or a new edge', 
   // Back to the fork: both ways are offered again, and the other one can be taken.
   await a.getByRole('button', { name: 'Undo step' }).click()
   await expect(a.locator('.pathway-nodes')).toHaveText('T-S0 → A-S1')
-  await expect(choices.getByRole('button')).toHaveText(['A-S2', 'A-S3'])
+  await expect(choices.getByRole('button')).toHaveText(['A-S2 ‡ 14.80', 'A-S3 −8.50'])
   await choices.getByRole('button', { name: 'A-S2' }).click()
   await expect(a).toContainText('T-S0 → A-S1 → A-S2')
 
@@ -246,7 +246,7 @@ test('energy drawer: a pathway can always go on after Undo step or a new edge', 
   }
   await a.getByRole('button', { name: 'Undo step' }).click()
   await expect(a.locator('.pathway-nodes')).toHaveText('T-S0')
-  await expect(choices.getByRole('button')).toHaveText(['A-S1'])
+  await expect(choices.getByRole('button')).toHaveText(['A-S1 −3.20'])
 
   // Pathway B stops at B-S3; an edge drawn from there later is offered after a reload.
   await drawer.getByLabel('Add branch pathway').selectOption({ label: 'B' })
@@ -269,7 +269,7 @@ test('energy drawer: a pathway can always go on after Undo step or a new edge', 
   // D105: the drawer comes back open, with its pathways.
   const again = page.getByLabel('Energy drawer').getByRole('group', { name: 'Pathway B' })
   const onward = again.getByRole('group', { name: 'Continue with' })
-  await expect(onward.getByRole('button')).toHaveText(['T-S0'])
+  await expect(onward.getByRole('button')).toHaveText(['T-S0 0.00'])
   await onward.getByRole('button', { name: 'T-S0' }).click()
   await expect(again).toContainText('Cycle closed.')
 })
@@ -365,12 +365,12 @@ test('energy drawer: saved profiles with pathways shown on the figure', async ({
 
   // Duplicate, then delete the copy. The copy, with the same pathways, offers the same ways on.
   const onward = drawer.getByRole('group', { name: 'Pathway A' }).getByRole('group', { name: 'Continue with' })
-  await expect(onward.getByRole('button')).toHaveText(['A-S2', 'A-S3'])
+  await expect(onward.getByRole('button')).toHaveText(['A-S2 ‡ 14.80', 'A-S3 −8.50'])
   await drawer.getByRole('button', { name: 'Profile actions' }).click()
   await page.getByRole('menuitem', { name: 'Duplicate' }).click()
   await expect(picker.locator('option:checked')).toHaveText('Profile 1 (copy)')
   await expect(drawer.getByRole('group', { name: /^Pathway / })).toHaveCount(2)
-  await expect(onward.getByRole('button')).toHaveText(['A-S2', 'A-S3'])
+  await expect(onward.getByRole('button')).toHaveText(['A-S2 ‡ 14.80', 'A-S3 −8.50'])
   await drawer.getByRole('button', { name: 'Profile actions' }).click()
   await page.getByRole('menuitem', { name: 'Delete…' }).click()
   const dialog = page.getByRole('dialog', { name: 'Delete profile' })
@@ -799,7 +799,7 @@ test('energy drawer: a step’s menu cuts and branches off a pathway, and Start 
   await panel.getByRole('button', { name: 'All pathways' }).click()
   await expect(panel).toHaveCount(0)
   await expect(nodes).toHaveText('T-S0 → A-S1')
-  await expect(onward.getByRole('button')).toHaveText(['A-S2', 'A-S3'])
+  await expect(onward.getByRole('button')).toHaveText(['A-S2 ‡ 14.80', 'A-S3 −8.50'])
   // No arrow leads in to T-S0, so there is nothing to start before.
   await expect(before).toHaveCount(0)
 
@@ -808,7 +808,7 @@ test('energy drawer: a step’s menu cuts and branches off a pathway, and Start 
   await expect(menu.getByRole('menuitem', { name: 'Branch off here' })).toBeDisabled()
   await menu.getByRole('menuitem', { name: 'Start the pathway here' }).click()
   await expect(nodes).toHaveText('A-S1')
-  await expect(before.getByRole('button')).toHaveText(['T-S0'])
+  await expect(before.getByRole('button')).toHaveText(['T-S0 3.20'])
   await before.getByRole('button', { name: 'T-S0' }).click()
   await expect(nodes).toHaveText('T-S0 → A-S1')
   await expect(before).toHaveCount(0)
@@ -920,4 +920,70 @@ test('energy drawer: a pathway goes through a group, and a step is swapped for a
   await page.getByRole('menu', { name: 'Step Y98' }).getByRole('menuitem', { name: 'Continue with' }).click()
   await page.getByRole('menuitem', { name: 'W98', exact: true }).click()
   await expect(nodes).toHaveText('X98 → G98 → Y98 → W98')
+})
+
+// T-UI-135, D344: a pathway started from a node is built on the canvas: its steps and arrows are
+// marked, "+ Next" takes a way as Continue with does, pointing at a way's button lights its card,
+// and the button says the energy the node then has on the profile. None of it is saved.
+test('energy drawer: a pathway is built on the canvas', async ({ page }) => {
+  await openDemo(page)
+  await page.getByRole('button', { name: 'Profile and table' }).click()
+  const drawer = page.getByLabel('Energy drawer')
+  await canvasNode(page, 'T-S0').click()
+  await drawer.getByRole('button', { name: 'Start at selected node', exact: true }).click()
+  const build = drawer.getByRole('button', { name: /^Build .* on the canvas$/ })
+  await expect(build).toHaveAttribute('aria-pressed', 'true')
+  const marks = page.locator('.react-flow .build-mark')
+  const ring = (label: string) => canvasNode(page, label).locator('.build-ring')
+  const next = (label: string) => page.getByRole('button', { name: `Add ${label} as the next step` })
+  await expect(ring('T-S0')).toHaveCount(1)
+  await expect(next('A-S1')).toBeVisible()
+
+  // A click on a card only selects; its "+ Next" takes the way, on while one arrow leads.
+  const nodes = drawer.locator('.pathway-nodes')
+  await canvasNode(page, 'B-S1').click()
+  await expect(page.getByLabel('Node inspector').locator('.node-head')).toContainText('B-S1')
+  await expect(nodes).toHaveText('T-S0')
+  await next('B-S1').click()
+  await expect(nodes).toHaveText('T-S0 → B-S1 → B-S2 → B-S3')
+  await expect(ring('B-S3')).toHaveCount(1)
+  await expect(page.locator('.build-line')).toHaveCount(3)
+  await expect(ring('A-S1')).toHaveCount(0)
+
+  // Cut back, the way on says it is a transition state and what its energy will be.
+  await drawer.getByRole('button', { name: 'Undo step' }).click()
+  await drawer.getByRole('button', { name: 'Undo step' }).click()
+  const way = drawer.getByRole('group', { name: 'Continue with' }).getByRole('button', { name: /^B-S2/ })
+  await expect(way).toHaveText('B-S2 ‡ 17.30')
+  await expect(way).toHaveAttribute('title', '‡ ΔG 17.30 kcal/mol relative to T-S0')
+  const halo = canvasNode(page, 'B-S2').locator('.build-halo')
+  await expect(halo).toHaveCount(0)
+  await way.hover()
+  await expect(halo).toHaveCount(1)
+  await way.click()
+  await expect(halo).toHaveCount(0)
+  await expect(nodes).toHaveText('T-S0 → B-S1 → B-S2 → B-S3')
+  const chart = drawer.locator('.drawer-main').getByRole('img', { name: 'Energy profile' })
+  await chart.locator('text', { hasText: /^B-S2/ }).hover()
+  await expect(page.getByRole('tooltip')).toContainText('17.30 kcal/mol')
+
+  // The saved image has none of the marks.
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Export image' }).click()
+  await page.getByRole('menuitem', { name: 'Whole canvas as SVG' }).click()
+  const image = readFileSync(await (await download).path(), 'utf8')
+  expect(image).toContain('cnode-label')
+  for (const mark of ['build-ring', 'build-halo', 'build-steps']) expect(image).not.toContain(mark)
+  // The line under an arrow goes along with the arrow's drawing, but with nothing to draw it by.
+  expect(image).toMatch(/<path class="build-mark build-line" d="[^"]*" fill="none" style="--build: [^;"]*;"/)
+
+  await build.click()
+  await expect(build).toHaveAttribute('aria-pressed', 'false')
+  await expect(marks).toHaveCount(0)
+  await build.click()
+  await expect(ring('T-S0')).toHaveCount(1)
+  await page.reload()
+  await expect(nodes).toHaveText('T-S0 → B-S1 → B-S2 → B-S3')
+  await expect(build).toHaveAttribute('aria-pressed', 'false')
+  await expect(marks).toHaveCount(0)
 })

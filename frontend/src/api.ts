@@ -2343,7 +2343,14 @@ export type PathChoice = {
   against?: boolean
 }
 /** `choices`: the ways on from the last node; D228 `before`: the ways in to the first. */
-export type Pathway = { path: string[]; choices: PathChoice[]; closed: boolean; before?: PathChoice[] }
+export type Pathway = {
+  path: string[]
+  choices: PathChoice[]
+  closed: boolean
+  before?: PathChoice[]
+  /** D344: the transition between each pair of neighbours of `path`. */
+  transitions?: string[]
+}
 /** D228: what one step of a pathway can be swapped for, with the pathway the swap gives. */
 export type PathAlternative = {
   node_id: string

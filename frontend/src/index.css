@@ -3592,6 +3592,11 @@ table.overlay-legend td {
 .pathway-head button {
   flex-shrink: 0;
 }
+.pathway-head button[aria-pressed='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
 .pathway-nodes,
 .pathways .error {
   overflow-wrap: anywhere;
@@ -6120,4 +6125,50 @@ li.merge-conflict .merge-kind {
   border: 1px solid var(--border);
   padding: 0.15rem 0.4rem;
   user-select: all;
+}
+
+/* D344: a pathway being built, marked on the canvas. None of it shows in the saved image.
+   `--build` is the pathway's colour. */
+.build-ring,
+.build-halo {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 12px;
+}
+.build-ring {
+  inset: -6px;
+  border: 4px solid var(--build);
+  opacity: 0.55;
+}
+.build-halo {
+  inset: -10px;
+  border: 3px solid var(--accent);
+  background: var(--accent-tint);
+  box-shadow: 0 0 14px 4px var(--accent-tint);
+  z-index: 1;
+}
+.build-steps {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% - 10px);
+  transform-origin: bottom right;
+  display: flex;
+  gap: 4px;
+  white-space: nowrap;
+  z-index: 2;
+}
+button.build-step {
+  box-shadow: 0 1px 3px rgb(var(--shadow-rgb) / 25%);
+}
+button.build-step.before {
+  background: var(--card);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.build-line {
+  stroke: var(--build);
+  stroke-width: 10px;
+  stroke-linecap: round;
+  opacity: 0.4;
+  pointer-events: none;
 }

@@ -21,6 +21,7 @@ import {
   type Settings,
 } from '../api'
 import { minus } from '../cardEnergy'
+import { missingReason } from '../canvasBuild'
 import { closesCycle } from '../util'
 import { dashOf, FONTS, pathwayColours, styleOf } from '../profileStyle'
 import { textWidth, tickDecimals, ticks, valueRange, wrapText } from '../profileAxis'
@@ -734,9 +735,7 @@ function MissingPoint({ layout, point, x }: { layout: Layout; point: ProfilePoin
   return (
     <text x={x} y={margin.top + 10 * scale} fontSize={nameSize} textAnchor="middle" fill={paint.faint}>
       <title>
-        {point.mismatch
-          ? `Not the reference's atoms or charge: ${point.mismatch} (W-COMPARE)`
-          : (point.message ?? point.species_message ?? 'no value')}
+        {missingReason(point)}
       </title>
       {point.label}: n/a
     </text>
