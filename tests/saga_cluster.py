@@ -27,6 +27,7 @@ import contextlib
 import dataclasses
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -53,7 +54,9 @@ HOUR = 3600.0
 NODE = "c1-7"
 WORK = "/cluster/projects/nn1k/project/chembook-pilot"
 SCRATCH = "/cluster/work/users/jonas"
-RUN_HOURS = {"parent": 6.0, "child": 9.0, "sp": 3.0, "scan": 12.0}
+# Hours a job runs. Short enough for the cycle's 18 jobs to fit a budget of 4000 core-hours,
+# of which each holds 960 (40 cores x 24 h) while it is in flight
+RUN_HOURS = {"parent": 2.5, "child": 3.5, "sp": 0.8, "scan": 5.0}
 
 # Faults that Gaussian sees: what the output says
 ENDINGS = {
@@ -86,7 +89,7 @@ class Fault:
     the nth job submitted. `seconds`: how long, for a long queue or a slow copy."""
 
     kind: str
-    node: str = ""  # the start of the input's name, up to a dash
+    node: str = ""  # the first job's input name, without what the later ones add
     job: str = ""  # parent, child, sp or scan
     attempt: int = 0  # 1: the node's first job of that kind, 2: its second
     order: int = 0
@@ -98,7 +101,7 @@ class Fault:
 
     def fits(self, job: Job) -> bool:
         return (
-            (not self.node or job.stem == self.node or job.stem.startswith(self.node + "-"))
+            self.node in ("", job.node)
             and self.job in ("", job.kind)
             and self.attempt in (0, job.attempt)
             and self.order in (0, job.order)
@@ -124,6 +127,11 @@ class Job:
     steps: list[tuple[float, Callable[[], None]]] = field(default_factory=list)
     output: bytes = b""
     checkpoint: bytes = b""
+
+    @property
+    def node(self) -> str:
+        """What its name says it is for, without what a further job of the node adds."""
+        return re.sub(r"(-(v\d+|ts|sp|retry))+$", "", self.stem)
 
     @property
     def kind(self) -> str:
@@ -374,10 +382,7 @@ class Cluster:
         staged = checkpoint.read_bytes() if checkpoint.is_file() else None
         with contextlib.suppress(ValueError):  # an input nothing here can run crashes
             job.given = saga_gaussian.read_input((job.folder / name).read_text(), staged)
-        node = stem.split("-")[0]
-        job.attempt += sum(
-            j.kind == job.kind and j.stem.split("-")[0] == node for j in self.jobs.values()
-        )
+        job.attempt += sum((j.kind, j.node) == (job.kind, job.node) for j in self.jobs.values())
         job.fault = next((f for f in self.faults if f.fits(job)), None)
         job.submitted = now
         self.jobs[job_id] = job

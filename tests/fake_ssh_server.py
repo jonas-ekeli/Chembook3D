@@ -16,6 +16,7 @@ import asyncio
 import base64
 import contextlib
 import fnmatch
+import functools
 import json
 import os
 import posixpath
@@ -28,6 +29,7 @@ import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import CodeType
 
 import asyncssh
 from asyncssh.x11 import walk_xauth
@@ -122,6 +124,12 @@ class _SFTPServer(asyncssh.SFTPServer):
             attrs = asyncssh.SFTPAttrs.from_local(attrs)
             attrs.permissions &= ~0o077
         return attrs
+
+
+@functools.lru_cache(maxsize=2)
+def _compiled(source: bytes) -> CodeType:
+    """The installed helper, compiled once, not again for every file a test reads."""
+    return compile(source, "saga_prepare.py", "exec")
 
 
 class FakeSaga:
@@ -356,7 +364,7 @@ class FakeSaga:
     def _linux_saga_files(self, source: bytes, request: dict, policy: dict) -> dict:
         # Give this execution its own globals so other fake servers keep their own root.
         helper = {"__name__": "_fake_saga_prepare"}
-        exec(compile(source, str(self.saga_control / "saga_prepare.py"), "exec"), helper)
+        exec(_compiled(source), helper)
         helper["PROJECTS"] = self.root / "cluster/projects"
         path = request["path"]
         if path.startswith("/"):

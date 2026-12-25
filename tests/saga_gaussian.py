@@ -165,6 +165,10 @@ def _target(library: dict[str, Structure], job: Job, ending: Ending) -> Structur
     """What the job relaxes to: a TS search to the nearest TS; a constrained optimization that
     holds a bond the nearest TS forms or breaks to that TS; a minimum to the nearest minimum,
     or where the nearest structure falls to."""
+    if job.kind == "sp":  # moves nothing
+        found = saga_library.nearest(library, job.elements, job.start)
+        if found is not None:
+            return found
     ts = saga_library.nearest(library, job.elements, job.start, ts=True)
     if job.kind == "child" and ts is not None:
         return ts
