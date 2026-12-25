@@ -16,6 +16,8 @@ _DETACHED_MINUS = re.compile(r"(?<!\S)-\s+(?=\d*\.\d)")
 _JOINED_COLUMNS = re.compile(r"(\.\d+)(?=-\d*\.\d)")
 _NUMBER = re.compile(r"[+-]?(?:\d+\.(\d*)|\.(\d+))(?:[EeDd][+-]?\d+)?")
 _INTEGER = re.compile(r"[0-9]{1,9}")
+# An atom line with decimal commas: no other comma or point, and x y z at its end.
+_COMMA_DECIMALS = re.compile(r"[^,.]*?(?:\s[+-]?\d+,\d{3,}){3}")
 _SYMBOL = re.compile(r"([A-Z][A-Za-z]?)([0-9]{0,5})")
 _HYDROGEN = re.compile(r"H[0-9]{1,5}[A-Da-d]")  # "H12A", as crystallographers number them
 # What a line that starts like an atom starts with, readable or not: "H", "C12", "HO5'", "7 H".
@@ -151,9 +153,12 @@ def _pdb(line: str) -> Coordinate | None:
 
 
 def _clean(line: str) -> str:
-    """The line with every minus sign as "-", joined to its number and apart from the number
-    before it."""
-    text = _DETACHED_MINUS.sub("-", line.translate(_MINUS).strip())
+    """The line with decimal points, and every minus sign as "-", joined to its number and
+    apart from the number before it."""
+    text = line.translate(_MINUS).strip()
+    if _COMMA_DECIMALS.fullmatch(text):
+        text = text.replace(",", ".")
+    text = _DETACHED_MINUS.sub("-", text)
     return _JOINED_COLUMNS.sub(r"\1 ", text)
 
 

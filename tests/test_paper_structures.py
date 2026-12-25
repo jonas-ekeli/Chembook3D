@@ -102,6 +102,7 @@ def test_a_damaged_line_is_read_in_one_way_or_doubted():
     readable = ["C 1.4 - 0.500000 0.300000", "C 1.400000-0.500000 0.300000"]
     readable += [f"C 1.4 {dash}0.500000 0.3" for dash in "\u2014\xad\x02\ufffe"]
     readable += ["C 1.400000 0.300000 -\n0.500000", "H12A 1.4 -0.500000 0.300000"]
+    readable += ["C 1,400000 -0,500000 0,300000"]
     for line in readable:
         (found,) = _sets("TS1", CHAIN[0], line, *CHAIN[2:])
         assert not found.doubts and -0.5 in (found.atoms[1].y, found.atoms[1].z), line
