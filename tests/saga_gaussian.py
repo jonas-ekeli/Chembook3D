@@ -216,6 +216,8 @@ def run(library: dict[str, Structure], job: Job, ending: Ending) -> Outcome:
     if job.frozen:
         kept = [(atoms, saga_library.coordinate(job.start, atoms)) for atoms in job.frozen]
         end = saga_library.held(end, kept)
+    if job.kind == "child" and ending.mode in ("wrong", "two"):
+        end = saga_library.distorted(end, 0.15)  # another saddle point, somewhere near
     mode = structure.mode @ turn if structure.mode is not None else None
     middle = (job.start + end) / 2
     if job.frozen:

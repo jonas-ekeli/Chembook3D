@@ -1504,6 +1504,7 @@ export type HistoryEntry = {
     | 'dissolve'
     | 'undo_import'
     | 'remove_calculations'
+    | 'saga_parent_replaced'
     | 'undo'
     | 'merge'
     | 'undo_merge'

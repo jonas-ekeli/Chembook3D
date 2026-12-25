@@ -985,7 +985,18 @@ The cloud brief these once fed ended with D318c; the local recipe uses the same 
   constrained optimization and frequency job on the node beside its geometry (`held_step`,
   `Plan.held_beside`; `imports._at_held` and `commit` store the frequency job as at it);
   `_parent_end_rows` passes that calculation as `ImportOptions.continues_scan` for its TS
-  child, which `imports.continued_scan` continues as for a scan. Tests: T-SSH-59 in
+  child, which `imports.continued_scan` continues as for a scan. These options are set by
+  `_node_options`. FR-SSH-54: `src/chembook3d/saga_starts.py` holds what an import must prove.
+  `copied_whole` (`NotCopiedYet` when not; `saga_watch.copy_changes` then follows the job on for
+  `COPY_LOOKS` looks). `retry_start`, called by `_retry_link` with the stopped attempt's output,
+  gives `ImportOptions.retried`: `imports._start_rows` takes the retry as started where that job
+  did, also in the stored `start_geometry`. `earlier_parent` (D336) gives
+  `ImportOptions.replaces_parent`, or the reason that ends the refusal; the planner's
+  `_earlier_parent` checks level and molecule, `Plan.replaces_parent` and the warning
+  SECOND-PARENT say it, `_say_replaced` puts it in the verdict (`replaced`), and the node's
+  history gets `saga_parent_replaced`; `replaced_by` refuses a single point from the replaced
+  parent. Tests: T-SSH-75 in `tests/test_saga_cycle.py`, `tests/test_saga_retry.py` and
+  `tests/test_node_geometries.py`; T-SSH-59 in
   `tests/test_remote.py` and `tests/test_node_geometries.py` (`preopt_fixture`'s `start`/`end`
   move the geometry).
 
@@ -1204,7 +1215,7 @@ The cloud brief these once fed ended with D318c; the local recipe uses the same 
 - The page-only route `PUT /api/remote/servers/{id}/claude-writes` sets the keeper's `writes` (per login, `Session.writes`). `status` reports `writes` and `written`, shown as `claude_writes`/`claude_written` and the "Let Claude add new files on this server" row in `ServerPanel.tsx` (one label for every server, where in its `WRITES_HINT` tooltip, D298).
 - `POST /api/server-files/{id}/write` (MCP tool `write_server_file`, `ToolSpec.allowed_in_app`, so in `mcp_tools.PANEL_ALLOWED`) calls the keeper's `write` op (`Keeper._write`: exclusive create, new folders, `WRITE_PART` names, `_free` copy names, a `written` message to the terminal) and, with `based_on`, returns the difference. Keeper `PROTOCOL` 5, checked by `WRITER_PROTOCOL`.
 - Tests: `tests/fake_ssh_server.py` (`FakeSaga`: password then code; a tiny shell, or the real bash on Linux); the UI tests run it on port 8767.
-- Rehearsal of a whole catalytic cycle (Linux only): `tests/saga_cluster.py` is a small Slurm behind `FakeSaga` on which the real helper submits (job table, `squeue`/`sacct`/`scancel`, wrapper logs, faults; by itself with `python -m tests.saga_cluster`; `UNKNOWN_FORMS` lists what is guessed about the real wrapper), `tests/saga_gaussian.py` writes the outputs from the submitted input and the invented structures of `tests/saga_library.py`. `tests/saga_agent.py` is a scripted agent that follows the panel's guides with the MCP tools alone (`# FINDING n`: where it goes around a problem), `tests/saga_rehearsal.py` the app, the person and the loop of turns. Tests: `tests/test_saga_cluster.py`, `tests/test_saga_cycle.py` (a clean cycle, one with faults, a table of single faults: a fix moves a case from `STOPS` to `RECOVERS`).
+- Rehearsal of a whole catalytic cycle (Linux only): `tests/saga_cluster.py` is a small Slurm behind `FakeSaga` on which the real helper submits (job table, `squeue`/`sacct`/`scancel`, wrapper logs, faults; by itself with `python -m tests.saga_cluster`; `UNKNOWN_FORMS` lists what is guessed about the real wrapper), `tests/saga_gaussian.py` writes the outputs from the submitted input and the invented structures of `tests/saga_library.py`. `tests/saga_agent.py` is a scripted agent that follows the panel's guides with the MCP tools alone, `tests/saga_rehearsal.py` the app, the person and the loop of turns. Tests: `tests/test_saga_cluster.py`, `tests/test_saga_cycle.py` (a clean cycle, one with faults, a table of single faults: a fix moves a case from `STOPS` to `RECOVERS`).
 
 ## Archive to long-term storage (D315)
 

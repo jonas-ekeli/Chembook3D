@@ -381,6 +381,14 @@ function describeUndo(entry: HistoryEntry): string | null {
   return null
 }
 
+/** D336: the second parent of a Saga node request gave the node its geometry. */
+function describeSagaParent(entry: HistoryEntry): string | null {
+  if (entry.action !== 'saga_parent_replaced') return null
+  const value = entry.new_value as { attempt?: string; by?: string } | null
+  const short = (attempt?: string) => (attempt ?? '').slice(0, 8)
+  return `Saga parent ${short(value?.by)} replaced the geometry of the earlier parent ${short(value?.attempt)}, whose calculations are kept`
+}
+
 // oxlint-disable-next-line complexity
 function describe(entry: HistoryEntry, names: Names): string {
   const other =
@@ -388,6 +396,7 @@ function describe(entry: HistoryEntry, names: Names): string {
     describeNodeMerge(entry) ??
     describeArchive(entry) ??
     describeUndo(entry) ??
+    describeSagaParent(entry) ??
     describeRemoval(entry) ??
     describeNote(entry) ??
     describeThermo(entry) ??

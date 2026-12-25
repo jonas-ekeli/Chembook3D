@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from chembook3d.api import builds
-from chembook3d.services import builder, levels
+from chembook3d.services import builder, imports, levels
 from chembook3d.services.nodes import NodeError, use_calculation_geometry
 from tests import gaussian_text as g
 from tests.test_import import calculations, commit, node, upload
@@ -176,6 +176,24 @@ def test_an_optimization_from_a_geometry_beside_the_node_continues_it(open_clien
 
     lower = upload(open_client, "X_ff.json", low_result(MACE_END, ELSEWHERE, "GFN-FF"), x)
     assert lower["beside"]["default"] is True and lower["beside"]["alternative"] == "continue"
+
+    # D272c: the retry of a job from the MACE end, stopped on its way, continues it as well (a
+    # Saga import alone says so); by itself it starts at none of the node's geometries.
+    session = open_client.app.state.investigation.sessions
+    text = g.opt_freq(g.moved(g.WATER, 0.4), DFT_END)
+    halfway = rows(g.moved(g.WATER, 0.4))
+    retried = {"attempt": "a" * 32, "first": rows(MACE_END), "last": halfway}
+    staging = imports.Staging()
+    staged = staging.add(text.encode(), "X_retry.log")
+    for link, continues in ((None, False), (retried, True)):
+        with session() as db:
+            options = imports.ImportOptions(target_node_id=x, retried=link)
+            found = imports.plan(db, staged, options)
+            assert (found.continues_from is not None) is continues
+            assert found.derived_offered is not continues
+    [message] = [w["message"] for w in found.warnings if w["code"] == "PRE-OPT"]
+    assert f"through attempt {'a' * 32}, which it retries" in message
+    staging.clear()
 
     plan = upload(open_client, "X_dft.log", g.opt_freq(MACE_END, DFT_END), x)
     assert plan["continues_from"]["beside"] and plan["beside"]["default"] is False
