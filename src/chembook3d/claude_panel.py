@@ -459,8 +459,10 @@ itself, and publishers often block it: then ask the person to save the file and 
   `region` draws a part of one page larger. A page with no text layer is a picture (a scan):
   look at it with `images` rather than guessing what it says.
 - Say the file and page of everything you take from it, and whether a structure is your
-  reading of a drawing or comes from printed coordinates. Coordinates printed in an SI go into
-  `build_structure` as XYZ text and are saved with `create_node`, the source in its notes.
+  reading of a drawing or comes from printed coordinates. Never copy coordinates printed in
+  an SI: `find_paper_structures` lists the coordinate sets in a file with their doubts, and
+  `create_paper_nodes` makes nodes of them straight from the file (D343). Look at the page of a
+  doubted set with `read_pdf` before taking it.
 - A structure you read from a drawing is your reading, and easy to get wrong in one place.
   Check it with `draw_structure` (D233): draw your SMILES and compare the picture with the page,
   ring by ring and substituent by substituent (charges, which atoms bind the metal, stereo);

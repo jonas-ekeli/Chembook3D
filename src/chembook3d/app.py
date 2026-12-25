@@ -47,6 +47,7 @@ from chembook3d.api.node_handover import router as node_handover_router
 from chembook3d.api.node_merge import router as node_merge_router
 from chembook3d.api.notes import router as note_router
 from chembook3d.api.page import router as page_router
+from chembook3d.api.papers import router as papers_router
 from chembook3d.api.pathway import router as pathway_router
 from chembook3d.api.playgrounds import router as playground_router
 from chembook3d.api.proposals import router as proposals_router
@@ -259,6 +260,7 @@ def create_app(launched: bool = False, notices: list[str] | None = None) -> Fast
     app.include_router(archive_delete_router)  # D315d: saved on this computer only
     app.include_router(local_files_router)  # D225
     app.include_router(crystals_router)  # D234
+    app.include_router(papers_router)  # D343
     app.include_router(structures_router)  # D263
     app.include_router(proposals_router)  # D264
     app.include_router(lookup_router)  # D282

@@ -181,6 +181,16 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 - The playbook's "Filling gaps (D265)" section (skipped with `--no-gaps`); the start dialog's "Fill gaps with MACE guesses" (`BuildMechanism.tsx` `gaps`, `GAPS_JOB_LIMIT` 6 h while ticked unless a limit was chosen, A185) and `util.ts` `buildMechanismCommand(folder, literature, gaps)`.
 - Tests: `tests/test_gap_filling.py` (T-MCP-50, T-MCP-58, T-MCP-66, T-MCP-67, T-PANEL-18), `e2e/build-mechanism.spec.ts` (T-UI-120).
 
+## Building a mechanism from a paper (D343, A243)
+
+### Coordinates printed in a paper
+
+- `services/paper_lines.py` `coordinate`: whether a line of text gives an atom (the line forms of A243: symbol with or without a number, atomic number, Gaussian's orientation rows, PDB ATOM/HETATM, commas).
+- `services/paper_structures.py`: `read` (a PDF through `pdfs.page_texts`, other files through `inspection.read_text_of`; the last `CACHED_FILES` kept by path, size and time), `find_sets` (page numbers and running titles left out by `_without_furniture`; `_run` follows a set, by the declared atom count where there is one; `_label_of`, `_charge_and_multiplicity`, `_doubts`), `listing` (the answer without coordinates, paged).
+- `services/paper_nodes.py` `create`: all or none of the sets asked for (`_checked`: doubts without `anyway`, electron count), as planned nodes tagged "from a paper" with the source in the notes, in a grid right of the canvas (`imports.free_spot`).
+- Routes `GET /api/papers/structures` and `POST /api/papers/structures/nodes` in `api/papers.py` (local page or Claude only); MCP tools `find_paper_structures` and `create_paper_nodes`.
+- Tests: `tests/test_paper_structures.py` (T-MCP-69, T-MCP-70).
+
 ## Undoing an import (D102, A49)
 
 - `services/import_undo.py` reads back from the history what one imported file wrote. `imports.commit` (`_StepsWriter`) writes it in a fixed order: the node created or the target's changed fields, a derived node, then each calculation with its incomplete tag, an ensemble's group last.

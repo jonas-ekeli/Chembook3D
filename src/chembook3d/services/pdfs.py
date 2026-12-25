@@ -89,7 +89,7 @@ def _clean(text: str) -> str:
     return "\n".join(line.rstrip() for line in text.split("\n")).strip("\n")
 
 
-def _pattern(find: str) -> re.Pattern[str]:
+def whole_words(find: str) -> re.Pattern[str]:
     """A word or label as a whole (24a, not 124a or 24ab), any case, any spacing."""
     words = find.split()
     if not words:
@@ -143,6 +143,18 @@ def _page_answer(number: int, page: _Page, with_text: bool) -> dict:
     if with_text:
         answer["text"] = page.text
     return answer
+
+
+def page_texts(path: Path) -> list[tuple[str, bool]]:
+    """Every page's text and whether the page is a picture with no text layer (a scan), for the
+    reading of printed coordinates (D343)."""
+    with _LOCK:
+        document = _open(path)
+        try:
+            pages = [_page(document, number) for number in range(1, len(document) + 1)]
+        finally:
+            document.close()
+    return [(page.text, not page.has_text and page.pictures > 0) for page in pages]
 
 
 def _render(
@@ -207,7 +219,7 @@ def read(
     box = region_box(region) if region else None
     if box is not None and not images:
         raise PdfFailed("region: ask for images too; a region is a part of a page's picture")
-    pattern = _pattern(find) if find is not None else None
+    pattern = whole_words(find) if find is not None else None
     with _LOCK:
         document = _open(path)
         try:
