@@ -271,8 +271,6 @@ class Agent:
             await self._prepare(task, "retry_saga_node_job", attempt=last["attempt"])
         elif found["class"] == "completed":
             await self._import(task, last, attempts)
-        elif _node_failed(found) and self.around(5):  # FINDING 5
-            task.waits = True  # Slurm may have started it again: ask once more at the next wake
         else:
             task.stopped = f"{found['class']}: {found['evidence']} {found['follow_up']}"
 
@@ -437,10 +435,6 @@ class Agent:
 def _latest(attempts: list[dict], known: str) -> dict:
     """The attempt to go on from: the last one the agent prepared, or the last listed."""
     return next((a for a in attempts if a["attempt"] == known), attempts[-1])
-
-
-def _node_failed(failure: dict) -> bool:
-    return "NODE FAILURE" in failure["evidence"] or failure["class"] in ("running", "unknown")
 
 
 def _names(preview: dict, kind: str) -> dict[str, dict[str, str]]:

@@ -195,6 +195,27 @@ def test_submission_is_signed_and_its_receipt_bound(change):
     assert wire == request
 
 
+def test_a_status_carries_slurms_state_only_when_asked():
+    """T-SSH-76, D337: a read, so nothing is signed."""
+    request = {"operation": "node_status", "attempt": REQUEST["attempt"], "revision": "7" * 64}
+    asked = {**request, "slurm": True}
+    replies = [
+        (request, {}, True),
+        (request, {"slurm_state": "PENDING"}, False),
+        (asked, {"slurm_state": "PENDING"}, True),
+        (asked, {}, False),
+        (asked, {"slurm_state": None}, False),
+        (asked, {"slurm_state": "gone\n"}, False),
+        ({**request, "slurm": "yes"}, {"slurm_state": "PENDING"}, False),
+    ]
+    for sent, change, accepted in replies:
+        connection = responding(_job_reply(**change))
+        reply = asyncio.run(saga_access.node_job(connection, ROOT, POLICY, sent))
+        assert reply["ok"] is accepted, (sent, change)
+        if accepted:
+            assert json.loads(connection.run.await_args.kwargs["input"]) == sent
+
+
 @pytest.mark.parametrize(
     "change",
     [

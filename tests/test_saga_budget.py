@@ -195,6 +195,8 @@ def test_how_a_job_is_charged(pilot, slurm):  # noqa: F811
     assert charge(sacct="", squeue=None) == (0, True)
     assert charge(sacct="", squeue="") == (FULL, False)  # gone from Slurm, end unknown: once
     assert helper.wrapper_start(log.read_text()) == 1795507200  # 08:00 UTC
+    log.write_text(log.read_text() * 2 + "Job exited normally.\n")
+    assert charge(sacct="", squeue=None) == (FULL, True)  # started twice (D337): held as before
     assert helper.wrapper_start("Starting job 1 on c1 on Saga at Mon Jun 1 12:00:00 CEST 2026") \
         == 1780308000  # fmt: skip
     del record

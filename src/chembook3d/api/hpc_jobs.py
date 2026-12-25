@@ -1362,11 +1362,13 @@ async def _node_answer(server_id: str, attempt: str, record: dict, request: dict
     return result
 
 
-async def _node_status(server_id: str, attempt: str, record: dict) -> dict:
-    """The helper's status of a recorded node attempt, with its Slurm receipt."""
+async def _node_status(server_id: str, attempt: str, record: dict, *, slurm: bool = False) -> dict:
+    """The helper's status of a recorded node attempt, with its Slurm receipt; with `slurm`,
+    also Slurm's own state of the job now, as `slurm_state` (D337)."""
+    asked = {"slurm": True} if slurm else {}
     return await _call(
         server_id,
-        {"operation": "node_status", "attempt": attempt, "revision": record["revision"]},
+        {"operation": "node_status", "attempt": attempt, "revision": record["revision"], **asked},
         record["target"],
         None,
         record["key_id"],
@@ -3862,6 +3864,11 @@ def _failure_follow_up(failure: dict, kind: str | None = None) -> str:
         )
     if failure["class"] in ("running", "completed"):
         return "Nothing to retry."
+    if failure["class"] == "node_failure":  # D337
+        return (
+            "The computer it ran on failed; nobody cancelled it. Whether it may be run again is "
+            "the person's call: report it and stop this node; do not resubmit it (D272c)."
+        )
     return "Report it to the person and stop this node; do not resubmit it (D272c)."
 
 

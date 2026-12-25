@@ -101,7 +101,7 @@ def test_a_cycle_with_recoverable_faults_still_finishes(stage):
             jobs = rehearsal.cluster.jobs.values()
             assert {job.fault for job in jobs if job.fault} == set(RECOVERABLE)
             # what it had to find out by itself (saga_agent.py marks each place)
-            assert set(agent.went_around) == {2, 3, 4, 5}
+            assert set(agent.went_around) == {2, 3, 4}
 
     anyio.run(exercise)
 
@@ -120,6 +120,9 @@ RECOVERS = {  # (fault, node, job): a part of what the agent hears
     ("two_modes", "ts1", "child"): "2 imaginary frequencies",
     # FINDING 11 stands (the TS is refused after a scan); the second parent then leads on
     ("wrong_mode", "ts2", "parent"): "does not move atoms 1 and 8 enough",
+    # D337: followed through the node failure to the end of the second start
+    ("requeued", "olefin-z", "parent"): "verified minimum",
+    ("requeued_new_log", "olefin-z", "parent"): "verified minimum",
 }
 STOPS = {  # (fault, node, job): (days until it hears of it, a part of why it stopped)
     # By design (D272c, D272d): never resubmitted
@@ -132,13 +135,12 @@ STOPS = {  # (fault, node, job): (days until it hears of it, a part of why it st
     ("slipped", "pi", "parent"): (0, "The geometry of step 5 differs from the node 'pi'"),
     # FINDING 4: a part of an output is imported for good
     ("slow_copy", "olefin-z", "sp"): (0, "not all 2 steps terminated normally"),
-    # FINDING 5: a node failure is told as the person's own cancellation
-    ("node_failure", "olefin-z", "parent"): (0, "cancelled: slurmstepd"),
-    ("requeued_new_log", "olefin-z", "parent"): (0, "cancelled: slurmstepd"),
-    # FINDING 6: nobody asks Slurm about a job whose log says nothing more
-    ("cancelled_pending", "olefin-z", "parent"): (8, "wrapper log is not in its submission"),
-    ("node_failure_silent", "olefin-z", "parent"): (8, "Nothing to retry"),
-    ("out_of_memory", "olefin-z", "parent"): (8, "crash: slurmstepd: error: Detected 1 oom_kill"),
+    # D337: Slurm said it was over at one look, and the log nothing more at the next one, which
+    # is a day later here (`saga_rehearsal.IDLE`) and half an hour in the app
+    ("node_failure", "olefin-z", "parent"): (1, "node_failure: Slurm says NODE_FAIL. slurmstepd"),
+    ("node_failure_silent", "olefin-z", "parent"): (1, "node_failure: Slurm says NODE_FAIL. The"),
+    ("cancelled_pending", "olefin-z", "parent"): (1, "cancelled: Slurm says CANCELLED. It has no"),
+    ("out_of_memory", "olefin-z", "parent"): (1, "crash: Slurm says OUT_OF_MEMORY. slurmstepd"),
 }
 
 

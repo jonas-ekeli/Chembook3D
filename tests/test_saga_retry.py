@@ -43,6 +43,9 @@ def log(job="4321", end="Job 4321 completed at noon"):
     return f"Starting job {job} on pilot-node on Saga at Tue Nov 24 09:00:00 CET 2026\n{end}\n"
 
 
+NODE_FAILED = (
+    "slurmstepd: *** JOB 4321 ON c1-2 CANCELLED AT noon DUE TO NODE FAILURE, SEE LOG ***\n"
+)
 RECORD = {
     "kind": "parent",
     "input_name": "guess.inp",
@@ -74,6 +77,12 @@ RECORD = {
         (log(), parent_output(opt_after=(), steps=3), "crash", "stops in step 3 of 5"),
         (log(end="slurmstepd: error: Detected 1 oom_kill event in StepId=4321.batch"), None,
          "crash", "oom_kill"),
+        (log(end=NODE_FAILED + "Job was cancelled."), None, "node_failure", "NODE FAILURE"),
+        # D337: started again under the same ID, its last start counts
+        (log(end=NODE_FAILED) + log(end=""), None, "running", "no end yet"),
+        (log(end=NODE_FAILED) + log(end="Job exited normally."),
+         parent_output(opt_after=(), steps=5), "completed", "Every step"),
+        (log(end=NODE_FAILED) + log(job="99"), None, "unknown", "does not name this job"),
     ],
 )  # fmt: skip
 def test_what_ended_a_job_is_classified_from_public_markers(log_text, output, found, evidence):
@@ -113,6 +122,57 @@ def failure(pilot, prepared):  # noqa: F811
 def retry(pilot, source, attempt="d" * 32):  # noqa: F811
     request = {"request": source["request"], "attempt": attempt, "retry_of": source["attempt"]}
     return helper.dispatch({"operation": "prepare_node_retry", **request}, pilot.policy)
+
+
+@linux
+def test_slurm_says_how_a_job_ended_that_its_log_does_not(pilot, monkeypatch):  # noqa: F811
+    """T-SSH-76, D337: with no log, a log with no end or a line Slurm also writes before it
+    starts a job again, Slurm's state decides; no such job is retried; when Slurm cannot say,
+    the log stands."""
+    helper.enroll_jobs("min-project.jd", "ts-project.jd")
+    parent = prepare(pilot)
+    asked = {"operation": "node_status", "attempt": parent["attempt"],
+             "revision": parent["revision"], "slurm": True}  # fmt: skip
+    assert helper.dispatch(asked, pilot.policy)["slurm_state"] == "UNKNOWN"  # not submitted
+    submit(pilot, parent)
+    says = {"state": ""}
+    monkeypatch.setattr(helper, "slurm", lambda command: says["state"])
+
+    def found(state):
+        says["state"] = state + "\n"
+        assert helper.dispatch(asked, pilot.policy)["slurm_state"] == (state.split() or [
+            "UNKNOWN"])[0]  # fmt: skip
+        answer = failure(pilot, parent)
+        assert answer["retry"] is False and (not state or f"Slurm says {state.split()[0]}. " in
+                                             answer["evidence"])  # fmt: skip
+        return answer["class"]
+
+    never_ran = {"PENDING": "running", "CANCELLED by 1000": "cancelled", "BOOT_FAIL":
+                 "node_failure", "COMPLETED": "unknown"}  # fmt: skip
+    assert {state: found(state) for state in never_ran} == never_ran
+    with pytest.raises(ValueError, match="wrapper log is not in its submission folder"):
+        found("")
+    logs = {
+        "": {"RUNNING": "running", "COMPLETING": "running", "NODE_FAIL": "node_failure",
+             "OUT_OF_MEMORY": "crash", "FAILED": "crash", "TIMEOUT": "unknown",
+             "PREEMPTED": "unknown", "": "running"},
+        NODE_FAILED: {"PENDING": "running", "RUNNING": "running", "COMPLETING": "running",
+                      "NODE_FAIL": "node_failure", "CANCELLED": "cancelled",
+                      "COMPLETED": "unknown", "": "node_failure"},
+        "Job was cancelled.": {"COMPLETING": "cancelled", "CANCELLED": "cancelled",
+                               "REQUEUED": "running", "NODE_FAIL": "node_failure",
+                               "PREEMPTED": "unknown", "": "cancelled"},
+        "Detected 1 oom_kill event": {"RUNNING": "running", "OUT_OF_MEMORY": "crash",
+                                      "COMPLETED": "crash", "": "crash"},
+    }  # fmt: skip
+    for end, states in logs.items():
+        _ended(pilot, parent, None, end=end)
+        assert {state: found(state) for state in states} == states, end
+    says["state"] = "NODE_FAIL\n"
+    with pytest.raises(ValueError, match="Not retried: the job ended as"):
+        retry(pilot, parent)
+    with pytest.raises(ValueError, match="Unexpected fields for node_status"):
+        helper.dispatch({**asked, "slurm": 1}, pilot.policy)
 
 
 @linux

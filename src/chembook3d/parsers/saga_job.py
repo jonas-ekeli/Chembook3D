@@ -7,6 +7,7 @@ from email.utils import parsedate_to_datetime
 
 START = re.compile(r"^Starting job ([0-9]+) on (\S+) on Saga at (.+)$", re.MULTILINE)
 CANCELLATION = re.compile(r"\*\*\* JOB ([0-9]+) ON \S+ CANCELLED AT ")
+OUT_OF_MEMORY = re.compile(r"\boom[-_ ]kill", re.IGNORECASE)
 
 
 @dataclass
@@ -42,13 +43,46 @@ class JobReport:
             return None
 
 
+def last_start(text: str, job_id: str) -> re.Match[str] | None:
+    """The log's last start line when every one names this job, else None: Slurm starts a job
+    whose node failed again under its own ID, perhaps in the same log (D337)."""
+    starts = list(START.finditer(text))
+    return starts[-1] if starts and {m[1] for m in starts} == {job_id} else None
+
+
+def _cancelled_as(line: str) -> str:
+    """What Slurm's "CANCELLED AT" line says ended the job."""
+    if "DUE TO TIME LIMIT" in line.upper():
+        return "timed_out"
+    return "node_failure" if "DUE TO NODE FAIL" in line.upper() else "cancelled"
+
+
+def _state_after(line: str, job_id: str, state: str) -> str:
+    """The job's state once this line of its log is read. An out-of-memory line stands only
+    while the wrapper says nothing of the job's end; a cancellation of any kind stands."""
+    marker = CANCELLATION.search(line)
+    if state == "timed_out":
+        return state
+    if marker is not None and marker[1] == job_id:
+        return _cancelled_as(line)
+    if line == "Job was cancelled." and state != "node_failure":
+        return "cancelled"
+    if state == "started" and OUT_OF_MEMORY.search(line):
+        return "out_of_memory"
+    if state in {"started", "out_of_memory"}:
+        if line == "Job exited normally.":
+            return "completed"
+        if line.startswith(f"Job {job_id} completed at "):
+            return "ended"
+    return state
+
+
 def parse(text: str, job_id: str, log_path: str) -> JobReport:
     text = text.replace("\r\n", "\n")
-    starts = list(START.finditer(text))
-    if len(starts) != 1 or starts[0][1] != job_id:
+    start = last_start(text, job_id)
+    if start is None:
         return JobReport(job_id, "unknown", "Log does not uniquely identify this attempt.")
 
-    start = starts[0]
     report = JobReport(job_id, "started", start[0], log_path, node=start[2], started_at=start[3])
     lines = text[start.end() :].splitlines()
     stem = posixpath.basename(log_path).removesuffix(".log")
@@ -80,14 +114,7 @@ def parse(text: str, job_id: str, log_path: str) -> JobReport:
             report.copy_announced = True
         if line.strip() == f"File './{output}' could not be copied back home!":
             report.copy_announced = False
-        marker = CANCELLATION.search(line)
-        cancelled = marker is not None and marker[1] == job_id
-        if cancelled and "DUE TO TIME LIMIT" in line.upper():
-            report.state, report.evidence = "timed_out", line
-        elif (cancelled or line == "Job was cancelled.") and report.state != "timed_out":
-            report.state, report.evidence = "cancelled", line
-        elif line == "Job exited normally." and report.state == "started":
-            report.state, report.evidence = "completed", line
-        elif line.startswith(f"Job {job_id} completed at ") and report.state == "started":
-            report.state, report.evidence = "ended", line
+        state = _state_after(line, job_id, report.state)
+        if state != report.state:
+            report.state, report.evidence = state, line
     return report

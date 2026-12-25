@@ -417,7 +417,7 @@ def completed_copyback(log: str, log_path: Path, stem: str, job_id: str) -> tupl
         raise ValueError("The wrapper log must confirm this job and its copied output.")
     copy = f"Copying './{stem}.fchk.gz' to submission folder..."
     failure = f"File './{stem}.fchk.gz' could not be copied back home!"
-    lines = {line.strip() for line in log[saga_job.START.search(log).end() :].splitlines()}
+    lines = {line.strip() for line in log[saga_job.last_start(log, job_id).end() :].splitlines()}
     return start, copy in lines and failure not in lines
 
 

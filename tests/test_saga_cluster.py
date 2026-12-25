@@ -122,9 +122,9 @@ def test_an_output_passes_the_apps_parser(tmp_path, key):
 ENDS = {
     "time_limit": ("TIMEOUT", "wall_time", False),
     "out_of_memory": ("OUT_OF_MEMORY", "crash", False),
-    "node_failure": ("NODE_FAIL", "cancelled", False),
+    "node_failure": ("NODE_FAIL", "node_failure", False),
     "node_failure_silent": ("NODE_FAIL", "running", False),
-    "requeued": ("COMPLETED", "unknown", True),  # two starts in one log
+    "requeued": ("COMPLETED", "ended", True),  # two starts in one log
     "requeued_new_log": ("COMPLETED", "ended", True),
     "crash": ("COMPLETED", "ended", True),
     "scf_failure": ("COMPLETED", "ended", True),
