@@ -119,6 +119,8 @@ class Agent:
             await self._after_import(task, last, attempts)
         elif last["state"] == "completed":
             await self._import(task, last)
+        elif last["state"] == "submitting":  # the list says: ask about it again
+            await self._after_lost_reply(task, last["attempt"], last["detail"])
         elif last["state"] in ("uncertain", "rejected"):  # the list says: report it
             task.stopped = f"{last['state']}: {last['detail']}"
         else:
@@ -192,8 +194,8 @@ class Agent:
         found = await self.saga("get_prepared_job", attempt=attempt)
         if found.ok and found.data.get("state") == "submitted":
             return
-        if found.ok and found.data.get("state") == "prepared":
-            task.waits = True  # nothing was submitted; the next turn tries once more
+        if found.ok and found.data.get("state") in ("prepared", "submitting"):
+            task.waits = True  # nothing was submitted, or it is not known yet: again next turn
             return
         self._stop_or_wait(task, Answer(False, found.text if not found.ok else text))
 

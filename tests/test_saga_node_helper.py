@@ -979,6 +979,39 @@ def test_receipts_name_the_investigation_and_node_and_are_listed(pilot):
     )
 
 
+@linux
+def test_a_job_whose_receipt_is_missing_is_never_called_not_submitted(pilot, monkeypatch):
+    """T-SSH-79, D345: the receipt cannot be written after Slurm took the job, so the answer is
+    uncertain and names it; the bare claim says `under way` while it is fresh, then `claimed`;
+    and nothing is submitted a second time."""
+    helper.enroll_jobs("min-project.jd", "ts-project.jd")
+    prepared = prepare(pilot)
+    paths = helper.node_paths(pilot.control, prepared["attempt"])
+    write, runs, run = helper.atomic_write, [], helper.scheduler_output
+
+    def full(path, data):
+        if path == paths["receipt"]:
+            raise OSError(122, "Disk quota exceeded")
+        write(path, data)
+
+    monkeypatch.setattr(helper, "scheduler_output", lambda *a: (runs.append(a), run(*a))[1])
+    monkeypatch.setattr(helper, "atomic_write", full)
+    answer = submit(pilot, prepared)
+    assert (answer["state"], answer["job_id"]) == ("uncertain", None)
+    assert answer["detail"].startswith("Slurm accepted the job as 4321, so it may be waiting or")
+    assert "could not be written (Disk quota exceeded)" in answer["detail"]
+    refused = helper.without_receipt({"job_id": None, "detail": "It printed no."}, OSError("no"))
+    assert refused["state"] == "uncertain" and refused["detail"].startswith("It printed no. The")
+    monkeypatch.setattr(helper, "atomic_write", write)
+    for age, detail in ((0, helper.UNDER_WAY), (helper.SUBMISSION_TAKES + 60, helper.CLAIMED)):
+        claimed = paths["submit_claim"].stat().st_mtime - age
+        os.utime(paths["submit_claim"], (claimed, claimed))
+        for ask in (status, submit):
+            found = ask(pilot, prepared)
+            assert (found["state"], found["detail"]) == ("uncertain", detail)
+    assert len(runs) == 1
+
+
 def _signed_submit(pilot, prepared):
     request = {"operation": "submit_node", "attempt": prepared["attempt"],
                "revision": prepared["revision"], **helper.RESOURCES}  # fmt: skip

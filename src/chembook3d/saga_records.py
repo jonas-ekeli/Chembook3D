@@ -13,7 +13,8 @@ attempt file holds, under one top-level `attempt`, `investigation_id`, `prepared
   was submitted;
 - `salvage`: an approved stop and salvage (D303e), written once;
 - `submission` (D338): the state and the wrapper's message of a submission that got no Slurm
-  job; with `place`, the attempt's place among those of its node request;
+  receipt, or `submitting` while it may still be under way (D345); with `place`, the attempt's
+  place among those of its node request;
 - `verification`: the app's check of what was imported (D272d-e), which used to be in the
   import marker. Whether an attempt is imported is read from the database
   (`api/hpc_jobs._imported`), never from a file.
@@ -44,6 +45,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from chembook3d.remote import saga_prepare
 
 DIR = "saga"
 REQUESTS = "requests"
@@ -210,19 +213,47 @@ def prepared_order(folder: Path | str, attempt: str, data: dict) -> tuple[str, i
     return prepared_at(folder, attempt, data), data.get("place") or 0, attempt
 
 
-# D338: the states of a submission that got no Slurm job, and what is left to do with one
+# D338: the states of a submission that got no Slurm receipt, and what is left to do with one
 NO_RECEIPT = ("uncertain", "rejected")
 NO_RECEIPT_NEXT = "report it; never submit it again or prepare another in its place."
+# D345: one claimed so short a time ago that it may still be under way; it is asked about again
+SUBMITTING = "submitting"
+SUBMITTING_NEXT = (
+    "the submission may still be under way: ask get_prepared_job about the same attempt again in "
+    "a few minutes; never submit it again or prepare another in its place."
+)
 
 
-def keep_submission(folder: Path | str, attempt: str, result: dict) -> None:
-    """D338: keep in the attempt's file that its submission got no receipt, and why."""
-    submission = {"state": result["state"], "detail": result.get("detail")}
+def submission_next(state: str) -> str:
+    return SUBMITTING_NEXT if state == SUBMITTING else NO_RECEIPT_NEXT
+
+
+def submission_of(result: dict) -> dict:
+    """What an attempt's file keeps of a submission with no receipt: the helper's state and
+    words, or `submitting`, which is not final (D345)."""
+    under_way = result.get("detail") == saga_prepare.UNDER_WAY
+    return {
+        "state": SUBMITTING if under_way else result["state"],
+        "detail": result.get("detail"),
+    }
+
+
+def keep_submission(folder: Path | str, attempt: str, result: dict) -> dict:
+    """D338: keep in the attempt's file that its submission got no receipt, and why; gives what
+    is kept. What the submission itself answered, perhaps with a Slurm job ID, stays when a later
+    look finds the bare claim (D345)."""
+    found = submission_of(result)
+    bare = (saga_prepare.UNDER_WAY, saga_prepare.CLAIMED)
 
     def edit(data: dict | None) -> dict | None:
-        return None if data is None else {**data, "submission": submission}
+        if data is None:
+            return None
+        before = data.get("submission")
+        if before and found["detail"] in bare and before.get("detail") not in bare:
+            return None
+        return {**data, "submission": found}
 
-    change(folder, attempt, edit)
+    return (change(folder, attempt, edit) or {}).get("submission", found)
 
 
 def load_request(folder: Path | str, request_id: str) -> dict | None:
