@@ -47,7 +47,7 @@ from chembook3d.services.energies import (
     distinct_temperatures,
     key_label,
 )
-from chembook3d.services.records import RecordError, get
+from chembook3d.services.records import RecordError, RecordNotFound, get
 from chembook3d.services.steps import step_of_record
 
 Endpoint = Node | GroupNode
@@ -770,6 +770,72 @@ def profiles(
         ),
         "profiles": shown,
     }
+
+
+@dataclass
+class Candidate:
+    """A247: a pathway as one click would leave it. `path` has the way added and stands in the
+    place of the drawn pathway it grows (`replaces`; None: one that is not drawn). With `follow`
+    ("after" or "before", the end it was added at) it is walked on as the click walks it."""
+
+    path: list[str]
+    replaces: int | None = None
+    follow: str | None = None
+    branch_id: str | None = None
+
+
+def profiles_with_candidates(
+    session: Session,
+    paths: list[list[str]],
+    candidates: list[Candidate],
+    reference_id: str | None,
+    key: LevelKey,
+    energy_type: str,
+    *,
+    energies: Energies,
+) -> dict[str, Any]:
+    """The profile of `paths`, as `profiles` gives it, and under "candidates" each candidate's
+    own points (or its error). The reference may lie on a candidate alone; then there is no
+    profile of `paths` to give."""
+    drawn = {record_id for path in paths for record_id in path}
+    offered = {record_id for candidate in candidates for record_id in candidate.path}
+    if reference_id not in drawn and reference_id in offered:
+        answer: dict[str, Any] = {"type": energy_type, "profiles": []}
+    else:
+        answer = profiles(session, paths, reference_id, key, energy_type, energies=energies)
+        reference_id = answer["reference_id"]
+    answer["candidates"] = [
+        _candidate_points(session, paths, c, reference_id, key, energy_type, energies)
+        for c in candidates
+    ]
+    return answer
+
+
+def _candidate_points(
+    session: Session,
+    paths: list[list[str]],
+    candidate: Candidate,
+    reference_id: str | None,
+    key: LevelKey,
+    energy_type: str,
+    energies: Energies,
+) -> dict[str, Any]:
+    """A247: the candidate's points in the profile the click would give: its pathway in the
+    place of the one it grows (after the others when that one is not drawn), and no other
+    candidate, whose free species would count towards shared nodes."""
+    try:
+        path = candidate.path
+        if candidate.follow:
+            back = candidate.follow == "before"
+            path = extend(session, path, candidate.branch_id, back=back).path
+        at = candidate.replaces
+        if at is None or not 0 <= at < len(paths):
+            at = len(paths)
+        after_click = [*paths[:at], path, *paths[at + 1 :]]
+        data = profiles(session, after_click, reference_id, key, energy_type, energies=energies)
+    except (RecordError, RecordNotFound) as error:
+        return {"error": str(error)}
+    return {"points": data["profiles"][at]["points"]}
 
 
 def _compare_note(prepared: Prepared, shown: list[dict[str, Any]]) -> dict[str, str] | None:

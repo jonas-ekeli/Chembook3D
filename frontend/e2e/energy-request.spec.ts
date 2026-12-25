@@ -24,8 +24,11 @@ async function openProfile(page: Page) {
 }
 
 /** Whether a request is for what is drawn (pathway A alone): D344 asks for the profile once more,
- * with a pathway added for each way on, for the numbers on the drawer's buttons. */
-const isForDrawing = (route: Route) => route.request().postDataJSON().paths.length === 1
+ * with a candidate for each way on (A247), for the numbers on the drawer's buttons. */
+const isForDrawing = (route: Route) => {
+  const { paths, candidates } = route.request().postDataJSON()
+  return paths.length === 1 && !candidates
+}
 
 async function exportsUnavailable(page: Page) {
   await page.getByLabel('Energy drawer').getByRole('button', { name: 'Export ▾' }).click()

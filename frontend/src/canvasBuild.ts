@@ -35,13 +35,13 @@ export function offeredWays(path: Growable): Offered[] {
 export const candidateKey = ({ side, candidate }: Pick<Offered, 'side' | 'candidate'>) =>
   JSON.stringify([side, candidate])
 
-/** The point each candidate's way has on its profile. `candidates` were asked for after `skip`
- * other pathways. */
-export function wayPoints(data: Profiles, skip: number, candidates: Offered[]): Map<string, ProfilePoint> {
+/** The point each way's node has on the profile after its click. The server answers for the
+ * `candidates` in their order; a pathway may have walked on beyond the node added. */
+export function wayPoints(data: Profiles, candidates: Offered[]): Map<string, ProfilePoint> {
   return new Map(
     candidates.flatMap((way, i) => {
-      const points = data.profiles[skip + i]?.points ?? []
-      const point = way.side === 'after' ? points[points.length - 1] : points[0]
+      const points = data.candidates?.[i]?.points ?? []
+      const point = points[way.side === 'after' ? way.candidate.length - 1 : points.length - way.candidate.length]
       return point ? [[candidateKey(way), point] as const] : []
     }),
   )

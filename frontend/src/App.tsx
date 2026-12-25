@@ -337,7 +337,15 @@ function useDrawer() {
   const [drawerKey, setDrawerKey] = useState(0)
   // D344: the pathway being built in the drawer, marked on the canvas.
   const [building, setBuilding] = useState<CanvasBuild | null>(null)
-  const restart = () => setDrawerKey((key) => key + 1)
+  // A247: the nodes of the pathway the next drawer is to go on building.
+  const [resumeBuild, setResumeBuild] = useState<string[]>()
+  const restart = (building?: string[]) => {
+    setResumeBuild(building)
+    setDrawerKey((key) => key + 1)
+  }
+  /** Claude's change to the saved profiles: the pathway being built stays so. A second change
+   * before the new drawer has read them finds `building` empty, so the last one is kept. */
+  const restartBuilding = () => restart(building?.pathway?.ids ?? resumeBuild)
   /** Starts the drawer anew on another tab or saved profile. */
   const restartOn = (change: (current: DrawerView | null) => DrawerView) => {
     setDrawerView(change)
@@ -353,7 +361,7 @@ function useDrawer() {
   }
   return {
     drawerOpen, setDrawerOpen, drawerPaths, drawerReference, drawerShown, drawerView, setDrawerView, drawerKey,
-    setDrawerKey, restart, restartOn, reset, building, setBuilding,
+    setDrawerKey, restart, restartOn, reset, building, setBuilding, restartBuilding, resumeBuild, setResumeBuild,
   }
 }
 
@@ -1955,7 +1963,7 @@ function useAppPage() {
   })
   useInvestigationAtStart(identity, switching, setError)
   const claude = useLiveUpdates({
-    shownInvestigation, switching, reload, setSettings: settings.setSettings, restartDrawer: drawer.restart,
+    shownInvestigation, switching, reload, setSettings: settings.setSettings, restartDrawer: drawer.restartBuilding,
   })
   const imports = useBackgroundImports({ investigation, dialogs, setNotice, setView: views.setView, reload })
   useFetchOnChange(loader, shownEnergy, energy.referenceId, fetchRecords)
@@ -2846,6 +2854,8 @@ function DrawerSection({ page, onFigure }: { page: OpenPage; onFigure: (figure: 
         onBuildChange={drawer.setBuilding}
         key={drawer.drawerKey}
         saved={drawer.drawerView ?? undefined}
+        resumeBuild={drawer.resumeBuild}
+        onResumed={() => drawer.setResumeBuild(undefined)}
         onViewChange={drawer.setDrawerView}
         onFigure={onFigure}
         investigationName={investigation.name}

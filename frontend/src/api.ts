@@ -2494,6 +2494,8 @@ export type Profiles = {
     points: ProfilePoint[]
     segments: { transition_id: string; forward: boolean; status: string; direct: boolean }[]
   }[]
+  /** A247: one answer per candidate asked for, in their order. */
+  candidates?: { points?: ProfilePoint[]; error?: string }[]
 }
 
 export type ProfileRequest = {
@@ -2504,6 +2506,17 @@ export type ProfileRequest = {
   unit?: string
   /** D161: add each node's counterpoise BSSE at the level (off by default). */
   bsse?: boolean
+  /** A247: pathways with one way added, each valued as the profile would be after that click. */
+  candidates?: ProfileCandidate[]
+}
+
+export type ProfileCandidate = {
+  path: string[]
+  /** The place in `paths` of the pathway it grows; null when that one is not drawn. */
+  replaces: number | null
+  /** The end the way was added at, from which the pathway is walked on as the click walks it. */
+  follow: 'after' | 'before'
+  branch_id: string | null
 }
 
 /** D177: beside a table row, its point, branch, role and a TS row's ΔX‡ of the step (not in the CSV). */

@@ -1633,3 +1633,77 @@ def test_a_group_whose_representative_is_a_ts_counts_as_a_ts(open_client):
     assert shown() == ([False, False, False], [True, True], True)
     patch(client, f"/groups/{group['id']}", {"representative_id": ids["ts2"]})
     assert shown() == ([False, True, False], [False, False], False)
+
+
+def test_a_way_is_valued_as_the_profile_will_be_after_its_click(open_client):
+    # T-EN-70, A247. Cycle R -(+S)-> I1 -> I2 -(-P)-> R, so I2 can be the next step of [R, I1]
+    # or come before it; I1 → TS → Y (no energy) and I1 → Z (atoms no free species explains).
+    client = open_client
+
+    def made(label: str, atoms: str, energy: float | None, **more) -> str:
+        lines = [f"{element} {i} 0 0" for i, element in enumerate(atoms.split())]
+        coordinates = "\n".join([str(len(lines)), "x", *lines])
+        found = node(client, label=label, charge=0, multiplicity=1, xyz=coordinates, **more)
+        if energy is not None:
+            add_energies(client, found["id"], energy)
+        return found["id"]
+
+    r = made("R", "He", -10.0)
+    i1 = made("I1", "He H H", -11.005)
+    i2 = made("I2", "He H H", -11.03)
+    ts = made("TS", "He H H", -10.98, role="transition_state")
+    y = made("Y", "He H H", None)
+    z = made("Z", "He H H He", -12.0)
+    s = made("S", "H H", -1.0, kind="species")
+    p = made("P", "H H", -1.05, kind="species")
+    joined, _, left = (edge(client, a, b) for a, b in ((r, i1), (i1, i2), (i2, r)))
+    for arrow, species, direction in ((joined, s, "joins"), (left, p, "leaves")):
+        body = {"species_id": species, "direction": direction, "count": 1}
+        put(client, f"/transitions/{arrow['id']}/species", body)
+    for a, b in ((i1, ts), (ts, y), (i1, z)):
+        edge(client, a, b)
+    body = {"reference_id": r, "level": svp(client), "type": "G"}
+
+    def profile(paths: list, **more) -> dict:
+        return post(client, "/energies/profile", {**body, "paths": paths, **more}, status=200)
+
+    def after_click(path: list, side: str) -> list:
+        back = side == "before"
+        return post(client, "/pathways/extend", {"path": path, "back": back}, status=200)["path"]
+
+    def check(drawn: list, ways: list) -> list:
+        """Each way (replaces, pathway with the node added, side), against the profile the
+        click gives; returns the added nodes' points."""
+        asked = [{"replaces": at, "path": path, "follow": side} for at, path, side in ways]
+        found = profile(drawn, candidates=asked)
+        answers = found.pop("candidates")
+        assert found == profile(drawn)  # the pathways' own answer is untouched
+        added = []
+        for (at, path, side), answer in zip(ways, answers, strict=True):
+            place = len(drawn) if at is None else at
+            shown = [*drawn[:place], after_click(path, side), *drawn[place + 1 :]]
+            real = profile(shown)["profiles"][place]["points"]
+            assert answer["points"] == real
+            added.append(real[len(path) - 1 if side == "after" else len(real) - len(path)])
+        return added
+
+    # Both directions of the cycle at once: neither takes I2's free species from the other.
+    after, before = check([[r, i1]], [(0, [r, i1, i2], "after"), (0, [i2, r, i1], "before")])
+    assert after["relative"] - before["relative"] == pytest.approx(-0.05)  # one turnover apart
+    # Two drawn pathways sharing I1; a TS next; a hidden pathway's way (nothing replaced).
+    _, turn, hidden = check(
+        [[r, i1], [i1, ts]],
+        [(0, [r, i1, i2], "after"), (1, [i1, ts, y], "after"), (None, [i2, r], "before")],
+    )
+    assert turn["relative"] is None and turn["value"] is None
+    assert hidden["relative"] is not None
+    barrier, other = check([[r, i1]], [(0, [r, i1, ts], "after"), (0, [r, i1, z], "after")])
+    assert barrier["is_ts"] is True and barrier["relative"] is not None  # walked on to Y
+    assert other["mismatch"] and other["relative"] is None
+    # A candidate that fails says why and leaves the rest; the reference may be on one alone.
+    broken, fine = profile(
+        [[i1, ts]],
+        candidates=[{"replaces": 0, "path": [r, y]}, {"replaces": 0, "path": [r, i1, ts]}],
+    )["candidates"]
+    assert "No transition joins" in broken["error"]
+    assert fine["points"][0]["relative"] == 0.0

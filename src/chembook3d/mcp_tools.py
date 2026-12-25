@@ -483,6 +483,7 @@ TOOLS: list[ToolSpec] = [
         "/api/energies/profile",
         "Energy profiles of one or more pathways at one composite level and type, relative to "
         "the reference (the first point when none), with the free species balance.",
+        exclude=("candidates",),  # A247: what the interface's way buttons would give
         help={
             "paths": "Pathways, each a list of node and group ids in order (see follow_pathway).",
             "unit": "Ignored here; values are hartree.",

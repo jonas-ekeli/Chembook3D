@@ -16,8 +16,9 @@ test('the ways offered and the pathway each would give, none against its arrow',
 test('a way has the energy of the last or first point of its candidate', () => {
   const point = (id) => ({ id, is_ts: id === 'c', relative: 0.01, value: -1, message: null })
   const ways = offeredWays(path)
-  const data = { profiles: [['a'], ['a', 'b', 'c'], ['z', 'a', 'b']].map((ids) => ({ points: ids.map(point) })) }
-  const points = wayPoints(data, 1, ways)
+  // The server's answers: each candidate walked on one step beyond the node added (A247).
+  const data = { candidates: [['a', 'b', 'c', 'd'], ['y', 'z', 'a', 'b']].map((ids) => ({ points: ids.map(point) })) }
+  const points = wayPoints(data, ways)
   assert.deepEqual(ways.map((found) => points.get(candidateKey(found)).id), ['c', 'z'])
 
   assert.deepEqual(wayEnergy(point('c'), 'G', 'a', null), {
