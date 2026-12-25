@@ -523,6 +523,12 @@ def _wider(
     return [m for m in _matches(rows, charge, multiplicity, nodes, SOFT_RMSD) if not _is_ts(m)]
 
 
+def _at_a_ts(near: list[dict[str, Any]], converged: bool, tolerance: float) -> list[dict[str, Any]]:
+    """A238: the TSs among those near an end that it stands at. A minimum of a flat surface lies
+    within 0.5 Å of the TSs around it, so a converged end stands only at one it duplicates."""
+    return [ts for ts in near if ts["rmsd"] <= tolerance] if converged else near
+
+
 def _own_ts_files(files: list[_Candidate], ts_rows: Rows, session: Session) -> set[int]:
     """A195: the `structure` numbers of the folder's TS files that are the followed TS itself
     (the same structure within the duplicate tolerance)."""
@@ -576,12 +582,11 @@ def ends(session: Session, folder: Path, job_id: str) -> dict[str, Any]:
     )
     notes: list[str] = []
     files: list[_Candidate] | None = None
+    tolerance = thermo_settings.settings(session).duplicate_tolerance
     where = found.follow.get("folder")
     if where:
         try:
-            files = _file_candidates(
-                Path(where), folder, thermo_settings.settings(session).duplicate_tolerance
-            )
+            files = _file_candidates(Path(where), folder, tolerance)
         except Exception as exc:  # noqa: BLE001 - a folder gone or unreadable is said
             notes.append(f"The folder {where} could not be read: {exc}")
     own_files = _own_ts_files(files or [], found.ts_rows, session)
@@ -627,6 +632,7 @@ def ends(session: Session, folder: Path, job_id: str) -> dict[str, Any]:
                 for f in in_files
                 if f.get("role") is not None and f.get("structure") not in own_files
             ]
+        at_ts = _at_a_ts(at_ts, entry["converged"], tolerance)
         if at_ts:
             entry["ts_matches"] = at_ts
         if entry["returned_to_ts"]:  # whatever lies near the TS is no end of it either
@@ -759,6 +765,9 @@ def make_node(
     repair = held if converged and held is not None and not held.calculations else None
     candidates = _node_candidates(session, ts.id if ts else None)
     matches = _matches(rows, charge, multiplicity, candidates)
+    tolerance = thermo_settings.settings(session).duplicate_tolerance
+    at_ts = _at_a_ts([m for m in matches if _is_ts(m)], converged, tolerance)
+    matches = [m for m in matches if not _is_ts(m) or m in at_ts]
     if repair is None:
         if matches and not anyway:
             names = ", ".join(f"{_name(m)} ({m['rmsd']:.2f} Å)" for m in matches[:4])

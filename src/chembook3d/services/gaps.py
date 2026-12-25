@@ -38,7 +38,7 @@ own was turned on (or in the playground when it is off), D265d.
 import hashlib
 import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from itertools import combinations
 from pathlib import Path
@@ -115,9 +115,19 @@ class _Unit:
     step_id: str | None
     branch_id: str | None
     seq: int
+    members: list[Node] = field(default_factory=list)  # a group's nodes; none for a node
 
     def ref(self) -> dict[str, Any]:
-        return {"id": self.id, "label": self.label, "role": "TS" if self.ts else "minimum"}
+        found = {"id": self.id, "label": self.label, "role": "TS" if self.ts else "minimum"}
+        if self.node is not None and self.node.id != self.id:
+            # A237: the member a job on the group's structure takes; edges go to the group.
+            found["member_id"] = self.node.id
+            found["member"] = self.node.label or "Untitled node"
+        return found
+
+    def with_member(self, member: Node) -> "_Unit":
+        """The group with another of its nodes standing for it (A237)."""
+        return replace(self, node=member)
 
 
 @dataclass
@@ -197,6 +207,7 @@ def _mechanism(session: Session) -> _Mechanism:
             group.step_id,
             found.branch_id if found is not None else None,
             group.seq,
+            members[group.id],
         )
     mechanism = _Mechanism(units, of_node, transition_service.list_transitions(session))
     for edge in mechanism.edges:
@@ -298,13 +309,14 @@ def _mirror_hole(unit: "_Unit", image: dict[str, Any], where: str, evidence: str
     )
 
 
-def _follow_job(folder: Path, node_id: str) -> str | None:
+def _follow_job(folder: Path, node_ids: set[str]) -> tuple[str, str] | None:
+    """The newest finished mode-follow of any of these TSs, and whose it is."""
     for job in local_jobs.list_jobs(folder):  # newest first
-        follow = job.get("follow_mode") or {}
-        if job.get("kind") != local_jobs.FOLLOW_MODE or follow.get("ts_node_id") != node_id:
+        ts_id = (job.get("follow_mode") or {}).get("ts_node_id")
+        if job.get("kind") != local_jobs.FOLLOW_MODE or ts_id not in node_ids:
             continue
         if job.get("status") in ("converged", "not_converged"):
-            return job["id"]
+            return job["id"], ts_id
     return None
 
 
@@ -436,9 +448,25 @@ def _ts_end_holes(
     for unit in mechanism.units.values():
         ts = _open_ts(mechanism, unit) if unit.ts else None
         if ts is not None:
+            ts.unit = _best_known_member(folder, unit)
             holes += finder.holes(ts)
     _shared_ends(holes)
     return holes
+
+
+def _best_known_member(folder: Path, unit: _Unit) -> _Unit:
+    """A237: a group of TSs by the member of which most is known: the last one followed along
+    its mode, else one with an IRC, else the one that stands for the group."""
+    if not unit.members:
+        return unit
+    of_id = {member.id: member for member in unit.members}
+    followed = _follow_job(folder, set(of_id))
+    if followed is not None:
+        return unit.with_member(of_id[followed[1]])
+    for member in unit.members:
+        if any(calc.irc_part == "path" for calc in member.irc_calculations):
+            return unit.with_member(member)
+    return unit
 
 
 def _open_ts(mechanism: _Mechanism, unit: _Unit) -> _OpenTs | None:
@@ -482,9 +510,10 @@ class _TsEndFinder:
     def _from_mode_follow(self, ts: _OpenTs) -> list[Hole] | None:
         """A hole for each end of the TS's latest mode-follow that no edge joins it to; None
         without a finished one that can be read."""
-        job_id = _follow_job(self.folder, ts.node.id) if ts.node is not None else None
-        if job_id is None:
+        found = _follow_job(self.folder, {ts.node.id}) if ts.node is not None else None
+        if found is None:
             return None
+        job_id, _ = found
         try:
             follow = follow_mode.ends(self.session, self.folder, job_id)
         except (RecordError, compare.StructureError):
@@ -659,7 +688,8 @@ def _unfollowed_hole(ts: _OpenTs, along_mode: list[str]) -> Hole:
         [ts.unit.ref()],
         f"No edge joins “{ts.unit.label}” on its {ts.side_text} side. Only that is known: "
         "no IRC or finished mode-follow says what lies there.",
-        "start_local_follow_mode on it first (cheapest evidence), then find_gaps again: "
+        "start_local_follow_mode on it (a group's member_id) first (cheapest evidence), "
+        "then find_gaps again: "
         "an end that matches nothing becomes the filled minimum (make_node_from_end; "
         "a converged end carries its MACE optimization, an unconverged one needs "
         f"{REFINE}).",
@@ -959,9 +989,10 @@ def _open_step_holes(
     unlinked = []
     for unit in mechanism.units.values():
         ts = _open_ts(mechanism, unit) if unit.ts else None
-        structure = _structure(session, folder, unit, tolerance) if ts is not None else None
-        if structure is not None:
-            unlinked.append((unit.id, structure))
+        for member in (unit.members or [unit.node]) if ts is not None else []:
+            structure = _structure(session, folder, unit.with_member(member), tolerance)
+            if structure is not None:
+                unlinked.append((unit.id, structure))
     steps, note = open_steps.find(mechanism, items, unlinked)
     if note is not None:
         notes.append(note)
@@ -1007,6 +1038,21 @@ def _group_of(item: Any) -> dict[str, str]:
     return {"group_id": item.node.group_id, "group": item.group} if item.group else {}
 
 
+def _nearest_members(pair: _Pair) -> _Pair:
+    """A237: an edge between groups, each by the conformer nearest to one of the other's, one
+    step apart: a TS guess between two others would turn a ligand on its way."""
+    from chembook3d.services import open_steps  # it imports this module
+
+    if not (pair.a.members or pair.b.members) or (pair.edge is not None and pair.edge.species):
+        return pair
+    ours, theirs = (unit.members or [unit.node] for unit in (pair.a, pair.b))
+    step = open_steps.nearest(ours, theirs)
+    if step is None:
+        return pair
+    a, b = step.a.node, step.b.node
+    return replace(pair, a=pair.a.with_member(a), b=pair.b.with_member(b))
+
+
 def _pair_holes(
     session: Session, folder: Path, mechanism: _Mechanism, tolerance: float, notes: list[str]
 ) -> list[Hole]:
@@ -1015,7 +1061,7 @@ def _pair_holes(
     if len(pairs) > MAX_PAIRS:
         notes.append(f"{len(pairs)} pairs of linked minima; the first {MAX_PAIRS} were compared.")
         pairs = pairs[:MAX_PAIRS]
-    for pair in pairs:
+    for pair in map(_nearest_members, pairs):
         a = _structure(session, folder, pair.a, tolerance)
         b = _structure(session, folder, pair.b, tolerance)
         if a is None or b is None:
@@ -1196,6 +1242,16 @@ def _listed(ordered: list[Hole], limit: int) -> list[Hole]:
     return [h for h in ordered if h.id in keep]
 
 
+def _said_already(hole: Hole, holes: list[Hole]) -> bool:
+    """Whether the hole asks for the edges of a TS (D334) that a `ts_end` hole asks for too,
+    from the better evidence of its mode-follow or IRC."""
+    if hole.kind != "missing_ts" or hole.tier != EDGE_ONLY:
+        return False
+    ts_id = hole.nodes[-1]["id"]
+    ends = (h for h in holes if h.kind == "ts_end" and h.tier == EDGE_ONLY)
+    return any(end.nodes[0]["id"] == ts_id for end in ends)
+
+
 WEAK = "weak"  # A195: the `kind` that lists the weak holes
 
 
@@ -1221,7 +1277,7 @@ def find(
         + _unbalanced_holes(session, mechanism)
         + _cycle_holes(session, folder, mechanism, tolerance)
     )
-    unique = {h.id: h for h in holes}
+    unique = {h.id: h for h in holes if not _said_already(h, holes)}
     ordered = sorted(unique.values(), key=Hole.order)
     weak = [h for h in ordered if h.weak]
     real = [h for h in ordered if not h.weak]

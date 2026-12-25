@@ -184,7 +184,7 @@ def test_a_ts_missing_between_minima_nothing_joins_is_found(page, tmp_path):
     _playground(page, tmp_path)
     near = _node(page, "Near", atoms=shifted(-0.45), role="minimum")
     apart = _node(page, "Apart", atoms=shifted(0.5), role="minimum")
-    _node(page, "Far", atoms=shifted(0.9), role="minimum")
+    far = _node(page, "Far", atoms=shifted(0.9), role="minimum")
     first = _node(page, "C–N", _chain(1.45, 2.6), role="minimum")
     middle = _node(page, "Open", _chain(2.6, 2.6), role="minimum")
     second = _node(page, "N–O", _chain(2.6, 1.45), role="minimum")
@@ -202,9 +202,15 @@ def test_a_ts_missing_between_minima_nothing_joins_is_found(page, tmp_path):
     _edge(page, near, apart)
     joined = next(h for h in _holes(_gaps(page), "missing_ts") if _ids(h) == {near, apart})
     assert joined["id"] == hole["id"] and "an edge joins them" in joined["what"]
+    # A237: joined as a group, the conformer nearest to the other end is the one to use.
+    both = {"member_ids": [far, apart], "label": "Conformers"}
+    group = _ok(page.post("/api/groups/reconnect", json=both))["id"]
+    _ok(page.patch(f"/api/groups/{group}", json={"representative_id": far}))
+    (joined,) = (h for h in _holes(_gaps(page), "missing_ts") if near in _ids(h))
+    assert [n.get("member_id") for n in joined["nodes"]] == [None, apart]
     guess = _node(page, "TS guess", atoms=shifted(0.0), role="transition_state")
     _edge(page, near, guess)
-    _edge(page, guess, apart)
+    _edge(page, guess, group)
     assert not any(near in _ids(h) for h in _holes(_gaps(page), "missing_ts"))
 
 
@@ -372,6 +378,15 @@ def test_a_ts_end_is_read_from_its_mode_follow(page, tmp_path):
     (hole,) = _holes(_gaps(page), "ts_end")
     assert _ids(hole) == {ts, apart} and "no edge joins them" in hole["what"]
     assert "not a filled gap" in hole["fill"]
+    assert not _holes(_gaps(page), "missing_ts")  # the same edge, said once
+
+    # A237: in a group of TSs the followed one speaks, whichever stands for the group.
+    twin = _node(page, "Twin", atoms=shifted(0.05), role="transition_state")
+    both = {"member_ids": [twin, ts], "label": "TSs"}
+    group = _ok(page.post("/api/groups/reconnect", json=both))["id"]
+    _ok(page.patch(f"/api/groups/{group}", json={"representative_id": twin}))
+    (hole,) = _holes(_gaps(page), "ts_end")
+    assert _ids(hole) == {group, apart} and hole["nodes"][0]["member_id"] == ts
 
 
 def _hole(kind, n, tier=gaps.CERTAIN, weight=0.0) -> gaps.Hole:
