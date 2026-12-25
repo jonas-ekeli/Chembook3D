@@ -2603,8 +2603,9 @@ TOOLS: list[ToolSpec] = [
         "exactly one: high confidence), one end matches, no end matches, both ends returned to "
         "a TS, or both ends match the same structure (flagged). D267: no match is a mirror "
         "image; an end that matches a node only reflected says `mirror_of` (that minimum is "
-        "missing; find_gaps lists it). A TS left unsettled is flagged, never guessed. Changes "
-        "nothing.",
+        "missing; find_gaps lists it); an end that only resembles the other end's minimum says "
+        "`conformer_of` and is a missing conformer: make_node_from_end. A TS left "
+        "unsettled is flagged, never guessed. Changes nothing.",
     ),
     T(
         "make_node_from_end",

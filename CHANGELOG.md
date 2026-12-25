@@ -55,7 +55,8 @@ artifacts and publishes nothing.
   the gap names it. A minimum found by following a transition state's mode is no longer refused
   because some other transition state lies near it (A238). An end of an IRC that your files
   optimized becomes a node of that result, with a high-confidence edge, instead of a refined guess
-  (A240). Pull and restart.
+  (A240). When one end of a mode-follow only resembles the minimum its other end is, Claude now
+  sees a missing conformer there and makes it a node (A241). Pull and restart.
 - Archiving no longer drops a file you ticked (D331). When the first job of a folder was left out,
   the other files ticked in that folder, and a checkpoint shared with another job, were left out
   with it without a word. They now go with the next job, and a ticked file that cannot go is named

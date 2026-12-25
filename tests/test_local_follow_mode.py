@@ -491,7 +491,8 @@ def test_any_end_takes_another_conformer_and_makes_no_node_of_it(open_client):
     """T-LOC-57 (A193): the same minimum, with the mode at 500i cm⁻¹, matches nothing within
     0.5 Å but has the + end's bonds within 1.0 Å: another conformer of that molecule, taken
     (medium, flagged); making a node from that end is refused unless asked anyway; an end with
-    no such minimum still becomes one; a node of no role at the TS's structure is a TS."""
+    no such minimum still becomes one; a node of no role at the TS's structure is a TS. An end
+    that only resembles the minimum the other end is, is a conformer of its own (A241)."""
     far = make_node(open_client, "far", shifted(1.9))
     ts_id, _ = import_ts(open_client)
     done = follow(open_client, ts_id)
@@ -525,3 +526,17 @@ def test_any_end_takes_another_conformer_and_makes_no_node_of_it(open_client):
     linked = ends(open_client, done["id"])
     assert linked["outcome"] == "links" and linked["confidence"] == "medium"
     assert [m["node_id"] for m in linked["links"]] == [far, b_id]
+
+    # A241: once the − end is that same minimum, the + end is a conformer of its own.
+    folder = open_client.app.state.investigation.folder
+    result = local_jobs.job_dir(folder, done["id"]) / local_jobs.RESULT
+    data = json.loads(result.read_text(encoding="utf-8"))
+    data["follow_mode"]["ends"]["-"]["coordinates"] = [[x, y, z] for *_, x, y, z in shifted(1.9)]
+    result.write_text(json.dumps(data), encoding="utf-8")
+    own = ends(open_client, done["id"])
+    assert own["outcome"] == "one_end" and own["ends"]["-"]["settled"]["node_id"] == far
+    plus = own["ends"]["+"]
+    assert plus["matches"] == [] and plus["conformer_of"]["node_id"] == far
+    assert "does not lead to one minimum on both sides" in own["flags"][0]
+    made = open_client.post(f"/api/local/jobs/{done['id']}/ends/+/node")
+    assert made.status_code == 201, made.text

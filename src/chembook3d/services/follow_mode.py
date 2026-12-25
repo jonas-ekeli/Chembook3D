@@ -499,6 +499,15 @@ def _verdict(ends: dict[str, dict[str, Any]], ts_label: str) -> dict[str, Any]:
                 "is another molecule (D267), so its minimum is missing. Make it from that node "
                 "(find_gaps: missing_mirror_image) rather than from this end.",
             )
+        elif ends[n].get("conformer_of"):
+            like = ends[n]["conformer_of"]
+            parts.append(f"{SHOWN[n]} end is a conformer of its own")
+            flags.insert(
+                0,
+                f"The {SHOWN[n]} end has the bonds of {_name(like)} ({like['rmsd']:.2f} Å), which "
+                "the other end already is: a TS does not lead to one minimum on both sides, so "
+                "this end is another conformer, missing here (A241). Make a node from it.",
+            )
         elif keys[n] is None:
             parts.append(f"{SHOWN[n]} end matches nothing")
         else:
@@ -521,6 +530,28 @@ def _wider(
     that matches nothing within 0.5 Å but has the bonds of a molecule the folder holds is
     another conformer of it (a MACE end beside a DFT minimum often is), never a new node."""
     return [m for m in _matches(rows, charge, multiplicity, nodes, SOFT_RMSD) if not _is_ts(m)]
+
+
+def _side(found: "_Job", rows: Rows) -> str | None:
+    """A188: the side of the mode the end lies on; "none" when it did not leave the TS."""
+    mode = _mode(found)
+    return compare._side(mode, found.ts_rows, rows, None)[0] if mode is not None else None
+
+
+def _is_the_other_ends(
+    found: "_Job", name: str, near: list[dict[str, Any]], nodes: list[_Candidate]
+) -> bool:
+    """A241: whether the minimum this end resembles most (`near`: `_wider`'s) is the one the
+    other end itself relaxed to. A TS does not lead to one minimum on both sides, so a
+    converged end that only resembles it is another conformer, a minimum of its own."""
+    if not near or not found.ends[name].get("converged"):
+        return False
+    other = next(n for n in ENDS if n != name)
+    rows = _end_rows(found, other)
+    if _side(found, rows) == "none":
+        return False
+    matches = _matches(rows, found.job["charge"], found.job["multiplicity"], nodes)
+    return near[0]["node_id"] in {m["node_id"] for m in matches}
 
 
 def _at_a_ts(near: list[dict[str, Any]], converged: bool, tolerance: float) -> list[dict[str, Any]]:
@@ -592,7 +623,6 @@ def ends(session: Session, folder: Path, job_id: str) -> dict[str, Any]:
     own_files = _own_ts_files(files or [], found.ts_rows, session)
     made = found.job.get("made") or {}
     out_ends: dict[str, dict[str, Any]] = {}
-    mode = _mode(found)
     # A191: a soft mode (a rotation's, say) whose ends change no bond may match wider.
     soft = abs(float(found.follow.get("wavenumber") or -1e9)) < SOFT_MODE
     # A192: the folder's IRC end optimizations are this TS's ends only, never another's.
@@ -613,7 +643,7 @@ def ends(session: Session, folder: Path, job_id: str) -> dict[str, Any]:
         # active distances are still the TS's ("none") did not leave the TS: it matches
         # nothing, whatever lies within 0.5 Å (a TS and its minima often do, with the TS's
         # partial bonds weak). Another TS is never an end's match either.
-        side = compare._side(mode, found.ts_rows, rows, None)[0] if mode is not None else None
+        side = _side(found, rows)
         entry["side"] = SHOWN.get(side, side) if side is not None else None
         entry["returned_to_ts"] = side == "none"
         at_ts = [m for m in matched if _is_ts(m)]
@@ -644,7 +674,9 @@ def ends(session: Session, folder: Path, job_id: str) -> dict[str, Any]:
             _settle(entry)
             if "settled" not in entry:
                 near = _wider(rows, charge, multiplicity, nodes)
-                if near and soft and _no_bond_change(found.ts_rows, rows):
+                if _is_the_other_ends(found, name, near, nodes):
+                    entry["conformer_of"] = near[0]  # A241
+                elif near and soft and _no_bond_change(found.ts_rows, rows):
                     # A191: the single nearest, said to be a soft mode's wider match
                     entry["matches"] = [{**near[0], "soft": True}]
                     entry["settled"] = {**near[0], "as": "soft"}
@@ -776,7 +808,8 @@ def make_node(
                 "a node all the same"
             )
         near = [] if anyway else _wider(rows, charge, multiplicity, candidates)
-        if near:  # A193: another conformer of a molecule the investigation has
+        # A193: another conformer of a molecule the investigation has, but for one of its own
+        if near and not _is_the_other_ends(found, name, near, candidates):
             names = ", ".join(f"{_name(m)} ({m['rmsd']:.2f} Å)" for m in near[:4])
             raise local_jobs.LocalJobError(
                 f"The {SHOWN[name]} end has the bonds of {names}, within {SOFT_RMSD} Å: another "
