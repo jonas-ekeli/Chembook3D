@@ -7,7 +7,8 @@ read whole with SQLAlchemy Core into rows keyed by primary key.
 
 What the person reviews is one change per top-level record (a node, a calculation, a note, an
 edge, a step, a branch, a group, a sub-investigation, an analysis, a named basis set or
-dispersion, the thermochemistry settings), plus one change per canvas for the cards moved on it.
+dispersion, the thermochemistry settings), plus one change per canvas for the cards moved on it
+and one per reported energy of a node both sides still have (D343c, A250: `reported_merge`).
 Rows a record owns (a calculation's results, an edge's species, a selectivity's outcomes) are
 part of its value, compared without their own ids. Per record (B base, P playground, O original):
 
@@ -64,7 +65,15 @@ from chembook3d.investigation import (
     acquire_ownership,
 )
 from chembook3d.models import Base, HistoryEntry, Node, new_id, utcnow
-from chembook3d.services import energies, history, levels, node_merge, node_merge_undo, proposals
+from chembook3d.services import (
+    energies,
+    history,
+    levels,
+    node_merge,
+    node_merge_undo,
+    proposals,
+    reported_merge,
+)
 from chembook3d.services.notes import images_in
 
 log = logging.getLogger(__name__)
@@ -217,6 +226,8 @@ SECTIONS = (
     ("settings", "Settings"),
     ("canvas", "Canvas"),
 )
+# The changes in a node's section, in their order.
+NODE_SECTION = ("node", "calculation", "note", "reported")
 # The cards on a canvas, and the column naming their canvas.
 CARDS = (("nodes", "canvas_id"), ("group_nodes", "canvas_id"), ("sub_investigations", "parent_id"))
 
@@ -227,7 +238,7 @@ class Change:
     record_type: str
     record_id: str
     kind: str  # added | changed | removed | conflict
-    op: str  # what ticking it does: insert | update | delete | positions
+    op: str  # what ticking it does: insert | update | delete | positions | reported
     section: str
     order: tuple
     label: str
@@ -241,6 +252,7 @@ class Change:
     unit: Kind | None = None
     key: Key = ()
     cards: list[tuple[str, Key]] = field(default_factory=list)  # a positions change's cards
+    reported: dict[str, Any] | None = None  # a reported energy as written; None: removed
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -502,6 +514,28 @@ class _Labels:
                 return self.of(kind, (record_id,), row)
         return "a record"
 
+    def reference(self, kind: Kind, column: str, record_id: str | None) -> str | None:
+        """The name of the record a column of `kind` names by its id."""
+        if record_id is None:
+            return NO_RECORD.get(column)
+        target = next((t for c, t, _ in _foreign_keys(kind.table) if c == column), None)
+        if target == "levels_of_theory":
+            return self.level(record_id)
+        row = (self.row(target, (record_id,)) if target else None) or {}
+        name = row.get("label") or row.get("name") or row.get("original_name")
+        return name or self.any(record_id)
+
+
+# What the review says for a reference that names no record.
+NO_RECORD = {
+    "step_id": "No step",
+    "branch_id": "No branch",
+    "group_id": "No group",
+    "representative_id": "No representative",
+    "canvas_id": "Main canvas",
+    "parent_id": "Main canvas",
+}
+
 
 # ---------- references ----------
 
@@ -604,46 +638,59 @@ def _record_id(kind: Kind, key: Key) -> str:
     return str(key[0])
 
 
-# A field's name in the review where the column's would not be understood.
-FIELD_NAMES = {"reported": "reported energies"}
+def _field_name(column: str) -> str:
+    """A field's name in the review: a reference by what it names, not as an id."""
+    if column == "reported":
+        return "reported energies"
+    return column.removesuffix("_id").replace("_", " ") if column.endswith("_id") else column
 
 
-def _reported_text(entries: list[dict[str, Any]]) -> str:
-    """D343c: a node's reported energies as the review shows them."""
-    said = [f"{e['name']} {e['printed'] or 'not read'} {e['unit']}" for e in entries]
-    return ", ".join(said) or "none"
+class _Fields:
+    """The fields of one record as the review shows them, a reference by its record's name."""
 
+    def __init__(self, kind: Kind, labels: _Labels):
+        self.kind = kind
+        self.labels = labels
 
-def _summary(base: dict | None, play: dict | None, fields: Iterable[str]) -> str:
-    parts = []
-    for f in fields:
-        old, new = (base or {}).get(f), (play or {}).get(f)
-        if isinstance(old, list | dict) or isinstance(new, list | dict):
-            parts.append(f"{FIELD_NAMES.get(f, f)} changed")
-        else:
-            parts.append(f"{f}: {_short(old)} → {_short(new)}")
-    return ", ".join(parts)
-
-
-def _field_rows(
-    names: Iterable[str], base: dict | None, play: dict | None, orig: dict | None, both: set[str]
-) -> list[dict[str, Any]]:
-    def shown(version: dict | None, f: str) -> Any:
-        value = (version or {}).get(f)
-        if f == "reported" and value is not None:
-            return _reported_text(value)
+    def shown(self, version: dict | None, column: str) -> Any:
+        if version is None:
+            return None
+        value = version.get(column)
+        if column.endswith("_id") and (value is None or isinstance(value, str)):
+            return self.labels.reference(self.kind, column, value)
+        if column == "reported" and value is not None:
+            return reported_merge.list_text(value)
         return _shown(value)
 
-    return [
-        {
-            "field": FIELD_NAMES.get(f, f),
-            "base": shown(base, f),
-            "playground": shown(play, f),
-            "original": shown(orig, f),
-            "conflict": f in both,
-        }
-        for f in names
-    ]
+    def summary(self, base: dict | None, play: dict | None, columns: Iterable[str]) -> str:
+        parts = []
+        for column in columns:
+            name = _field_name(column)
+            if any(isinstance((v or {}).get(column), list | dict) for v in (base, play)):
+                parts.append(f"{name} changed")
+            else:
+                old, new = (_short(self.shown(v, column)) for v in (base, play))
+                parts.append(f"{name}: {old} → {new}")
+        return ", ".join(parts)
+
+    def rows(
+        self,
+        columns: Iterable[str],
+        base: dict | None,
+        play: dict | None,
+        orig: dict | None,
+        both: set[str],
+    ) -> list[dict[str, Any]]:
+        return [
+            {
+                "field": _field_name(column),
+                "base": self.shown(base, column),
+                "playground": self.shown(play, column),
+                "original": self.shown(orig, column),
+                "conflict": column in both,
+            }
+            for column in columns
+        ]
 
 
 @dataclass
@@ -684,6 +731,7 @@ def _classify(kind: Kind, key: Key, v: _Versions, labels: _Labels) -> Change | N
         unit=kind,
         key=key,
     )
+    shown = _Fields(kind, labels)
     if b is None and p is not None:
         if o is None:
             change.kind, change.op, change.summary, change.ticked = "added", "insert", "added", True
@@ -695,27 +743,29 @@ def _classify(kind: Kind, key: Key, v: _Versions, labels: _Labels) -> Change | N
         change.kind, change.op = "conflict", "update"
         change.conflict = "The original has its own of this name"
         change.written = differ
-        change.fields = _field_rows(differ, None, p, o, set(differ))
-        change.summary = _summary(o, p, differ)
+        change.fields = shown.rows(differ, None, p, o, set(differ))
+        change.summary = shown.summary(o, p, differ)
         return change
     if b is not None and b_play is not None and b_orig is not None and p is not None:
-        changed = [f for f in p if p[f] != b_play.get(f)]
+        # Reported energies of a node both have are changes of their own (`_reported`).
+        apart = {"reported"} if o is not None else set()
+        changed = [f for f in p if p[f] != b_play.get(f) and f not in apart]
         if not changed:
             return None
         if o is None:
             change.kind, change.op = "conflict", "insert"
             change.conflict = "Removed in the original"
             change.written = changed
-            change.fields = _field_rows(changed, b, p, None, set())
-            change.summary = "removed in the original; " + _summary(b, p, changed)
+            change.fields = shown.rows(changed, b, p, None, set())
+            change.summary = "removed in the original; " + shown.summary(b, p, changed)
             return change
         written = [f for f in changed if p[f] != o.get(f)]
         if not written:
             return None  # the original made the same change
         both = {f for f in written if o.get(f) != b_orig.get(f)}
         change.op, change.written = "update", written
-        change.fields = _field_rows(written, b, p, o, both)
-        change.summary = _summary(b, p, written)
+        change.fields = shown.rows(written, b, p, o, both)
+        change.summary = shown.summary(b, p, written)
         if both:
             change.kind, change.conflict = "conflict", "Changed in the original too"
         else:
@@ -728,10 +778,56 @@ def _classify(kind: Kind, key: Key, v: _Versions, labels: _Labels) -> Change | N
             return change
         changed = [f for f in o if o[f] != b_orig.get(f)]
         change.kind, change.conflict = "conflict", "Changed in the original since"
-        change.fields = _field_rows(changed, b, None, o, set(changed))
-        change.summary = "removed here; changed in the original: " + _summary(b, o, changed)
+        change.fields = shown.rows(changed, b, None, o, set(changed))
+        change.summary = "removed here; changed in the original: " + shown.summary(b, o, changed)
         return change
     return None
+
+
+def _reported(base_ix: _Index, play_ix: _Index, orig_ix: _Index) -> list[Change]:
+    """A250: one change per reported energy the playground changed on a node that both sides
+    still have, so that a conflict is about that value alone and each side's others stay."""
+    found = []
+    for key, p_row in play_ix.rows["nodes"].items():
+        rows = [index.rows["nodes"].get(key) for index in (base_ix, orig_ix)]
+        if None in rows:
+            continue
+        b_row, o_row = rows
+        for value in reported_merge.changed(
+            b_row["reported"], p_row["reported"], o_row["reported"]
+        ):
+            found.append(_reported_change(key[0], value, len(found)))
+    return found
+
+
+def _reported_change(node_id: str, value: reported_merge.Value, place: int) -> Change:
+    base, play, orig = reported_merge.texts([value.base, value.play, value.orig])
+    conflict = value.conflict
+    record_id = f"{node_id}:{value.key}"
+    return Change(
+        id=f"reported:{record_id}",
+        record_type="reported",
+        record_id=record_id,
+        kind="conflict" if conflict else "changed",
+        op="reported",
+        section="node",
+        order=(NODE_SECTION.index("reported"), place),
+        label=value.label,
+        summary=f"{base or 'none'} → {play or 'removed'}",
+        fields=[
+            {
+                "field": "reported energy",
+                "base": base,
+                "playground": play,
+                "original": orig,
+                "conflict": conflict is not None,
+            }
+        ],
+        conflict=conflict,
+        ticked=conflict is None,
+        key=(node_id, value.key),
+        reported=value.play,
+    )
 
 
 def _positions(base_ix: _Index, play_ix: _Index, orig_ix: _Index, labels: _Labels) -> list[Change]:
@@ -808,6 +904,7 @@ def plan(base: Rows, play: Rows, orig: Rows, entries: list[dict[str, Any]]) -> P
             change = _classify(kind, key, versions, labels)
             if change is not None:
                 changes.append(change)
+    changes.extend(_reported(base_ix, play_ix, orig_ix))
     changes.extend(_positions(base_ix, play_ix, orig_ix, labels))
     by_id = {c.id: c for c in changes}
     _requirements(changes, base_ix, play_ix, orig_ix, labels)
@@ -946,7 +1043,7 @@ def _blocked_names(changes: list[Change], play_ix: _Index, orig_ix: _Index) -> N
 
 
 def _node_of(change: Change, versions: tuple[_Index, ...]) -> str | None:
-    if change.record_type == "node":
+    if change.record_type in ("node", "reported"):
         return change.key[0]
     if change.record_type in ("calculation", "note"):
         for index in versions:
@@ -975,9 +1072,9 @@ def _sections(
     for change in changes:
         if change.section == "node":
             node = _node_of(change, versions)
-            rank = ("node", "calculation", "note").index(change.record_type)
-            unit = change.unit
-            change.order = (rank, _seq(unit.table, change.key, versions) if unit else ())
+            if change.unit is not None:
+                rank = NODE_SECTION.index(change.record_type)
+                change.order = (rank, _seq(change.unit.table, change.key, versions))
             by_node[node or ""].append(change)
         else:
             kind_rank = next(
@@ -1176,7 +1273,7 @@ def _chosen(merged: Plan, ticked: Iterable[str]) -> tuple[list[Change], list[str
 def _counts(chosen: list[Change]) -> dict[str, int]:
     return {
         "added": sum(c.op == "insert" for c in chosen),
-        "changed": sum(c.op in ("update", "positions") for c in chosen),
+        "changed": sum(c.op in ("update", "positions", "reported") for c in chosen),
         "removed": sum(c.op == "delete" for c in chosen),
     }
 
@@ -1329,8 +1426,18 @@ class _Writer:
                 .values(**{c: row[c] for c in columns})
             )
 
+    def reported(self, change: Change) -> None:
+        """One reported energy written into the list the node holds by now (A250)."""
+        table, (node_id, key) = self.table("nodes"), change.key
+        held = self.session.scalar(select(table.c.reported).where(table.c.id == node_id))
+        values = reported_merge.written(held, key, change.reported)
+        self.execute(update(table).where(table.c.id == node_id).values(reported=values))
+
     def apply(self, change: Change) -> None:
         kind = change.unit
+        if change.op == "reported":
+            self.reported(change)
+            return
         if change.op == "positions":
             for table, key in change.cards:
                 if key not in self.orig_ix[table]:
@@ -1405,6 +1512,14 @@ def _copied(entry: dict[str, Any], change: Change) -> bool:
     return name in change.written
 
 
+def _reported_chosen(entry: dict[str, Any], chosen: dict[str, Change]) -> bool:
+    """Whether an entry changed a reported energy that a chosen change writes (A250)."""
+    if (entry["record_type"], entry["field"]) != ("node", "reported"):
+        return False
+    keys = reported_merge.touched(entry["old_value"] or [], entry["new_value"] or [])
+    return any(f"reported:{entry['record_id']}:{key}" in chosen for key in keys)
+
+
 def _merge_of(session: Session, entry: dict[str, Any], gone: set[str]) -> bool:
     """D321: whether the entry is the merge of a node into another (or its undo, D262h) that
     comes with the node's removal; it is on the kept node, which may have no other change."""
@@ -1429,8 +1544,10 @@ def _copy_history(writer: _Writer, merge_id: int) -> None:
     copied = []
     for entry in merged.entries:
         change = writer.chosen.get(_entry_change(entry, merged) or "")
-        if not (change is not None and _copied(entry, change)) and not _merge_of(
-            session, entry, gone
+        if not (
+            (change is not None and _copied(entry, change))
+            or _reported_chosen(entry, writer.chosen)
+            or _merge_of(session, entry, gone)
         ):
             continue
         values = {k: v for k, v in entry.items() if k != "id"}

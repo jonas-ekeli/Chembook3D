@@ -663,6 +663,17 @@ def test_a_papers_nodes_and_side_paths_are_no_part_of_the_users_mechanism(page, 
     group = ends["groups"][0]["id"]
     cycles = {frozenset(_ids(h)) for h in _holes(_gaps(page), "cycle")}
     assert frozenset({cat, group}) in cycles
+    # A250: a paper's TS that represents a group with a minimum of the user's does not stand for it.
+    printed_ts = _node(page, "Paper TS", atoms=shifted(0.0), role="transition_state")
+    _ok(page.patch(f"/api/nodes/{printed_ts}", json={"tags": ["from a paper"]}))
+    starts = _ok(_propose(page, groups=[{"label": "Start", "member_ids": [cat, printed_ts]}]))
+    first = starts["groups"][0]["id"]
+    _ok(page.patch(f"/api/groups/{first}", json={"representative_id": printed_ts}))
+    cycle = next(h for h in _holes(_gaps(page), "cycle") if group in _ids(h))
+    (start,) = [n for n in cycle["nodes"] if n["id"] == first]
+    assert (start["member_id"], start["role"]) == (cat, "minimum")
+    edge = {"source_id": ts, "target_id": first, "confidence": "low", "evidence": "names only"}
+    _ok(_propose(page, edges=[edge]))
 
 
 def test_ends_of_several_tss_on_one_structure_are_one_fill():

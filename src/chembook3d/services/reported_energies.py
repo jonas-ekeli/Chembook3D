@@ -245,6 +245,17 @@ def _without_set(node: Node, set_id: str) -> list[dict]:
     return [e for e in node.reported if e["set_id"] != set_id]
 
 
+def content(entry: Mapping[str, Any]) -> dict[str, Any]:
+    """What a value says, without the id it got when it was recorded: recording a set again
+    gives its values new ones."""
+    return {k: v for k, v in entry.items() if k != "id"}
+
+
+def named_value(entry: Mapping[str, Any]) -> str:
+    """A value in a sentence: the paper's name, the number as printed and its unit."""
+    return f"{entry['name']} {entry['printed'] or 'not read'} {entry['unit']}"
+
+
 def _named(node: Node, entry: Mapping[str, Any]) -> dict[str, Any]:
     return {"node_id": node.id, "node_label": node.label, **entry}
 
