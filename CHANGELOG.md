@@ -6,6 +6,14 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Merging a playground no longer loses reported energies (A250). When both sides had changed a
+  node's values from papers, taking the playground's version removed a second paper's values that
+  only the original had. Each value is now its own line in the review, and only one that both sides
+  changed is a conflict. The review also shows names of steps, branches, groups and canvases
+  instead of ids, and says when only a note differs. Merging a paper's node into your own no longer
+  tags yours "from a paper", and a reported value that such a merge does not take is named. A
+  paper's structure no longer stands for a group that holds nodes of yours when Claude looks for
+  gaps. Pull and restart.
 - The energy on **+ Next**, **+ Before**, **Continue with** and **Start before** is now the one the
   profile shows after the click (A247). In a catalytic cycle a button could be off by the whole
   reaction energy. Buttons of a pathway whose arrow was deleted are removed, and building stays on

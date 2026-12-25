@@ -71,6 +71,9 @@ from chembook3d.services import (
     geometry,
     history,
     levels,
+    paper_nodes,
+    reported_energies,
+    reported_merge,
     thermo_settings,
 )
 from chembook3d.services.records import RecordError, get
@@ -549,14 +552,16 @@ def _plan_fields(session: Session, merge: Merge) -> None:
     into, source = merge.into, merge.source
     values: dict[str, Any] = {}
     tags = list(into.tags or [])
-    added = [t for t in source.tags or [] if t not in tags]
+    # A250: B keeps its coordinates, so A's do not make it a paper's node (D347).
+    added = [t for t in source.tags or [] if t not in tags and t != paper_nodes.TAG]
     if added:
         values["tags"] = tags + added
         merge.changes.append(f"Tags added: {', '.join(map(str, added))}")
-    reported = _reported_added(into, source)
+    reported, not_taken = _reported_merged(into, source)
     if reported:
         values["reported"] = [*into.reported, *reported]
         merge.changes.append(f"{len(reported)} reported energy value(s) added")
+    merge.changes += not_taken
     if (source.notes or "").strip():
         values["notes"] = (
             (into.notes.rstrip() + "\n\n" if (into.notes or "").strip() else "")
@@ -622,16 +627,24 @@ def _plan_fields(session: Session, merge: Merge) -> None:
     merge.ops.append(write)
 
 
-def _reported_added(into: Node, source: Node) -> list[dict[str, Any]]:
-    """D343c: A's reported values that B does not hold, by entry id; one that says the same as
-    B's own (the same set recorded on both, as for a paper's node and the user's) is left out."""
-
-    def said(entry: dict[str, Any]) -> dict[str, Any]:
-        return {k: v for k, v in entry.items() if k != "id"}
-
-    ids = {e["id"] for e in into.reported}
-    held = [said(e) for e in into.reported]
-    return [e for e in source.reported if e["id"] not in ids and said(e) not in held]
+def _reported_merged(into: Node, source: Node) -> tuple[list[dict[str, Any]], list[str]]:
+    """D343c, A250: A's reported values of sets B holds no value of, which B takes; and a
+    sentence for each other one that says something else than B's, which is not taken, as a
+    node holds one value of a set."""
+    held = {entry["set_id"]: entry for entry in into.reported}
+    added, not_taken = [], []
+    for entry in source.reported:
+        own = held.get(entry["set_id"])
+        if own is None:
+            held[entry["set_id"]] = entry
+            added.append(entry)
+        elif reported_energies.content(own) != reported_energies.content(entry):
+            theirs, kept = reported_merge.texts([entry, own])
+            not_taken.append(
+                f"{_quoted(source)}'s reported energy {theirs} ({entry['citation']}) is not "
+                f"taken: {_quoted(into)} keeps its own of that set, {kept}"
+            )
+    return added, not_taken
 
 
 def _ends(edge: Transition) -> tuple[str, str]:

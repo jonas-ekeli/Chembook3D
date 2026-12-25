@@ -1,10 +1,9 @@
 """Energies a paper reports (D343c-e, A243, FR-MCP-33): T-EN-67, T-EN-68, T-OPS-27."""
 
-from pathlib import Path
-
 import pytest
+from sqlalchemy import select
 
-from chembook3d.models import Calculation, Node
+from chembook3d.models import Calculation, HistoryEntry, Node
 from chembook3d.services.records import RecordError
 from chembook3d.services.reported_energies import _holds_number, parse_printed
 from tests.pdf_text import write_pdf
@@ -243,33 +242,101 @@ def test_reported_values_beside_the_own_ones(open_client, energetic):  # noqa: F
     assert refused.status_code == 422 and level in refused.json()["detail"]
 
 
+def _correct(client, node_id: str, name: str, **changes) -> None:
+    entry = next(e for e in _reported(client, node_id) if e["name"] == name)
+    url = f"/api/reported-energies/nodes/{node_id}/{entry['id']}"
+    _ok(client.patch(url, json=changes, headers=ORIGIN))
+
+
+def _in_step(client, node_id: str, name: str) -> None:
+    step = _ok(client.post("/api/steps", json={"name": name}))["id"]
+    _ok(client.patch(f"/api/nodes/{node_id}", json={"step_id": step}))
+
+
 def test_reported_values_go_with_merges_and_come_back(page, tmp_path):  # noqa: F811
-    """T-OPS-27: a node merge and a playground merge bring them; both undos put them back."""
+    """T-OPS-27: a node merge and a playground merge bring them, value by value; both undos put
+    them back."""
     folder = tmp_path / "Original"
     _ok(page.post("/api/investigations", json={"folder": str(folder), "name": "Original"}))
     a, b = _node(page, "A"), _node(page, "B")
     # The same set on the paper's node and the user's: merged, it is held once.
     _ok(_record(page, [_zero(a), _zero(b)]))
     _ok(_record(page, [_value(a, "TS1", "12.3")], zero="catalyst and substrates"))
+    _ok(_record(page, [_value(a, "TS5", "5.0"), _value(b, "TS5", "5.5")], zero="catalyst"))
+    _ok(page.patch(f"/api/nodes/{a}", json={"tags": ["from a paper", "checked"]}))
     before = _state(page)["nodes"]
+    changes = _ok(page.post(f"/api/nodes/{a}/merge-preview", json={"into_id": b}))["changes"]
+    (kept,) = [c for c in changes if "not taken" in c]  # A250: said, as a node holds one of a set
+    assert "“A”'s reported energy TS5 5.0 kcal/mol" in kept and "own of that set, TS5 5.5" in kept
     _ok(page.post(f"/api/nodes/{a}/merge/{b}", json={"anyway": True}))
-    assert [e["name"] for e in _reported(page, b)] == ["INT1", "TS1"]
+    assert [(e["name"], e["printed"]) for e in _reported(page, b)] == [
+        ("INT1", "0.0"),
+        ("TS5", "5.5"),
+        ("TS1", "12.3"),
+    ]
+    # A250: the user's node keeps its coordinates, so it does not become a paper's.
+    assert _ok(page.get(f"/api/nodes/{b}"))["tags"] == ["checked"]
     merged = next(e for e in page.get("/api/history").json() if e["action"] == "merge_nodes")
     _ok(page.post(f"/api/node-merges/{merged['id']}/undo"))
     assert _without_times(_state(page)["nodes"]) == _without_times(before)
 
     made = _ok(page.post("/api/playgrounds", json={"folder": str(folder), "name": "Try"}))
-    playground = Path(made["folder"])
-    _ok(_record(page, [_zero(a, name="INT9")]))
+    _ok(_record(page, [_value(a, "INT9", "9.0")], zero="catalyst"))
+    _correct(page, a, "TS1", printed="12.9")
+    _correct(page, a, "INT1", note="from the playground")
+    _correct(page, a, "TS5", note="only the playground")
+    url = f"/api/reported-energies/nodes/{b}/{_reported(page, b)[0]['id']}"
+    _ok(page.delete(url, headers=ORIGIN))
+    _in_step(page, a, "Insertion")
+    _ok(page.post("/api/sub-investigations", json={"label": "Box", "ids": [b]}))
     _ok(page.post("/api/investigations/close"))
-    body = {"folder": str(playground)}
+    # Meanwhile, in the original: a second paper's set, and two of the same values.
+    _ok(page.post("/api/investigations/open", json={"folder": str(folder)}))
+    _ok(_record(page, [_value(a, "ROE", "1.5")], zero="catalyst", citation="B. Roe 2027"))
+    _correct(page, a, "TS1", printed="13.1")
+    _correct(page, a, "INT1", note="from the original")
+    _in_step(page, a, "Elimination")
+    before = _state(page)["nodes"]
+    _ok(page.post("/api/investigations/close"))
+
+    body = {"folder": made["folder"]}
     started = _ok(page.post("/api/playgrounds/merge/start", json=body, headers=ORIGIN))
     changes = [c for s in started["review"]["sections"] for c in s["changes"]]
-    [change] = [c for c in changes if c["id"] == f"node:{a}"]
-    assert change["summary"] == "reported energies changed" and change["ticked"]
-    body["ticked"] = [change["id"]]
+    values = {c["label"].split("”")[0][17:]: c for c in changes if f"reported:{a}" in c["id"]}
+    assert {name: (c["kind"], c["ticked"]) for name, c in values.items()} == {
+        "INT1": ("conflict", False),
+        "TS1": ("conflict", False),
+        "TS5": ("changed", True),
+        "INT9": ("changed", True),
+    }
+    (field,) = values["INT1"]["fields"]  # only the notes differ
+    assert field["playground"] == "INT1 0.0 kcal/mol, note: from the playground"
+    assert field["original"] == "INT1 0.0 kcal/mol, note: from the original"
+    (field,) = next(c for c in changes if c["id"] == f"node:{a}")["fields"]
+    assert field == {
+        "field": "step",
+        "base": "No step",
+        "playground": "Insertion",
+        "original": "Elimination",
+        "conflict": True,
+    }
+    assert "canvas: Main canvas → Box" in [c["summary"] for c in changes]
+    # The playground's side of one conflict, the original's of the other: each decides its value.
+    body["ticked"] = [c["id"] for c in changes if c["ticked"]] + [values["TS1"]["id"]]
     _ok(page.post("/api/playgrounds/merge", json=body, headers=ORIGIN))
-    assert [e["name"] for e in _reported(page, a)] == ["INT1", "TS1", "INT9"]
+    assert [(e["name"], e["printed"], e["note"]) for e in _reported(page, a)] == [
+        ("INT1", "0.0", "from the original"),
+        ("TS1", "12.9", ""),
+        ("TS5", "5.0", "only the playground"),
+        ("ROE", "1.5", ""),
+        ("INT9", "9.0", ""),
+    ]
+    assert [e["name"] for e in _reported(page, b)] == ["TS5"]
     entry = next(e for e in page.get("/api/history").json() if e["undo"] == "merge")
+    copied = select(HistoryEntry).where(
+        HistoryEntry.merge_entry_id == entry["id"], HistoryEntry.field == "reported"
+    )
+    with page.app.state.investigation.sessions() as session:
+        assert len(list(session.scalars(copied))) == 4  # not the note that was not taken
     _ok(page.post(f"/api/playgrounds/merge/{entry['id']}/undo", headers=ORIGIN))
     assert _without_times(_state(page)["nodes"]) == _without_times(before)

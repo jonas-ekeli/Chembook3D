@@ -196,21 +196,40 @@ class _Mechanism:
         return seen
 
 
-def _group_node(session: Session, group: GroupNode, members: list[Node]) -> Node | None:
-    if group.representative_id:
-        found = session.get(Node, group.representative_id)
-        if found is not None and found.geometry:
-            return found
+def _representative(group: GroupNode, members: list[Node]) -> Node | None:
+    """The group's representative when it is one of `members`: a paper's node stands for no
+    group that holds nodes of the user's (D347, A250)."""
+    return next((m for m in members if m.id == group.representative_id), None)
+
+
+def _group_node(group: GroupNode, members: list[Node]) -> Node | None:
+    representative = _representative(group, members)
+    if representative is not None and representative.geometry:
+        return representative
     return next((m for m in members if m.geometry), None)
 
 
-def is_ts_group(group: GroupNode, members: list[Node]) -> bool:
+def _is_ts_group(group: GroupNode, members: list[Node]) -> bool:
     """A249: whether a group stands for a TS when steps are linked: its representative decides;
     without one it does when all its members are TSs. (Profiles and the canvas's arrows keep
     D111's rule, `transitions.is_ts`: without a representative there is no energy to show.)"""
-    if group.representative_id is not None:
-        return transition_service.is_ts(group)
+    representative = _representative(group, members)
+    if representative is not None:
+        return transition_service.is_ts(representative)
     return bool(members) and all(m.role == Role.TRANSITION_STATE for m in members)
+
+
+def _standing(members: list[Node], paper: set[str]) -> list[Node]:
+    """The members that may stand for their group: the user's, or a paper's when it has no
+    others (D347)."""
+    return [member for member in members if member.id not in paper] or members
+
+
+def is_ts_group(session: Session, group: GroupNode, members: list[Node]) -> bool:
+    """`_is_ts_group` for a group on its own, by the members that may stand for it."""
+    if len({m.role == Role.TRANSITION_STATE for m in members}) > 1:  # else all say the same
+        members = _standing(members, paper_nodes.of_papers(session))
+    return _is_ts_group(group, members)
 
 
 def _group_step(group: GroupNode, members: list[Node]) -> str | None:
@@ -221,21 +240,21 @@ def _group_step(group: GroupNode, members: list[Node]) -> str | None:
     return steps.pop() if len(steps) == 1 else None
 
 
-def _group_unit(session: Session, group: GroupNode, members: list[Node], paper: set[str]) -> _Unit:
+def _group_unit(group: GroupNode, members: list[Node], paper: set[str]) -> _Unit:
     """The group as a unit: a paper's when all its members are, else without the paper's."""
-    own = [member for member in members if member.id not in paper]
-    found = _group_node(session, group, own or members)
+    standing = _standing(members, paper)
+    found = _group_node(group, standing)
     return _Unit(
         group.id,
         group.label or "Untitled group",
         found,
-        is_ts_group(group, own or members),
-        _group_step(group, own or members),
+        _is_ts_group(group, standing),
+        _group_step(group, standing),
         found.branch_id if found is not None else None,
         group.seq,
-        own or members,
+        standing,
         group.canvas_id,
-        bool(members) and not own,
+        bool(members) and all(member.id in paper for member in members),
     )
 
 
@@ -263,7 +282,7 @@ def _mechanism(session: Session) -> _Mechanism:
             paper=node.id in paper,
         )
     for group in session.scalars(select(GroupNode).order_by(GroupNode.seq)):
-        units[group.id] = _group_unit(session, group, members[group.id], paper)
+        units[group.id] = _group_unit(group, members[group.id], paper)
     mechanism = _Mechanism(units, of_node, transition_service.list_transitions(session), paper)
     for edge in mechanism.edges:
         source = of_node.get(edge.source_id, edge.source_id)

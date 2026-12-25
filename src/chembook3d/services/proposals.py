@@ -89,7 +89,7 @@ def _label(end: transition_service.Endpoint) -> str:
 def _is_ts(session: Session, end: transition_service.Endpoint) -> bool:
     if isinstance(end, Node):
         return transition_service.is_ts(end)
-    return gaps.is_ts_group(end, group_service.members(session, end.id))
+    return gaps.is_ts_group(session, end, group_service.members(session, end.id))
 
 
 def _existing(session: Session, source_id: str, target_id: str) -> Transition | None:
