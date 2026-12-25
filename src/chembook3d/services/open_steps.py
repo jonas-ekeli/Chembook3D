@@ -25,6 +25,7 @@ from typing import Any
 
 import numpy as np
 
+from chembook3d.models import Node
 from chembook3d.pathtools import METALS
 from chembook3d.services import atom_matching, geometry
 from chembook3d.services import structure_compare as compare
@@ -169,6 +170,28 @@ class _Joined:
             for other in reached
             if own != other
         }
+
+
+def nearest(ours: list[Node | None], theirs: list[Node | None]) -> OpenStep | None:
+    """The nearest one-step pair of a node of each list (the conformers of two groups)."""
+    a_items, b_items = (
+        [_item(node, side) for node in nodes if node is not None and node.geometry]
+        for side, nodes in (("a", ours), ("b", theirs))
+    )
+    pairs = [
+        (compare.lower_bound(a.shape(), b.shape()), a, b)
+        for a in a_items
+        for b in b_items
+        if compare.same_atoms(a.rows, b.rows)
+    ]
+    pairs = [pair for pair in pairs if pair[0] <= NEAR_RMSD]
+    steps = _steps(sorted(pairs, key=lambda pair: pair[0]), {})
+    return min(steps, key=OpenStep.nearness, default=None)
+
+
+def _item(node: Node, unit: str) -> Item:
+    rows = [[r[0], float(r[1]), float(r[2]), float(r[3])] for r in node.geometry]
+    return Item(node, unit, rows, node.charge, node.multiplicity, None)
 
 
 # ---------- the search ----------

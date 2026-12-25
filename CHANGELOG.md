@@ -10,7 +10,8 @@ artifacts and publishes nothing.
   structure, each the other's nearest conformer and one bond change apart. Before, it only looked
   between minima an edge joined already. Steps that need no transition state, such as an olefin
   binding to the metal or a chelate opening, are no longer listed as gaps (D335), so the real gaps
-  come first. Pull and restart.
+  come first. For a group, the conformer that was followed or lies nearest is used (A237), and
+  the gap names it. Pull and restart.
 - Archiving no longer drops a file you ticked (D331). When the first job of a folder was left out,
   the other files ticked in that folder, and a checkpoint shared with another job, were left out
   with it without a word. They now go with the next job, and a ticked file that cannot go is named
