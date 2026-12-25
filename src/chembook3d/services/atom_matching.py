@@ -18,7 +18,8 @@ start's order. `match` finds that order without changing either structure:
    for neighbours that would not stay neighbours, refitted and paired again until stable.
 5. This runs from several starting orientations; the match changing the fewest bonds and
    turning no centre into its mirror image wins, then the one fitting best. A centre turned
-   inside out by swapping two like neighbours is swapped back. When the ends already share
+   inside out by swapping two like neighbours is swapped back, and so are two like atoms that
+   each took the other's place (`untangle`). When the ends already share
    their numbering and it changes no more than the best match, it is kept as it is.
 
 A match is doubtful when it turns a centre into its mirror image, many bonds change, or the
@@ -65,6 +66,7 @@ GOOD_ENOUGH = 0.25  # Å: a match changing no bond and fitting this well ends th
 
 # A match is doubtful beyond these (D113).
 MAX_BOND_CHANGES = 4
+MAX_UNTANGLED = 12  # bond changes; beyond them the ends are no step apart, and swaps are not tried
 MAX_RMSD = 2.0  # Å, over the atoms whose bonds stay, fitted on them
 MIRROR_DOUBT = "the match turns a centre into its mirror image"
 
@@ -79,6 +81,8 @@ class Match:
     fixed: list[tuple[int, int]]  # (start atom, end atom) kept as the user gave them
     same_numbering: bool  # the ends already shared their numbering
     doubts: list[str] = field(default_factory=list)  # why the match should be checked
+    # The one of `doubts` that rests on where the parts stand, which a sum of species lacks.
+    misfit: str | None = None
 
     @property
     def confident(self) -> bool:
@@ -253,6 +257,29 @@ class _Matcher:
             if not improved:
                 return best
         return best
+
+    def untangle(self, mapping: list[int], score) -> list[int]:
+        """Two like atoms that each took the other's place, put right: atoms no bond leads to
+        (a free species, as the ethylene of a sum) are paired by position, which can give each
+        of two carbons a hydrogen of the other. Swapped where that changes fewer bonds."""
+        best = mapping
+        while True:
+            formed, broken = self.changes(best)
+            if not formed or not broken:  # such a mix-up forms and breaks bonds alike
+                return best
+            if len(formed) + len(broken) > MAX_UNTANGLED:
+                return best
+            touched = sorted({a for pair in formed + broken for a in pair} - set(self.fixed))
+            trials = []
+            for x, y in itertools.combinations(touched, 2):
+                if self.elements[x] == self.elements[y]:
+                    trial = list(best)
+                    trial[x], trial[y] = trial[y], trial[x]
+                    trials.append(trial)
+            better = min(trials, key=score, default=best)
+            if score(better)[0] >= score(best)[0]:
+                return best
+            best = better
 
     def _frame(self, pairs: dict[int, int], fallback: np.ndarray | None) -> np.ndarray | None:
         if len(pairs) >= 3 and _spread(self.p[list(pairs)]):
@@ -470,7 +497,7 @@ class _Search:
             # A search `enough` accepted nothing in ends here: putting mirror-image centres right
             # swaps like neighbours, it does not undo the bond changes that ruled them all out.
             return best
-        return self.matcher.repair(best, self.score)
+        return self.matcher.repair(self.matcher.untangle(best, self.score), self.score)
 
     def _try_orientations(self) -> None:
         """Mappings from each orientation, until one is good enough or accepted."""
@@ -522,6 +549,7 @@ def _result(m: _Matcher, start: Rows, best: list[int], pinned: dict[int, int], s
     formed, broken = m.changes(best)
     rmsd = m.rmsd(best)
     doubts = []
+    misfit = None
     if m.inverted(best):
         doubts.append(MIRROR_DOUBT)
     if len(formed) + len(broken) > MAX_BOND_CHANGES:
@@ -535,10 +563,11 @@ def _result(m: _Matcher, start: Rows, best: list[int], pinned: dict[int, int], s
         placed = _placed(m.q, m.p, {i: best[i] for i in steady})
         apart = _rmsd(placed[[best[i] for i in steady]], m.p[steady])
         if apart > MAX_RMSD:
-            doubts.append(
+            misfit = (
                 f"the atoms whose bonds stay differ by {apart:.2f} Å after fitting, so the "
                 "two ends may not be the same structure"
             )
+            doubts.append(misfit)
     return Match(
         mapping=best,
         rmsd=rmsd,
@@ -548,6 +577,7 @@ def _result(m: _Matcher, start: Rows, best: list[int], pinned: dict[int, int], s
         fixed=sorted(pinned.items()),
         same_numbering=same,
         doubts=doubts,
+        misfit=misfit,
     )
 
 

@@ -1941,7 +1941,8 @@ TOOLS: list[ToolSpec] = [
         "reason in note. Record a value on the user's own node too only when compare_structures "
         "or group_structures shows it is the same species as the paper's. One set per "
         "citation, quantity, level and zero. The app looks for each number in the page's text; "
-        "check again the ones in not_found. All or nothing.",
+        "check again the ones in not_found. It does not look for those in read_by_eye (from a "
+        "figure, or without a file or page): only your reading stands behind them. All or nothing.",
     ),
     T(
         "list_reported_energies",

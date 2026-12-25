@@ -6,6 +6,11 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Comparing structures no longer says that a small molecule exchanged hydrogens when it bound (A246).
+  Its atoms were paired by position, so an ethylene could seem to swap hydrogens between its two
+  carbons, and a sum of species was doubted for how far apart its parts lie. When Claude records a
+  paper's energies it is also told which numbers were read off a figure and never looked for by the
+  app. Pull and restart.
 - A node can keep the energies a paper reports for it (D343), apart from everything computed: no
   profile, population or warning reads them. Claude records them with the citation, level, zero,
   printed number, page and place; the app looks for each number in the text of the page named
