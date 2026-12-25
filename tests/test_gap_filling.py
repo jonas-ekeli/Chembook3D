@@ -378,6 +378,7 @@ def test_a_ts_end_is_read_from_its_mode_follow(page, tmp_path):
     (hole,) = _holes(_gaps(page), "ts_end")
     assert _ids(hole) == {ts, apart} and "no edge joins them" in hole["what"]
     assert "not a filled gap" in hole["fill"]
+    assert not _holes(_gaps(page), "missing_ts")  # the same edge, said once
 
     # A237: in a group of TSs the followed one speaks, whichever stands for the group.
     twin = _node(page, "Twin", atoms=shifted(0.05), role="transition_state")

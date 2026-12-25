@@ -405,6 +405,14 @@ def test_a_ts_is_never_an_end_and_an_end_at_the_ts_returned(open_client, tmp_pat
         g.output(g.step("#P PBE0/def2TZVP SP", [shifted(0.5)])), encoding="utf-8"
     )
     done = follow(open_client, ts_id, folder=str(outputs))
+    result = local_jobs.job_dir(folder_of(open_client), done["id"]) / local_jobs.RESULT
+    data = json.loads(result.read_text(encoding="utf-8"))
+    # A238: the converged + end lies near the other TS, not at it: a minimum of its own.
+    plus = ends(open_client, done["id"])["ends"]["+"]
+    assert plus["converged"] and plus["matches"] == [] and "ts_matches" not in plus
+    data["follow_mode"]["ends"]["+"]["converged"] = False
+    result.write_text(json.dumps(data), encoding="utf-8")
+
     matched = ends(open_client, done["id"])
     plus, minus = matched["ends"]["+"], matched["ends"]["-"]
     assert plus["matches"] == [] and plus["files"] == []
@@ -415,13 +423,14 @@ def test_a_ts_is_never_an_end_and_an_end_at_the_ts_returned(open_client, tmp_pat
     }  # A195: never the followed TS's own file
     assert "ts_matches" not in minus
     assert [m["node_id"] for m in minus["matches"]] == [b_id]
+    url = f"/api/local/jobs/{done['id']}/ends/plus/node"
+    assert "“other TS”" in open_client.post(url).json()["detail"]
+    data["follow_mode"]["ends"]["+"]["converged"] = True
     assert (plus["side"], minus["side"]) == ("+", "−")
     assert not plus["returned_to_ts"] and not minus["returned_to_ts"]
     assert matched["outcome"] == "one_end"
     assert any("“other TS”" in f and "never an end's match" in f for f in matched["flags"])
 
-    result = local_jobs.job_dir(folder_of(open_client), done["id"]) / local_jobs.RESULT
-    data = json.loads(result.read_text(encoding="utf-8"))
     start = [[x, y, z] for _, _, x, y, z in TS]
     for end in data["follow_mode"]["ends"].values():
         end["coordinates"] = start

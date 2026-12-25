@@ -131,7 +131,9 @@ made may now match other TSs' ends: link those, no fill) and go on while certain
 under the 10. Flag the rest, and every `weak` one (a failed follow), which is never filled.
 Only between structures you have, and never a new branch.
 - A missing minimum: the end that matches nothing (`make_node_from_end`, or the IRC's end),
-  refined with `start_local_refine` at `mace-omol`.
+  refined with `start_local_refine` at `mace-omol`. One that is another conformer of a
+  molecule you have, or of another fill, goes into that molecule's group (`propose_mechanism`
+  `groups`; `group_structures` tells), or its two steps stay apart.
 - A missing mirror image (a mirror image is another molecule, D267): `build_structure` from
   that node with the step `mirror`, `create_node` with its build_id, refined with `mace-omol`.
 - A missing TS: a planned edge between the minima (if none), then `start_local_ts_guess`;

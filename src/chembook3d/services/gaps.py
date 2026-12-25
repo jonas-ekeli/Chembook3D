@@ -1242,6 +1242,16 @@ def _listed(ordered: list[Hole], limit: int) -> list[Hole]:
     return [h for h in ordered if h.id in keep]
 
 
+def _said_already(hole: Hole, holes: list[Hole]) -> bool:
+    """Whether the hole asks for the edges of a TS (D334) that a `ts_end` hole asks for too,
+    from the better evidence of its mode-follow or IRC."""
+    if hole.kind != "missing_ts" or hole.tier != EDGE_ONLY:
+        return False
+    ts_id = hole.nodes[-1]["id"]
+    ends = (h for h in holes if h.kind == "ts_end" and h.tier == EDGE_ONLY)
+    return any(end.nodes[0]["id"] == ts_id for end in ends)
+
+
 WEAK = "weak"  # A195: the `kind` that lists the weak holes
 
 
@@ -1267,7 +1277,7 @@ def find(
         + _unbalanced_holes(session, mechanism)
         + _cycle_holes(session, folder, mechanism, tolerance)
     )
-    unique = {h.id: h for h in holes}
+    unique = {h.id: h for h in holes if not _said_already(h, holes)}
     ordered = sorted(unique.values(), key=Hole.order)
     weak = [h for h in ordered if h.weak]
     real = [h for h in ordered if not h.weak]

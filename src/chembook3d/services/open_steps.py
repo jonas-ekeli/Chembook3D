@@ -21,6 +21,7 @@ edges only.
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -80,26 +81,36 @@ def is_coordination(rows: compare.Rows, formed: list[Pair], broken: list[Pair]) 
 # ---------- one pair of minima ----------
 
 
-def _changes(a: Item, b: Item, mapping: list[int]) -> tuple[list[Pair], list[Pair]]:
+def _changes(a: compare.Rows, b: compare.Rows, mapping: list[int]) -> tuple[list[Pair], list[Pair]]:
     """The real bonds formed and broken from a to b (A181, metal–hydrogen contacts weak)."""
-    formed, broken = atom_matching.changes(a.rows, b.rows, mapping)
-    formed, broken, _, _ = compare.split(a.rows, b.rows, mapping, formed, broken)
+    formed, broken = atom_matching.changes(a, b, mapping)
+    formed, broken, _, _ = compare.split(a, b, mapping, formed, broken)
     return formed, broken
 
 
 def _mapping(a: Item, b: Item) -> list[int] | None:
     """b's atom for each of a's: the same numbering when one bond changes under it, else Match
     atoms, ended at the first match that changes one bond."""
+    found = _matched(_frozen(a.rows), _frozen(b.rows))
+    return None if found is None else list(found)
+
+
+def _frozen(rows: compare.Rows) -> tuple:
+    return tuple(tuple(row) for row in rows)
+
+
+@lru_cache(maxsize=4096)
+def _matched(a: tuple, b: tuple) -> tuple[int, ...] | None:
+    """`_mapping` of bare rows, kept: every call of `find` asks for the same pairs again."""
 
     def one_bond(mapping: list[int]) -> bool:
         return sum(map(len, _changes(a, b, mapping))) == 1
 
-    same_order = geometry.elements(a.rows) == geometry.elements(b.rows)
-    identity = list(range(len(a.rows)))
-    if same_order and one_bond(identity):
-        return identity
+    identity = list(range(len(a)))
+    if geometry.elements(a) == geometry.elements(b) and one_bond(identity):
+        return tuple(identity)
     try:
-        return atom_matching.match(a.rows, b.rows, enough=one_bond).mapping
+        return tuple(atom_matching.match(a, b, enough=one_bond).mapping)
     except RecordError:
         return None
 
@@ -109,7 +120,7 @@ def _change(a: Item, b: Item) -> OpenStep | None:
     mapping = _mapping(a, b)
     if mapping is None:
         return None
-    formed, broken = _changes(a, b, mapping)
+    formed, broken = _changes(a.rows, b.rows, mapping)
     changed = [*formed, *broken]
     fewest, most = compare.LINK_BONDS
     if not fewest <= len(changed) <= most or at_metal_only(a.rows, changed):
