@@ -480,6 +480,7 @@ def _single_points_on(session: Session, records: ImportRecords, node: Node) -> l
             and (rows is None or geometry.matches(ended, rows, tolerance))
         ]
 
+    held = [c for c in levels.held_optimizations(node) if c.id not in ours]
     blockers = []
     for calculation in node.calculations:
         if calculation.id in ours:
@@ -492,6 +493,8 @@ def _single_points_on(session: Session, records: ImportRecords, node: Node) -> l
                 continue
             what = "single point"
         elif calculation.type == CalculationType.FREQUENCY and not calculation.constraints:
+            if levels.at_held_beside(calculation, held, node, tolerance):
+                continue  # D305b, D309: at a constrained parent's end, not at the node's geometry
             then = before.source(calculation.type, rows, node.geometry, tolerance)
             if then is None or then.id not in ours:
                 continue

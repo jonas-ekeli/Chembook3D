@@ -213,6 +213,33 @@ def test_an_optimization_from_a_geometry_beside_the_node_continues_it(open_clien
     assert pre == {"xTB g-xTB": True, "MACE MACE-OMOL-0": True, DFT: False}
     assert [w["code"] for w in node(open_client, x)["warnings"]] == []
 
+    # D336: a later TS child of the same Saga request takes the place of the earlier one (here
+    # the DFT result) when it starts at a structure the node holds, such as the MACE end a
+    # person's chosen structure (D303b) came from; from elsewhere, at another level or with its
+    # atoms in another order it does not, and the plan says why.
+    earlier = {
+        "attempt": "b" * 32,
+        "calculation_id": result["calculation_ids"][0],
+        "kind": "child",
+    }
+    swapped = [[MACE_END[n], ELSEWHERE[n]] for n in (1, 0, 2)]
+    other_level = g.output(g.step("#P PBEPBE/6-31G(d) Opt", [MACE_END, ELSEWHERE], converged=True))
+    for text, kept in (
+        (g.opt_freq(MACE_END, ELSEWHERE), ""),
+        (g.opt_freq(g.moved(g.WATER, 0.5), ELSEWHERE), "import that first and then this one again"),
+        (g.opt_freq(*zip(*swapped, strict=True)), "another order of them"),
+        (other_level, ""),  # a level the node lacks: it continues MACE's (D305)
+    ):
+        staged = staging.add(text.encode(), "X_child.log")
+        with session() as db:
+            options = imports.ImportOptions(target_node_id=x, replaces_earlier=earlier)
+            found = imports.plan(db, staged, options)
+        assert (found.replaces_earlier is None) is bool(kept or found.continues_from)
+        said = {w["code"]: w["message"] for w in found.warnings}
+        assert kept in said.get("NOT-REPLACED", "") and ("NOT-REPLACED" in said) is bool(kept)
+        assert ("SECOND-CHILD" in said) is (found.replaces_earlier is not None)
+    staging.clear()
+
     undo(open_client, import_entry(open_client, "X_dft.log"))
     assert geometry_is(open_client, x, XTB_END)
     assert [c["composite_label"] for c in calculations(open_client, x)] == [

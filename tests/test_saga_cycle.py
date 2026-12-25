@@ -15,6 +15,7 @@ import anyio
 import pytest
 
 from chembook3d import saga_records, saga_watch
+from chembook3d.api import hpc_jobs
 from tests.saga_agent import Agent
 from tests.saga_cluster import Fault
 from tests.saga_rehearsal import LOOK, PATHWAY, Rehearsal
@@ -215,10 +216,17 @@ def test_a_retry_continues_what_the_stopped_job_would_have(stage, case):
     """T-SSH-75: the retry of a TS child from a scan's top, and that of a minimum that started
     at the node's MACE geometry and hit its time limit (read from its time-limit copy, A220)."""
     faults, name = {
-        "scan_top": ([("wrong_mode", "ts1", "parent"), ("unconverged", "", "child")], "ts1"),
-        "from_a_local_minimum": ([("time_limit", "olefin-z", "parent")], "olefin-z"),
+        "scan_top": (
+            [
+                ("two_modes", "ts1", "child", 1),
+                ("wrong_mode", "ts1", "parent", 2),
+                ("unconverged", "ts1-scan-top", "child", 1),
+            ],
+            "ts1",
+        ),
+        "from_a_local_minimum": ([("time_limit", "olefin-z", "parent", 1)], "olefin-z"),
     }[case]
-    rehearsal = stage([Fault(*fault, attempt=1) for fault in faults])
+    rehearsal = stage([Fault(*fault) for fault in faults])
 
     async def exercise():
         async with rehearsal:
@@ -277,7 +285,7 @@ def test_a_second_parent_replaces_only_a_geometry_nothing_rests_on(stage):
             assert f"the end of parent attempt {first}" in new["notes"]
             history = await rehearsal.http.get("/api/history", params={"record_id": node_id})
             [said] = [
-                e["new_value"] for e in history.json() if e["action"] == "saga_parent_replaced"
+                e["new_value"] for e in history.json() if e["action"] == "saga_geometry_replaced"
             ]
             assert (said["attempt"], said["by"]) == (first, second)
             assert f"is the end of attempt {second}" in await answer("prepare_saga_node_sp", first)
@@ -316,6 +324,116 @@ def test_a_second_parent_replaces_only_a_geometry_nothing_rests_on(stage):
             await undo_import(rehearsal, "pi", "pi-v2.out")
             await undo_import(rehearsal, "pi", "pi.out")
             assert not await importing(second)
+            assert "not known to be the earlier" in await importing(first)
+
+    anyio.run(exercise)
+
+
+# About 6 s: seven jobs, and the second child's import tried in each state of the node.
+def test_a_second_ts_child_replaces_only_one_that_is_known_to_be_wrong(stage):
+    """T-SSH-75, D336: the end of a TS child from a scan's top that has two imaginary modes
+    gives way to the request's second child, from the second parent's mode; never when the first
+    is verified or not judged, when a job rests on it, or when the second's start is not shown."""
+    rehearsal = stage(
+        [Fault("wrong_mode", "ts1", "parent", 1), Fault("two_modes", "ts1-scan-top", "child", 1)]
+    )
+
+    async def exercise():
+        async with rehearsal:
+            agent = await one_node(rehearsal, "ts1")
+            node_id = rehearsal.ids["ts1"]
+            assert await rehearsal.run(agent)
+            assert agent.tasks[0].done, agent.tasks[0].stopped
+            folder = rehearsal.local.app.state.investigation.folder
+            made = {a: d["prepared"] for a, d in saga_records.attempts(folder)}
+            children = [a for a, record in made.items() if record.get("kind") == "child"]
+            [first] = [a for a in children if made[a].get("scan_attempt")]
+            [second] = [a for a in children if a != first]
+            parent = made[second]["parent_attempt"]
+            files = {a: made[a]["input_name"].replace(".inp", ".out") for a in made}
+            right = await geometry_of(rehearsal, "ts1")
+
+            async def importing(attempt: str) -> str:
+                """The refusal of an attempt's import; "" when it was imported."""
+                found = await agent.saga("import_saga_node_result", attempt=attempt)
+                return "" if found.ok else found.text
+
+            def record_of(attempt: str, part: str, **changes) -> dict:
+                """Change a part of an attempt's file; what it was before."""
+                before = saga_records.load(folder, attempt)[part]
+                saga_records.change(
+                    folder, attempt, lambda data: {**data, part: {**before, **changes}}
+                )
+                return before
+
+            # The first child's calculations are beside the node's geometry; the notes, the
+            # verdict and the history say what was replaced.
+            found = await calculations_of(rehearsal, "ts1")
+            old, new = [c for c in found if c["type"] == "ts_optimization"]
+            assert new["node_geometry"] and not old["node_geometry"]
+            assert not (old["pre_optimization"] or old["warnings"] or new["warnings"])
+            warned = (await rehearsal.tool("get_node", node_id=node_id))["warnings"]
+            theirs = [c["id"] for c in found if first in c["notes"] or second in c["notes"]]
+            assert not {w.get("calculation_id") for w in warned}.intersection(theirs)
+            assert f"the end of TS child attempt {first}" in new["notes"]
+            history = await rehearsal.http.get("/api/history", params={"record_id": node_id})
+            [said] = [
+                e["new_value"] for e in history.json() if e["action"] == "saga_geometry_replaced"
+            ]
+            assert (said["attempt"], said["by"], said["kind"]) == (first, second, "child")
+            checked = await agent.saga("verify_saga_node_result", attempt=second)
+            assert checked.data["verified"] and checked.data["replaced"] == first
+
+            # Undone, the first one's end is the node's geometry again; and it stays.
+            [single] = [f for a, f in files.items() if made[a].get("kind") == "sp"]
+            await undo_import(rehearsal, "ts1", single)
+            await undo_import(rehearsal, "ts1", files[second])
+            wrong = await geometry_of(rehearsal, "ts1")
+            assert wrong != right
+            assert "coordinates were changed since its import" in await importing(second)
+            assert await geometry_of(rehearsal, "ts1") == wrong
+
+            # A verified child is never replaced, nor one that was not judged.
+            await undo_import(rehearsal, "ts1", files[first])
+            assert not await importing(first)
+            assert await geometry_of(rehearsal, "ts1") == wrong
+            verdict = record_of(first, "verification", verified=True)
+            refused = await importing(second)
+            assert f"it is a verified TS. Go on from attempt {first}" in refused
+            prepared = await agent.saga("prepare_saga_node_sp", attempt=first)
+            for unknown in ({"reason": f"it is {hpc_jobs.UNKNOWN}"}, {"output_sha256": "0" * 64}):
+                record_of(first, "verification", **{**verdict, **unknown})
+                assert "whether it is the TS is not known" in await importing(second)
+            record_of(first, "verification", **verdict)
+
+            # A single point prepared from it keeps it.
+            assert f"Saga attempt {prepared.data['attempt']} was" in await importing(second)
+            saga_records.remove(folder, prepared.data["attempt"])
+
+            # The second child must start where the node holds a structure: here its parent's end.
+            await undo_import(rehearsal, "ts1", files[parent])
+            assert "import that first and then this one again" in await importing(second)
+            assert not await importing(parent)
+            assert await geometry_of(rehearsal, "ts1") == wrong
+
+            # So is a child from a chosen structure (D303b): its record does not prove where that
+            # structure came from. The parent's own guess may come from the wrong TS.
+            [seed] = [c["id"] for c in await calculations_of(rehearsal, "ts1")
+                      if c["type"] == "ts_optimization"]  # fmt: skip
+            record_of(parent, "prepared", seed={**made[parent]["seed"], "calculation_id": seed})
+            chosen = {"xyz": "chosen.xyz", "sha256": "0" * 64, "source": "the parent's end"}
+            record_of(second, "prepared", structure=chosen, parent_attempt=None)
+            assert "it is not shown to belong to the node" in await importing(second)
+            record_of(second, "prepared", structure=None, parent_attempt=parent)
+            assert not await importing(second)
+            assert await geometry_of(rehearsal, "ts1") == right
+
+            # The later child, which is verified, is not replaced by the earlier one.
+            await undo_import(rehearsal, "ts1", files[second])
+            await undo_import(rehearsal, "ts1", files[first])
+            assert not await importing(second)
+            assert f"Go on from attempt {second}" in await importing(first)
+            record_of(second, "verification", verified=False)
             assert "not known to be the earlier" in await importing(first)
 
     anyio.run(exercise)

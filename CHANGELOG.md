@@ -9,7 +9,8 @@ artifacts and publishes nothing.
 - Saga results that belong on a node now get there (D336). The retry of a transition-state or
   minimum job imports like the job it retries. When a minimum slipped into another structure,
   the second try takes over the node's geometry, the first one's calculations stay beside it, and
-  undoing the import brings the first geometry back. An output that is not copied back completely
+  undoing the import brings the first geometry back. So does a second transition-state job after
+  one with a wrong or a second imaginary mode; a verified transition state is never replaced. An output that is not copied back completely
   is no longer imported in part: the app looks again. Pull, rebuild and restart.
 - Claude finds a missing transition state between two minima that nothing joins yet (D334): by
   structure, each the other's nearest conformer and one bond change apart. Before, it only looked

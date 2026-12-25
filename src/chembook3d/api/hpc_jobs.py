@@ -3574,7 +3574,11 @@ def _whole_file(found: dict) -> tuple[list[str], list[dict]]:
 
 
 def _refusal(refused: list[str], found: dict, why: str = "") -> dict:
-    """`why`: what kept a retry or a second parent from being taken onto the node."""
+    """`why`: what kept a retry, a second parent or a second TS child from being taken onto the
+    node; without it, what the plan says of that (D336)."""
+    why = why or next(
+        (w["message"] for w in found.get("warnings", []) if w.get("code") == "NOT-REPLACED"), ""
+    )
     message = (
         f"The import is refused: {', '.join(refused)} would not be written "
         f"({_geometry_reason(found)}) and a Saga node import never writes part of a file "
@@ -3588,7 +3592,7 @@ def _node_options(
 ) -> tuple[imports.ImportOptions, str, str]:
     """The import options only a Saga node import sets, from the attempt's record: what the job
     continues, holds or replaces on its node. With the note about its basis set, and why an
-    earlier parent's geometry is not replaced (D336)."""
+    earlier parent's or TS child's geometry is not replaced (D336)."""
     continued = _scan_start_rows(db, folder, record) or _parent_end_rows(db, record)  # D305
     if continued is not None:
         options = replace(options, continues_scan=continued)
@@ -3599,8 +3603,8 @@ def _node_options(
         options = replace(options, constrained_beside=True)
     note, why = "", ""
     if not options.create_derived:
-        earlier, why = saga_starts.earlier_parent(db, folder, attempt, record, job_id)
-        options = replace(options, replaces_parent=earlier)
+        earlier, why = saga_starts.earlier_job(db, folder, attempt, record, job_id)
+        options = replace(options, replaces_earlier=earlier)
     if basis := _parent_basis(db, record):
         options = replace(options, missing_basis=basis)
         note = (
@@ -3610,13 +3614,15 @@ def _node_options(
     return options, note, why
 
 
-def _say_replaced(verdict: dict | None, replaced: str | None) -> None:
-    """D336: the verdict names the earlier parent whose geometry on the node this one took."""
+def _say_replaced(verdict: dict | None, record: dict, replaced: str | None) -> None:
+    """D336: the verdict names the earlier job of the same kind whose geometry on the node this
+    one took."""
     if verdict is not None and replaced:
         verdict["replaced"] = replaced
         verdict["reason"] += (
-            f"; its end replaced the node's earlier geometry, the end of parent attempt "
-            f"{replaced}, whose calculations are kept beside it (D336)"
+            "; its end replaced the node's earlier geometry, the end of "
+            f"{saga_starts.JOB[record.get('kind', 'parent')]} attempt {replaced}, "
+            "whose calculations are kept beside it (D336)"
         )
 
 
@@ -3685,7 +3691,7 @@ async def import_node_result(
                     if refused:  # D304: the preview shows the refusal the commit would give
                         found["blockers"] = [
                             *found["blockers"],
-                            _refusal(refused, found, why or unproved)["message"],
+                            _refusal(refused, found, f"{why} {unproved}".strip())["message"],
                         ]
                     return found
                 with _importing:
@@ -3700,14 +3706,16 @@ async def import_node_result(
                         found = imports.plan(db, staged, routed).as_dict()
                         refused, left_out = _whole_file(found)
                         if refused:  # D304
-                            raise HTTPException(422, _refusal(refused, found, why or unproved))
+                            raise HTTPException(
+                                422, _refusal(refused, found, f"{why} {unproved}".strip())
+                            )
                         committed = imports.commit(db, investigation.folder, staged, routed)
-                        replaced = found["replaces_parent"]
+                        replaced = found["replaces_earlier"]
                         if replaced:  # D336
-                            _say_replaced(verdict, replaced["attempt"])
+                            _say_replaced(verdict, record, replaced["attempt"])
                             entry = {**replaced, "by": attempt}
                             history.record(
-                                db, "node", committed.node_id, "saga_parent_replaced", new=entry
+                                db, "node", committed.node_id, "saga_geometry_replaced", new=entry
                             )
                         checked = saga_verify.note(verdict) if verdict else ""
                         for calculation_id in committed.calculation_ids:
@@ -3793,7 +3801,7 @@ async def verify_saga_node_result(
     with investigation.sessions.begin() as db:
         if _imported(db, attempt):
             kept = _verification(record["folder"], attempt) or {}
-            _say_replaced(verdict, kept.get("replaced"))
+            _say_replaced(verdict, record, kept.get("replaced"))
     line = saga_verify.note(verdict)
 
     def record_it() -> bool:

@@ -990,12 +990,16 @@ The cloud brief these once fed ended with D318c; the local recipe uses the same 
   `copied_whole` (`NotCopiedYet` when not; `saga_watch.copy_changes` then follows the job on for
   `COPY_LOOKS` looks). `retry_start`, called by `_retry_link` with the stopped attempt's output,
   gives `ImportOptions.retried`: `imports._start_rows` takes the retry as started where that job
-  did, also in the stored `start_geometry`. `earlier_parent` (D336) gives
-  `ImportOptions.replaces_parent`, or the reason that ends the refusal; the planner's
-  `_earlier_parent` checks level and molecule, `Plan.replaces_parent` and the warning
-  SECOND-PARENT say it, `_say_replaced` puts it in the verdict (`replaced`), and the node's
-  history gets `saga_parent_replaced`; `replaced_by` refuses a single point from the replaced
-  parent. Tests: T-SSH-75 in `tests/test_saga_cycle.py`, `tests/test_saga_retry.py` and
+  did, also in the stored `start_geometry`. `earlier_job` (D336, a second parent or TS
+  child) gives `ImportOptions.replaces_earlier`, or the reason that ends the refusal:
+  `_not_known_wrong` reads the earlier TS child's verdict, `_not_replaced` what rests on the
+  geometry (`_guesses`: never the request's constrained parents and scans). The planner's
+  `_not_in_place_of` checks molecule, level and, for a TS child, that it continues what the node
+  holds (warning NOT-REPLACED, which `_refusal` repeats); `Plan.replaces_earlier` and the warnings
+  SECOND-PARENT and SECOND-CHILD say it, `_say_replaced` puts it in the verdict (`replaced`), and
+  the node's history gets `saga_geometry_replaced`; `replaced_by` refuses a single point from the
+  replaced job. `import_undo._single_points_on` passes over a frequency job at a constrained
+  parent's end (`levels.at_held_beside`). Tests: T-SSH-75 in `tests/test_saga_cycle.py`, `tests/test_saga_retry.py` and
   `tests/test_node_geometries.py`; T-SSH-59 in
   `tests/test_remote.py` and `tests/test_node_geometries.py` (`preopt_fixture`'s `start`/`end`
   move the geometry).

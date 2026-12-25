@@ -1167,7 +1167,8 @@ TOOLS: list[ToolSpec] = [
         "attempt imports once. A partial import is refused (D304): if an optimization, TS "
         "optimization or frequency step would not be written, nothing is; `steps_left_out` "
         "lists any other step not written. A request's second minimum takes the node's geometry "
-        "from the first when nothing else rests on it (D336). A TS child or unconstrained "
+        "from the first when nothing else rests on it, and its second TS child from a first one "
+        "that is not a verified TS (D336). A TS child or unconstrained "
         "minimum is checked as it imports (D272d-e): `verification` says whether it is "
         "verified and why, and what to do next. "
         "While you work on your own the app imports finished Saga jobs itself.",

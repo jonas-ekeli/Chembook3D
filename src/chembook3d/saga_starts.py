@@ -2,13 +2,14 @@
 
 `import_node_result` in `api/hpc_jobs.py` asks here whether the output came home whole
 (`copied_whole`), where the job a retry goes on from had started (`retry_start`), and whether the
-request's earlier parent may give up the node's geometry (`earlier_parent`). Each answers from the
-outputs, the attempt files and the database; what cannot be proved is refused with its reason.
+request's earlier parent or TS child may give up the node's geometry (`earlier_job`). Each answers
+from the outputs, the attempt files and the database; what cannot be proved is refused with its
+reason.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -80,16 +81,20 @@ def retry_start(record: dict, output: str, stopped: dict, stopped_output: str) -
     }
 
 
-# ---------- the second parent of a request (D336) ----------
+# ---------- the second parent or TS child of a request (D336) ----------
+
+JOB = {"parent": "parent", "child": "TS child"}  # the kinds that can take the node's geometry
 
 
-def _unconstrained_parent(record: Any) -> bool:
-    return (
-        isinstance(record, dict)
-        and record.get("kind", "parent") == "parent"
-        and record.get("pilot") == "saga_node"
-        and not saga_prepare.frozen_coordinates(record)
-    )
+def _kind(record: Any) -> str | None:
+    """Which jobs of a request may follow each other on the node: "parent", an unconstrained
+    one, or "child", a TS child, whatever it started from; None for any other job."""
+    if not isinstance(record, dict) or record.get("pilot") != "saga_node":
+        return None
+    kind = record.get("kind", "parent")
+    if kind == "parent" and saga_prepare.frozen_coordinates(record):
+        return None
+    return kind if kind in JOB else None
 
 
 def _at_node(
@@ -108,34 +113,47 @@ def _at_node(
     return None
 
 
-def parent_at_node(db, folder: Path, attempt: str, record: dict) -> tuple[str, Calculation] | None:
-    """Another unconstrained parent of this attempt's node request whose imported optimization
-    ended on the geometry the node has now: its attempt and that optimization."""
+def _imported_others(
+    db, folder: Path, attempt: str, record: dict
+) -> Iterator[tuple[str, list[str]]]:
+    """The other jobs of this attempt's kind and node request with calculations in the
+    investigation, and those calculations."""
     from chembook3d.api import hpc_jobs
 
-    node = db.get(Node, record["node_id"])
-    if node is None or not node.geometry or not _unconstrained_parent(record):
-        return None
-    tolerance = thermo_settings.tolerance(db)
+    kind = _kind(record)
+    if kind is None:
+        return
     for other, data in saga_records.attempts(folder):
         prepared = data.get("prepared")
         if (
             other != attempt
-            and _unconstrained_parent(prepared)
+            and _kind(prepared) == kind
             and prepared.get("request_id") == record["request_id"]
-            and prepared.get("node_id") == node.id
+            and prepared.get("node_id") == record["node_id"]
+            and (imported := hpc_jobs._imported(db, other))
         ):
-            found = _at_node(db, node, hpc_jobs._imported(db, other), tolerance)
-            if found is not None:
-                return other, found
+            yield other, imported
+
+
+def job_at_node(db, folder: Path, attempt: str, record: dict) -> tuple[str, Calculation] | None:
+    """Another job of this attempt's kind and node request whose imported optimization ended on
+    the geometry the node has now: its attempt and that optimization."""
+    node = db.get(Node, record["node_id"])
+    if node is None or not node.geometry:
+        return None
+    tolerance = thermo_settings.tolerance(db)
+    for other, imported in _imported_others(db, folder, attempt, record):
+        found = _at_node(db, node, imported, tolerance)
+        if found is not None:
+            return other, found
     return None
 
 
 def replaced_by(db, folder: Path, attempt: str, record: dict) -> str | None:
-    """D336: the parent whose end is the node's geometry in place of this parent's, or None."""
+    """D336: the job whose end is the node's geometry in place of this one's, or None."""
     from chembook3d.api import hpc_jobs
 
-    found = parent_at_node(db, folder, attempt, record)
+    found = job_at_node(db, folder, attempt, record)
     if found is None:
         return None
     imported, tolerance = hpc_jobs._imported(db, attempt), thermo_settings.tolerance(db)
@@ -143,38 +161,105 @@ def replaced_by(db, folder: Path, attempt: str, record: dict) -> str | None:
     return found[0] if own is None else None
 
 
-def earlier_parent(
+def earlier_job(
     db, folder: Path, attempt: str, record: dict, job_id: str
 ) -> tuple[dict | None, str]:
-    """D336: the request's earlier parent whose end is the node's geometry, as
-    `ImportOptions.replaces_parent` takes it, and "" when this attempt's end may replace it; None
-    and the reason when it may not; None and "" when there is no such parent."""
-    found = parent_at_node(db, folder, attempt, record)
+    """D336: the request's earlier parent or TS child whose end is the node's geometry, as
+    `ImportOptions.replaces_earlier` takes it, and "" when this attempt's end may replace it;
+    None and the reason when it may not; None and "" when no other one is on the node."""
+    found = job_at_node(db, folder, attempt, record)
     if found is None:
-        return None, ""
+        return None, _moved_away(db, folder, attempt, record)
     earlier, optimization = found
+    kind = _kind(record)
+    subject = (
+        f"The node's geometry is the end of attempt {earlier}, another {JOB[kind]} of this node "
+        "request, and is not replaced (D336): "
+    )
+    if kind == "child" and (why := _not_known_wrong(folder, earlier, optimization)):
+        return None, subject + why
     why = _not_replaced(db, folder, (attempt, record, job_id), earlier, optimization)
     if why:
         return None, (
-            f"The node's geometry is the end of attempt {earlier}, another parent of this node "
-            f"request, and is not replaced (D336): {why}. Report it to the person; or, when this "
-            "result is the right one, undo that attempt's import (undo_import) and import this "
-            "one again."
+            f"{subject}{why}. Report it to the person; or, when this result is the right one, "
+            "undo that attempt's import (undo_import) and import this one again."
         )
-    return {"attempt": earlier, "calculation_id": optimization.id}, ""
+    return {"attempt": earlier, "calculation_id": optimization.id, "kind": kind}, ""
+
+
+def _moved_away(db, folder: Path, attempt: str, record: dict) -> str:
+    """The reason when another such job is on the node, but the node has a geometry that is not
+    its end; "" when there is no other."""
+    other = next((o for o, _ in _imported_others(db, folder, attempt, record)), None)
+    if other is None:
+        return ""
+    return (
+        f"Attempt {other}, another {JOB[_kind(record)]} of this node request, is on the node, but "
+        "the node's geometry is not its end, so this result does not take its place (D336). "
+        "Report it to the person, who chooses the node's geometry."
+    )
+
+
+def _not_known_wrong(folder: Path, earlier: str, optimization: Calculation) -> str:
+    """Why an earlier TS child keeps the geometry by its verdict, with the next step: only one
+    that the app checked, on the output it imported, and found not to be the TS gives way."""
+    from chembook3d.api import hpc_jobs
+
+    verdict = hpc_jobs._verification(folder, earlier) or {}
+    if verdict.get("verified"):
+        return (
+            f"it is a verified TS. Go on from attempt {earlier} (prepare_saga_node_sp), and "
+            "report this result to the person."
+        )
+    source = optimization.source_file
+    if (
+        verdict.get("verified") is not False
+        or hpc_jobs.UNKNOWN in str(verdict.get("reason"))
+        or source is None
+        or verdict.get("output_sha256") != source.checksum
+    ):
+        return (
+            "whether it is the TS is not known. Check it with verify_saga_node_result, naming in "
+            "`bonds` the further bonds the step forms or breaks ([] when there are none); if it "
+            "is not verified then, import this one again. If that is still not known, report it "
+            "to the person."
+        )
+    return ""
 
 
 def _first_job(record: dict, job_id: Any) -> int | None:
-    """The Slurm ID of a parent's first job: a retry stands where the job it retries did."""
+    """The Slurm ID of a job's first start: a retry stands where the job it retries did."""
     found = record.get("retry_job_id") if record.get("retry_of") else job_id
     return int(found) if str(found or "").isdigit() else None
+
+
+def _guesses(folder: Path, record: dict) -> set[str]:
+    """The constrained parents and scans of a TS child's own request. They are kept beside the
+    node's geometry wherever they start (D305, A203), so they never rest on it, also when their
+    guess was made from the earlier child's end."""
+    if _kind(record) != "child":
+        return set()
+    return {
+        other
+        for other, data in saga_records.attempts(folder)
+        if (prepared := data.get("prepared") or {}).get("request_id") == record["request_id"]
+        and (
+            prepared.get("kind") == "scan"
+            or (
+                prepared.get("kind", "parent") == "parent"
+                and saga_prepare.frozen_coordinates(prepared)
+            )
+        )
+    }
 
 
 def _not_replaced(
     db, folder: Path, second: tuple[str, dict, str], earlier: str, optimization: Calculation
 ) -> str:
-    """Why the earlier parent keeps the node's geometry; "" when nothing speaks for it. Slurm
+    """Why the earlier job keeps the node's geometry; "" when nothing speaks for it. Slurm
     numbers its jobs in the order they were submitted."""
+    from chembook3d.api import hpc_jobs
+
     attempt, record, job_id = second
     data = saga_records.load(folder, earlier) or {}
     first = _first_job(data["prepared"], (data.get("watch") or {}).get("job_id"))
@@ -183,15 +268,17 @@ def _not_replaced(
         return "it is not known to be the earlier of the two"
     node = optimization.node
     ours = {c.id for c in node.calculations if c.source_file_id == optimization.source_file_id}
+    guesses = _guesses(folder, record)
+    beside = {c for guess in guesses for c in hpc_jobs._imported(db, guess)}
     return (
         _changed_since(db, node, optimization)
-        or _calculations_on(db, node, optimization, ours)
-        or _jobs_on(folder, node, earlier, ours, {attempt, record.get("retry_of")})
+        or _calculations_on(db, node, optimization, ours, beside)
+        or _jobs_on(folder, node, earlier, ours, {attempt, record.get("retry_of"), *guesses})
     )
 
 
 def _changed_since(db, node: Node, optimization: Calculation) -> str:
-    """The node's coordinates must be the ones that parent's own import wrote, last of all."""
+    """The node's coordinates must be the ones the earlier job's own import wrote, last of all."""
     last = db.scalars(
         select(HistoryEntry)
         .where(
@@ -211,12 +298,15 @@ def _changed_since(db, node: Node, optimization: Calculation) -> str:
     return ""
 
 
-def _calculations_on(db, node: Node, optimization: Calculation, ours: set[str]) -> str:
-    """Another calculation at that geometry, linked to one of the parent's, or started from it
-    (one that prints no coordinates is at the node's, A15); or a node derived from this one."""
+def _calculations_on(
+    db, node: Node, optimization: Calculation, ours: set[str], beside: set[str]
+) -> str:
+    """Another calculation at that geometry, linked to one of the earlier job's (`ours`), or
+    started from it (one that prints no coordinates is at the node's, A15), but none of those
+    kept `beside` it; or a node derived from this one."""
     tolerance = thermo_settings.tolerance(db)
     for calculation in node.calculations:
-        if calculation.id in ours:
+        if calculation.id in ours or calculation.id in beside:
             continue
         if (
             not calculation.geometry
