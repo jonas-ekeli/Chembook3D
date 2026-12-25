@@ -170,7 +170,8 @@ def test_values_are_recorded_checked_replaced_and_corrected(page, tmp_path):  # 
     noted = _ok(page.patch(url, json=noted, headers=ORIGIN))
     assert (noted["note"], noted["check"]) == ("from the table", "unchecked")
     for path in ("a\0b", "~nosuchuser/x"):
-        assert "Cannot read" in _record(page, [_zero(a)], path=path).json()["detail"]
+        said = _record(page, [_zero(a)], path=path).json()["detail"]
+        assert "Cannot read" in said or "is not a file" in said  # the second on Windows
     fixed = _ok(page.patch(url, json={"printed": "13.0", "note": ""}, headers=ORIGIN))
     assert (fixed["value"], fixed["check"]) == (13.0, "user")
     assert page.patch(url, json={"printed": None}, headers=ORIGIN).status_code == 422

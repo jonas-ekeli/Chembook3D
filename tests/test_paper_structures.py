@@ -1,6 +1,8 @@
 """Coordinates printed in a paper found by the app and made into nodes (D343, A243). All the
 material is synthetic: `tests/pdf_text.py` writes the PDFs, so no paper is copied."""
 
+import re
+
 from chembook3d.services import paper_doubts
 from chembook3d.services.paper_structures import find_sets, read
 from tests.pdf_text import write_pdf
@@ -287,7 +289,8 @@ def test_files_not_read(open_client, tmp_path, config_dir):
         assert refused.status_code == 422 and reason in refused.json()["detail"], path
     for path in ("a\0b", "~nosuchuser/x"):  # D346
         refused = open_client.get("/api/papers/structures", params={"path": path})
-        assert refused.status_code == 422 and "Cannot read" in refused.json()["detail"], path
+        assert refused.status_code == 422, path
+        assert re.search("Cannot read|is not a file", refused.json()["detail"]), path  # Windows
     odd = tmp_path / "odd.txt"
     odd.write_text("\n".join(["\u00b2", *WATER]), encoding="utf-8")
     answer = open_client.get("/api/papers/structures", params={"path": str(odd)})
