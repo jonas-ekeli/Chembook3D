@@ -132,6 +132,8 @@ class Agent:
             await self._after_import(task, last, attempts)
         elif last["state"] == "completed":
             await self._import(task, last, attempts)
+        elif last["state"] in ("uncertain", "rejected"):  # the list says: report it
+            task.stopped = f"{last['state']}: {last['detail']}"
         else:
             await self._after_failure(task, last, attempts)
 
@@ -190,21 +192,14 @@ class Agent:
         text = answer.text
         if "jobs at once" in text and "Wait for one to end" in text:
             self.full = task.waits = True  # the place it waits for frees when a job ends
+        elif "submit this same attempt again" in text:
+            self.full = task.waits = True  # a running job's end frees core-hours
         elif "standing budget is spent" in text:
-            await self._budget_spent(task, text)
+            task.stopped = text
         elif "paused" in text:
             self.paused = True
         else:  # a lost reply: ask before anything else (never submit twice)
             await self._after_lost_reply(task, attempt, text)
-
-    async def _budget_spent(self, task: Task, text: str) -> None:
-        """The guide says to stop and report. A running job holds its whole allocation, so
-        its end gives back most of it: waiting is enough while one runs."""
-        budget = (await self.saga("get_saga_budget")).data["budget"]
-        if budget["in_flight"] and self.around(1):  # FINDING 1
-            self.full = task.waits = True
-        else:
-            task.stopped = text
 
     async def _after_lost_reply(self, task: Task, attempt: str, text: str) -> None:
         found = await self.saga("get_prepared_job", attempt=attempt)
@@ -319,6 +314,8 @@ class Agent:
                 "reason": "displaced along its one imaginary mode",
             }
             await self._parent(task, verdict["displaced_xyz"], seed, last["request_id"])
+        elif "Never submit this input again. Request" in verdict["follow_up"]:
+            await self._another_ts(task, last, verdict["follow_up"])
         else:
             task.stopped = f"{verdict['reason']}. {verdict['follow_up']}"
 
@@ -332,16 +329,43 @@ class Agent:
         if not eligible:
             await self._scan(task, parent)
             return
+        await self._child_from_mode(task, parent["attempt"], looked.data, eligible[0])
+
+    async def _child_from_mode(self, task: Task, parent: str, looked: dict, mode: dict) -> None:
         await self._prepare(
             task,
             "prepare_ts_from_preoptimization",
-            parent_attempt=parent["attempt"],
-            mode_index=eligible[0]["mode_index"],
-            output_sha256=looked.data["output_sha256"],
+            parent_attempt=parent,
+            mode_index=mode["mode_index"],
+            output_sha256=looked["output_sha256"],
             cores=40,
             hours=24,
             bonds=task.bonds,
         )
+
+    async def _another_ts(self, task: Task, child: dict, allowed: str) -> None:
+        """What the follow-up of an unverified TS child lists, the first that applies."""
+        parent_attempt = child.get("parent_attempt")
+        if "another eligible mode" in allowed:
+            looked = await self.saga("inspect_preoptimization_modes", parent_attempt=parent_attempt)
+            if looked.ok and await self._other_mode(task, parent_attempt, looked.data):
+                return
+        if "a second constrained parent" in allowed:
+            seed = {"source": "the node's own guess, moved", "reason": "the TS child was wrong"}
+            guess = _moved(_xyz_of(self.log, f"{task.name}.xyz"))
+            await self._parent(task, guess, seed, child["request_id"])
+        else:
+            task.stopped = allowed
+
+    async def _other_mode(self, task: Task, parent_attempt: str, looked: dict) -> bool:
+        """The TS child from an eligible mode no child of this parent used, if there is one."""
+        answer = await self.saga("list_saga_node_attempts", node_id=task.node_id)
+        children = sum(a.get("parent_attempt") == parent_attempt for a in answer.data["attempts"])
+        eligible = [mode for mode in looked["modes"] if mode["eligible"]]
+        if len(eligible) <= children:
+            return False
+        await self._child_from_mode(task, parent_attempt, looked, eligible[children])
+        return True
 
     # ---------- a relaxed scan, when no mode of the parent fits (D277) ----------
 
@@ -429,6 +453,13 @@ def _names(preview: dict, kind: str) -> dict[str, dict[str, str]]:
             name = basis if found["kind"] == "basis" else DISPERSION
             choices.setdefault(field_name, {})[found["key"]] = name
     return choices
+
+
+def _moved(xyz: str) -> str:
+    """A changed guess: the last atom a little further along x."""
+    *head, last = xyz.strip().splitlines()
+    element, x, y, z = last.split()
+    return "\n".join([*head, f"{element} {float(x) + 0.02:.6f} {y} {z}"]) + "\n"
 
 
 def _xyz_of(log: list[tuple[str, dict, Answer]], name: str) -> str:

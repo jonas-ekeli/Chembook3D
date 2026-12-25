@@ -314,6 +314,30 @@ def test_a_nodes_saga_attempts_with_their_state(tmp_path, monkeypatch):
         assert next(r for r in answer["attempts"] if r["attempt"] == parent)["verified"]
         assert "input" not in row
         assert "1 prepared and never submitted" in answer["next"]
+        # D338: two preparations within one second keep their order in the request
+        now = "2026-12-02T06:00:01Z"
+        for attempt, place in ((sp, 2), (running, 1)):
+            saga_records.change(
+                folder, attempt, lambda data, place=place: {**data, "prepared_at": now,
+                                                            "place": place},
+            )  # fmt: skip
+        listed = hpc_jobs._node_attempts(app.state.investigation, "saga", node_id)
+        assert [r["attempt"] for r in listed] == [parent, running, sp]
+
+        # D338: what a wrong TS child leaves, by the request's submitted jobs
+        child = {"request_id": "1" * 32, "folder": str(folder), "parent_attempt": parent,
+                 "mode_index": 1}  # fmt: skip
+        allowed = hpc_jobs._ts_follow_up(child)
+        assert "2 TS child, 2 constrained parent and 2 relaxed scan" in allowed
+        assert f"parent attempt {parent} than mode 1" in allowed
+        for _ in range(2):
+            made = _record(folder, uuid, node_id, kind="child")
+            saga_records.change(folder, made, watched)
+        allowed = hpc_jobs._ts_follow_up(child)
+        assert "no TS child left" in allowed and "report the reason" in allowed
+        for made, data in saga_records.attempts(folder):
+            if data["prepared"].get("kind") == "child":
+                saga_records.remove(folder, made)
 
         everything = await page.get("/api/hpc-jobs/saga/node-attempts")
         assert len(everything.json()["attempts"]) == 4

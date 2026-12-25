@@ -151,6 +151,9 @@ def _time(stamp: str | None) -> datetime | None:
 
 def _state(data: dict) -> str:
     watch = data.get("watch")
+    if not isinstance(watch, dict) and (lost := data.get("submission")):
+        said = " ".join(str(lost.get("detail")).split())
+        return f"{lost.get('state')}, no Slurm job ({said}): {saga_records.NO_RECEIPT_NEXT}"
     if not isinstance(watch, dict):
         return "prepared, not submitted"
     if watch.get("imported"):
@@ -236,11 +239,11 @@ def facts_text(folder: Path | str, node_id: str) -> str:
     lines = [f"As of {_stamp()}, written on {me}.", ""]
     rows = sorted(
         (
-            (saga_records.prepared_at(folder, attempt, data), attempt, data)
+            (saga_records.prepared_order(folder, attempt, data), attempt, data)
             for attempt, data in saga_records.attempts(folder)
             if _node_of(data) == node_id
         ),
-        key=lambda row: row[:2],
+        key=lambda row: row[0],
     )
     if rows:
         lines.append("Saga attempts, oldest first:")

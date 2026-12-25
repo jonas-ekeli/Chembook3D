@@ -903,6 +903,8 @@ def _store_node_record(attempt: str, record: dict) -> None:
             "saga": saga,
             "investigation_id": record.get("investigation_id"),
             "prepared_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            # D282: tells apart two preparations of one request within a second
+            "place": saga_records.next_place(record["folder"], kept.get("request_id")),
             "prepared": kept,
         }
 
@@ -1633,6 +1635,9 @@ async def _action(request: Request, server_id: str, attempt: str, operation: str
             result["freeze"] = saga_prepare.frozen_coordinates(record)
     elif "freeze_distance" in record:
         result["freeze_distance"] = record["freeze_distance"]
+    if record.get("pilot") == _SAGA_NODE and result.get("state") in saga_records.NO_RECEIPT:
+        saga_records.keep_submission(record["folder"], attempt, result)
+        result["next"] = saga_records.NO_RECEIPT_NEXT
     if record.get("pilot") == _SAGA_NODE and result.get("state") == "submitted":
         from chembook3d import saga_watch
 
@@ -3143,7 +3148,59 @@ def _verdict_follow_up(attempt: str, record: dict, verdict: dict) -> str:
             "geometries directory and run one more minimum with prepare_saga_node_parent, "
             "without freeze, naming this attempt as the seed."
         )
+    if verdict["kind"] == "TS":
+        return _ts_follow_up(record)
     return "Report the reason to the person; do not resubmit it."
+
+
+def _starts_left(record: dict) -> dict[str, int]:
+    """D271c: how many jobs of each kind the node request may still start, counted from the
+    investigation's records: every submitted attempt but a retry has used one."""
+    used: dict[str, int] = {}
+    for _attempt, data in saga_records.attempts(record["folder"]):
+        other = data.get("prepared") or {}
+        if (
+            other.get("request_id") == record["request_id"]
+            and not other.get("retry_of")
+            and (data.get("watch") or data.get("submission"))
+        ):
+            kind = other.get("kind", "parent")
+            used[kind] = used.get(kind, 0) + 1
+    return {k: max(0, n - used.get(k, 0)) for k, n in saga_prepare.START_LIMITS.items()}
+
+
+def _ts_follow_up(record: dict) -> str:
+    """D338: what a request still allows after a TS child that is not a verified TS."""
+    left = _starts_left(record)
+    report = "report the reason to the person and stop this node."
+    if not left["child"]:
+        return f"The request has no TS child left: never submit this input again; {report}"
+    ways = []
+    parent, mode = record.get("parent_attempt"), record.get("mode_index")
+    if parent and mode is not None:  # not a child from a chosen structure or a scan's top
+        ways.append(
+            f"another eligible mode of parent attempt {parent} than mode {mode}, "
+            "if inspect_preoptimization_modes shows one (prepare_ts_from_preoptimization)"
+        )
+    if left["parent"]:
+        ways.append(
+            "a second constrained parent from a changed guess (prepare_saga_node_parent with "
+            "freeze and this request_id), then the TS child from its mode"
+        )
+    if left["scan"]:
+        ways.append(
+            "a relaxed scan of the bond that changes (prepare_saga_node_scan with this "
+            "request_id), then the TS child from its top (prepare_saga_scan_top)"
+        )
+    if not ways:
+        return f"Never submit this input again; nothing else is left: {report}"
+    numbered = "; ".join(f"({n}) {way}" for n, way in enumerate(ways, 1))
+    return (
+        f"Never submit this input again. Request {record['request_id']} still allows, of its "
+        f"starts: {left['child']} TS child, {left['parent']} constrained parent and "
+        f"{left['scan']} relaxed scan. In this order: {numbered}. When none gives a verified "
+        f"TS, {report}"
+    )
 
 
 def _parent_basis(db, record: dict) -> str | None:
@@ -4177,7 +4234,7 @@ def _node_attempts(investigation, server_id: str, node_id: str | None) -> list[d
         return []
     folder = investigation.folder
     known = servers.load()
-    found = []
+    found, order = [], {}
     with investigation.sessions.begin() as db:
         for attempt, data in saga_records.attempts(folder):
             record = saga_records.prepared(folder, data, server_id, known)
@@ -4191,6 +4248,7 @@ def _node_attempts(investigation, server_id: str, node_id: str | None) -> list[d
                 continue
             watched = data.get("watch") if isinstance(data.get("watch"), dict) else None
             imported = bool(_imported(db, attempt))
+            order[attempt] = saga_records.prepared_order(folder, attempt, data)
             # D302, A215: an attempt from before lists its one pair as `freeze`
             listed = {**record, "freeze": saga_prepare.frozen_coordinates(record)}
             row = {
@@ -4201,7 +4259,9 @@ def _node_attempts(investigation, server_id: str, node_id: str | None) -> list[d
                 "prepared": saga_records.prepared_at(folder, attempt, data),
                 **{k: listed[k] for k in _ATTEMPT_FIELDS if listed.get(k) is not None},
             }
-            if watched is None:
+            if watched is None and data.get("submission") and not imported:
+                row.update(data["submission"])  # D338: no receipt, so never "prepared"
+            elif watched is None:
                 row["state"] = "imported" if imported else "prepared"
             else:
                 row["job_id"] = watched.get("job_id")
@@ -4216,7 +4276,7 @@ def _node_attempts(investigation, server_id: str, node_id: str | None) -> list[d
                 row["verified"] = bool(verification.get("verified"))
                 row["verdict"] = verification.get("reason")
             found.append(row)
-    return sorted(found, key=lambda r: r["prepared"])
+    return sorted(found, key=lambda r: order[r["attempt"]])
 
 
 @router.get("/{server_id}/node-attempts")
@@ -4237,6 +4297,7 @@ async def list_saga_node_attempts(
         left = sum(r["state"] == "imported" for r in rows)
         rows = [r for r in rows if r["state"] != "imported"]
     answer: dict = {"attempts": rows}
+    lost = sum(r["state"] in saga_records.NO_RECEIPT for r in rows)
     if left:
         answer["left_out"] = f"{left} imported attempts; compact=false or a node_id lists them."
     if prepared:
@@ -4245,6 +4306,9 @@ async def list_saga_node_attempts(
             "submit_prepared_job, or check one with get_prepared_job first, rather than "
             "preparing them again."
         )
+    if lost:
+        text = f"{lost} with no Slurm receipt: {saga_records.NO_RECEIPT_NEXT}"
+        answer["next"] = f"{answer['next']} {text}" if prepared else text
     return answer
 
 
