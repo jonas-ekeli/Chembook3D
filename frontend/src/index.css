@@ -6173,6 +6173,7 @@ button.build-step.before {
   stroke-linecap: round;
   opacity: 0.4;
   pointer-events: none;
+}
 
 /* D343: what papers report, on a card, the node panel, the comparison and the start dialog. */
 .cnode-paper {

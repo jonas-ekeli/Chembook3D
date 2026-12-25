@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type Route } from '@playwright/test'
 import { demoFolder, deferred } from './helpers.ts'
 
 async function openProfile(page: Page) {
@@ -22,6 +22,10 @@ async function openProfile(page: Page) {
   await expect(drawer.getByRole('img', { name: 'Energy profile' })).toBeVisible()
   return { drawer, energy }
 }
+
+/** Whether a request is for what is drawn (pathway A alone): D344 asks for the profile once more,
+ * with a pathway added for each way on, for the numbers on the drawer's buttons. */
+const isForDrawing = (route: Route) => route.request().postDataJSON().paths.length === 1
 
 async function exportsUnavailable(page: Page) {
   await page.getByLabel('Energy drawer').getByRole('button', { name: 'Export ▾' }).click()
@@ -95,7 +99,7 @@ test('a late profile/table and CSV response cannot replace or export a newer sci
     await expect.poll(() => csvPending).toBe(true)
 
     await page.route(/\/api\/energies\/(profile|table)$/, async (route) => {
-      if (route.request().postDataJSON().type !== 'G') return route.continue()
+      if (route.request().postDataJSON().type !== 'G' || !isForDrawing(route)) return route.continue()
       const response = await route.fetch()
       pending += 1
       await gate.promise
@@ -162,6 +166,7 @@ test('a refresh of the same request keeps the result up and holds exports until 
   try {
     const { drawer } = await openProfile(page)
     await page.route(/\/api\/energies\/(profile|table)$/, async (route) => {
+      if (!isForDrawing(route)) return route.continue()
       const response = await route.fetch()
       pending += 1
       await gate.promise
