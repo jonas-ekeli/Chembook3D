@@ -1047,9 +1047,42 @@ if __name__ == "__main__":
     main()
 
 
-def enable_saga_node(fake: FakeSaga, remote_root: str, monkeypatch, *, sp: bool = False) -> dict:
+# The submission wrapper: one receipt per job, another for one with a staged checkpoint
+NODE_WRAPPER = (
+    b"#!/usr/bin/env python3\n"
+    b"import sys\n"
+    b"from pathlib import Path\n"
+    # D278: the operator's job settings, as the helper passes them
+    b"assert sys.argv[2::2] == ['-n', '-c', '-t'] and all(\n"
+    b"    a.isdigit() for a in sys.argv[3::2]), sys.argv\n"
+    b"names = sorted(p.name for p in Path('.').iterdir())\n"
+    b"child = sys.argv[1][:-4] + '.fchk.gz'\n"
+    b"assert names in ([sys.argv[1]], sorted([sys.argv[1], child]))\n"
+    b"with open('scheduler-calls.txt', 'a') as calls:\n"
+    b"    print(' '.join(sys.argv[1:]), file=calls)\n"
+    b"print('Submitted batch job', 72413 if len(names) == 2 else 72412)\n"
+)
+
+
+def _executable(path: Path, contents: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(contents)
+    path.chmod(0o700)
+
+
+def enable_saga_node(
+    fake: FakeSaga,
+    remote_root: str,
+    monkeypatch,
+    *,
+    sp: bool = False,
+    jobs: dict[str, str] | None = None,
+    generator: bytes | None = None,
+    wrapper: bytes | None = None,
+) -> dict:
     """D271: enroll the project job descriptions, with the single-point one when `sp` (D272f),
-    and run the real helper (Linux only)."""
+    and run the real helper (Linux only). `jobs` (the texts by name: minimum, TS, single
+    point), `generator` and `wrapper` replace the stand-ins (`tests/saga_cluster.py`)."""
     from tests.hpc_pilot_runner import NODE_GENERATOR
 
     work = fake.root / remote_root.lstrip("/")
@@ -1064,33 +1097,18 @@ def enable_saga_node(fake: FakeSaga, remote_root: str, monkeypatch, *, sp: bool 
         "reference_sha256": "60" * 32,
     }
     saga_prepare.atomic_write(control / saga_prepare.MARKER, json.dumps(policy).encode())
-    jobs = work.parent / "jobdescriptions"
-    jobs.mkdir(exist_ok=True)
-    (jobs / "min-project.jd").write_text("0 1 project minimum\n")
-    (jobs / "ts-project.jd").write_text("0 1 project TS\n")
-    generator = home / "tools/scripts/submit_all_DFT.sh"
-    generator.parent.mkdir(parents=True, exist_ok=True)
-    generator.write_bytes(NODE_GENERATOR)
-    generator.chmod(0o700)
-    wrapper = home / saga_prepare.WRAPPER
-    wrapper.parent.mkdir(parents=True, exist_ok=True)
-    wrapper.write_bytes(
-        b"#!/usr/bin/env python3\n"
-        b"import sys\n"
-        b"from pathlib import Path\n"
-        # D278: the operator's job settings, as the helper passes them
-        b"assert sys.argv[2::2] == ['-n', '-c', '-t'] and all(\n"
-        b"    a.isdigit() for a in sys.argv[3::2]), sys.argv\n"
-        b"names = sorted(p.name for p in Path('.').iterdir())\n"
-        b"child = sys.argv[1][:-4] + '.fchk.gz'\n"
-        b"assert names in ([sys.argv[1]], sorted([sys.argv[1], child]))\n"
-        b"with open('scheduler-calls.txt', 'a') as calls:\n"
-        b"    print(' '.join(sys.argv[1:]), file=calls)\n"
-        b"print('Submitted batch job', 72413 if len(names) == 2 else 72412)\n"
-    )
-    wrapper.chmod(0o700)
-    (jobs / "sp-project.jd").write_text("0 1 project SP\n")
-    saga_prepare.enroll_jobs("min-project.jd", "ts-project.jd", *(["sp-project.jd"] if sp else []))
+    texts = jobs or {
+        "min-project.jd": "0 1 project minimum\n",
+        "ts-project.jd": "0 1 project TS\n",
+        "sp-project.jd": "0 1 project SP\n",
+    }
+    descriptions = work.parent / "jobdescriptions"
+    descriptions.mkdir(exist_ok=True)
+    for name, text in texts.items():
+        (descriptions / name).write_text(text)
+    _executable(home / "tools/scripts/submit_all_DFT.sh", generator or NODE_GENERATOR)
+    _executable(home / saga_prepare.WRAPPER, wrapper or NODE_WRAPPER)
+    saga_prepare.enroll_jobs(*list(texts)[: 3 if sp else 2])
     marker = control / saga_prepare.NODE_MARKER
 
     def operation(request):
