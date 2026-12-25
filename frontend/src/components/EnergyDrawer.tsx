@@ -16,6 +16,7 @@ import {
   type PathPlacement,
   type PathShift,
   type ProfilePath,
+  type ProfilePoint,
   type Profiles,
   type ProfileRequest,
   type Settings,
@@ -33,6 +34,16 @@ import {
   saveProfileSvg,
   styleOf,
 } from '../profileStyle'
+import {
+  candidateKey,
+  offeredWays,
+  wayEnergy,
+  wayPoints,
+  type BuildSide,
+  type CanvasBuild,
+  type Offered,
+  type WayEnergy,
+} from '../canvasBuild'
 import { closesCycle, csvTitle, downloadBlob, errorText, fileName } from '../util'
 import { EmptyState } from './EmptyState'
 import { EnergyNotes } from './EnergyNotes'
@@ -70,6 +81,10 @@ type Path = {
   shifts: PathShift[]
   /** D195: the colour the user chose; null: the branch's. */
   colour: string | null
+  /** D344: the pathway being built on the canvas, at most one; never saved. */
+  building: boolean
+  /** D344: the transitions between its nodes, from the server; empty until it has said. */
+  transitions: string[]
 }
 
 /** D190: a saved profile's pathways in the drawer's form; the choices are asked for (D189).
@@ -83,6 +98,8 @@ const pathsOf = (profile: EnergyProfile | undefined): Path[] =>
     shown: path.shown,
     shifts: path.shifts ?? [],
     colour: path.colour ?? null,
+    building: false,
+    transitions: [],
   }))
 /** D190: what is saved of the pathways; never the choices. */
 const storedOf = (paths: Path[]): ProfilePath[] =>
@@ -167,7 +184,37 @@ const newPath = (found: Pathway, branchId: string | null, shifts: PathShift[] = 
   shown: true,
   shifts,
   colour: null,
+  building: false,
+  transitions: found.transitions ?? [],
 })
+
+/** What the server's answer about a pathway puts into it. */
+const answerOf = (found: Pathway): Pick<Path, 'ids' | 'choices' | 'before' | 'transitions'> => ({
+  ids: found.path,
+  choices: found.choices,
+  before: found.before ?? [],
+  transitions: found.transitions ?? [],
+})
+
+/** D344: `paths` with none being built but the one at `index`; no index: none. */
+const buildingOnly = (paths: Path[], index?: number): Path[] =>
+  paths.map((path, i) => (path.building === (i === index) ? path : { ...path, building: i === index }))
+
+/** D344: `paths` with `path` added after them; it takes the build over when it is being built. */
+const withPathway = (paths: Path[], path: Path): Path[] => [
+  ...(path.building ? buildingOnly(paths) : paths),
+  path,
+]
+
+/** D221: `paths` with the one through `ids`, asked to be added again, shown; D344: and built when
+ * the one asked for was to be. */
+function shownAgain(paths: Path[], ids: string[], building: boolean): Path[] {
+  const key = JSON.stringify(ids)
+  const index = paths.findIndex((path) => JSON.stringify(path.ids) === key)
+  if (index < 0) return paths
+  const next = paths[index].shown ? paths : paths.map((path, i) => (i === index ? { ...path, shown: true } : path))
+  return building ? buildingOnly(next, index) : next
+}
 
 /** D81: a pathway's structures in order, each once; a group counts through its representative. */
 function pathwayNodes(canvas: Canvas, ids: string[]): Node[] {
@@ -330,7 +377,7 @@ type Step = { index: number; at: number; path: Path; name: string; ways: StepWay
 
 /** Changes the step's pathway; its ways on and in are asked for again. */
 function changePath(tools: StepTools, { index, path }: Step, next: Partial<Path>) {
-  tools.replace(index, { ...path, choices: [], before: [], ...next })
+  tools.replace(index, { ...path, choices: [], before: [], transitions: [], ...next })
 }
 
 /** A submenu entry for each way on or in. */
@@ -465,6 +512,8 @@ function branchOffItem(tools: StepTools, { at, path }: Step): MenuItem {
         shown: true,
         shifts: path.shifts.filter((shift) => shift.at <= at),
         colour: null,
+        building: false,
+        transitions: [],
       }),
   }
 }
@@ -687,7 +736,11 @@ function usePathEdits({ setPaths, openRef }: OpenPathways, setPicked: StepTools[
     replace(index, null)
   }
   const restore = (undo: { path: Path; at: number }) => {
-    setPaths((current) => [...current.slice(0, undo.at), undo.path, ...current.slice(undo.at)])
+    setPaths((current) => {
+      // D344: another pathway may have been built since this one was removed.
+      const building = undo.path.building && !current.some((path) => path.building)
+      return [...current.slice(0, undo.at), { ...undo.path, building }, ...current.slice(undo.at)]
+    })
     setPicked(null)
     setNotice(null)
   }
@@ -709,8 +762,7 @@ function usePathEdits({ setPaths, openRef }: OpenPathways, setPicked: StepTools[
   const extend = (index: number, path: Path, ids: string[], follow = true) => {
     const asked = openRef.current
     return api.extendPathway(ids, path.branchId, follow).then(
-      (found) =>
-        answered(asked, index, path, () => ({ ids: found.path, choices: found.choices, before: found.before ?? [] })),
+      (found) => answered(asked, index, path, () => answerOf(found)),
       (err: unknown) => setError(errorText(err)),
     )
   }
@@ -723,9 +775,7 @@ function usePathEdits({ setPaths, openRef }: OpenPathways, setPicked: StepTools[
       (found) => {
         const added = found.path.length - path.ids.length
         answered(asked, index, path, (now) => ({
-          ids: found.path,
-          choices: found.choices,
-          before: found.before ?? [],
+          ...answerOf(found),
           shifts: now.shifts.map((shift) => ({ ...shift, at: shift.at + added })),
         }))
       },
@@ -736,7 +786,10 @@ function usePathEdits({ setPaths, openRef }: OpenPathways, setPicked: StepTools[
   const extendBack = (index: number, path: Path, id: string | null, follow = true) =>
     growBack(index, path, id ? [id] : [], follow)
 
-  return { notice, setNotice, replace, remove, restore, extend, extendBack, growBack }
+  /** D344: build the pathway at `index` on the canvas, or stop building it. */
+  const build = (index: number, on: boolean) => setPaths((current) => buildingOnly(current, on ? index : undefined))
+
+  return { notice, setNotice, replace, remove, restore, extend, extendBack, growBack, build }
 }
 type PathEdits = ReturnType<typeof usePathEdits>
 
@@ -960,14 +1013,14 @@ function useWaysOn(canvas: Canvas, { paths, setPaths, opened }: OpenPathways, re
       api.extendPathway(ids, branchId, false).then(
         (found) => {
           if (!current) return
-          const before = found.before ?? []
-          const ways = JSON.stringify([found.choices, before])
+          const { choices, before, transitions } = answerOf(found)
+          const ways = JSON.stringify([choices, before, transitions])
           setPaths((now) =>
             now.map((path) =>
               path.branchId === branchId &&
               JSON.stringify(path.ids) === JSON.stringify(ids) &&
-              JSON.stringify([path.choices, path.before]) !== ways
-                ? { ...path, choices: found.choices, before }
+              JSON.stringify([path.choices, path.before, path.transitions]) !== ways
+                ? { ...path, choices, before, transitions }
                 : path,
             ),
           )
@@ -981,6 +1034,101 @@ function useWaysOn(canvas: Canvas, { paths, setPaths, opened }: OpenPathways, re
     }
   }, [endsKey, graphKey, refreshKey, open, opened, setPaths])
   return graphKey
+}
+
+/** D344: the energy each way's node will have on the profile once taken, by `candidateKey`: the
+ * drawn pathways and, after them, each listed pathway with one way added are computed as a
+ * profile is. Empty while there is nothing to say, or when the server refuses. */
+function useWayEnergies({
+  request,
+  listed,
+  labels,
+  settings,
+  refreshKey,
+  open,
+}: {
+  request: ProfileRequest | null
+  listed: NamedPath[]
+  labels: Map<string, string>
+  settings: Settings | null
+  refreshKey: number
+  open: boolean
+}): Map<string, WayEnergy> {
+  const candidates = listed.flatMap(({ path }) => offeredWays(path))
+  const reference = request?.reference_id
+  const onSomePath =
+    !!reference && [...(request?.paths ?? []), ...candidates.map((way) => way.candidate)].some((ids) => ids.includes(reference))
+  const askedKey = JSON.stringify(onSomePath && candidates.length ? { request, candidates } : null)
+  const [result, setResult] = useState<{ key: string; points: Map<string, ProfilePoint>; type: string } | null>(null)
+
+  useEffect(() => {
+    const asked = JSON.parse(askedKey) as { request: ProfileRequest; candidates: Offered[] } | null
+    if (!asked || !open) return
+    const { paths } = asked.request
+    let current = true
+    api.profiles({ ...asked.request, paths: [...paths, ...asked.candidates.map((way) => way.candidate)] }).then(
+      (data) =>
+        current && setResult({ key: askedKey, type: data.type, points: wayPoints(data, paths.length, asked.candidates) }),
+      () => current && setResult(null),
+    )
+    return () => {
+      current = false
+    }
+  }, [askedKey, refreshKey, open])
+
+  return useMemo(() => {
+    // Numbers asked for something else are never shown.
+    if (result?.key !== askedKey) return new Map<string, WayEnergy>()
+    const name = (reference && labels.get(reference)) || 'the reference'
+    return new Map([...result.points].map(([key, point]) => [key, wayEnergy(point, result.type, name, settings)]))
+  }, [result, askedKey, reference, labels, settings])
+}
+
+/** D344: what the canvas is to mark: the pathway being built with the ways on and in it offers,
+ * and the node pointed at. */
+function canvasBuildOf(
+  { listed, swatchOf }: Pathways,
+  labels: Map<string, string>,
+  energies: Map<string, WayEnergy>,
+  pointed: string | null,
+): CanvasBuild | null {
+  // A button can go without the pointer leaving it, so a node no pathway offers is forgotten.
+  const offered = pointed !== null && listed.some(({ path }) => offeredWays(path).some((way) => way.id === pointed))
+  const pointedAt = offered ? pointed : null
+  const entry = listed.find(({ path }) => path.building)
+  if (!entry) return pointedAt ? { pathway: null, pointedAt } : null
+  const { path, name, colour, at } = entry
+  const ways = offeredWays(path).map((way) => {
+    const place = way.side === 'after' ? 'as the next step' : 'before the first step'
+    const said = `Add ${labels.get(way.id) ?? way.label} ${place} of “${name}”.`
+    const energy = energies.get(candidateKey(way))
+    return { side: way.side, id: way.id, label: way.label, title: energy ? `${said} ${energy.title}` : said }
+  })
+  return { pathway: { colour: swatchOf(at, colour, path), ids: path.ids, transitions: path.transitions, ways }, pointedAt }
+}
+
+/** D344: tells the app what to mark on the canvas, nothing while the drawer is closed. Returns
+ * what the ways' buttons call to point at a node. */
+function useBuildReport({
+  shown,
+  labels,
+  energies,
+  open,
+  onBuildChange,
+}: {
+  shown: Pathways
+  labels: Map<string, string>
+  energies: Map<string, WayEnergy>
+  open: boolean
+  onBuildChange?: (build: CanvasBuild | null) => void
+}) {
+  const [pointed, setPointed] = useState<string | null>(null)
+  const buildKey = JSON.stringify(open ? canvasBuildOf(shown, labels, energies, pointed) : null)
+  useEffect(() => {
+    onBuildChange?.(JSON.parse(buildKey) as CanvasBuild | null)
+  }, [buildKey, onBuildChange])
+  useEffect(() => () => onBuildChange?.(null), [onBuildChange])
+  return setPointed
 }
 
 /** D314: keeps the chosen step's panel in order: Escape closes it, a step that is gone is
@@ -1255,13 +1403,11 @@ function useNewPathways({
           const same = made ? -1 : pathsRef.current.findIndex((other) => JSON.stringify(other.ids) === key)
           if (same < 0) {
             setNotice(null)
-            return setPaths((current) => [...current, path])
+            return setPaths((current) => withPathway(current, path))
           }
           const { name } = pathwayLegend(canvas, branches, labels, path.ids, pathsRef.current[same].branchId, same)
           setNotice({ text: `“${name}” is already in this profile.` })
-          setPaths((current) =>
-            current.map((other) => (JSON.stringify(other.ids) === key && !other.shown ? { ...other, shown: true } : other)),
-          )
+          setPaths((current) => shownAgain(current, path.ids, path.building))
         },
         (err: unknown) => setError(errorText(err)),
       )
@@ -1271,7 +1417,8 @@ function useNewPathways({
   const startAtSelection = () => {
     if (!selectedId) return
     api.extendPathway([selectedId]).then(
-      (found) => addPath(newPath(found, null)),
+      // D344: a pathway started from a node is built on the canvas at once.
+      (found) => addPath({ ...newPath(found, null), building: true }),
       (err: unknown) => setError(errorText(err)),
     )
   }
@@ -1350,10 +1497,20 @@ function useDrawerRequests({
   const [placeAsked, setPlaceAsked] = useState<string[] | null>(null)
   useRequest(asked, 'drawer', (action) => {
     if (action.startsWith('place:')) setPlaceAsked(action.split(':').slice(1))
+    else if (action.startsWith('build:')) buildStep(action.split(':').slice(1))
     else if (action === 'start') startAtSelection()
     else if (action === 'figure:svg' || action === 'figure:png') setFigureAsked(action === 'figure:svg' ? 'svg' : 'png')
     else if (action.startsWith('export:')) setExportAsked({ format: action.slice('export:'.length) })
   })
+
+  /** D344: "+ Next" or "+ Before" on the canvas: takes that way on the pathway being built, as
+   * its "Continue with" or "Start before" button does; nothing once it is no longer offered. */
+  const buildStep = ([side, id]: string[]) => {
+    const index = paths.findIndex((path) => path.building)
+    const path = paths[index]
+    if (!path || !offeredWays(path).some((way) => way.side === side && way.id === id)) return
+    return side === 'after' ? edits.extend(index, path, [...path.ids, id]) : edits.extendBack(index, path, id)
+  }
 
   /** Adds the node to the open profile's pathway at `index`, after its last step or before its
    * first. */
@@ -1957,32 +2114,84 @@ function choiceTitle(choice: Choice): string | undefined {
   return choice.group_label ? `${choice.label}, a member of ${choice.group_label}` : undefined
 }
 
+/** One way on or in as a button, with (D344) its energy; pointing at it marks its node on the
+ * canvas. */
+function ChoiceButton({
+  canvas,
+  choice,
+  energy,
+  point,
+  take,
+}: {
+  canvas: Canvas
+  choice: Choice
+  energy: WayEnergy | undefined
+  point: (id: string | null) => void
+  take: (choice: Choice) => void
+}) {
+  const title = [choiceTitle(choice), energy?.title].filter(Boolean).join('. ')
+  const place = placeText(canvas, choice.node_id)
+  return (
+    <button
+      className="small"
+      title={title || undefined}
+      onMouseEnter={() => point(choice.node_id)}
+      onMouseLeave={() => point(null)}
+      onFocus={() => point(choice.node_id)}
+      onBlur={() => point(null)}
+      onClick={() => {
+        // The button goes without the pointer leaving it.
+        point(null)
+        take(choice)
+      }}
+    >
+      {choice.label}
+      {choice.kind === 'group' && <span className="muted"> (group)</span>}
+      {choice.group_label && <span className="muted"> in {choice.group_label}</span>}
+      {/* D193: where it is, when inside a sub-investigation */}
+      {place && <span className="muted"> {place}</span>}
+      {energy && (
+        <span className="muted way-energy">
+          {energy.ts && ' ‡'} {energy.text}
+        </span>
+      )}
+    </button>
+  )
+}
+
 /** The ways on ("Continue with") or in ("Start before", D228) along the arrows, one button
  * each. Those against an arrow are in the menu of the first and the last step instead. */
 function ChoiceRow({
   canvas,
-  label,
-  choices,
+  side,
+  path,
+  energies,
+  point,
   take,
 }: {
   canvas: Canvas
-  label: string
-  choices: Choice[]
+  side: BuildSide
+  path: Path
+  energies: Map<string, WayEnergy>
+  point: (id: string | null) => void
   take: (choice: Choice) => void
 }) {
-  const along = choices.filter((choice) => !choice.against)
-  if (!along.length) return null
+  const label = side === 'after' ? 'Continue with' : 'Start before'
+  const choices = side === 'after' ? path.choices : path.before
+  const ways = offeredWays(path).filter((way) => way.side === side)
+  if (!ways.length) return null
   return (
     <div className="choices" role="group" aria-label={label}>
       <span className="muted small">{label}:</span>
-      {along.map((choice) => (
-        <button key={choice.node_id} className="small" onClick={() => take(choice)} title={choiceTitle(choice)}>
-          {choice.label}
-          {choice.kind === 'group' && <span className="muted"> (group)</span>}
-          {choice.group_label && <span className="muted"> in {choice.group_label}</span>}
-          {/* D193: where it is, when inside a sub-investigation */}
-          {placeText(canvas, choice.node_id) && <span className="muted"> {placeText(canvas, choice.node_id)}</span>}
-        </button>
+      {ways.map((way) => (
+        <ChoiceButton
+          key={way.id}
+          canvas={canvas}
+          choice={choices.find((choice) => choice.node_id === way.id)!}
+          energy={energies.get(candidateKey(way))}
+          point={point}
+          take={take}
+        />
       ))}
     </div>
   )
@@ -1996,6 +2205,9 @@ type ListControls = {
   onSelectNode: (id: string) => void
   onTurnover?: (ids: string[], name: string) => void
   onSterics: (ids: string[]) => void
+  /** D344: the ways' energies, and marking on the canvas the node a way's button points at. */
+  energies: Map<string, WayEnergy>
+  point: (id: string | null) => void
 }
 
 /** The head of one pathway: whether it is drawn, its colour and name, and what acts on all of it. */
@@ -2022,12 +2234,22 @@ function PathwayHead({ entry, swatch, controls }: { entry: NamedPath; swatch: st
       <span className="spacer" />
       <button
         className="small"
+        aria-pressed={path.building}
+        aria-label={`Build ${name} on the canvas`}
+        title="Marks this pathway on the canvas and puts “+ Next” on the nodes it can go on to; click again to stop"
+        onClick={() => edits.build(index, !path.building)}
+      >
+        Build
+      </button>
+      <button
+        className="small"
         disabled={path.ids.length < 2}
         onClick={() =>
           edits.replace(index, {
             ...path,
             ids: path.ids.slice(0, -1),
             choices: [],
+            transitions: [],
             shifts: path.shifts.filter((shift) => shift.at < path.ids.length - 1),
           })
         }
@@ -2126,7 +2348,7 @@ function PathwayCard({
   controls: ListControls
 }) {
   const { path, at: index, name } = entry
-  const { edits } = controls
+  const { edits, energies, point } = controls
   return (
     <div
       className={`pathway${path.shown ? '' : ' hidden-path'}`}
@@ -2136,16 +2358,20 @@ function PathwayCard({
       <PathwayHead entry={entry} swatch={swatch} controls={controls} />
       <ChoiceRow
         canvas={canvas}
-        label="Start before"
-        choices={path.before}
+        side="before"
+        path={path}
+        energies={energies}
+        point={point}
         take={(choice) => edits.extendBack(index, path, choice.node_id)}
       />
       <PathwayNodes entry={entry} labels={labels} controls={controls} />
       {closesCycle(path.ids) && <p className="muted small">Cycle closed.</p>}
       <ChoiceRow
         canvas={canvas}
-        label="Continue with"
-        choices={path.choices}
+        side="after"
+        path={path}
+        energies={energies}
+        point={point}
         take={(choice) => edits.extend(index, path, [...path.ids, choice.node_id])}
       />
     </div>
@@ -2604,6 +2830,8 @@ type EnergyDrawerProps = {
   onFigure?: (figure: { name: string; blob: Blob } | { error: string }) => void
   /** Names the table's file (D330). */
   investigationName: string
+  /** D344: the pathway being built and the node pointed at, for the canvas; null for neither. */
+  onBuildChange?: (build: CanvasBuild | null) => void
 }
 
 /** WF-08 bottom drawer: pathways chosen along edges, the energy profile and the energy table. */
@@ -2627,6 +2855,7 @@ export function EnergyDrawer({
   open,
   onFigure,
   investigationName,
+  onBuildChange,
 }: EnergyDrawerProps) {
   const [tab, setTab] = useState<DrawerTab>(saved?.tab ?? 'profile')
   const [error, setError] = useState<string | null>(null)
@@ -2660,6 +2889,8 @@ export function EnergyDrawer({
   const numbers = useProfileNumbers({ request, refreshKey, wanted, setError })
 
   const graphKey = useWaysOn(canvas, pathways, refreshKey, open)
+  const energies = useWayEnergies({ request, listed: shown.listed, labels, settings, refreshKey, open })
+  const point = useBuildReport({ shown, labels, energies, open, onBuildChange })
   const stepWays = useStepWays(selection, chosenStep, graphKey, open)
 
   const { profiles, additions } = useProfileChanges({
@@ -2693,7 +2924,9 @@ export function EnergyDrawer({
   })
 
   const stepTools = stepToolsOf({ canvas, labels, edits, selection, additions })
-  const controls: ListControls = { edits, selection, menu, onSelectNode, onTurnover, onSterics: setSterics }
+  const controls: ListControls = {
+    edits, selection, menu, onSelectNode, onTurnover, onSterics: setSterics, energies, point,
+  }
   const shownError = numbers.shownResult?.error ?? error
   const errorLine = shownError && (
     <p role="alert" className="error small">

@@ -6,6 +6,11 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- A pathway can be built on the canvas (D344). **Build** on a pathway in the drawer, already
+  pressed for one started from a node, marks its nodes and arrows and puts **+ Next** (or
+  **+ Before**) on the nodes it can go on to. The **Continue with** and **Start before** buttons
+  show each node's relative energy and **‡** for a transition state, and light the node on the
+  canvas when pointed at. Pull and restart.
 - A node can keep the energies a paper reports for it (D343), apart from everything computed: no
   profile, population or warning reads them. Claude records them with the citation, level, zero,
   printed number, page and place; the app looks for each number in the text of the page named

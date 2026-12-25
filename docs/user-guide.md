@@ -129,7 +129,15 @@ right-click on a name or a level opens the same actions as a menu at the pointer
   On a closed cycle, **Start the cycle here** draws the same cycle from another step.
 
 The **Start before** and **Continue with** buttons stay under each pathway in the list, so a
-pathway is still built one click per step. A pathway normally follows the arrows.
+pathway is still built one click per step. A pathway normally follows the arrows. Each button
+shows the energy the node will have on the profile, relative to the profile's reference, with
+**‡** for a transition state; pointing at it lights the node on the canvas.
+
+You can also build a pathway on the canvas. Press **Build** on it (a pathway you start from a
+node has it pressed already). Its nodes and arrows are then marked in the pathway's colour, and
+each node it can go on to gets **+ Next** (or **+ Before**, to put it before the first step).
+Clicking one does the same as the button in the list; a click on the rest of the card only
+selects it. Press **Build** again, or close the drawer, to remove the marks.
 
 ✕ removes a pathway from the profile; **Undo** under the list puts the last one removed back.
 A pathway that is already in the profile is not added twice. If a node on a pathway is deleted,

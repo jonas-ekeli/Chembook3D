@@ -67,6 +67,9 @@ import {
   type TransitionSides,
 } from '../api'
 import { MoleculeSketch } from './MoleculeSketch'
+import { BuildLine, BuildMark } from './BuildMarks'
+import { BuildContext, useBuildMarks } from '../buildContext'
+import type { BuildSide, CanvasBuild } from '../canvasBuild'
 import { useTheme } from '../theme'
 import { colourToken, download } from '../util'
 import { CardNotes, type NoteActions } from './CanvasNotes'
@@ -275,7 +278,7 @@ export type TidySides = { before: Record<string, TransitionSides>; after: Record
 /** D184: a right-click at a point of the window on something of the canvas. */
 export type CanvasContextMenu = (target: CanvasTarget, point: { x: number; y: number }) => void
 
-const StructureNode = memo(function StructureNode({ data, selected }: NodeProps<FlowNode<StructureData>>) {
+const StructureNode = memo(function StructureNode({ id, data, selected }: NodeProps<FlowNode<StructureData>>) {
   const { node, colour, stepName, mode, faded, representative, energy } = data
   // D299: with the warnings of the value shown at its level.
   const warned = cardWarnings(node.warnings, energy)
@@ -283,6 +286,8 @@ const StructureNode = memo(function StructureNode({ data, selected }: NodeProps<
   // D175: a planned node's card is dashed, so it reads apart from a computed one at a glance.
   const planned = node.status === 'planned'
   return (
+    <>
+    <BuildMark id={id} />
     <div
       className={`cnode${selected ? ' selected' : ''}${faded ? ' faded' : ''}${planned ? ' planned' : ''}${representative ? ' representative' : ''}`}
       style={{ ['--branch' as string]: colour }}
@@ -324,6 +329,7 @@ const StructureNode = memo(function StructureNode({ data, selected }: NodeProps<
       </div>
       <CardNotes notes={data.notes} actions={data.noteActions} />
     </div>
+    </>
   )
 })
 
@@ -445,9 +451,11 @@ function CollapsedGroup({ data }: { data: GroupData }) {
 }
 
 /** A group of nodes: collapsed to a card, or expanded to a box around its members' cards. */
-const GroupBox = memo(function GroupBox({ data, selected }: NodeProps<FlowNode<GroupData>>) {
+const GroupBox = memo(function GroupBox({ id, data, selected }: NodeProps<FlowNode<GroupData>>) {
   const { group, colour, ts, expanded } = data
   return (
+    <>
+    <BuildMark id={id} />
     <div
       className={`cgroup${selected ? ' selected' : ''}${expanded ? ' expanded' : ''}`}
       style={{ ['--branch' as string]: colour }}
@@ -466,13 +474,16 @@ const GroupBox = memo(function GroupBox({ data, selected }: NodeProps<FlowNode<G
       </div>
       {!expanded && <CollapsedGroup data={data} />}
     </div>
+    </>
   )
 })
 
-const SubBox = memo(function SubBox({ data, selected }: NodeProps<FlowNode<SubData>>) {
+const SubBox = memo(function SubBox({ id, data, selected }: NodeProps<FlowNode<SubData>>) {
   const { sub, face, mode, expanded, open, onToggle, onOpen } = data
   const name = subName(sub)
   return (
+    <>
+    <BuildMark id={id} />
     <div
       className={`csub${selected ? ' selected' : ''}${expanded ? ' expanded' : ''}`}
       data-testid="canvas-sub"
@@ -526,11 +537,14 @@ const SubBox = memo(function SubBox({ data, selected }: NodeProps<FlowNode<SubDa
         </div>
       )}
     </div>
+    </>
   )
 })
 
-const StubNode = memo(function StubNode({ data }: NodeProps<FlowNode<StubData>>) {
+const StubNode = memo(function StubNode({ id, data }: NodeProps<FlowNode<StubData>>) {
   return (
+    <>
+    <BuildMark id={id} />
     <div className="cstub" style={{ ['--branch' as string]: data.colour }} data-testid="canvas-stub" title={`Go to it, ${data.where}`}>
       <SideHandles />
       <div className="cnode-head">
@@ -541,6 +555,7 @@ const StubNode = memo(function StubNode({ data }: NodeProps<FlowNode<StubData>>)
         <span className="small">{data.where}</span>
       </div>
     </div>
+    </>
   )
 })
 
@@ -775,6 +790,7 @@ function TransitionEdge(props: EdgeProps<Edge<TransitionData>>) {
   else if (data.crossBranch) dash = '9 5'
   return (
     <>
+      <BuildLine ids={data.ids} path={path} />
       <BaseEdge
         id={id}
         path={path}
@@ -1492,7 +1508,7 @@ function drawCanvas(input: DrawInput) {
   for (const group of input.data.groups) addGroup(drawing, group)
   addNodeCards(drawing)
   addStubs(drawing)
-  return { flowNodes: drawing.cards, flowEdges: drawEdges(drawing), origins: drawing.origins }
+  return { flowNodes: drawing.cards, flowEdges: drawEdges(drawing), origins: drawing.origins, drawnAs: drawing.drawnAs }
 }
 
 // ---- Energies and selection, added to what was drawn ----
@@ -1721,6 +1737,8 @@ async function canvasImageUrl(
     width,
     height,
     pixelRatio: format === 'png' ? 2 : 1,
+    // D344: the marks of a pathway being built are not part of the picture.
+    filter: (element: HTMLElement) => !element.classList?.contains('build-mark'),
     style: {
       width: `${width}px`,
       height: `${height}px`,
@@ -1840,6 +1858,11 @@ type CanvasViewProps = {
   /** D207: the springs layout (ELK), handed in by the app so the read-only copy, which has no
    * Tidy, does not carry it. */
   springLayout?: (boxes: TidyBox[], links: TidyLink[], inPlace: boolean) => Promise<Positions>
+  /** D344: the pathway being built in the drawer, and the node pointed at there; none in the
+   * read-only copy. */
+  build?: CanvasBuild | null
+  /** D344: "+ Next" or "+ Before" on a card. */
+  onBuildStep?: (side: BuildSide, id: string) => void
 }
 
 /** Cards that move, appear or are measured can free or block a label's spot, so the label
@@ -1910,7 +1933,7 @@ function useDrawnElements(input: ElementsInput) {
   const populations = data.groups.some((group) => group.show_populations) ? energy.view?.populations : undefined
 
   // The cards and arrows without the selection, which a second pass below adds.
-  const { flowNodes: plainNodes, flowEdges: plainEdges, origins } = useMemo(
+  const { flowNodes: plainNodes, flowEdges: plainEdges, origins, drawnAs } = useMemo(
     () =>
       drawCanvas({
         data, mode, nodeEnergySource, populations, filters, expanded, colours, stepNames,
@@ -1926,7 +1949,7 @@ function useDrawnElements(input: ElementsInput) {
   // Flow's own copies are not drawn again. A multi-selection holds nodes, groups and boxes.
   const flowNodes = useMemo(() => withSelectedNodes(plainNodes, selection, multi), [plainNodes, selection, multi])
   const flowEdges = useMemo(() => withSelectedEdge(energyEdges, selection), [energyEdges, selection])
-  return { flowNodes, flowEdges, plainEdges, origins }
+  return { flowNodes, flowEdges, plainEdges, origins, drawnAs }
 }
 
 /** A local copy of the cards, so dragging is smooth; replaced whenever the records change. */
@@ -2338,7 +2361,8 @@ function CanvasView(props: CanvasViewProps) {
   const drop = useFileDrop(props, flow, readOnly)
   // D175: handles show only on a hovered or selected card, and on every card while an arrow is drawn.
   const connecting = useConnection((connection) => connection.inProgress)
-  const { flowNodes, flowEdges, plainEdges, origins } = useDrawnElements({ ...props, canvasId, readOnly, handlers })
+  const { flowNodes, flowEdges, plainEdges, origins, drawnAs } = useDrawnElements({ ...props, canvasId, readOnly, handlers })
+  const buildMarks = useBuildMarks(props.build, drawnAs, props.onBuildStep)
   const { nodes, setNodes, onNodesChange } = useDraggedNodes(flowNodes, flow)
   const { moving, move } = useBusyMoves(wrapper)
   useCentreOnFocus({ focus: props.focus, onFocused: props.onFocused, nodes, flow, move })
@@ -2407,6 +2431,7 @@ function CanvasView(props: CanvasViewProps) {
     >
       <PathChipClick.Provider value={handlers.pathChipClick}>
       <ProposalClick.Provider value={clicks.proposalClick}>
+      <BuildContext.Provider value={buildMarks}>
       <ReactFlow
         nodes={nodes}
         edges={flowEdges}
@@ -2446,6 +2471,7 @@ function CanvasView(props: CanvasViewProps) {
           <EmptyMainCanvas readOnly={readOnly} onAddFirst={addFirstNode} onImport={props.onImport} />
         )}
       </ReactFlow>
+      </BuildContext.Provider>
       </ProposalClick.Provider>
       </PathChipClick.Provider>
       {tools && createPortal(canvasTools, tools)}
