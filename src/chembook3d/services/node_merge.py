@@ -553,6 +553,10 @@ def _plan_fields(session: Session, merge: Merge) -> None:
     if added:
         values["tags"] = tags + added
         merge.changes.append(f"Tags added: {', '.join(map(str, added))}")
+    reported = _reported_added(into, source)
+    if reported:
+        values["reported"] = [*into.reported, *reported]
+        merge.changes.append(f"{len(reported)} reported energy value(s) added")
     if (source.notes or "").strip():
         values["notes"] = (
             (into.notes.rstrip() + "\n\n" if (into.notes or "").strip() else "")
@@ -616,6 +620,18 @@ def _plan_fields(session: Session, merge: Merge) -> None:
             session.execute(update(Node).where(Node.id == into_id).values(**values))
 
     merge.ops.append(write)
+
+
+def _reported_added(into: Node, source: Node) -> list[dict[str, Any]]:
+    """D343c: A's reported values that B does not hold, by entry id; one that says the same as
+    B's own (the same set recorded on both, as for a paper's node and the user's) is left out."""
+
+    def said(entry: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in entry.items() if k != "id"}
+
+    ids = {e["id"] for e in into.reported}
+    held = [said(e) for e in into.reported]
+    return [e for e in source.reported if e["id"] not in ids and said(e) not in held]
 
 
 def _ends(edge: Transition) -> tuple[str, str]:

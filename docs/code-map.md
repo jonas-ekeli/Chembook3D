@@ -191,6 +191,13 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 - Routes `GET /api/papers/structures` and `POST /api/papers/structures/nodes` in `api/papers.py` (local page or Claude only); MCP tools `find_paper_structures` and `create_paper_nodes`.
 - Tests: `tests/test_paper_structures.py` (T-MCP-69, T-MCP-70).
 
+### Reported energies
+
+- Record: `Node.reported`, a JSON list, migration 0042. One entry per value: `id`, `set_id`, the set's header (`citation`, `doi`, `quantity`, `energy_type`, `level`, `conditions`, `zero`), `file` (name only), `is_zero`, `name`, `printed`, `unit`, `value` (kcal/mol), `page`, `place`, `check` (text, not_in_text, unchecked when no file or page was named, picture, not_read, user), `note`. A list on the node, so history, node merge (`node_merge._reported_added`: union by entry id, an entry saying the same left out), playground merge (field "reported energies") and the read-only copy (`NodeOut.reported`) treat it as a field. Not in `nodes.EDITABLE_FIELDS`, not copied by `nodes.derive`, not read by any energy (`energy_memo.UNUSED_NODE_COLUMNS`); Undo import keeps a node that holds some.
+- `services/reported_energies.py`: `record` (all or nothing; `set_id` replaces the set on every node), `parse_printed`, the page check `_Pages`/`_holds_number` through `services/pdfs.py`, `sets`, `zero_node` and `rows` for the comparison (own values as `api/energies.relative_values` gives them; no value across other atoms for an unjoined node; never a difference), `update_entry`, `remove_entry`, `remove_set`.
+- `api/reported_energies.py`: `POST /api/reported-energies`, `GET /api/reported-energies` and `GET /api/reported-energies/{set_id}/compare` (MCP `record_reported_energies`, `list_reported_energies`, `compare_reported_energies`); `PATCH`/`DELETE /api/reported-energies/nodes/{node_id}/{entry_id}` and `DELETE /api/reported-energies/{set_id}` are the app's page only.
+- Tests: `tests/test_reported_energies.py` (T-EN-67, T-EN-68, T-OPS-27).
+
 ## Undoing an import (D102, A49)
 
 - `services/import_undo.py` reads back from the history what one imported file wrote. `imports.commit` (`_StepsWriter`) writes it in a fixed order: the node created or the target's changed fields, a derived node, then each calculation with its incomplete tag, an ensemble's group last.

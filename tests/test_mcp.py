@@ -99,6 +99,8 @@ NOT_OFFERED = re.compile(
     # D318b: a scan path runs on this computer (send_scan_path is POST /api/scan-paths/local);
     # the cloud's Send is the dialog's own until the dialog drops it
     r"|scan-paths"
+    # D343: correcting or removing what a paper reports is the person's, on the page only
+    r"|reported-energies/(nodes/[^/]+/)?[^/]+"
     r"|presence(/.*)?|shutdown)$"  # D107: tabs coming and going, and the Shut down button
 )
 

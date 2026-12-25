@@ -103,6 +103,7 @@ def snapshot(node: Node) -> dict[str, Any]:
         "group_id": node.group_id,
         "path_edge_id": node.path_edge_id,
         "concentration": node.concentration,
+        "reported": list(node.reported),
     }
 
 

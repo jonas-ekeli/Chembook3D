@@ -443,8 +443,9 @@ barriers or selectivities to compare with. Opening a page asks the person once p
 - Say where each thing comes from, with the reference (authors, journal, year, DOI or link),
   and write it into the notes of the record it concerns when it should be kept.
 - A number from a paper is never an energy of this notebook: do not enter it as a
-  calculation, and compare it with the app's numbers only in words, naming both levels of
-  theory.
+  calculation. Relative energies a paper reports go into record_reported_energies (D343);
+  compare_reported_energies shows them beside the app's own. Never subtract one from the
+  other, and name both levels of theory.
 - This investigation is unpublished work. Search for chemistry in general terms (a reaction
   class, a ligand family, a method); never put its structures, coordinates, energies, file
   contents or names of people into a search or a web address.

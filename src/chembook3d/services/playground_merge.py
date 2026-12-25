@@ -604,12 +604,22 @@ def _record_id(kind: Kind, key: Key) -> str:
     return str(key[0])
 
 
+# A field's name in the review where the column's would not be understood.
+FIELD_NAMES = {"reported": "reported energies"}
+
+
+def _reported_text(entries: list[dict[str, Any]]) -> str:
+    """D343c: a node's reported energies as the review shows them."""
+    said = [f"{e['name']} {e['printed'] or 'not read'} {e['unit']}" for e in entries]
+    return ", ".join(said) or "none"
+
+
 def _summary(base: dict | None, play: dict | None, fields: Iterable[str]) -> str:
     parts = []
     for f in fields:
         old, new = (base or {}).get(f), (play or {}).get(f)
         if isinstance(old, list | dict) or isinstance(new, list | dict):
-            parts.append(f"{f} changed")
+            parts.append(f"{FIELD_NAMES.get(f, f)} changed")
         else:
             parts.append(f"{f}: {_short(old)} → {_short(new)}")
     return ", ".join(parts)
@@ -618,12 +628,18 @@ def _summary(base: dict | None, play: dict | None, fields: Iterable[str]) -> str
 def _field_rows(
     names: Iterable[str], base: dict | None, play: dict | None, orig: dict | None, both: set[str]
 ) -> list[dict[str, Any]]:
+    def shown(version: dict | None, f: str) -> Any:
+        value = (version or {}).get(f)
+        if f == "reported" and value is not None:
+            return _reported_text(value)
+        return _shown(value)
+
     return [
         {
-            "field": f,
-            "base": _shown((base or {}).get(f)),
-            "playground": _shown((play or {}).get(f)),
-            "original": _shown((orig or {}).get(f)),
+            "field": FIELD_NAMES.get(f, f),
+            "base": shown(base, f),
+            "playground": shown(play, f),
+            "original": shown(orig, f),
             "conflict": f in both,
         }
         for f in names

@@ -397,6 +397,9 @@ def _depends_on_created(
     for note in session.scalars(select(NodeNote).where(NodeNote.node_id.in_(ids))):
         blockers.append(f"{_label(by_id[note.node_id])} has a pinned note")
     for node in nodes:
+        if node.reported:  # D343c
+            blockers.append(f"{_label(node)} has energies a paper reports")
+    for node in nodes:
         if group is None and node.group_id is not None:
             blockers.append(f"{_label(node)} was put in a group")
         elif group is not None and node.group_id != group.id:

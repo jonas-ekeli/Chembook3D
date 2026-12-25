@@ -65,6 +65,7 @@ UNUSED_NODE_COLUMNS = frozenset(
         "status",
         "tags",
         "notes",
+        "reported",  # D343c: no energy reads what a paper reports
         "derived_from_id",
         "step_id",
         "branch_id",
