@@ -27,6 +27,7 @@ from chembook3d.models import (
 )
 from chembook3d.services import concentrations, history, sterics, transitions
 from chembook3d.services.records import RecordError, finite
+from chembook3d.services.steps import step_of_record
 
 EDITABLE_FIELDS = (
     "label",
@@ -401,7 +402,7 @@ def derive(
         geometry=geometry,
         derived_from_id=node.id,
         # The derived node starts at the same place in the mechanism; the user can move it.
-        step_id=node.step_id,
+        step_id=step_of_record(session, node),  # D348
         branch_id=node.branch_id,
         # D193: on its parent's canvas, beside it; a group member's on its group's.
         canvas_id=node.canvas_id,

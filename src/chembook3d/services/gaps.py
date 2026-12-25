@@ -27,6 +27,11 @@ TS, a TS with no imaginary mode) are listed apart, never counted. The kinds:
 - `cycle`: the chain of steps starts from a metal complex and its last minimum is not the same
   molecule as its first, so the catalyst is not given back.
 
+D347: a paper's nodes (`paper_nodes.of_papers`) are never offered as what the user's structures
+link to, and the steps' order is followed per mechanism (`_canvas_sets`), so a paper's
+sub-investigation or a side path in a box is no part of the user's chain. A249: an IRC's end is
+compared with every member of a group, by its optimized structure alone when the files hold one.
+
 No branch is invented (D265d).
 Each hole has a stable id (its kind and the records in it), which `propose_mechanism` takes
 when Claude fills it (`hole` on an edge, `filled` for its nodes): `mark_filled` marks a filled
@@ -41,16 +46,18 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from itertools import combinations
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from chembook3d import local_jobs, xyz
+from chembook3d.autonomy import AGENT
 from chembook3d.models import (
     CalculationType,
     GroupNode,
+    HistoryEntry,
     Node,
     NodeKind,
     ReactionStep,
@@ -59,7 +66,14 @@ from chembook3d.models import (
     Transition,
 )
 from chembook3d.pathtools import METALS
-from chembook3d.services import atom_matching, follow_mode, levels, thermo_settings, ts_partners
+from chembook3d.services import (
+    atom_matching,
+    follow_mode,
+    levels,
+    paper_nodes,
+    thermo_settings,
+    ts_partners,
+)
 from chembook3d.services import nodes as node_service
 from chembook3d.services import structure_compare as compare
 from chembook3d.services import transitions as transition_service
@@ -117,6 +131,13 @@ class _Unit:
     branch_id: str | None
     seq: int
     members: list[Node] = field(default_factory=list)  # a group's nodes; none for a node
+    canvas_id: str | None = None
+    paper: bool = False  # D347: a paper's, with nothing computed on it
+
+    @property
+    def nodes(self) -> list[Node]:
+        """The nodes it stands for: a group's members, or the node itself."""
+        return self.members or ([self.node] if self.node is not None else [])
 
     def ref(self) -> dict[str, Any]:
         found = {"id": self.id, "label": self.label, "role": "TS" if self.ts else "minimum"}
@@ -136,11 +157,16 @@ class _Mechanism:
     units: dict[str, _Unit]
     of_node: dict[str, str]  # node id → its unit's id
     edges: list[Transition]
+    paper: set[str] = field(default_factory=set)  # D347: the ids of the papers' nodes
     incoming: dict[str, list[Transition]] = field(default_factory=lambda: defaultdict(list))
     outgoing: dict[str, list[Transition]] = field(default_factory=lambda: defaultdict(list))
 
     def unit(self, record_id: str) -> _Unit | None:
         return self.units.get(self.of_node.get(record_id, record_id))
+
+    def own(self) -> list[_Unit]:
+        """The user's units: every one but a paper's (D347)."""
+        return [unit for unit in self.units.values() if not unit.paper]
 
     def neighbours(self, unit_id: str) -> set[str]:
         out = {self.of_node.get(t.source_id, t.source_id) for t in self.incoming[unit_id]}
@@ -178,9 +204,45 @@ def _group_node(session: Session, group: GroupNode, members: list[Node]) -> Node
     return next((m for m in members if m.geometry), None)
 
 
+def is_ts_group(group: GroupNode, members: list[Node]) -> bool:
+    """A249: whether a group stands for a TS when steps are linked: its representative decides;
+    without one it does when all its members are TSs. (Profiles and the canvas's arrows keep
+    D111's rule, `transitions.is_ts`: without a representative there is no energy to show.)"""
+    if group.representative_id is not None:
+        return transition_service.is_ts(group)
+    return bool(members) and all(m.role == Role.TRANSITION_STATE for m in members)
+
+
+def _group_step(group: GroupNode, members: list[Node]) -> str | None:
+    """A group's reaction step; the one its members share when it has none itself (A249)."""
+    if group.step_id is not None:
+        return group.step_id
+    steps = {member.step_id for member in members if member.step_id is not None}
+    return steps.pop() if len(steps) == 1 else None
+
+
+def _group_unit(session: Session, group: GroupNode, members: list[Node], paper: set[str]) -> _Unit:
+    """The group as a unit: a paper's when all its members are, else without the paper's."""
+    own = [member for member in members if member.id not in paper]
+    found = _group_node(session, group, own or members)
+    return _Unit(
+        group.id,
+        group.label or "Untitled group",
+        found,
+        is_ts_group(group, own or members),
+        _group_step(group, own or members),
+        found.branch_id if found is not None else None,
+        group.seq,
+        own or members,
+        group.canvas_id,
+        bool(members) and not own,
+    )
+
+
 def _mechanism(session: Session) -> _Mechanism:
     units: dict[str, _Unit] = {}
     of_node: dict[str, str] = {}
+    paper = paper_nodes.of_papers(session)
     members: dict[str, list[Node]] = defaultdict(list)
     for node in node_service.list_nodes(session, with_calculations=True):
         if node.kind == NodeKind.SPECIES:
@@ -197,20 +259,12 @@ def _mechanism(session: Session) -> _Mechanism:
             node.step_id,
             node.branch_id,
             node.seq,
+            canvas_id=node.canvas_id,
+            paper=node.id in paper,
         )
     for group in session.scalars(select(GroupNode).order_by(GroupNode.seq)):
-        found = _group_node(session, group, members[group.id])
-        units[group.id] = _Unit(
-            group.id,
-            group.label or "Untitled group",
-            found,
-            transition_service.is_ts(group),
-            group.step_id,
-            found.branch_id if found is not None else None,
-            group.seq,
-            members[group.id],
-        )
-    mechanism = _Mechanism(units, of_node, transition_service.list_transitions(session))
+        units[group.id] = _group_unit(session, group, members[group.id], paper)
+    mechanism = _Mechanism(units, of_node, transition_service.list_transitions(session), paper)
     for edge in mechanism.edges:
         source = of_node.get(edge.source_id, edge.source_id)
         target = of_node.get(edge.target_id, edge.target_id)
@@ -220,9 +274,7 @@ def _mechanism(session: Session) -> _Mechanism:
 
 
 def _rows(unit: _Unit) -> compare.Rows | None:
-    if unit.node is None or not unit.node.geometry:
-        return None
-    return [[r[0], float(r[1]), float(r[2]), float(r[3])] for r in unit.node.geometry]
+    return _node_rows(unit.node)
 
 
 def _structure(session: Session, folder: Path, unit: _Unit, tolerance: float):
@@ -233,7 +285,7 @@ def _structure(session: Session, folder: Path, unit: _Unit, tolerance: float):
     return found
 
 
-def _species_rows(node: Node | None) -> compare.Rows | None:
+def _node_rows(node: Node | None) -> compare.Rows | None:
     if node is None or not node.geometry:
         return None
     return [[r[0], float(r[1]), float(r[2]), float(r[3])] for r in node.geometry]
@@ -260,6 +312,7 @@ class Hole:
     tier: int = ONE_STEP  # A195: how useful, across kinds (EDGE_ONLY … CHOICE), smaller first
     weak: str | None = None  # A195: why it is no real hole (a failed follow): listed apart
     rows: compare.Rows | None = field(default=None, repr=False)  # A195: the end's structure
+    state: tuple[int | None, int | None] = (None, None)  # its charge and multiplicity (A249)
     linked: bool = False  # A195: an end of a TS joined on its other side
 
     def order(self) -> tuple[int, float, int]:
@@ -373,16 +426,53 @@ def _irc_ends(session: Session, folder: Path, node: Node, tolerance: float) -> d
     return out
 
 
-def _matching_units(rows: compare.Rows, minima: list[_Unit]) -> list[tuple[_Unit, float]]:
+@dataclass
+class _IrcEnd:
+    """One end of a TS's IRC and the minima it matches."""
+
+    direction: str
+    structure: compare.Structure  # its minimum when `optimized`, else the path's last point
+    optimized: bool  # the files hold its optimization
+    matches: list["_Match"]
+
+
+@dataclass
+class _Match:
+    """A minimum an IRC end matches (A184); of a group, its member nearest to the end."""
+
+    unit: _Unit
+    rmsd: float
+
+    @property
+    def name(self) -> str:
+        return _member_name(self.unit.ref())
+
+
+def _member_name(ref: dict[str, Any]) -> str:
+    """A matched node in words; one in a group with its group, which the edge goes to (A194)."""
+    if "member" not in ref:
+        return f"“{ref['label']}”"
+    return f"“{ref['member']}” of the group “{ref['label']}”"
+
+
+def _matching_units(end: compare.Structure, minima: list[_Unit]) -> list[_Match]:
+    """A184: the minima the end is, nearest first: those with a member of its charge and
+    multiplicity (where both are known), its bonds and an RMSD under 0.5 Å (A249)."""
     found = []
     for unit in minima:
-        other = _rows(unit)
-        if other is None:
-            continue
-        same = compare.end_match(rows, other)
-        if same is not None:
-            found.append((unit, same.rmsd))
-    return sorted(found, key=lambda m: m[1])
+        near = []
+        for member in unit.nodes:
+            rows = _node_rows(member)
+            if rows is None or member.role == Role.TRANSITION_STATE:
+                continue
+            if not follow_mode._compatible(member, end.charge, end.multiplicity):
+                continue
+            same = compare.end_match(end.rows, rows)
+            if same is not None:
+                near.append(_Match(unit.with_member(member), same.rmsd))
+        if near:
+            found.append(min(near, key=lambda match: match.rmsd))
+    return sorted(found, key=lambda match: match.rmsd)
 
 
 def _partner_mirrors(
@@ -473,7 +563,7 @@ def _ts_end_holes(
     """The open sides of the mechanism's TSs, with what is known to lie there."""
     finder = _TsEndFinder(session, folder, mechanism, tolerance)
     holes = []
-    for unit in mechanism.units.values():
+    for unit in mechanism.own():
         ts = _open_ts(mechanism, unit) if unit.ts else None
         if ts is not None:
             ts.unit = _best_known_member(folder, unit)
@@ -518,7 +608,7 @@ class _TsEndFinder:
         self.folder = folder
         self.mechanism = mechanism
         self.tolerance = tolerance
-        self.minima = [unit for unit in mechanism.units.values() if not unit.ts]
+        self.minima = [unit for unit in mechanism.own() if not unit.ts]
         # D267: the candidates `_partner_mirrors` makes, kept for every TS of the call.
         self.made: dict[Any, Any] = {}
 
@@ -572,16 +662,20 @@ class _TsEndFinder:
             if {self.mechanism.of_node.get(i, i) for i in matched} & ts.joined:
                 return None
             first = end["matches"][0]
+            ref = self._matched_ref(first)
             if follow["outcome"] == "same_structure":
-                return _same_ends_hole(ts.unit, first, job_id, name, follow["verdict"])
+                return _same_ends_hole(
+                    ts.unit, ref, name, f"mode-follow (job {job_id})", follow["verdict"]
+                )
             confidence = follow["confidence"] or "low, as only this end matches"
             return Hole(
                 "ts_end",
                 hole_id("ts_end", ts.unit.id, name),
-                [ts.unit.ref(), {"id": first["node_id"], "label": first["label"]}],
+                [ts.unit.ref(), ref],
                 f"The {shown} end of “{ts.unit.label}”'s mode-follow (job {job_id}) matches "
-                f"“{first['label']}” ({first['rmsd']:.2f} Å), but no edge joins them.",
-                f"No structure is needed: propose the edge, {confidence} (not a filled gap).",
+                f"{_member_name(ref)} ({first['rmsd']:.2f} Å), but no edge joins them.",
+                f"No structure is needed: propose the edge{_to_the_group(ref)}, {confidence} "
+                "(not a filled gap).",
                 bonds=bonds,
                 evidence=follow["verdict"],
                 tier=EDGE_ONLY,
@@ -597,60 +691,88 @@ class _TsEndFinder:
             ts.unit, [ts.unit.ref()], job_id, name, end, follow, bonds, rows, ts.linked
         )
 
+    def _matched_ref(self, match: dict[str, Any]) -> dict[str, Any]:
+        """The record an edge to a matched node goes to: its group with the node beside it as
+        the member (A194), else the node itself."""
+        unit = self.mechanism.unit(match["node_id"])
+        if unit is None or unit.id == match["node_id"]:
+            return {"id": match["node_id"], "label": match["label"]}
+        return {
+            "id": unit.id,
+            "label": unit.label,
+            "member_id": match["node_id"],
+            "member": match["label"],
+        }
+
     # ---------- an IRC ----------
 
     def _from_irc(self, ts: _OpenTs) -> list[Hole] | None:
-        """A hole for each end of the TS's IRC that no edge joins it to; None without an IRC."""
-        if ts.node is None:
-            return None
-        ends = _irc_ends(self.session, self.folder, ts.node, self.tolerance)
+        """A hole for each end of the TS's IRC that no edge joins it to, and for the side an IRC
+        of one direction says nothing of (A249); None without an IRC."""
+        ends = self._read_irc(ts.node) if ts.node is not None else []
         if not ends:
             return None
+        if len(ends) == 2 and all(end.matches for end in ends):
+            first, second = (end.matches[0] for end in ends)
+            if first.unit.id == second.unit.id:  # A249: as a mode-follow's ends (A240)
+                evidence = f"Both ends of the IRC match {first.name}"
+                holes = [
+                    _same_ends_hole(ts.unit, first.unit.ref(), end.direction, "IRC", evidence)
+                    for end in ends
+                ]
+                return holes[: len(ts.sides)]
         structure = _structure(self.session, self.folder, ts.unit, self.tolerance)
-        optimized = _optimized_irc_ends(self.session, self.folder, ts.node, self.tolerance)
-        holes = []
-        for direction, end in ends.items():
-            hole = self._irc_hole(ts, structure, direction, end, optimized.get(direction))
-            if hole is not None:
-                holes.append(hole)
+        found = [self._irc_hole(ts, structure, end) for end in ends]
+        holes = [hole for hole in found if hole is not None]
+        if len(ends) == 1 and len(holes) < len(ts.sides):
+            holes.append(_other_direction_hole(ts, structure, ends[0].direction))
         return holes
 
+    def _read_irc(self, node: Node) -> list[_IrcEnd]:
+        """The ends of the TS's IRC. A249: where the files hold an end's optimization, that
+        structure alone says which minimum it is: a path's last point can lie nearer to another
+        conformer than to the minimum it leads to."""
+        optimized = _optimized_irc_ends(self.session, self.folder, node, self.tolerance)
+        ends = []
+        for direction, last in _irc_ends(self.session, self.folder, node, self.tolerance).items():
+            end = optimized.get(direction, last)
+            matches = _matching_units(end, self.minima)
+            ends.append(_IrcEnd(direction, end, direction in optimized, matches))
+        return ends
+
     def _irc_hole(
-        self,
-        ts: _OpenTs,
-        structure: compare.Structure | None,
-        direction: str,
-        end: compare.Structure,
-        optimized: compare.Structure | None,
+        self, ts: _OpenTs, structure: compare.Structure | None, irc_end: _IrcEnd
     ) -> Hole | None:
-        """The hole at one end of an IRC (`structure`: the TS's own; `optimized`: the end's
-        minimum, when the files hold its optimization); None when an edge already joins it."""
-        matches = _matching_units(end.rows, self.minima)
-        if optimized is not None:
-            # A240: a path's last point can lie far from the minimum it leads to
-            matches = _matching_units(optimized.rows, self.minima) + matches
-        if {unit.id for unit, _ in matches} & ts.joined:
+        """The hole at one end of an IRC (`structure`: the TS's own); None when an edge already
+        joins it."""
+        direction, end = irc_end.direction, irc_end.structure
+        if {match.unit.id for match in irc_end.matches} & ts.joined:
             return None
-        end = optimized or end
         bonds = _bonds_to_end(structure, end)
-        if matches:
-            first, rmsd = matches[0]
+        if irc_end.matches:
+            first = irc_end.matches[0]
             return Hole(
                 "ts_end",
                 hole_id("ts_end", ts.unit.id, direction),
-                [ts.unit.ref(), first.ref()],
-                f"The IRC's {direction} end of “{ts.unit.label}” matches “{first.label}” "
-                f"({rmsd:.2f} Å), but no edge joins them.",
-                "No structure is needed: propose the edge, high from the IRC (not a filled gap).",
+                [ts.unit.ref(), first.unit.ref()],
+                f"The IRC's {direction} end of “{ts.unit.label}” matches {first.name} "
+                f"({first.rmsd:.2f} Å), but no edge joins them.",
+                f"No structure is needed: propose the edge{_to_the_group(first.unit.ref())}, "
+                "high from the IRC (not a filled gap).",
                 bonds=bonds,
                 tier=EDGE_ONLY,
             )
-        reflected = _matching_units(atom_matching.mirrored(end.rows), self.minima)
+        image = replace(end, rows=atom_matching.mirrored(end.rows))
+        reflected = _matching_units(image, self.minima)
         if reflected:
-            first, rmsd = reflected[0]
+            node = reflected[0].unit.node
             return _mirror_hole(
                 ts.unit,
-                {"node_id": first.id, "label": first.label, "rmsd": rmsd},
+                {
+                    "node_id": node.id,
+                    "label": node.label or "Untitled node",
+                    "rmsd": reflected[0].rmsd,
+                },
                 f"the IRC's {direction} end",
                 "IRC end compared with every minimum and their mirror images (A184, D267)",
             )
@@ -659,12 +781,13 @@ class _TsEndFinder:
             hole_id("ts_end", ts.unit.id, direction),
             [ts.unit.ref()],
             f"The IRC's {direction} end of “{ts.unit.label}” matches no minimum.",
-            IRC_NODE_FILL.format(direction=direction) if optimized else IRC_GUESS_FILL,
+            IRC_NODE_FILL.format(direction=direction) if irc_end.optimized else IRC_GUESS_FILL,
             bonds=bonds,
             evidence="IRC end compared with every minimum (A184: same bonds, RMSD under 0.5 Å)",
             weight=_end_weight(ts.linked),
             tier=CERTAIN,
             rows=end.rows,
+            state=(end.charge, end.multiplicity),
             linked=ts.linked,
         )
 
@@ -690,6 +813,10 @@ class _TsEndFinder:
             return mirrors
         along_mode = [compare._bond(structure.rows, i, j) for i, j, _ in mode.active]
         return [*mirrors, _unfollowed_hole(ts, along_mode)]
+
+
+def _to_the_group(ref: dict[str, Any]) -> str:
+    return " to the group" if "member" in ref else ""
 
 
 def _bonds_to_end(
@@ -732,6 +859,33 @@ def _unfollowed_hole(ts: _OpenTs, along_mode: list[str]) -> Hole:
     )
 
 
+def _other_direction_hole(ts: _OpenTs, structure: compare.Structure | None, direction: str) -> Hole:
+    """A249: the side of a TS that its IRC, run in `direction` only, says nothing of."""
+    missing = "reverse" if direction == "forward" else "forward"
+    mode = compare._active(structure) if structure is not None else None
+    hole = Hole(
+        "ts_end",
+        hole_id("ts_end", ts.unit.id, missing),
+        [ts.unit.ref()],
+        f"The IRC of “{ts.unit.label}” went {direction} only: no edge joins the TS on its "
+        "other side, and nothing says what lies there.",
+        "start_local_follow_mode on it (a group's member_id), then find_gaps again; an IRC in "
+        f"the {missing} direction would say it with more certainty.",
+        tier=EVIDENCE_FIRST,
+    )
+    if structure is None or mode is None:
+        hole.fill = f"Flag it: only an IRC in the {missing} direction can say it."
+        hole.weak = NO_MODE
+    else:
+        hole.bonds = {
+            "along_mode": [compare._bond(structure.rows, i, j) for i, j, _ in mode.active]
+        }
+    return hole
+
+
+NO_MODE = "no imaginary mode to follow"
+
+
 def _no_mode_hole(ts: _OpenTs) -> Hole:
     """A TS without an imaginary mode: nothing says what it links, so its hole is weak."""
     return Hole(
@@ -743,7 +897,7 @@ def _no_mode_hole(ts: _OpenTs) -> Hole:
         "to follow.",
         "Flag it: without an imaginary mode there is nothing to follow.",
         tier=EVIDENCE_FIRST,
-        weak="no imaginary mode to follow",
+        weak=NO_MODE,
     )
 
 
@@ -801,25 +955,28 @@ def _follow_end_hole(
         tier=CERTAIN,
         weak=weak,
         rows=rows,
+        state=(unit.node.charge, unit.node.multiplicity) if unit.node is not None else (None, None),
         linked=linked,
     )
 
 
 def _same_ends_hole(
-    unit: _Unit, match: dict[str, Any], job_id: str, name: str, verdict: str
+    unit: _Unit, ref: dict[str, Any], name: str, source: str, evidence: str
 ) -> Hole:
-    """A240: both ends of a mode-follow on one structure do not say what the TS links: weak."""
+    """A240, A249: both ends of a mode-follow or an IRC (`source`; `name`: the end) on one
+    structure (`ref`) do not say what the TS links: weak."""
+    kind = source.split(" ")[0]
     return Hole(
         "ts_end",
         hole_id("ts_end", unit.id, name),
-        [unit.ref(), {"id": match["node_id"], "label": match["label"]}],
-        f"The {follow_mode.SHOWN[name]} end of “{unit.label}”'s mode-follow (job {job_id}) "
-        f"matches “{match['label']}”, and so does the other end.",
+        [unit.ref(), ref],
+        f"The {follow_mode.SHOWN.get(name, name)} end of “{unit.label}”'s {source} "
+        f"matches {_member_name(ref)}, and so does the other end.",
         "Flag it: the two ends do not tell the TS's sides apart (find_ts_partners may still "
-        "settle it); propose no edge from this mode-follow.",
-        evidence=verdict,
+        f"settle it); propose no edge from this {kind}.",
+        evidence=evidence,
         tier=EDGE_ONLY,
-        weak="both ends of the mode-follow match the same structure",
+        weak=f"both ends of the {kind} match the same structure",
     )
 
 
@@ -838,6 +995,10 @@ def _shared_ends(holes: list[Hole]) -> None:
     for a, b in combinations(open_, 2):
         if a.nodes[0]["id"] == b.nodes[0]["id"] or not compare.same_atoms(a.rows, b.rows):
             continue
+        if any(
+            None not in pair and pair[0] != pair[1] for pair in zip(a.state, b.state, strict=True)
+        ):
+            continue  # A249: another charge or multiplicity
         if compare.end_match(a.rows, b.rows) is None:
             continue
         joined = same[a.id] | same[b.id]
@@ -874,7 +1035,7 @@ def _side_atoms(
         return None
     joins, leaves = [], []
     for entry in edge.species:
-        rows = _species_rows(session.get(Node, entry.species_id))
+        rows = _node_rows(session.get(Node, entry.species_id))
         if rows is None:
             return None
         for _ in range(entry.count):
@@ -967,26 +1128,60 @@ def _end_of(mechanism: _Mechanism, units: list[_Unit], last: bool) -> _Unit | No
     return max(chosen, key=lambda u: u.seq) if last else min(chosen, key=lambda u: u.seq)
 
 
+def _canvas_sets(mechanism: _Mechanism) -> list[set[str | None]]:
+    """D347: the canvases each of the user's mechanisms lies on. Two are one mechanism when an
+    edge joins them, or when their minima share no step (a mechanism split over boxes); boxes
+    with the same steps are ways beside each other, and stay apart."""
+    steps: dict[str | None, set[str]] = defaultdict(set)
+    for unit in mechanism.own():
+        found = steps[unit.canvas_id]
+        if unit.step_id is not None and not unit.ts:
+            found.add(unit.step_id)
+    set_of = {canvas: {canvas} for canvas in steps}
+
+    def merge(a: str | None, b: str | None) -> None:
+        if set_of[a] is not set_of[b]:
+            joined = set_of[a] | set_of[b]
+            set_of.update(dict.fromkeys(joined, joined))
+
+    def steps_of(canvas: str | None) -> set[str]:
+        return set().union(*(steps[c] for c in set_of[canvas]))
+
+    for edge in mechanism.edges:
+        ends = (mechanism.unit(edge.source_id), mechanism.unit(edge.target_id))
+        if all(end is not None and not end.paper for end in ends):
+            merge(*(end.canvas_id for end in ends))
+    for a, b in combinations(steps, 2):
+        if not steps_of(a) & steps_of(b):
+            merge(a, b)
+    return list({id(found): found for found in set_of.values()}.values())
+
+
 def _chains(session: Session, mechanism: _Mechanism) -> list[list[tuple[ReactionStep, list]]]:
-    """The steps in order with their units, per branch (units with no branch are in each)."""
+    """The steps in order with the user's units, per mechanism (`_canvas_sets`) and branch
+    (units with no branch are in each)."""
     steps = list(session.scalars(select(ReactionStep).order_by(ReactionStep.position)))
     if not steps:
         return []
-    branches = sorted({u.branch_id for u in mechanism.units.values() if u.branch_id})
     chains = []
-    for branch in branches or [None]:
-        chain = []
-        for step in steps:
-            units = [
-                u
-                for u in mechanism.units.values()
-                if u.step_id == step.id and (branch is None or u.branch_id in (None, branch))
-            ]
-            if any(not u.ts for u in units):
-                chain.append((step, sorted(units, key=lambda u: u.seq)))
-        if len(chain) >= 2:
-            chains.append(chain)
+    for canvases in _canvas_sets(mechanism):
+        units = [unit for unit in mechanism.own() if unit.canvas_id in canvases]
+        for branch in sorted({u.branch_id for u in units if u.branch_id}) or [None]:
+            inside = [u for u in units if branch is None or u.branch_id in (None, branch)]
+            chain = _chain(steps, inside)
+            if len(chain) >= 2:
+                chains.append(chain)
     return chains
+
+
+def _chain(steps: list[ReactionStep], units: list[_Unit]) -> list[tuple[ReactionStep, list]]:
+    """The steps that hold a minimum of these units, each with its units in order."""
+    chain = []
+    for step in steps:
+        inside = sorted((u for u in units if u.step_id == step.id), key=lambda u: u.seq)
+        if any(not unit.ts for unit in inside):
+            chain.append((step, inside))
+    return chain
 
 
 def _edge_pairs(mechanism: _Mechanism) -> list[_Pair]:
@@ -1044,9 +1239,9 @@ def _open_step_holes(
 
     items, _ = direct_links._items(session, mechanism, tolerance)
     unlinked = []
-    for unit in mechanism.units.values():
+    for unit in mechanism.own():
         ts = _open_ts(mechanism, unit) if unit.ts else None
-        for member in (unit.members or [unit.node]) if ts is not None else []:
+        for member in unit.nodes if ts is not None else []:
             structure = _structure(session, folder, unit.with_member(member), tolerance)
             if structure is not None:
                 unlinked.append((unit.id, structure))
@@ -1081,10 +1276,20 @@ def _open_step_hole(mechanism: _Mechanism, step: Any) -> Hole:
     if step.ts_unit is not None:
         ts = mechanism.units[step.ts_unit]
         hole.nodes.append(ts.ref())
-        hole.what += f" “{ts.label}”, a TS not linked yet, links the two by the bond check (A184)."
+        if len(step.ts_lacks) == 1:  # A249: only the edge that is missing
+            (open_end,) = step.ts_lacks
+            state = "joined on its other side"
+            edges = (
+                f"the one edge missing, between “{ts.label}” and "
+                f"“{open_end.group or open_end.label}”"
+            )
+        else:
+            state = "not linked yet"
+            edges = f"the two edges through “{ts.label}”"
+        hole.what += f" “{ts.label}”, a TS {state}, links the two by the bond check (A184)."
         hole.fill = (
-            f"No structure is needed: propose the two edges through “{ts.label}”, medium from "
-            "the bond check (not a filled gap)."
+            f"No structure is needed: propose {edges}, medium from the bond check (not a filled "
+            "gap)."
         )
         hole.tier = EDGE_ONLY
     return hole
@@ -1102,7 +1307,7 @@ def _nearest_members(pair: _Pair) -> _Pair:
 
     if not (pair.a.members or pair.b.members) or (pair.edge is not None and pair.edge.species):
         return pair
-    ours, theirs = (unit.members or [unit.node] for unit in (pair.a, pair.b))
+    ours, theirs = pair.a.nodes, pair.b.nodes
     step = open_steps.nearest(ours, theirs)
     if step is None:
         return pair
@@ -1305,7 +1510,7 @@ def _said_already(hole: Hole, holes: list[Hole]) -> bool:
     if hole.kind != "missing_ts" or hole.tier != EDGE_ONLY:
         return False
     ts_id = hole.nodes[-1]["id"]
-    ends = (h for h in holes if h.kind == "ts_end" and h.tier == EDGE_ONLY)
+    ends = (h for h in holes if h.kind == "ts_end" and h.tier == EDGE_ONLY and not h.weak)
     return any(end.nodes[0]["id"] == ts_id for end in ends)
 
 
@@ -1326,7 +1531,7 @@ def find(
         raise RecordError(f"No hole kind “{kind}”: one of {', '.join((*KINDS, WEAK))}")
     tolerance = thermo_settings.settings(session).duplicate_tolerance
     mechanism = _mechanism(session)
-    notes: list[str] = []
+    notes = [paper_nodes.left_out_note(len(mechanism.paper))] if mechanism.paper else []
     holes = (
         _ts_end_holes(session, folder, mechanism, tolerance)
         + _pair_holes(session, folder, mechanism, tolerance, notes)
@@ -1387,7 +1592,9 @@ def find(
             "followed, minima only the steps' order links), then missing_intermediate and "
             "cycle; each kind keeps its first places, and `kind` lists one kind (with `offset` "
             "while `more`). weak: no real hole (a follow whose end returned to the TS or lies on "
-            "another TS, a TS without an imaginary mode): flag it, never fill it. bonds: formed "
+            "another TS, a follow or IRC with both ends on one structure, a TS without an "
+            "imaginary mode): flag it, never fill it. A node with a member_id is a group: its "
+            "edges go to the group, a job on its structure to the member. bonds: formed "
             "and broken by A181's rule (weak and metal–hydrogen contacts left out; a TS "
             "against an end counts its partial bonds), or along_mode: the pairs the TS's "
             "imaginary mode moves. A missing_ts that nothing joins rests on structures alone "
@@ -1455,10 +1662,30 @@ def _higher_than_mace(node: Node) -> str | None:
     return None
 
 
+def _is_claudes(session: Session, node: Node) -> bool:
+    """A249: whether Claude built the node: Claude created it, or it was imported from a local
+    job's result alone, as a TS guess or a mode-follow's end is (by the open page, often)."""
+    created = session.scalar(
+        select(HistoryEntry.source)
+        .where(HistoryEntry.record_id == node.id, HistoryEntry.action == "create")
+        .order_by(HistoryEntry.id)
+        .limit(1)
+    )
+    if created != "import":
+        return created == AGENT
+    results = (local_jobs.RESULT, local_jobs.CORRECTED)
+    sources = [calc.source_file for calc in [*node.calculations, *node.irc_calculations]]
+    return bool(sources) and all(
+        source is not None and PurePath(source.origin_path or "").name in results
+        for source in sources
+    )
+
+
 def mark_filled(session: Session, hole: str, node_id: str, what: str = "") -> Node:
     """D265c: a node built to fill a hole: planned, “(MACE guess)” after its label and the tag
     MACE guess, the hole in its notes; refused when it holds a result above the MACE level, so
-    its energy never shares a profile with DFT numbers (EN-3 keeps levels apart)."""
+    its energy never shares a profile with DFT numbers (EN-3 keeps levels apart), and when
+    Claude did not build it (A249): a node of the user's is no guess."""
     node = session.get(Node, node_id)
     if node is None:
         raise RecordError(f"No node has the id {node_id}")
@@ -1468,6 +1695,11 @@ def mark_filled(session: Session, hole: str, node_id: str, what: str = "") -> No
         raise RecordError(
             f"“{name}” holds a result at {higher}: a filled gap holds MACE guesses only "
             "(D265c). Fill it with a node of its own."
+        )
+    if not _is_claudes(session, node):
+        raise RecordError(
+            f"“{name}” is not a node you built, so it is no MACE guess (A249): propose the edge "
+            "to it as it is, and name in filled only the nodes made for the hole"
         )
     changes: dict[str, Any] = {"status": Status.PLANNED.value}
     if MACE_GUESS.lower() not in name.lower():

@@ -701,7 +701,8 @@ def test_a_batch_sends_an_irc_end_optimization_into_its_ts(open_client, tmp_path
         assert search.irc_ends_of_others(ts) == set()
         others = follow_mode._node_candidates(session, "another TS", investigation.folder)
         own = follow_mode._node_candidates(session, ts, investigation.folder)
-        assert made not in {c.entry["node_id"] for c in others}
+        marked = {c.entry["node_id"] for c in others if "irc_end_of" in c.entry}
+        assert marked == {made}  # A249: offered to another TS, but marked
         assert made in {c.entry["node_id"] for c in own}
     finals = {f.path: f for f in folder_survey.final_structures(first)}
     assert finals["TS_IRC_forward_END_opt.out"].irc_end == "ts_irc"

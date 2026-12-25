@@ -6,12 +6,20 @@ from dataclasses import asdict
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from chembook3d.api.routes import ChangeSession, DbSession, _investigation, _staging
-from chembook3d.services import import_undo, imports, irc
+from chembook3d.autonomy import AGENT
+from chembook3d.services import (
+    history,
+    import_undo,
+    imports,
+    irc,
+    structure_compare,
+    thermo_settings,
+)
 
 router = APIRouter(prefix="/api")
 
@@ -130,18 +138,37 @@ def get_irc_summary(node_id: str, session: DbSession):
     return irc.summary(session, node_id)
 
 
+class EndPointNodeIn(BaseModel):
+    anyway: bool = Field(
+        False, description="Make it even though a node matches the end point (say why to the user)"
+    )
+
+
 class MadeNodeOut(BaseModel):
     node_id: str
 
 
 @router.post("/nodes/{node_id}/irc/{direction}/node", response_model=MadeNodeOut)
-def make_end_point_node(node_id: str, direction: str, request: Request, session: ChangeSession):
-    """Q38: make the optimized end point a node of its own, imported again from its files."""
+def make_end_point_node(
+    node_id: str,
+    direction: str,
+    request: Request,
+    session: ChangeSession,
+    body: EndPointNodeIn | None = None,
+):
+    """Q38: make the optimized end point a node of its own, imported again from its files.
+    A249: refused when a node is that structure already (the IRC window offers no button then)
+    and, for Claude, when a node matches it as gap finding matches an end (0.5 Å), so that the
+    TS is joined to that node instead; `anyway` makes it all the same."""
     if direction not in irc.DIRECTIONS:
         raise HTTPException(422, "direction is forward or reverse")
     folder = _investigation(request).folder
+    within = None
+    if body is None or not body.anyway:
+        by_claude = history.SOURCE.get() == AGENT
+        within = structure_compare.END_RMSD if by_claude else thermo_settings.tolerance(session)
     try:
-        made = irc.make_node(session, folder, _staging(request), node_id, direction)
+        made = irc.make_node(session, folder, _staging(request), node_id, direction, within)
     except imports.ImportBlocked as exc:
         raise HTTPException(409, {"blockers": exc.blockers, "message": str(exc)}) from exc
     return MadeNodeOut(node_id=made)

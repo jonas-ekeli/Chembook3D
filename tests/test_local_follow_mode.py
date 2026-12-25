@@ -440,6 +440,8 @@ def test_a_ts_is_never_an_end_and_an_end_at_the_ts_returned(open_client, tmp_pat
     for end in back["ends"].values():
         assert end["returned_to_ts"] and end["side"] == "none" and end["matches"] == []
     assert sum("returned to the TS" in f for f in back["flags"]) == 2
+    refused = open_client.post(url, json={"anyway": True})  # A249: the TS is no minimum
+    assert refused.status_code == 422 and "returned to the TS" in refused.text
 
 
 @pytest.mark.usefixtures("stub_tools")
@@ -469,6 +471,30 @@ def test_an_end_on_a_conformer_group_and_a_soft_modes_wider_match(open_client):
     assert matched["outcome"] == "links" and matched["confidence"] == "high"
     assert matched["verdict"] == "Followed the mode of “TS”: links the group “As” and “B”"
     assert matched["links"][1]["node_id"] == b_id
+
+
+@pytest.mark.usefixtures("stub_tools")
+def test_an_end_on_another_tss_irc_end_is_the_intermediate_between_them(open_client, monkeypatch):
+    """T-LOC-66 (A249): the + end is the node made from another TS's IRC end, as in TS1 → INT →
+    TS2: it is that node, marked, and the link is medium; no node is made of it again. Another
+    minimum within 0.5 Å goes before it, and beyond 0.5 Å it is not offered."""
+    ts_id, _ = import_ts(open_client)
+    between = make_node(open_client, "INT", shifted(0.5))
+    make_node(open_client, "B", shifted(-0.5))
+    ts1 = make_node(open_client, "TS1", shifted(1.5))
+    monkeypatch.setattr(follow_mode.irc_ends, "end_nodes", lambda *_: {between: ts1})
+    done = follow(open_client, ts_id)
+    matched = ends(open_client, done["id"])
+    assert matched["ends"]["+"]["matches"][0]["irc_end_of"] == "TS1"
+    assert matched["outcome"] == "links" and matched["confidence"] == "medium"
+    assert any("IRC end of another TS, “TS1”" in flag for flag in matched["flags"])
+    refused = open_client.post(f"/api/local/jobs/{done['id']}/ends/plus/node")
+    assert refused.status_code == 422 and "“INT”" in refused.text
+
+    own = make_node(open_client, "Own", shifted(0.55))
+    matched = ends(open_client, done["id"])
+    assert [m["node_id"] for m in matched["ends"]["+"]["matches"]] == [own]
+    assert matched["confidence"] == "high"
 
 
 @pytest.mark.usefixtures("stub_tools")

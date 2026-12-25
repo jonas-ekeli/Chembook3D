@@ -26,7 +26,7 @@ import { PinnedNotesSection } from '../components/NoteContent'
 import { PopOut, PopOutButton } from '../components/PopOut'
 import { usePopOut } from '../popOut'
 import { Viewer3D } from '../components/Viewer3D'
-import { downloadBlob, fileName, hartree, withDisplacements } from '../util'
+import { downloadBlob, fileName, hartree, stepOf, withDisplacements } from '../util'
 import type { SharedCalculation, SnapshotData } from './data'
 
 type Select = {
@@ -240,7 +240,7 @@ export function NodePanel({
   const children = nodes.filter((n) => n.derived_from_id === node.id)
   const branch = canvas.branches.find((b) => b.id === node.branch_id)
   const group = canvas.groups.find((g) => g.id === node.group_id)
-  const step = canvas.steps.find((s) => s.id === node.step_id)
+  const step = canvas.steps.find((s) => s.id === stepOf(node, canvas.groups))
   const edges = canvas.transitions.filter((t) => t.source_id === node.id || t.target_id === node.id)
   const carriedBy = canvas.transitions.filter((t) => t.species.some((s) => s.species_id === node.id))
   const calculations = data.calculations[node.id] ?? []
@@ -336,7 +336,12 @@ export function NodePanel({
               <span className={`status status-${node.status}`}>{STATUS_LABEL[node.status]}</span>
             </Fact>
             {!isSpecies && <Fact label="Role">{ROLES.find((r) => r.value === node.role)?.label}</Fact>}
-            {!isSpecies && <Fact label="Step">{step ? step.name || 'Unnamed step' : 'No step'}</Fact>}
+            {!isSpecies && (
+              <Fact label="Step">
+                {step ? step.name || 'Unnamed step' : 'No step'}
+                {step && !node.step_id && ' (from the group)'}
+              </Fact>
+            )}
             {!isSpecies && (
               <Fact label="Branch">
                 {branch ? (
@@ -658,7 +663,7 @@ export function BranchPanel({ branch, canvas, select }: { branch: Branch; canvas
               <button className="link" onClick={() => select.onSelectNode(n.id)}>
                 {nodeName(n)}
               </button>
-              {n.step_id && <span className="muted small"> · {canvas.steps.find((s) => s.id === n.step_id)?.name}</span>}
+              {stepOf(n, canvas.groups) && <span className="muted small"> · {canvas.steps.find((s) => s.id === stepOf(n, canvas.groups))?.name}</span>}
             </li>
           ))}
         </ul>

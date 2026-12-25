@@ -198,6 +198,15 @@ def test_claude_deletes_only_what_it_made_without_asking(tmp_path, monkeypatch):
         asked = await bridge.call("delete_step", {"step_id": step})
         assert "No answer in the app" in asked.content[0].text
         await page.patch(f"/api/nodes/{theirs}", json={"step_id": None})
+        # D348: so would their group, though it holds only Claude's nodes (they made it).
+        step = _json(await bridge.call("create_step", {"name": "Claude's other step"}))["id"]
+        members = [await made_by_claude("m1"), await made_by_claude("m2")]
+        group = await page.post("/api/groups/reconnect", json={"member_ids": members})
+        group_id = group.json()["id"]
+        await page.patch(f"/api/groups/{group_id}", json={"step_id": step})
+        asked = await bridge.call("delete_step", {"step_id": step})
+        assert "No answer in the app" in asked.content[0].text
+        await page.patch(f"/api/groups/{group_id}", json={"step_id": None})
         asked = await bridge.call("delete_step", {"step_id": step})
         assert "Done without asking" in asked.content[0].text
 

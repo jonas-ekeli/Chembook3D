@@ -203,6 +203,51 @@ def test_how_a_job_is_charged(pilot, slurm):  # noqa: F811
 
 
 @linux
+def test_a_job_that_slurm_starts_again_stays_in_the_budget(pilot, slurm):  # noqa: F811
+    """T-SSH-79, D345: after a node failure the queue decides, and no end is saved while it has
+    the job or cannot answer; an end saved by an older helper is asked about once more."""
+    helper.enroll_jobs("min-project.jd", "ts-project.jd")
+    helper.set_budget()
+    submit(pilot, prepare(pilot))
+    since = helper.parse_local(helper.read_budget(pilot.control)["renewed"])
+    failed = f"|{stamp(since)}|{stamp(since + 600)}\n"
+
+    def counted(**answers):
+        """What the budget says, and the charge's line in the ledger."""
+        slurm.update({"sacct": None, "squeue": None, **answers})
+        found = budget(pilot)
+        return (found["spent"], found["in_flight"]), helper.read_budget(pilot.control)["ledger"][1]
+
+    for state in ("NODE_FAIL", "BOOT_FAIL", "PREEMPTED"):
+        for queue in ("PENDING\n", "RUNNING\n", None):
+            held, line = counted(sacct=state + failed, squeue=queue)
+            assert held == (FULL, 1) and "ended" not in line, (state, queue)
+    # An older helper saved the first run's end: the job is in flight again, then ends.
+    path = pilot.control / helper.BUDGET_FILE
+    saved = helper.read_budget(pilot.control)
+    saved["ledger"][1]["ended"] = [since, since + 600]
+    helper.atomic_write(path, json.dumps(saved).encode())
+    assert counted(sacct="NODE_FAIL" + failed, squeue="RUNNING\n")[0] == (FULL, 1)
+    ran = f"COMPLETED|{stamp(since)}|{stamp(since + 20 * 3600)}\n"
+    held, line = counted(sacct=ran)
+    assert held == (800, 0) and line["settled"] is True
+    asked = len(slurm["calls"])
+    assert counted()[0] == (800, 0) and len(slurm["calls"]) == asked
+    # Slurm forgot an old one: the times saved stay. One from long ago is not asked about.
+    saved["ledger"][1]["ended"] = [since, since + 600]
+    helper.atomic_write(path, json.dumps(saved).encode())
+    assert counted(sacct="", squeue="")[0] == (40, 0)
+    saved["ledger"][1]["at"] = stamp(since - helper.ASKED_AGAIN - 60)
+    helper.atomic_write(path, json.dumps(saved).encode())
+    asked = len(slurm["calls"])
+    assert counted(squeue="RUNNING\n")[0] == (40, 0) and len(slurm["calls"]) == asked
+    # Gone from the queue after its node failed: it ended then.
+    del saved["ledger"][1]["ended"]
+    helper.atomic_write(path, json.dumps(saved).encode())
+    assert counted(sacct="NODE_FAIL" + failed, squeue="")[0] == (40, 0)
+
+
+@linux
 def test_slurm_queries_answer_none_when_slurm_cannot_answer(monkeypatch, tmp_path):
     monkeypatch.setenv("PATH", str(tmp_path))
     assert helper.slurm(["sacct", "-j", "1"]) is None

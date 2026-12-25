@@ -9,13 +9,15 @@ from __future__ import annotations
 
 import json
 import sys
+from contextlib import contextmanager
 from datetime import UTC, datetime
 
 import anyio
 import pytest
 
-from chembook3d import saga_records, saga_watch
+from chembook3d import saga_records, saga_slip, saga_watch
 from chembook3d.api import hpc_jobs
+from chembook3d.models import Calculation
 from tests.saga_agent import Agent
 from tests.saga_cluster import Fault
 from tests.saga_rehearsal import LOOK, PATHWAY, Rehearsal
@@ -225,6 +227,29 @@ def local_optimization(start: str, end: str) -> str:
 
 
 # About 2 s each.
+@contextmanager
+def hidden_receipts(stage: Rehearsal):
+    """Each tool sees Saga's control folder as while the submission wrapper still works: the
+    claims without their receipts."""
+    call = stage.bridge.call
+
+    async def without(name, arguments):
+        receipts = list(stage.saga.saga_control.glob("node-*.submit.done"))
+        for receipt in receipts:
+            receipt.rename(receipt.with_suffix(".late"))
+        try:
+            return await call(name, arguments)
+        finally:
+            for receipt in receipts:
+                receipt.with_suffix(".late").rename(receipt)
+
+    stage.bridge.call = without
+    try:
+        yield
+    finally:
+        stage.bridge.call = call
+
+
 @pytest.mark.parametrize("case", ["scan_top", "from_a_local_minimum"])
 def test_a_retry_continues_what_the_stopped_job_would_have(stage, case):
     """T-SSH-75: the retry of a TS child from a scan's top, and that of a minimum that started
@@ -350,11 +375,65 @@ def test_a_second_parent_replaces_only_a_geometry_nothing_rests_on(stage):
             assert not await importing(second)
             assert await geometry_of(rehearsal, "pi") == right
 
-            # The earlier parent never replaces the later one.
+            # The earlier parent never replaces the later one, and here it is the slipped one.
             await undo_import(rehearsal, "pi", "pi-v2.out")
             await undo_import(rehearsal, "pi", "pi.out")
             assert not await importing(second)
-            assert "not known to be the earlier" in await importing(first)
+            refused = await importing(first)
+            assert "(D345). Go on from attempt " + second in refused
+
+    anyio.run(exercise)
+
+
+# About 3 s: two jobs, and the second one's import tried with what is known of the bonds.
+def test_a_slipped_second_parent_never_replaces_one_with_the_right_bonds(stage, monkeypatch):
+    """T-SSH-79, D345: a first parent with an imaginary mode and the bonds of its guess stays the
+    node's geometry when the second one slipped, or when that is not known; the agent hears why
+    and stops, and the watcher does not try again."""
+    rehearsal = stage([Fault("one_mode", "pi", "parent", 1), Fault("slipped", "pi", "parent", 2)])
+    unreadable = set()  # the inputs whose start cannot be read
+    start_of = saga_slip.work_start
+    monkeypatch.setattr(
+        saga_slip,
+        "work_start",
+        lambda folder, record: (
+            None if record["input_name"] in unreadable else start_of(folder, record)
+        ),
+    )
+
+    async def exercise():
+        async with rehearsal:
+            agent = await one_node(rehearsal, "pi")
+            assert await rehearsal.run(agent)
+            [task] = agent.tasks
+            assert "C8–C11 formed (2.76 → 1.58 Å), so it may be another" in task.stopped
+            assert "Report both to the person and stop this node" in task.stopped
+            assert "completed, not imported: " in agent.heard[1]
+            assert "with the choices it asks for" not in agent.heard[1]
+            assert len(rehearsal.cluster.jobs) == 2
+            right = await geometry_of(rehearsal, "pi")
+            folder = rehearsal.local.app.state.investigation.folder
+            names = {d["prepared"]["input_name"]: a for a, d in saga_records.attempts(folder)}
+            second = names["pi-v2.inp"]
+
+            async def importing() -> str:
+                found = await agent.saga("import_saga_node_result", attempt=second)
+                return "" if found.ok else found.text
+
+            unreadable.add("pi-v2.inp")
+            assert "bonds changed since its start is not known" in await importing()
+            assert await geometry_of(rehearsal, "pi") == right
+            # When the first one's own start is not known, D336 holds as before.
+            unreadable.add("pi.inp")
+            assert not await importing()
+            assert await geometry_of(rehearsal, "pi") != right
+            # Undone, the watcher does not ask Saga for it again, now or later.
+            await undo_import(rehearsal, "pi", "pi-v2.out")
+            unreadable.clear()
+            tried = []
+            monkeypatch.setattr(saga_watch, "_import", lambda *a: tried.append(a))
+            await rehearsal.look()
+            assert not tried and await geometry_of(rehearsal, "pi") == right
 
     anyio.run(exercise)
 
@@ -435,6 +514,16 @@ def test_a_second_ts_child_replaces_only_one_that_is_known_to_be_wrong(stage):
                 record_of(first, "verification", **{**verdict, **unknown})
                 assert "whether it is the TS is not known" in await importing(second)
             record_of(first, "verification", **verdict)
+
+            # So does an IRC of the node (D345), which its calculations leave out.
+            sessions = rehearsal.local.app.state.investigation.sessions
+            with sessions.begin() as db:
+                irc = Calculation(node_id=node_id, type="other", irc_part="path")
+                db.add(irc)
+            assert f"the node's IRC (calculation {irc.id}) rests on it" in await importing(second)
+            assert await geometry_of(rehearsal, "ts1") == wrong
+            with sessions.begin() as db:
+                db.delete(db.get(Calculation, irc.id))
 
             # A single point prepared from it keeps it.
             assert f"Saga attempt {prepared.data['attempt']} was" in await importing(second)
@@ -523,7 +612,9 @@ def test_the_work_goes_on_after_the_person_puts_an_interruption_right(stage, int
     anyio.run(exercise)
 
 
-def test_a_lost_reply_or_an_unreachable_slurm_costs_no_job(stage):
+def test_a_lost_reply_or_an_unreachable_slurm_costs_no_job(stage, monkeypatch):
+    """Also when the agent asks about the lost submission while the wrapper still works: then it
+    is told to ask again, and the job is followed to its end (T-SSH-79, D345)."""
     rehearsal = stage()
 
     async def exercise():
@@ -532,6 +623,16 @@ def test_a_lost_reply_or_an_unreachable_slurm_costs_no_job(stage):
             rehearsal.saga.drop_submit_reply = True
             rehearsal.cluster.slurm.fails()
             rehearsal.interruptions = {3: lambda: rehearsal.cluster.slurm.fails(False)}
+            with hidden_receipts(rehearsal):
+                await agent.turn()
+                listed = await agent.saga("list_saga_node_attempts", node_id=agent.tasks[0].node_id)
+                [attempt] = listed.data["attempts"]
+                assert attempt["state"] == "submitting" and not agent.tasks[0].stopped
+                assert "ask get_prepared_job about the same attempt again" in listed.data["next"]
+                again = await agent.saga("submit_prepared_job", attempt=attempt["attempt"])
+                assert again.data["state"] == "submitting" and "never submit it" in again.text
+                note = await rehearsal.tool("read_node_handover", node_id=agent.tasks[0].node_id)
+                assert "submitting, no Slurm receipt (" in note["note"]
             assert await rehearsal.run(agent)
             assert agent.tasks[0].done and len(rehearsal.cluster.jobs) == 2
 
@@ -563,8 +664,13 @@ def test_a_submission_that_slurm_refuses_stops_the_node(stage):
             )
             assert "never submit it again" in str(again)
             note = await rehearsal.tool("read_node_handover", node_id=task.node_id)
-            assert "uncertain, no Slurm job (The wrapper" in note["note"]
+            assert "uncertain, no Slurm receipt (The wrapper" in note["note"]
             assert "Socket timed out" in note["note"]
+            # D345: a later look that finds the claim alone does not take these words away
+            with hidden_receipts(rehearsal):
+                asked = await agent.saga("get_prepared_job", attempt=attempt["attempt"])
+            assert asked.data["state"] == "uncertain"
+            assert "Socket timed out" in asked.data["detail"]
             # and it holds a job's place and core-hours
             budget = (await rehearsal.tool("get_saga_budget", server_id="saga"))["budget"]
             assert (budget["in_flight"], budget["spent"]) == (1, 960)

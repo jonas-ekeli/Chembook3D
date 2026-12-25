@@ -15,6 +15,30 @@ from chembook3d.services.paper_structures import CoordinateSet, PaperFailed, Pap
 TAG = "from a paper"
 
 
+def of_papers(session: Session) -> set[str]:
+    """D347: the ids of the nodes that are a paper's, not the user's: tagged TAG, or on a canvas
+    with a node that is, and nothing computed on them. A paper's node the user calculated is
+    theirs, as is a calculated node of theirs on the paper's canvas. The main canvas is the
+    user's, whatever stands on it."""
+    bare = [
+        node
+        for node in nodes.list_nodes(session, with_calculations=True)
+        if not node.calculations and not node.irc_calculations
+    ]
+    tagged = {node.id for node in bare if TAG in (node.tags or [])}
+    canvases = {node.canvas_id for node in bare if node.id in tagged and node.canvas_id}
+    return tagged | {node.id for node in bare if node.canvas_id in canvases}
+
+
+def left_out_note(count: int) -> str:
+    """What an answer says of the paper's nodes it did not look at (D347)."""
+    many = "1 node from a paper was" if count == 1 else f"{count} nodes from a paper were"
+    return (
+        f"{many} left out, as nothing is computed on them (D347): the user's structures are "
+        "never linked to a paper's. compare_structures compares the two by name."
+    )
+
+
 @dataclass
 class Wanted:
     set: int

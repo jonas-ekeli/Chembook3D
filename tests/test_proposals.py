@@ -195,6 +195,13 @@ def test_the_user_accepts_fixes_and_rejects_proposals(page, tmp_path):
         "manual",
     )
 
+    # A249: proposing it again with no more confidence leaves an accepted edge as it is.
+    again = {"source_id": a, "target_id": b, "confidence": "medium", "evidence": "bond check"}
+    out = _ok(_propose(page, [again]))
+    assert (out["created"], out["updated"], out["kept"]) == (0, 0, 1)
+    kept = _edge(page, ab)
+    assert (kept["confidence"], kept["evidence"], kept["review"]) == ("high", "IRC", "accepted")
+
     high = _ok(page.post("/api/transitions/accept-high", headers=ORIGIN))
     assert [x["id"] for x in high] == [bc]  # ab is accepted already; cd is medium
     assert _edge(page, cd)["review"] == "open"

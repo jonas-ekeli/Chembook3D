@@ -71,7 +71,7 @@ import { BuildLine, BuildMark } from './BuildMarks'
 import { BuildContext, useBuildMarks } from '../buildContext'
 import type { BuildSide, CanvasBuild } from '../canvasBuild'
 import { useTheme } from '../theme'
-import { colourToken, download } from '../util'
+import { colourToken, download, stepOf } from '../util'
 import { CardNotes, type NoteActions } from './CanvasNotes'
 import { noteTitle } from '../notes'
 import { Icon } from '../icons'
@@ -926,7 +926,7 @@ function filterRules(data: CanvasData, filters: Filters) {
   const nodeShown = (node: Node) =>
     !hiddenBranches.has(node.branch_id ?? 'none') &&
     !hiddenStatuses.has(node.status) &&
-    !hiddenSteps.has(node.step_id ?? 'none') &&
+    !hiddenSteps.has(stepOf(node, data.groups) ?? 'none') &&
     (!reviewEnds || reviewEnds.has(node.id) || (!!node.group_id && reviewEnds.has(node.group_id)))
   const groupShown = (group: Group) => {
     const branches = [...group.incoming_branch_ids, ...(group.outgoing_branch_id ? [group.outgoing_branch_id] : [])]
@@ -1098,10 +1098,11 @@ function structureCard(drawing: Drawing, node: Node) {
 
 /** The data of a structure card that is neither a representative nor standing for a group. */
 function structureData(drawing: Drawing, node: Node): StructureData {
+  const step = stepOf(node, drawing.data.groups)
   return {
     node,
     colour: branchColour(drawing.colours, node.branch_id),
-    stepName: node.step_id ? (drawing.stepNames.get(node.step_id) ?? null) : null,
+    stepName: step ? (drawing.stepNames.get(step) ?? null) : null,
     mode: drawing.mode,
     faded: FADED_STATUSES.has(node.status),
     representative: false,

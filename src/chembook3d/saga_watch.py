@@ -30,7 +30,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from chembook3d import saga_lease, saga_records
+from chembook3d import saga_lease, saga_records, saga_starts
 from chembook3d.remote import saga_prepare
 
 EVERY = 30 * 60.0  # seconds between looks at one followed job (D272g, Q115)
@@ -359,6 +359,8 @@ def ended_text(entry: dict) -> str:
             f"{job} completed, not imported after {looks} looks: {entry.get('import_error')} "
             "Use import_saga_node_result once later; if it says the same, report it"
         )
+    if ending == "completed" and saga_starts.NOT_REPLACED in str(entry.get("import_error")):
+        return f"{job} completed, not imported: {entry['import_error']}"
     if ending == "completed":
         return (
             f"{job} completed, import failed: {entry.get('import_error')} "
@@ -492,7 +494,8 @@ def _server_name(server_id: str) -> str:
 
 
 def _to_import_again(investigation, found: list[dict]) -> list[dict]:
-    """D320a: ended and completed attempts whose import the database no longer shows."""
+    """D320a: ended and completed attempts whose import the database no longer shows, but for one
+    that would be refused for its changed bonds (D345)."""
     from chembook3d.api import hpc_jobs
 
     candidates = [
@@ -506,7 +509,12 @@ def _to_import_again(investigation, found: list[dict]) -> list[dict]:
     if not candidates:
         return []
     with investigation.sessions.begin() as db:
-        return [e for e in candidates if not hpc_jobs._imported(db, e["attempt"])]
+        return [
+            e
+            for e in candidates
+            if not hpc_jobs._imported(db, e["attempt"])
+            and not saga_starts.stays_refused(db, investigation.folder, e["attempt"])
+        ]
 
 
 def _due(entry: dict, now: datetime) -> bool:

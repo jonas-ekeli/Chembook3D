@@ -153,7 +153,8 @@ def _state(data: dict) -> str:
     watch = data.get("watch")
     if not isinstance(watch, dict) and (lost := data.get("submission")):
         said = " ".join(str(lost.get("detail")).split())
-        return f"{lost.get('state')}, no Slurm job ({said}): {saga_records.NO_RECEIPT_NEXT}"
+        state = str(lost.get("state"))
+        return f"{state}, no Slurm receipt ({said}): {saga_records.submission_next(state)}"
     if not isinstance(watch, dict):
         return "prepared, not submitted"
     if watch.get("imported"):
