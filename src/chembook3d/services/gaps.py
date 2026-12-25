@@ -49,6 +49,7 @@ from sqlalchemy.orm import Session
 
 from chembook3d import local_jobs, xyz
 from chembook3d.models import (
+    CalculationType,
     GroupNode,
     Node,
     NodeKind,
@@ -284,6 +285,17 @@ TS_GUESS_FILL = (
     "low, hole set, and filled naming the TS node"
 )
 REFINE = "start_local_refine with method mace-omol"
+# A240: an end the files optimized is a result of the program, not a guess of Claude's
+IRC_NODE_FILL = (
+    "make_irc_end_node for that end ({direction}): its optimization is in the files, so the node "
+    "holds the program's own result. Do not refine it and do not name it in filled; propose the "
+    "edge, high from the IRC, without hole (not a filled gap)."
+)
+IRC_GUESS_FILL = (
+    "The files hold no optimization of that end: create_node with its structure "
+    f"(compare_structures gives it), then {REFINE}, then propose_mechanism with the edge, low, "
+    "hole set, and filled naming the new node."
+)
 MIRROR_FILL = (
     "build_structure from node “{label}” (node_id {node_id}) with the one step mirror, "
     "create_node with its build_id (planned), then " + REFINE + " on it, then "
@@ -327,6 +339,22 @@ def _follow_rows(session: Session, folder: Path, job_id: str) -> dict[str, compa
     except (RecordError, local_jobs.LocalJobError):
         return {}
     return {name: follow_mode._end_rows(found, name) for name in follow_mode.ENDS}
+
+
+def _optimized_irc_ends(
+    session: Session, folder: Path, node: Node, tolerance: float
+) -> dict[str, compare.Structure]:
+    """A240: the optimized end points of a TS's IRC, by direction: the minima the files hold."""
+    out = {}
+    for calc in node.irc_calculations:
+        if calc.irc_part == "path" or calc.type != CalculationType.OPTIMIZATION:
+            continue
+        try:
+            found = compare.resolve(session, folder, {"calculation_id": calc.id}, tolerance)
+        except compare.StructureError:
+            continue
+        out[calc.irc_direction or ""] = found  # the last one, as make_irc_end_node takes
+    return out
 
 
 def _irc_ends(session: Session, folder: Path, node: Node, tolerance: float) -> dict[str, Any]:
@@ -544,14 +572,16 @@ class _TsEndFinder:
             if {self.mechanism.of_node.get(i, i) for i in matched} & ts.joined:
                 return None
             first = end["matches"][0]
+            if follow["outcome"] == "same_structure":
+                return _same_ends_hole(ts.unit, first, job_id, name, follow["verdict"])
+            confidence = follow["confidence"] or "low, as only this end matches"
             return Hole(
                 "ts_end",
                 hole_id("ts_end", ts.unit.id, name),
                 [ts.unit.ref(), {"id": first["node_id"], "label": first["label"]}],
                 f"The {shown} end of “{ts.unit.label}”'s mode-follow (job {job_id}) matches "
                 f"“{first['label']}” ({first['rmsd']:.2f} Å), but no edge joins them.",
-                "No structure is needed: propose the edge with the confidence the mode-follow "
-                "gives (not a filled gap).",
+                f"No structure is needed: propose the edge, {confidence} (not a filled gap).",
                 bonds=bonds,
                 evidence=follow["verdict"],
                 tier=EDGE_ONLY,
@@ -577,9 +607,10 @@ class _TsEndFinder:
         if not ends:
             return None
         structure = _structure(self.session, self.folder, ts.unit, self.tolerance)
+        optimized = _optimized_irc_ends(self.session, self.folder, ts.node, self.tolerance)
         holes = []
         for direction, end in ends.items():
-            hole = self._irc_hole(ts, structure, direction, end)
+            hole = self._irc_hole(ts, structure, direction, end, optimized.get(direction))
             if hole is not None:
                 holes.append(hole)
         return holes
@@ -590,12 +621,17 @@ class _TsEndFinder:
         structure: compare.Structure | None,
         direction: str,
         end: compare.Structure,
+        optimized: compare.Structure | None,
     ) -> Hole | None:
-        """The hole at one end of an IRC (`structure`: the TS's own); None when an edge already
-        joins it."""
+        """The hole at one end of an IRC (`structure`: the TS's own; `optimized`: the end's
+        minimum, when the files hold its optimization); None when an edge already joins it."""
         matches = _matching_units(end.rows, self.minima)
+        if optimized is not None:
+            # A240: a path's last point can lie far from the minimum it leads to
+            matches = _matching_units(optimized.rows, self.minima) + matches
         if {unit.id for unit, _ in matches} & ts.joined:
             return None
+        end = optimized or end
         bonds = _bonds_to_end(structure, end)
         if matches:
             first, rmsd = matches[0]
@@ -623,9 +659,7 @@ class _TsEndFinder:
             hole_id("ts_end", ts.unit.id, direction),
             [ts.unit.ref()],
             f"The IRC's {direction} end of “{ts.unit.label}” matches no minimum.",
-            "make_irc_end_node for that end (or create_node with its structure, "
-            f"compare_structures gives it), then {REFINE}, then propose_mechanism "
-            "with the edge, low, hole set, and filled naming the new node.",
+            IRC_NODE_FILL.format(direction=direction) if optimized else IRC_GUESS_FILL,
             bonds=bonds,
             evidence="IRC end compared with every minimum (A184: same bonds, RMSD under 0.5 Å)",
             weight=_end_weight(ts.linked),
@@ -763,6 +797,24 @@ def _follow_end_hole(
         weak=weak,
         rows=rows,
         linked=linked,
+    )
+
+
+def _same_ends_hole(
+    unit: _Unit, match: dict[str, Any], job_id: str, name: str, verdict: str
+) -> Hole:
+    """A240: both ends of a mode-follow on one structure do not say what the TS links: weak."""
+    return Hole(
+        "ts_end",
+        hole_id("ts_end", unit.id, name),
+        [unit.ref(), {"id": match["node_id"], "label": match["label"]}],
+        f"The {follow_mode.SHOWN[name]} end of “{unit.label}”'s mode-follow (job {job_id}) "
+        f"matches “{match['label']}”, and so does the other end.",
+        "Flag it: the two ends do not tell the TS's sides apart (find_ts_partners may still "
+        "settle it); propose no edge from this mode-follow.",
+        evidence=verdict,
+        tier=EDGE_ONLY,
+        weak="both ends of the mode-follow match the same structure",
     )
 
 

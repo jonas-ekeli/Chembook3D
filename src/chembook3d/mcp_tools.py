@@ -2666,9 +2666,10 @@ TOOLS: list[ToolSpec] = [
         "write",
         "POST",
         "/api/local/jobs/{job_id}/import",
-        "Import a finished local job's result onto the node it was started from. The app does "
-        "this by itself while it is open; use it when that failed and the user asks. For a "
-        "job waiting with a replace_offer (D260), derived true makes a derived node; to "
+        "Import a finished local job's result onto the node it was started from. An open page of "
+        "the app does this by itself within seconds; use it when a job you started has finished "
+        "and is still not imported after a minute (no page is open), or when the user asks. For "
+        "a job waiting with a replace_offer (D260), derived true makes a derived node; to "
         "replace, use "
         "replace_with_local_result.",
     ),
