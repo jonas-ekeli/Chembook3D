@@ -1953,7 +1953,8 @@ TOOLS: list[ToolSpec] = [
         "or its IRC, else only the bonds its mode moves), missing_mirror_image (D267: a TS "
         "side's minimum is the mirror image of a node there is: made exactly by "
         "build_structure's mirror step on that node, then refined), missing_ts (two minima "
-        "an edge or the steps' order links, one to three bonds apart, with no TS), "
+        "an edge or the steps' order links, or that nothing joins and that are each other's "
+        "nearest conformers (D334), one to three bonds apart, with no TS), "
         "unbalanced (an edge whose sides differ in atoms with no free species to balance them), "
         "missing_intermediate (linked minima more than one step apart) and cycle (the last "
         "minimum of the steps does not give back the first's catalyst). Ordered by "
@@ -1961,7 +1962,7 @@ TOOLS: list[ToolSpec] = [
         "then evidence first, then choices), each kind kept in view; `kind` lists one kind "
         "(`offset` while `more`). `weak` holds no real holes (a mode-follow end that "
         "returned to the TS or lies on another TS: a failed follow): flag those, never fill "
-        "them. Only what edges and steps already link is looked at. Also how many holes you "
+        "them. Also how many holes you "
         "filled in this run (at most 10). Changes nothing.",
     ),
     T(

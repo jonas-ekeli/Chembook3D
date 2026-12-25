@@ -68,6 +68,23 @@ def _edge(client, source, target) -> str:
     return made.json()["id"]
 
 
+def _edge_with(client, source, target, species) -> None:
+    """An edge that a free species joins."""
+    edge = _edge(client, source, target)
+    joins = {"species_id": species, "direction": "joins"}
+    _ok(client.put(f"/api/transitions/{edge}/species", json=joins))
+
+
+def _chain(first: float, second: float) -> list[list]:
+    """A made-up C, N and O in a row, `first` and `second` Å between them."""
+    return [["C", -first, 0.0, 0.0], ["N", 0.0, 0.0, 0.0], ["O", second, 0.0, 0.0]]
+
+
+def _above(rows, height: float) -> list[list]:
+    """The rows `height` Å above the metal of CATALYST."""
+    return [[e, x, y, z + height] for e, x, y, z in rows]
+
+
 def _gaps(client) -> dict:
     return _ok(client.get("/api/mechanism/gaps", headers=CLAUDE))
 
@@ -123,17 +140,19 @@ def test_holes_of_each_kind_are_found_and_none_in_a_complete_mechanism(page, tmp
 
     found = _gaps(page)
     kinds = [h["kind"] for h in found["holes"]]
-    # A195: most useful first across kinds: one TS guess between minima an edge joins, a
-    # species an edge lacks, then a TS never followed, then the holes that need a choice.
-    assert kinds[:3] == ["missing_ts", "unbalanced", "ts_end"]
-    assert set(kinds[3:]) == {"missing_intermediate", "cycle"}
+    # A195: most useful first across kinds: edges alone, one TS guess between minima an edge
+    # joins, a species an edge lacks, then a TS never followed, then those that need a choice.
+    assert kinds[:4] == ["missing_ts", "missing_ts", "unbalanced", "ts_end"]
+    assert set(kinds[4:]) == {"missing_intermediate", "cycle"}
     assert found["weak"] == {"count": 0, "why": {}, "holes": []}
     (end_hole,) = _holes(found, "ts_end")
     assert _ids(end_hole) == {ts} and "product side" in end_hole["what"]
     assert "Only that is known" in end_hole["what"]
     assert end_hole["bonds"]["along_mode"] == ["C1–C2"]
     assert "start_local_follow_mode" in end_hole["fill"]
-    (missing,) = _holes(found, "missing_ts")
+    (there, missing) = _holes(found, "missing_ts")
+    assert _ids(there) == {m1, m2, ts}  # D334: nothing joins M1 and M2, and the TS links them
+    assert "No structure is needed" in there["fill"] and "links the two" in there["what"]
     assert _ids(missing) == {p1, p2}
     assert missing["bonds"]["formed"] + missing["bonds"]["broken"] == ["C1–C2"]
     assert "start_local_ts_guess" in missing["fill"]
@@ -151,10 +170,69 @@ def test_holes_of_each_kind_are_found_and_none_in_a_complete_mechanism(page, tmp
     (cycle,) = _holes(found, "cycle")
     assert _ids(cycle) == {cat, last} and "not given back" in cycle["what"]
     assert "release of H2" in cycle["fill"]
-    assert found["count"] == len(found["holes"]) == 6 and found["more"] == 0
+    assert found["count"] == len(found["holes"]) == 7 and found["more"] == 0
     assert all(gaps._HOLE_ID.fullmatch(h["id"]) for h in found["holes"])
     assert [h["id"] for h in _gaps(page)["holes"]] == [h["id"] for h in found["holes"]]
     assert len(page.get("/api/history").json()) == before  # nothing written
+
+
+def test_a_ts_missing_between_minima_nothing_joins_is_found(page, tmp_path):
+    """T-MCP-66: two molecules one bond apart that nothing joins are a missing TS between their
+    nearest conformers only, with a planned edge as the first part of its fill; a pair two bonds
+    apart is none when a third molecule lies one bond from each; the hole keeps its id once the
+    edge is there; a pair joined through a TS is none."""
+    _playground(page, tmp_path)
+    near = _node(page, "Near", atoms=shifted(-0.45), role="minimum")
+    apart = _node(page, "Apart", atoms=shifted(0.5), role="minimum")
+    _node(page, "Far", atoms=shifted(0.9), role="minimum")
+    first = _node(page, "C–N", _chain(1.45, 2.6), role="minimum")
+    middle = _node(page, "Open", _chain(2.6, 2.6), role="minimum")
+    second = _node(page, "N–O", _chain(2.6, 1.45), role="minimum")
+
+    found = _holes(_gaps(page), "missing_ts")
+    assert {frozenset(_ids(h)) for h in found} == {
+        frozenset({near, apart}),
+        frozenset({first, middle}),
+        frozenset({middle, second}),
+    }
+    hole = next(h for h in found if _ids(h) == {near, apart})
+    assert "nothing joins them" in hole["what"] and "planned edge" in hole["fill"]
+    assert hole["bonds"]["formed"] + hole["bonds"]["broken"] == ["C1–C2"]
+
+    _edge(page, near, apart)
+    joined = next(h for h in _holes(_gaps(page), "missing_ts") if _ids(h) == {near, apart})
+    assert joined["id"] == hole["id"] and "an edge joins them" in joined["what"]
+    guess = _node(page, "TS guess", atoms=shifted(0.0), role="transition_state")
+    _edge(page, near, guess)
+    _edge(page, guess, apart)
+    assert not any(near in _ids(h) for h in _holes(_gaps(page), "missing_ts"))
+
+
+def test_steps_that_need_no_ts_are_not_holes(page, tmp_path):
+    """T-MCP-67: an edge on which a free species or a ligand arm only binds to the metal, and an
+    edge that skips over steps there are one by one, are complete; the same species joining the
+    ligands by a new bond is still a hole."""
+    _playground(page, tmp_path)
+    bare = _node(page, "Bare", CATALYST, role="minimum")
+    ethylene = _node(page, "Ethylene", ETHYLENE, kind="species")
+    bound = _node(page, "Bound", [*CATALYST, *_above(ETHYLENE, 2.2)], role="minimum")
+    _edge_with(page, bare, bound, ethylene)
+
+    water = [["O", 0.0, 0.0, 0.0], ["H", 0.76, 0.0, 0.59], ["H", -0.76, 0.0, 0.59]]
+    closed = _node(page, "Closed", [*CATALYST, *_above(water, 2.1)], role="minimum")
+    opened = _node(page, "Opened", [*CATALYST, *_above(water, 3.9)], role="minimum")
+    _edge(page, closed, opened)
+
+    first = _node(page, "C–N", _chain(1.45, 2.6), role="minimum")
+    middle = _node(page, "Open", _chain(2.6, 2.6), role="minimum")
+    second = _node(page, "N–O", _chain(2.6, 1.45), role="minimum")
+    _edge(page, first, middle)
+    _edge(page, middle, second)
+    _edge(page, first, second)
+
+    found = _gaps(page)
+    pairs = {frozenset(_ids(h)) for h in found["holes"]}
+    assert pairs == {frozenset({first, middle}), frozenset({middle, second})}
 
 
 @pytest.mark.usefixtures("stub_tools", "stub_mace")
