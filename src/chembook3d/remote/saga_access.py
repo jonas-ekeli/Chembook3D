@@ -211,6 +211,12 @@ async def retired_ts_policy(sftp, attempt: str) -> RetiredTSPolicy | None:
         raise ValueError("Invalid retired Saga TS enrollment.") from None
 
 
+def _lost(error: str) -> dict:
+    """D342: the reply that no usable answer arrived, so what became of the request (perhaps a
+    submission) is not known; any other refusal submitted nothing."""
+    return {"ok": False, "error": error, "lost": True}
+
+
 async def _request(connection, request: dict, by: dict | None = None) -> dict:
     """`by` (D320c): the acting computer and investigation, added after any signature."""
     if by is not None:
@@ -246,9 +252,9 @@ async def _request(connection, request: dict, by: dict | None = None) -> dict:
             raise ValueError
         return {"ok": True, "result": answer["result"]}
     except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
-        return {"ok": False, "error": "The Saga helper returned an invalid response."}
+        return _lost("The Saga helper returned an invalid response.")
     except (OSError, TimeoutError, asyncssh.Error):
-        return {"ok": False, "error": "The Saga helper channel closed before the result arrived."}
+        return _lost("The Saga helper channel closed before the result arrived.")
 
 
 async def prepare(connection, root: str) -> dict:
@@ -364,7 +370,7 @@ async def enrolled_job(
         elif result["job_id"] is not None:
             raise ValueError
     except (KeyError, TypeError, ValueError):
-        return {"ok": False, "error": "The Saga helper returned an invalid submission result."}
+        return _lost("The Saga helper returned an invalid submission result.")
     return answer
 
 
@@ -1335,7 +1341,7 @@ async def node_job(
         return answer
     problem = _node_result_problem(answer["result"], request, root)
     if problem is not None:
-        return {"ok": False, "error": problem}
+        return _lost(problem)
     return answer
 
 

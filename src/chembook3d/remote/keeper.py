@@ -158,6 +158,7 @@ MAX_DEPTH = 8  # folders below the current directory
 # No hidden names. `\Z`, since `$` also matches before a line break that ends the name.
 WRITE_PART = re.compile(r"^[^./\x00-\x1f\x7f][^/\x00-\x1f\x7f]{0,254}\Z")
 BROKEN_TEXT = "The text or a name in it holds half of a character (a lone surrogate). Remove it."
+SAGA_NOT_CONNECTED = "Connect to the enrolled Saga server in the HPC tab."
 WRITE_MODE = 0o644  # never executable
 PILOT_GEOMETRIES = LOCAL_WORK + "/geometries"  # all Claude may write on the local pilot
 # X11 forwarding (D123a): a display as DISPLAY names one, [host]:number[.screen]; the X server
@@ -958,11 +959,14 @@ class Keeper:
             _QUIET.reset(token)
 
     async def _answer(self, op: str, msg: dict) -> dict:
-        """The reply to one request, also when a name in it cannot be sent to the server."""
+        """The reply to one request, also when a name in it cannot be sent to the server. A
+        refusal says that the connection was not the problem, unless what refused said it was
+        (`lost`, D342)."""
         try:
-            return await self.quietly(op, msg)
+            reply = await self.quietly(op, msg)
         except UnicodeEncodeError:
-            return {"ok": False, "error": BROKEN_TEXT}
+            reply = {"ok": False, "error": BROKEN_TEXT}
+        return reply if reply.get("ok") else {"lost": False, **reply}
 
     async def dispatch(self, op: str, msg: dict) -> dict:
         """Do what one message of the app asks and return the reply. `_OPERATIONS`, below the
@@ -1098,7 +1102,7 @@ class Keeper:
         computer, and return the helper's reply."""
         session = self._session(msg)
         if session is None:
-            return {"ok": False, "error": "Not logged in."}
+            return {"ok": False, "error": "Not logged in.", "lost": True}
         target = [session.server[key] for key in ("host", "port", "username")]
         if target[0] not in {"127.0.0.1", "::1"} or target != msg.get("target"):
             return {"ok": False, "error": "The connected server is not the local pilot."}
@@ -1116,7 +1120,8 @@ class Keeper:
             _use(session)
             return reply
         except (OSError, ValueError, TimeoutError, asyncssh.Error) as exc:
-            return {"ok": False, "error": f"Local job helper unavailable: {_reason(exc)}"}
+            error = f"Local job helper unavailable: {_reason(exc)}"
+            return {"ok": False, "error": error, "lost": True}
 
     async def _place_file(self, op: str, msg: dict) -> dict:
         session = self._session(msg)
@@ -1199,7 +1204,7 @@ class Keeper:
             return {"ok": False, "error": "Invalid fields for the Saga job request."}
         session = self.sessions.get(str(msg.get("server")))
         if session is None or not saga_access.is_saga(session.server["host"]):
-            return {"ok": False, "error": "Connect to the enrolled Saga server in the HPC tab."}
+            return {"ok": False, "error": SAGA_NOT_CONNECTED, "lost": True}
         target = [session.server[k] for k in ("host", "port", "username")]
         if "target" in fields and msg["target"] != target:
             return {"ok": False, "error": "The connected Saga target has changed."}
@@ -1251,7 +1256,8 @@ class Keeper:
                     return {"ok": False, "error": "The Saga TS destination has changed."}
                 reply = await saga_access.enrolled_job(session.conn, root, policy, request)
         except (ValueError, OSError, asyncssh.Error) as exc:
-            return {"ok": False, "error": _reason(exc)}
+            lost = not isinstance(exc, ValueError)  # what the server holds is read, and wrong
+            return {"ok": False, "error": _reason(exc), "lost": lost}
         if reply["ok"]:
             _use(session)
         return reply
@@ -1267,7 +1273,7 @@ class Keeper:
             return {"ok": False, "error": wrong}
         session = self._session(msg)
         if session is None or not saga_access.is_saga(session.server["host"]):
-            return {"ok": False, "error": "Connect to the enrolled Saga server in the HPC tab."}
+            return {"ok": False, "error": SAGA_NOT_CONNECTED, "lost": True}
         if msg["target"] != [session.server[key] for key in ("host", "port", "username")]:
             return {"ok": False, "error": "The connected Saga target has changed."}
         try:
@@ -1284,7 +1290,8 @@ class Keeper:
                 }
             reply = await self._node_reply(op, session, root, policy, msg)
         except (ValueError, OSError, asyncssh.Error) as exc:
-            return {"ok": False, "error": _reason(exc)}
+            lost = not isinstance(exc, ValueError)  # what the server holds is read, and wrong
+            return {"ok": False, "error": _reason(exc), "lost": lost}
         if reply["ok"]:
             _use(session)
         return reply

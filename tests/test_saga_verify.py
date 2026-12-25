@@ -4,9 +4,12 @@ import re
 
 import pytest
 
+from chembook3d import saga_records, saga_slip
+from chembook3d.api import hpc_jobs
 from chembook3d.remote import saga_verify
 from tests import gaussian_text as g
 from tests import preopt_fixture
+from tests.hpc_pilot_runner import linked_minimum_input
 from tests.test_saga_node_helper import generated
 
 CHILD_INPUT = "%chk=a\n# Opt\n\nt\n\n0 1\n\n--Link1--\n%chk=a\n# Freq\n\nt\n\n0 1\n\n"
@@ -158,6 +161,91 @@ def test_one_imaginary_frequency_gives_the_displaced_geometry():
     assert max(moved) == pytest.approx(saga_verify.DISPLACEMENT, abs=1e-6)
     two = check(MINIMUM, preopt_fixture.minimum_text((-60.0, -30.0, 3600.0)))
     assert "2 imaginary frequencies" in two["reason"] and two["displaced_xyz"] is None
+
+
+# ---------- D342, T-SSH-78: the bonds a minimum changed since its work started ----------
+APART = [*g.WATER[:2], ("H", 1, 0.0, -2.0, -1.2)]  # hydrogen 3 far from the oxygen
+IMAGINARY = (-60.0, 1600.0, 3600.0)
+
+
+@pytest.fixture
+def request_of(tmp_path):
+    """Makes the records of one node request; the first is `a...`, the next `b...`."""
+    made = []
+
+    def make(start, *, verdict=None, **fields) -> dict:
+        rows = [f"{a[0]} {a[2]} {a[3]} {a[4]}" for a in start]
+        record = {"kind": "parent", "request_id": "r", "folder": str(tmp_path), "freeze": None,
+                  "input": linked_minimum_input("guess", rows), **fields}  # fmt: skip
+        attempt = "abcdef"[len(made)] * 32
+        made.append(attempt)
+        data = {"prepared": record, "watch": {"job_id": "1"}, "verification": verdict}
+        saga_records.put(tmp_path, attempt, data)
+        return {**record, "attempt": attempt}
+
+    return make
+
+
+def ended(record, frequencies=(1600.0, 3600.0, 3700.0)) -> dict:
+    """The verdict of a minimum that ended as water, with what follows."""
+    text = preopt_fixture.minimum_text(frequencies)
+    verdict = saga_verify.verify(record, text.encode("ascii"))
+    checked = {k: v for k, v in verdict.items() if k != "reason"}
+    saga_slip.say_bonds(record["folder"], record, verdict)
+    assert checked.items() <= verdict.items()  # a notice only
+    verdict["follow_up"] = hpc_jobs._verdict_follow_up(record["attempt"], record, verdict)
+    return verdict
+
+
+def test_a_minimum_names_the_bonds_it_changed_and_stays_verified(request_of):
+    same = ended(request_of(g.WATER))
+    assert same["changed_bonds"] == [] and same["reason"].endswith("the same as at the start")
+    assert same["follow_up"] == "Prepare its single point with prepare_saga_node_sp (D272f)."
+
+    slipped = ended(request_of(APART))  # the second parent, from its own guess
+    assert slipped["verified"]
+    [bond] = slipped["changed_bonds"]
+    assert (bond["atoms"], bond["bond"], bond["change"]) == ([1, 3], "O1–H3", "formed")
+    assert "O1–H3 formed (2.40 → 0.96 Å), so it may be another" in slipped["reason"]
+    # both parents are used: the scan is left, and the single point only for a change that is meant
+    assert "r: one relaxed scan" in slipped["follow_up"]
+    assert "second parent" not in slipped["follow_up"]
+    assert slipped["follow_up"].endswith("go on: " + same["follow_up"])
+    request_of(APART, kind="scan")
+    assert "nothing more: report it" in ended(request_of(APART, retry_of="b" * 32))["follow_up"]
+
+
+def test_a_minimum_is_compared_with_the_start_of_the_work_behind_it(request_of):
+    first = request_of(APART)
+    # A retry starts where the first run stopped, already slipped.
+    retry = request_of(g.WATER, retry_of=first["attempt"])
+    verdict = ended(retry, IMAGINARY)
+    assert not verdict["verified"] and len(verdict["changed_bonds"]) == 1
+    assert "allows next, with request_id r: the request's second parent" in verdict["follow_up"]
+    assert "go on: Write displaced_xyz" in verdict["follow_up"]
+    saga_records.change(
+        first["folder"], retry["attempt"], lambda data: {**data, "verification": verdict}
+    )
+    # So does the minimum from the displaced geometry of that retry, but no other second parent.
+    rows = [line.split() for line in verdict["displaced_xyz"].splitlines()[2:]]
+    again = request_of([(r[0], 0, *map(float, r[1:])) for r in rows])
+    assert len(ended(again)["changed_bonds"]) == 1
+    assert ended(request_of(g.moved(g.WATER, 0.1)))["changed_bonds"] == []
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"retry_of": "9" * 32},  # a stopped job that is not in this investigation
+        {"input": linked_minimum_input("guess", ["8 0 0 0", "1 0 0 1", "1 0 1 0"])},
+        {"input": linked_minimum_input("guess", ["O 0 0 0", "H 0 0 1"])},
+    ],
+)
+def test_nothing_is_said_of_bonds_when_the_start_cannot_be_read(request_of, fields):
+    record = request_of(g.WATER, **fields)
+    verdict = ended(record)
+    assert verdict["verified"] and "changed_bonds" not in verdict
+    assert "bonds" not in verdict["reason"] and "may be another" not in verdict["follow_up"]
 
 
 def test_a_guess_gets_no_verdict():

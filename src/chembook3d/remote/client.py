@@ -29,7 +29,13 @@ QUIET: ContextVar[bool] = ContextVar("keeper_quiet", default=False)
 
 
 class KeeperError(RuntimeError):
-    """The keeper cannot be reached or refused the request."""
+    """The keeper cannot be reached or refused the request. `lost`: the connection was the
+    problem or the reply did not arrive, so what became of the request is not known (D342);
+    False when it was answered with a refusal."""
+
+    def __init__(self, message: str, *, lost: bool = True):
+        super().__init__(message)
+        self.lost = lost
 
 
 def _info() -> dict | None:
@@ -85,7 +91,11 @@ async def call(op: str, timeout: float = CALL_WAIT, **fields) -> dict:
         raise KeeperError("The keeper refused the request.")
     answer = json.loads(line)
     if not answer.get("ok"):
-        raise KeeperError(answer.get("error") or "The keeper refused the request.")
+        # a keeper started before D342 does not say, and then it may have been lost
+        raise KeeperError(
+            answer.get("error") or "The keeper refused the request.",
+            lost=answer.get("lost") is not False,
+        )
     return answer
 
 

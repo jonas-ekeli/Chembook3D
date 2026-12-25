@@ -619,6 +619,24 @@ def _distances(rows: Rows) -> np.ndarray:
     return np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=2)
 
 
+def changed_bonds(start: Rows, end: Rows) -> list[dict[str, Any]]:
+    """The bonds that `compare` counts as formed or broken between two geometries of the same
+    atoms in the same order, with both lengths in Å (D342). Weak contacts are left out."""
+    formed, broken, _, _ = split(start, end, None, *atom_matching.changes(start, end))
+    before, after = _distances(start), _distances(end)
+    return [
+        {
+            "atoms": [i + 1, j + 1],
+            "bond": _bond(start, i, j),
+            "change": change,
+            "start": _round(before[i, j]),
+            "end": _round(after[i, j]),
+        }
+        for change, pairs in (("formed", formed), ("broken", broken))
+        for i, j in pairs
+    ]
+
+
 def _reach(rows: Rows) -> np.ndarray:
     radii = np.array([atom_matching.RADII.get(r[0], atom_matching.DEFAULT_RADIUS) for r in rows])
     return TS_REACH * (radii[:, None] + radii[None, :])

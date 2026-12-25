@@ -971,8 +971,10 @@ TOOLS: list[ToolSpec] = [
         "confirmation via submit_prepared_job. For a Saga node parent the helper keeps steps 4 "
         "and 5 of the enrolled project TS job description and stages only the parent's own "
         "copied-back checkpoint; it asks for the nodes, cores and hours the operator set on Saga "
-        "(D278; cores and hours given here are ignored), shown in the preview.",
+        "(D278), shown in the preview, so leave out cores and hours there.",
         help={
+            "cores": "Local pilot only, required there: the job's cores.",
+            "hours": "Local pilot only, required there: the job's wall time in hours.",
             "parent_attempt": "Attempt ID from the constrained prepare_gaussian_job or "
             "prepare_saga_node_parent.",
             "mode_index": "The selected one-based mode_index from inspect_preoptimization_modes.",
@@ -1070,7 +1072,9 @@ TOOLS: list[ToolSpec] = [
         "breaking; a further bond with a change needs only to move that way when two changes "
         "are named (D273), and one named without a change must pass the floor. A minimum "
         "is verified with no imaginary frequency; with "
-        "one, displaced_xyz is the geometry moved along it for one more minimum. The verdict, "
+        "one, displaced_xyz is the geometry moved along it for one more minimum. `changed_bonds` "
+        "names the bonds a minimum formed or broke since its work started (D342), a notice that "
+        "changes nothing in `verified`; left out when the start cannot be read. The verdict, "
         "with the output's SHA-256, replaces the one recorded on the imported calculations. A "
         "single point (A221) is verified when every step ended normally, the SCF converged, "
         "and its geometry, charge and multiplicity are the node's with a finite negative "
@@ -1170,7 +1174,9 @@ TOOLS: list[ToolSpec] = [
         "from the first when nothing else rests on it, and its second TS child from a first one "
         "that is not a verified TS (D336). A TS child or unconstrained "
         "minimum is checked as it imports (D272d-e): `verification` says whether it is "
-        "verified and why, and what to do next. "
+        "verified and why, and what to do next; for a minimum, `changed_bonds` lists the bonds "
+        "formed or broken since its work started (D342), and a verified one with any may be "
+        "another structure than the node. "
         "While you work on your own the app imports finished Saga jobs itself.",
         help={
             **{k: IMPORT_HELP[k] for k in ("duplicate_action", "step")},

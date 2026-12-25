@@ -19,7 +19,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import select
 
-from chembook3d import saga_lease, saga_records, saga_starts
+from chembook3d import saga_lease, saga_records, saga_slip, saga_starts
 from chembook3d.api import routes
 from chembook3d.api.remote import _check, _saved
 from chembook3d.api.routes import _investigation
@@ -699,8 +699,9 @@ def _check_further_bonds(bonds: list[BondIn], contents: str | None) -> None:
 
 class PrepareTSIn(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    cores: int = Field(ge=1)
-    hours: int = Field(ge=1)
+    # for the local HPC pilot, which needs both; a Saga node's child has the operator's (D278)
+    cores: int | None = Field(default=None, ge=1)
+    hours: int | None = Field(default=None, ge=1)
     mode_index: int = Field(ge=1)
     output_sha256: _Sha256
     # D272d: further bonds of the step, for a Saga node's TS child (the frozen one is always
@@ -1313,7 +1314,8 @@ async def _call(
             )
     except client.KeeperError as exc:
         detail = str(exc)
-        if request["operation"] in {"submit", "submit_minimum", "submit_ts", "submit_node"}:
+        submitting = request["operation"].startswith("submit")
+        if submitting and exc.lost:  # D342: a refusal submitted nothing and stands
             detail += " Check the same prepared attempt after reconnecting."
         raise HTTPException(409, detail) from exc
     result = response.get("result")
@@ -1517,13 +1519,17 @@ async def prepare_ts_from_preoptimization(
 ):
     parent, key = _preoptimization(request, server_id, parent_attempt)
     if request.query_params:
-        raise HTTPException(
-            422, "Pass the mode index, output digest, cores and hours in the request body."
-        )
+        raise HTTPException(422, "Pass the mode index and output digest in the request body.")
     if parent.get("pilot") == _SAGA_NODE:
         return await _prepare_saga_child(server_id, parent_attempt, parent, body)
     if body.bonds:
         raise HTTPException(422, "Bonds are checked only for a Saga node's TS child (D272d).")
+    if body.cores is None or body.hours is None:
+        raise HTTPException(
+            422,
+            "Give cores and hours: the local HPC pilot runs the TS job with them. Only a Saga "
+            "node parent needs neither (the operator set them on Saga, D278).",
+        )
     attempt = secrets.token_hex(16)
     result = await _call(
         server_id,
@@ -3114,8 +3120,28 @@ def _node_basis(investigation, record: dict) -> dict:
         }
 
 
+def _verdict_on(investigation, attempt: str, record: dict, data: bytes, bonds) -> dict | None:
+    """The app's check of a finished job's output (D272d–f), with the bonds a minimum changed
+    (D342) and what is left to do; None for a TS guess. `bonds`: those named to be checked."""
+    basis = _node_basis(investigation, record)
+    verdict = saga_verify.verify(record, data, bonds, **basis)
+    if verdict is not None:
+        saga_slip.say_bonds(record["folder"], record, verdict)
+        verdict["follow_up"] = _verdict_follow_up(attempt, record, verdict)
+    return verdict
+
+
 def _verdict_follow_up(attempt: str, record: dict, verdict: dict) -> str:
-    """D272e–f: what the verdict leaves to do."""
+    """What the verdict leaves to do; a minimum whose bonds changed may not be the node, so the
+    usual step is only one of the ways on (D342)."""
+    usual = _usual_follow_up(attempt, record, verdict)
+    if not verdict.get("changed_bonds"):
+        return usual
+    return saga_slip.follow_up(record["request_id"], _starts_left(record), usual)
+
+
+def _usual_follow_up(attempt: str, record: dict, verdict: dict) -> str:
+    """D272e–f: what the checks alone leave to do."""
     if verdict["kind"] == "single point":  # A221: reported, never retried
         return (
             "Nothing more to prepare for this node."
@@ -3657,11 +3683,7 @@ async def import_node_result(
         data = output.read_bytes()
         text = data.decode("utf-8", errors="replace")
         retried, unproved = await _retry_link(server_id, record, text, Path(folder) / "retried")
-        verdict = saga_verify.verify(
-            record, data, record.get("bonds"), **_node_basis(investigation, record)
-        )
-        if verdict is not None:
-            verdict["follow_up"] = _verdict_follow_up(attempt, record, verdict)
+        verdict = _verdict_on(investigation, attempt, record, data, record.get("bonds"))
         options = routes._options(
             routes.ImportOptionsIn(
                 target_node_id=record["node_id"],
@@ -3790,14 +3812,13 @@ async def verify_saga_node_result(
     bonds = [*(record.get("bonds") or []), *(b.model_dump() for b in body.bonds)]
     if "bonds" in body.model_fields_set:  # D320d: named here, an empty list too, so known now
         record = {**record, "bonds": bonds}
-    verdict = saga_verify.verify(record, data, bonds, **_node_basis(investigation, record))
+    verdict = _verdict_on(investigation, attempt, record, data, bonds)
     if verdict is None:
         raise HTTPException(
             409,
             "A constrained parent is a TS guess: it is not verified (D272d–e).",
         )
     _refuse_unknown_atoms(body.bonds, verdict)
-    verdict["follow_up"] = _verdict_follow_up(attempt, record, verdict)
     with investigation.sessions.begin() as db:
         if _imported(db, attempt):
             kept = _verification(record["folder"], attempt) or {}

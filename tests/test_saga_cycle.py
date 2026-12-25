@@ -83,6 +83,18 @@ def test_clean_cycle_from_guesses_to_the_energy_profile(stage):
             await check_finished(rehearsal, agent)
             jobs = rehearsal.cluster.jobs.values()
             assert len(jobs) == 18 and all(job.state == "COMPLETED" for job in jobs)
+            # D342: no node warns of another geometry, nor of its constrained parent's end
+            for node_id in rehearsal.ids.values():
+                found = await rehearsal.tool("get_node", node_id=node_id)
+                assert "W-GEOM" not in str(found["warnings"]), found["label"]
+            assert not any("bonds changed" in heard for heard in agent.heard)
+            # T-SSH-78: a refusal for the budget is no lost connection
+            refused = [
+                answer.text
+                for name, _, answer in agent.log
+                if name == "submit_prepared_job" and not answer.ok
+            ]
+            assert refused and not any("reconnecting" in text for text in refused)
 
     anyio.run(exercise)
 
@@ -123,7 +135,9 @@ def test_a_cycle_with_recoverable_faults_still_finishes(stage):
 RECOVERS = {  # (fault, node, job): a part of what the agent hears
     ("time_limit", "olefin-z", "sp"): "class wall time",
     ("unconverged", "olefin-z", "parent"): "Retry once: retry_saga_node_job on this attempt",
-    ("one_mode", "olefin-z", "parent"): "run one more minimum with prepare_saga_node_parent",
+    # D342: the second minimum starts from the first one's displaced end, and is compared with
+    # the guess that one started from
+    ("one_mode", "olefin-z", "parent"): "no imaginary frequency; the bonds are the same as at",
     ("long_queue", "olefin-z", "parent"): "verified minimum",
     ("wrong_mode", "ts1", "parent"): "next prepare_saga_scan_top or prepare_saga_scan_next",
     ("wrong_mode", "ts1", "child"): "moves no frozen bond enough",
@@ -268,6 +282,21 @@ def test_a_second_parent_replaces_only_a_geometry_nothing_rests_on(stage):
             first, second = parents["pi.inp"], parents["pi-v2.inp"]
             right = await geometry_of(rehearsal, "pi")
 
+            # T-SSH-78, D342: what Claude heard of the first one: the bonds, and not its single
+            # point first; the verdict, the notes and the list keep it, `verified` is as it was
+            told = agent.heard[0]
+            bonds = "C8–C11 formed (2.76 → 1.58 Å), "
+            assert "check: verified minimum: " in told and bonds in told
+            assert "Next: It may be another structure than the node: compare it with" in told
+            assert ": the request's second parent, from the original guess" in told
+            assert "if that slips too, one relaxed scan of the changed bond" in told
+            assert "Prepare its single point" in told.split("Only if this change is what the")[1]
+            checked = (await agent.saga("verify_saga_node_result", attempt=first)).data
+            assert checked["verified"] and [8, 11] in [b["atoms"] for b in checked["changed_bonds"]]
+            [listed] = [a for a in listed["attempts"] if a["attempt"] == first]
+            assert listed["verified"] and bonds in listed["verdict"]
+            assert "the bonds are the same as at the start; its end replaced" in agent.heard[1]
+
             async def importing(attempt: str) -> str:
                 """The refusal of an attempt's import; "" when it was imported."""
                 return await answer("import_saga_node_result", attempt)
@@ -282,6 +311,7 @@ def test_a_second_parent_replaces_only_a_geometry_nothing_rests_on(stage):
             old, new = [c for c in found if c["type"] == "optimization"]
             assert new["node_geometry"] and not old["node_geometry"]
             assert not old["pre_optimization"] and not old["warnings"]
+            assert bonds in old["notes"] and bonds not in new["notes"]
             assert f"the end of parent attempt {first}" in new["notes"]
             history = await rehearsal.http.get("/api/history", params={"record_id": node_id})
             [said] = [

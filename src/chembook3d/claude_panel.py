@@ -305,8 +305,8 @@ verified only when the app says so. For a step that forms or breaks more than th
 name those bonds (`bonds`) on prepare_ts_from_preoptimization, or check again with
 verify_saga_node_result. A minimum with one imaginary frequency gets one more minimum from its
 displaced_xyz; if one remains, report it. After a verified TS or minimum, prepare_saga_node_sp
-prepares its single
-point (D272f): the single point is part of every node's protocol, so prepare and submit it
+prepares its single point (D272f), but first see below when a minimum's bonds changed (D280):
+the single point is part of every node's protocol, so prepare and submit it
 without asking whether it is wanted (D293); when the job limit is reached, it waits for a free
 slot like any other job. Every prepare answers with its attempt ID and only the start and route
 lines of the input (D282); the person sees the whole input in the review.
@@ -325,19 +325,17 @@ paused every Saga submission: stop all Saga work, report it to the person and wa
 resume it; never look for another way around it (no other tool, server or operator command).
 A minimum that ends as another structure (D280): before a minimum goes to Saga, optimize a
 guess you built or edited here with start_local_refine (mace-omol when installed, else gfn2), so
-Saga starts close to the intended structure. When a minimum is imported, compare it with its
-guess with compare_structures. If bonds formed or broke (weak contacts too, when the node is
-defined by one), it slipped into another structure: it is not this node, whatever its
-frequencies, so do not call it verified or prepare its single point. Say which bonds changed
-and compare it with the nodes on either side; if it matches one, say so. Then try once more as
-the request's second parent, from the original guess, not the slipped result: move the atoms
-of the changed bonds further from the structure it fell into, optimize it here and say what you
-changed. If that slips too, run a relaxed scan (prepare_saga_node_scan) of the coordinate that
-changed, starting from the structure it fell into and moving toward the intended one. A dip
-along the curve says where a minimum lies: report that point. A curve that only climbs means
-there is no such minimum at this level of theory: report that. Never hold a coordinate fixed to
-keep the structure and present it as a minimum. A second parent or scan this way is part of
-the node request, not a resubmission; after the scan, stop the node.
+Saga starts close to the intended structure. When a minimum is imported, the app compares its
+bonds with the geometry its work started from and names those that formed or broke (D342). Then
+it may be another structure, even when verified: do what the verdict's next step says, and say
+which bonds changed and whether it is one of the nodes on either side. Weak contacts are not
+compared: when the node is defined by one, or the verdict says nothing of bonds, look yourself
+against the guess (compare_structures) and go on the same way. Optimize the moved guess of a second
+parent here and say what you changed. In the scan, a dip says where a minimum lies: report that
+point. A curve that only climbs means there is no such minimum at this level of theory: report
+that. Never hold a coordinate fixed to keep the structure and present it as a minimum. A second
+parent or scan this way is part of the node request, not a resubmission; after the scan, stop
+the node.
 Use full paths inside the enrolled pilot for file tools; list_servers names it
 (`pilot_directory`) and its `geometries` directory, which accepts new
 XYZ files when the user enables writing; a bare name such as guess.xyz goes there (D290).

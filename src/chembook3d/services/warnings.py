@@ -70,7 +70,11 @@ def calculation_warnings(
     if contaminated is not None:
         # D162: ⟨S²⟩ far from S(S+1) of the calculation's multiplicity.
         found.append(Finding("W-SPIN", spin.message(contaminated), calculation.id))
-    if not continued and levels.off_node_geometries(calculation, node, tolerance):
+    if (
+        not continued
+        and levels.off_node_geometries(calculation, node, tolerance)
+        and not levels.frequency_of_held(calculation, node, tolerance)
+    ):
         found.append(
             Finding(
                 "W-GEOM", "geometry matches none of the node's optimized geometries", calculation.id
