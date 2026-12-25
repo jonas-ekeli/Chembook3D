@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { ApiError } from '../src/api.ts'
 import {
   buildMechanismCommand,
+  buildPaperCommand,
   closesCycle,
   errorText,
   fileName,
@@ -170,5 +171,13 @@ test('sagaBudgetText says what is left of the standing Saga budget (D272b)', () 
   assert.equal(
     sagaResourcesText({ parent: same, scan: { nodes: 2, cores: 20, hours: 48 } }),
     'Jobs ask for parents 1 node × 40 cores × 24 h, relaxed scans 2 nodes × 20 cores × 48 h.',
+  )
+})
+
+test('Build mechanism from a paper types the files and the part, without quotes or control keys (FR-PANEL-17)', () => {
+  assert.equal(buildPaperCommand(['/p/paper.pdf'], '  '), '/build-from-paper /p/paper.pdf')
+  assert.equal(
+    buildPaperCommand(['/p/my paper.pdf', '/p/si.xyz'], 'the "2a" cycle\x1b, Figure 4\n'),
+    '/build-from-paper "/p/my paper.pdf" /p/si.xyz --part "the 2a cycle , Figure 4"',
   )
 })

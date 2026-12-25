@@ -152,6 +152,42 @@ def test_the_panel_gets_the_build_mechanism_command(tmp_path, monkeypatch):
     assert "`/build-mechanism <folder>`" in guide and "Build mechanism from folder…" in guide
 
 
+def test_the_panel_gets_the_build_from_paper_command(tmp_path, monkeypatch):
+    """T-PANEL-26: every start writes `.claude/commands/build-from-paper.md` (D343) with its
+    order of tools and its key rules; the panel's guide points to it."""
+    monkeypatch.setattr(claude_panel, "workspace", lambda folder: tmp_path / "panel")
+    work = claude_panel.prepare(tmp_path / "inv", "RuCAAC", APP)
+    text = (work / ".claude" / "commands" / "build-from-paper.md").read_text("utf-8")
+    flat = " ".join(text.split())
+    assert text.startswith("---\ndescription:") and "disable-model-invocation: true" in text
+    assert "$ARGUMENTS" in text and "--part" in text
+    order = [
+        "`read_pdf`",
+        "`find_paper_structures`",
+        "`create_sub_investigation`",
+        "`create_paper_nodes`",
+        "`compare_structures`",
+        "`propose_mechanism`",
+        "`record_reported_energies`",
+        "`group_structures`",
+        "`compare_reported_energies`",
+        "`tidy_canvas`",
+        "`create_note`",
+    ]
+    places = [text.index(word) for word in order]
+    assert places == sorted(places)
+    for rule in (
+        "Never copy a coordinate",
+        "Never high",
+        "`printed` null with the reason",
+        "never an energy of the app",
+        "download nothing",
+    ):
+        assert rule in flat, rule
+    guide = (work / "CLAUDE.md").read_text("utf-8")
+    assert "`/build-from-paper <paper>" in guide and "Build mechanism from a paper…" in guide
+
+
 def test_a_launched_session_has_the_command(local, fake_claude, tmp_path):  # noqa: F811
     """T-PANEL-16: a session the page starts runs where the command is, and what the page
     types reaches Claude as typed."""

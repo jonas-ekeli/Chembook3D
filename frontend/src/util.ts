@@ -144,12 +144,28 @@ export function scientific(value: number | null): string {
  * `--no-gaps` when its gaps box is off (D265d). One line,
  * without control characters; the panel presses Enter after it. */
 export function buildMechanismCommand(folder: string, literature: boolean, gaps = true): string {
-  // No control characters: each would be a key pressed in the terminal.
-  const path = Array.from(folder, (c) => (c < ' ' || c === '\x7f' ? ' ' : c))
+  return `/build-mechanism ${pathArgument(folder)}${literature ? '' : ' --no-literature'}${gaps ? '' : ' --no-gaps'}`
+}
+
+/** FR-PANEL-17, D343: what "Build mechanism from a paper…" types into the Claude panel
+ * (`build-from-paper.md`): the paper, then its supporting files, then `--part` with what to
+ * build when the person said it. */
+export function buildPaperCommand(files: string[], part: string): string {
+  const which = typedText(part).replace(/"/g, '')
+  return `/build-from-paper ${files.map(pathArgument).join(' ')}${which ? ` --part "${which}"` : ''}`
+}
+
+/** Text to type into a terminal: no control characters, as each would be a key pressed. */
+function typedText(text: string): string {
+  return Array.from(text, (c) => (c < ' ' || c === '\x7f' ? ' ' : c))
     .join('')
     .trim()
-  const quoted = /\s/.test(path) ? `"${path.replace(/"/g, '')}"` : path
-  return `/build-mechanism ${quoted}${literature ? '' : ' --no-literature'}${gaps ? '' : ' --no-gaps'}`
+}
+
+/** A path as one argument of a typed command: in double quotes when it has spaces. */
+function pathArgument(path: string): string {
+  const typed = typedText(path)
+  return /\s/.test(typed) ? `"${typed.replace(/"/g, '')}"` : typed
 }
 
 /** D223: a job limit in words, as the backend's `autonomy.limit_text`. */

@@ -1,3 +1,4 @@
+import type { BuildKind } from './components/BuildMechanism'
 // The state of every window, menu and dialog App can have open, in one object, so that a switch
 // of investigation closes them all but those `closedWindows` lists (D323).
 
@@ -93,7 +94,7 @@ export type Windows = {
   scanEditing: { id: number; targets: ScanEditorTarget[] } | null
   // D85: the pinned note being written: an existing one by id, or a new one on a node.
   noteEditing: { noteId: string } | { nodeId: string } | null
-  building: boolean // D263a: "Build mechanism from folder…": its start dialog
+  building: BuildKind | false // D263a, D343: the start dialog of "Build mechanism from …"
   sharing: 'ask' | 'saving' | null // D79: the read-only copy's dialog
 }
 

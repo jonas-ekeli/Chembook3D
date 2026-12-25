@@ -11,6 +11,7 @@ import {
   type Equilibrium,
   type EnergyOptions,
   type EnergyType,
+  type ReportedSet,
   type Selectivity,
   type SelectivityFields,
   type SelectivityOutcome,
@@ -27,6 +28,7 @@ import { ConfirmDialog } from './ConfirmDialog'
 import { NumberInput } from './AnalysisParts'
 import { EquilibriumEditor } from './Equilibrium'
 import { EmptyState } from './EmptyState'
+import { ReportedComparisonView } from './ReportedEnergies'
 import { Icon } from '../icons'
 import { PALETTE_KEY, useRequest, type Request } from '../commands'
 import { placed } from '../subCanvas'
@@ -902,6 +904,42 @@ function TurnoverEditor({
   )
 }
 
+/** D343: the sets of values papers report, in the Analyses view's list. */
+function ReportedList({
+  sets,
+  shown,
+  onChoose,
+}: {
+  sets: ReportedSet[]
+  shown: string | undefined
+  onChoose: (setId: string) => void
+}) {
+  return (
+    <div className="outline-section">
+      <div className="section-head">
+        <h3>Reported by papers</h3>
+      </div>
+      {sets.length === 0 && (
+        <p className="muted small">
+          Energies a paper reports, beside your own. “Build mechanism from a paper…” records them.
+        </p>
+      )}
+      <ul className="plain reported-sets" aria-label="Reported by papers">
+        {sets.map((set) => (
+          <li key={set.set_id}>
+            <button className="link" aria-current={shown === set.set_id} onClick={() => onChoose(set.set_id)}>
+              {set.citation}
+            </button>
+            <span className="muted small">
+              {set.quantity}, {set.level} · {set.entries.length} {set.entries.length === 1 ? 'value' : 'values'}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 /** S7: the saved analyses of the investigation. */
 // oxlint-disable-next-line complexity
 export function AnalysesView({
@@ -937,13 +975,15 @@ export function AnalysesView({
   const [profiles, setProfiles] = useState<EnergyProfile[] | null>(null)
   const [turnovers, setTurnovers] = useState<Turnover[] | null>(null)
   const [equilibria, setEquilibria] = useState<Equilibrium[] | null>(null)
+  const [reported, setReported] = useState<ReportedSet[]>([])
   const [chosen, setChosen] = useState<string | null>(openId)
   const [error, setError] = useState<string | null>(null)
 
   const load = useCallback(
     () =>
-      Promise.all([api.selectivities(), api.turnovers(), api.equilibria()]).then(
-        ([selectivities, cycles, sets]) => {
+      Promise.all([api.selectivities(), api.turnovers(), api.equilibria(), api.reportedSets()]).then(
+        ([selectivities, cycles, sets, papers]) => {
+          setReported(papers)
           setList(selectivities)
           setTurnovers(cycles)
           setEquilibria(sets)
@@ -1026,13 +1066,20 @@ export function AnalysesView({
     else if (action === 'new-equilibrium') createEquilibrium()
   })
 
+  const shownReported = reported.find((s) => s.set_id === chosen) ?? null
   const shownEquilibrium = equilibria?.find((e) => e.id === chosen) ?? null
   const shownTurnover = shownEquilibrium ? null : (turnovers?.find((t) => t.id === chosen) ?? null)
   const shown =
-    shownTurnover || shownEquilibrium ? null : (list?.find((s) => s.id === chosen) ?? list?.[0] ?? null)
-  const fallbackTurnover = shown || shownTurnover || shownEquilibrium ? null : (turnovers?.[0] ?? null)
+    shownReported || shownTurnover || shownEquilibrium
+      ? null
+      : (list?.find((s) => s.id === chosen) ?? list?.[0] ?? null)
+  const fallbackTurnover =
+    shownReported || shown || shownTurnover || shownEquilibrium ? null : (turnovers?.[0] ?? null)
   const turnover = shownTurnover ?? fallbackTurnover
-  const equilibrium = shownEquilibrium ?? (shown || turnover ? null : (equilibria?.[0] ?? null))
+  const equilibrium =
+    shownEquilibrium ?? (shownReported || shown || turnover ? null : (equilibria?.[0] ?? null))
+  // With no analysis of the user's own, a paper's values are what there is to see.
+  const comparison = shownReported ?? (shown || turnover || equilibrium ? null : (reported[0] ?? null))
   const loaded = list !== null && turnovers !== null && equilibria !== null
   return (
     <div className="workspace analyses">
@@ -1106,6 +1153,7 @@ export function AnalysesView({
             ))}
           </ul>
         </div>
+        <ReportedList sets={reported} shown={comparison?.set_id} onChoose={setChosen} />
         <div className="outline-section">
           <div className="section-head">
             <h3>Energy profiles</h3>
@@ -1139,7 +1187,20 @@ export function AnalysesView({
         {error && <p role="alert">{error}</p>}
       </nav>
       <main className="main">
-        {shown ? (
+        {comparison ? (
+          <ReportedComparisonView
+            key={comparison.set_id}
+            set={comparison}
+            energyOptions={energyOptions}
+            refreshKey={refreshKey}
+            onSelectNode={onSelectNode}
+            onRemoved={() => {
+              setChosen(null)
+              load()
+              onChanged()
+            }}
+          />
+        ) : shown ? (
           <SelectivityEditor
             key={shown.id}
             selectivity={shown}

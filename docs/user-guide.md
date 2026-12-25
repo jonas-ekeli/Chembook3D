@@ -157,6 +157,13 @@ of the values they use:
 - **New conformer equilibrium**: populations and equilibration times between conformers (also
   **Conformer equilibrium…** on a multi-selection).
 
+**Reported by papers** lists each set of values recorded from a paper (see
+[Build a mechanism from a paper](#build-a-mechanism-from-a-paper)). Opening one shows the paper's
+values beside your own relative energies for the same species, each column headed with its level;
+choose your level and energy type above the table. The two are at different levels of theory, so
+compare the pattern, not single numbers; no difference is computed. **Export CSV** saves the
+table, and **Remove these values…** removes the set from its nodes.
+
 **Sterics.** **Compare sterics** on a selection, or in a branch's inspector, computes the buried
 volume and steric maps; **Choose its atoms…** picks the centre and the atoms left out (the other
 ligands). Settings → **Steric maps** sets the map colours.
@@ -985,6 +992,22 @@ in its `backups` folder (`investigation.sqlite.claude-<time>.bak`).
 it started keep running; cancel them under **Local jobs**. The switch is for the open
 investigation only and is off again when the app restarts. Creating and opening investigations,
 Sync, installing the local tools and shutting the app down stay yours either way.
+
+### Build a mechanism from a paper
+
+**Build mechanism from a paper…** (the panel's **⋯** menu, the command palette, or the start page)
+asks for the paper as a PDF, any supporting information (PDF, XYZ or text; save Word files as PDF
+first) and, if you want, which part to build, such as "the cycle of catalyst 2a, Figure 4". The
+files are read from this computer and nothing is downloaded. **Start…** shows the Work on its own
+warning, makes a playground and starts Claude there. Claude makes nodes from the coordinates
+printed in the files (the app reads them, Claude never copies a number), proposes the steps the
+paper draws for you to review, and records the energies it reports.
+
+What a paper reports is shown as the paper's and is never used as an energy of your
+investigation. A card gets its own line, such as "paper 31.5 kcal/mol", and the node's panel has
+**Reported in papers** with the citation, level, zero, page and how far the number could be
+checked. Check the values marked in that way against the paper; **Correct…** and **Remove** are
+there. A summary note on the first node lists what to check.
 
 ### Calculations in the cloud
 

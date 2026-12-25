@@ -5,6 +5,8 @@
 read tools `list_reported_energies` and `compare_reported_energies`. Correcting or removing one
 value or a whole set is the person's, from the app's own page only."""
 
+import csv
+import io
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -56,8 +58,10 @@ class ReportedSetIn(BaseModel):
         "from (PDF, text or XYZ): the app looks for each number in it.",
     )
     quantity: str = Field("ΔG", description="The quantity as the paper writes it, e.g. “ΔG‡”.")
-    energy_type: Literal["E", "H", "G"] | None = Field(
-        None, description="Which of the app's energy types it is, for comparing; null: unsaid."
+    energy_type: Literal["E", "H", "G", "G_qh"] | None = Field(
+        None,
+        description="Which of the app's energy types it is, for comparing: G_qh when the paper "
+        "treats low frequencies as quasi-harmonic; null: unsaid.",
     )
     level: str = Field(description="The level of theory in the paper's words.")
     conditions: str = Field("", description="Temperature, solvent, standard state, as printed.")
@@ -172,6 +176,55 @@ def compare_reported_energies(
         "rows": rows,
         "notes": notes,
     }
+
+
+def _csv_cell(value: Any) -> Any:
+    """A cell of the paper's text that a spreadsheet would run as a formula stays text."""
+    return f"'{value}" if isinstance(value, str) and value.startswith(("=", "@")) else value
+
+
+def _csv_rows(found: dict[str, Any]) -> list[list[Any]]:
+    """The comparison as the table on screen shows it, each column headed with its level."""
+    own = found["own_level"]["label"] if found["own_level"] else "no level"
+    zero = found["zero_node"]["label"] if found["zero_node"] else "no zero"
+    head = [
+        "Species",
+        "Node",
+        f"Paper {found['quantity']} (kcal/mol), {found['paper_level']}",
+        "Printed",
+        "Check",
+        f"Yours {found['own_type']} (kcal/mol), {own}, relative to {zero}",
+        "Note on yours",
+    ]
+    rows = [head]
+    for row in found["rows"]:
+        paper = row["reported"]
+        printed = f"{paper['printed']} {paper['unit']}" if paper["printed"] is not None else ""
+        note = row["own_message"] or row["own_check"] or ""
+        rows.append(
+            [row["name"], row["node_label"], paper["value"], printed, paper["check"], row["own"]]
+            + [note]
+        )
+    return rows
+
+
+@router.post("/{set_id}/table.csv")
+def reported_energies_csv(
+    set_id: str,
+    session: DbSession,
+    level: str | None = None,
+    type: Literal["E", "H", "G", "G_qh"] | None = None,
+) -> Response:
+    """The comparison as CSV, UTF-8 with a byte-order mark (as the energy table's)."""
+    found = compare_reported_energies(set_id, session, level, type, None)
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\r\n")
+    writer.writerows([_csv_cell(cell) for cell in row] for row in _csv_rows(found))
+    return Response(
+        content=("\ufeff" + buffer.getvalue()).encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="reported-energies.csv"'},
+    )
 
 
 @router.patch("/nodes/{node_id}/{entry_id}")

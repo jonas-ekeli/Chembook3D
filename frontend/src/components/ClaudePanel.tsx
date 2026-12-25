@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api, type ClaudeAutonomy, type ClaudeStatus, type LaunchQuestion as Question } from '../api'
 import { browserKey, openXterm, socketUrl, type Xterm } from '../terminal'
+import type { BuildKind } from './BuildMechanism'
 import { LaunchQuestion } from './LaunchQuestion'
 import { Modal } from './Modal'
 import { MoreMenu } from './MoreMenu'
@@ -166,7 +167,7 @@ const QUESTION_POLL = 2500
 const TYPE_AFTER_QUIET = 800
 const ENTER_AFTER = 150
 
-/** D263a: what "Build mechanism from folder…" hands the panel: the line to type and how Claude
+/** D263a, D343: what "Build mechanism from …" hands the panel: the line to type and how Claude
  * is to work on its own for it. */
 export type BuildRun = { text: string; jobLimit: number; cloud: boolean }
 
@@ -193,8 +194,8 @@ export function ClaudePanel({
   build?: BuildRun | null
   /** The build was taken, so it starts once. */
   onBuildTaken?: () => void
-  /** D263a: "Build mechanism from folder…" in the panel's menu. */
-  onBuildMechanism?: () => void
+  /** D263a, D343: "Build mechanism from …" in the panel's menu. */
+  onBuildMechanism?: (from: BuildKind) => void
 }) {
   const [status, setStatus] = useState<ClaudeStatus | null>(null)
   const [statusError, setStatusError] = useState<string | null>(null)
@@ -520,7 +521,13 @@ export function ClaudePanel({
                 label: 'Build mechanism from folder…',
                 icon: 'folder',
                 title: 'Claude builds the mechanism from a folder of outputs, in a playground, working on its own (D263)',
-                onSelect: onBuildMechanism,
+                onSelect: () => onBuildMechanism('folder'),
+              },
+              {
+                label: 'Build mechanism from a paper…',
+                icon: 'book',
+                title: 'Claude builds the mechanism of a paper and records the energies it reports, in a playground (D343)',
+                onSelect: () => onBuildMechanism('paper'),
               },
             ]}
           />

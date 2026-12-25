@@ -251,8 +251,12 @@ export function paletteEntries(app: PaletteContext): PaletteEntry[] {
     setSideTab(sideTab === 'claude' ? null : 'claude'),
   )
   if (!investigation.read_only)
-    command('build-mechanism', 'Build mechanism from folder…', 'spark', () => show('building', true), {
+    command('build-mechanism', 'Build mechanism from folder…', 'spark', () => show('building', 'folder'), {
       keywords: 'Claude playground outputs import link',
+    })
+  if (!investigation.read_only)
+    command('build-from-paper', 'Build mechanism from a paper…', 'book', () => show('building', 'paper'), {
+      keywords: 'Claude playground PDF supporting information literature reported energies',
     })
   if (remote?.enabled)
     command('hpc', hpcLabel(remote.servers), 'terminal', () => {
