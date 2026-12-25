@@ -68,6 +68,11 @@ def test_a_published_file_is_kept_once_it_matches(demo, tmp_path, monkeypatch):
     demo.fetch(entry, tmp_path)
     assert len(fetched) == 1  # the cached copy is checked, not downloaded again
 
+    # A cache from when the demo called the catalyst C1Ph is used under the new name.
+    (tmp_path / entry["file"]).rename(tmp_path / "C1Ph_2_opt-freq.cml")
+    demo.fetch_all({"files": [{**entry, "file": "C2Me_2_opt-freq.cml"}]}, tmp_path)
+    assert len(fetched) == 1 and [p.name for p in tmp_path.iterdir()] == ["C2Me_2_opt-freq.cml"]
+
 
 def test_a_changed_file_is_refused(demo, tmp_path, monkeypatch):
     entry = {"file": "x.cml", "url": "https://iochem-bd.bsc.es/x", "sha256": "0" * 64}

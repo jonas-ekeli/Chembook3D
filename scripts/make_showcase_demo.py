@@ -11,16 +11,17 @@ handle and SHA-256, and this script downloads them into a cache (once, about 40 
 the investigation through the app's own HTTP API, so the import is the batch import of a
 folder of ioChem-BD CML files (D186) and everything after it is what a user's clicks do.
 
-What it builds: the Hoveyda–Grubbs-type catalysts with H2IMes and with the CAAC C1Ph, as one
+What it builds: the Hoveyda–Grubbs-type catalysts with H2IMes and with the CAAC C2Me, as one
 branch each, from the methylidene 2 through ethylene metathesis (π complex 3, [2+2] TS,
 metallacyclobutane 4) and the decomposition by β-hydride elimination (TS4-5, allyl hydride 5,
-TS5-6, propene complex 6). C1Ph's two alkylidene rotamers (2' and 2, 3' and 3) close the
-metathesis cycle; its conformers of TS4-5, 5, TS5-6 and 6 are groups. Ethylene is a free
-species. On top: the energy profiles, the energetic span of the cycle, the selectivity between
-metathesis and decomposition at 4, the rotamer equilibrium of 2' and 2, steric maps of the two
-carbenes, and notes. There is no IRC in the deposit and none was run (D172), nor any scan of our
-own (D206). With --copy it also writes the investigation's read-only copy (D79), which needs the
-interface built (scripts/build_frontend.py).
+TS5-6, propene complex 6). C2Me is the deposit's "CAAC1"; its "CAAC2" is the paper's C1Ph.
+C2Me's two alkylidene rotamers (2' and 2, 3' and 3) close the metathesis cycle; its conformers
+of TS4-5, 5, TS5-6 and 6 are groups. Ethylene is a free species. On top: the energy profiles,
+the energetic span of the cycle, the selectivity between metathesis and decomposition at 4, the
+rotamer equilibrium of 2' and 2, steric maps of the two carbenes, and notes. There is no IRC
+in the deposit and none was run (D172), nor any scan of our own (D206). With --copy it also
+writes the investigation's read-only copy (D79), which needs the interface built
+(scripts/build_frontend.py).
 """
 
 import argparse
@@ -59,7 +60,7 @@ STEPS = [
     "Propene formation TS5-6",
     "Propene complex 6",
 ]
-BRANCHES = {"H2IMes": "#2563eb", "C1Ph": "#dc2626"}
+BRANCHES = {"H2IMes": "#2563eb", "C2Me": "#dc2626"}
 
 # key in the manifest: (label, branch, step, role)
 MIN, TS = "minimum", "transition_state"
@@ -72,35 +73,35 @@ NODES = {
     "H2IMes_5": ("5 H2IMes", "H2IMes", 5, MIN),
     "H2IMes_TS5-6": ("TS5-6 H2IMes", "H2IMes", 6, TS),
     "H2IMes_6": ("6 H2IMes", "H2IMes", 7, MIN),
-    "C1Ph_2p": ("2' C1Ph", "C1Ph", 0, MIN),
-    "C1Ph_2": ("2 C1Ph", "C1Ph", 0, MIN),
-    "C1Ph_TS2p-2": ("TS2'-2 C1Ph", "C1Ph", 0, TS),
-    "C1Ph_3p": ("3' C1Ph", "C1Ph", 1, MIN),
-    "C1Ph_3": ("3 C1Ph", "C1Ph", 1, MIN),
-    "C1Ph_TS3p-3": ("TS3'-3 C1Ph", "C1Ph", 1, TS),
-    "C1Ph_TS3p-4_1": ("TS3'-4 C1Ph 1", "C1Ph", 2, TS),
-    "C1Ph_TS3p-4_2": ("TS3'-4 C1Ph 2", "C1Ph", 2, TS),
-    "C1Ph_4": ("4 C1Ph", "C1Ph", 3, MIN),
-    "C1Ph_TS4-3_1": ("TS4-3 C1Ph 1", "C1Ph", 2, TS),
-    "C1Ph_TS4-3_2": ("TS4-3 C1Ph 2", "C1Ph", 2, TS),
-    # The deposit's TS4-5 C1Ph C is left out: its single points were run on a structure
+    "C2Me_2p": ("2' C2Me", "C2Me", 0, MIN),
+    "C2Me_2": ("2 C2Me", "C2Me", 0, MIN),
+    "C2Me_TS2p-2": ("TS2'-2 C2Me", "C2Me", 0, TS),
+    "C2Me_3p": ("3' C2Me", "C2Me", 1, MIN),
+    "C2Me_3": ("3 C2Me", "C2Me", 1, MIN),
+    "C2Me_TS3p-3": ("TS3'-3 C2Me", "C2Me", 1, TS),
+    "C2Me_TS3p-4_1": ("TS3'-4 C2Me 1", "C2Me", 2, TS),
+    "C2Me_TS3p-4_2": ("TS3'-4 C2Me 2", "C2Me", 2, TS),
+    "C2Me_4": ("4 C2Me", "C2Me", 3, MIN),
+    "C2Me_TS4-3_1": ("TS4-3 C2Me 1", "C2Me", 2, TS),
+    "C2Me_TS4-3_2": ("TS4-3 C2Me 2", "C2Me", 2, TS),
+    # The deposit's TS4-5 C2Me C is left out: its single points were run on a structure
     # 0.002 Å from its optimization's, so they would go to a derived node (ID-5) and C would
     # have no energy at the paper's level (A139).
-    **{f"C1Ph_TS4-5_{c}": (f"TS4-5 C1Ph {c}", "C1Ph", 4, TS) for c in "ABD"},
-    **{f"C1Ph_5_{c}": (f"5 C1Ph {c}", "C1Ph", 5, MIN) for c in "ABCD"},
-    **{f"C1Ph_TS5-6_{c}": (f"TS5-6 C1Ph {c}", "C1Ph", 6, TS) for c in "ABCD"},
-    **{f"C1Ph_6_{c}": (f"6 C1Ph {c}", "C1Ph", 7, MIN) for c in "ABD"},
+    **{f"C2Me_TS4-5_{c}": (f"TS4-5 C2Me {c}", "C2Me", 4, TS) for c in "ABD"},
+    **{f"C2Me_5_{c}": (f"5 C2Me {c}", "C2Me", 5, MIN) for c in "ABCD"},
+    **{f"C2Me_TS5-6_{c}": (f"TS5-6 C2Me {c}", "C2Me", 6, TS) for c in "ABCD"},
+    **{f"C2Me_6_{c}": (f"6 C2Me {c}", "C2Me", 7, MIN) for c in "ABD"},
 }
 ETHYLENE = "ethylene"
 
 # Conformers kept as groups: label, members.
 GROUPS = {
-    "C1Ph_TS3p-4": ("TS3'-4 C1Ph", ["C1Ph_TS3p-4_1", "C1Ph_TS3p-4_2"]),
-    "C1Ph_TS4-3": ("TS4-3 C1Ph", ["C1Ph_TS4-3_1", "C1Ph_TS4-3_2"]),
-    "C1Ph_TS4-5": ("TS4-5 C1Ph", [f"C1Ph_TS4-5_{c}" for c in "ABD"]),
-    "C1Ph_5": ("5 C1Ph", [f"C1Ph_5_{c}" for c in "ABCD"]),
-    "C1Ph_TS5-6": ("TS5-6 C1Ph", [f"C1Ph_TS5-6_{c}" for c in "ABCD"]),
-    "C1Ph_6": ("6 C1Ph", [f"C1Ph_6_{c}" for c in "ABD"]),
+    "C2Me_TS3p-4": ("TS3'-4 C2Me", ["C2Me_TS3p-4_1", "C2Me_TS3p-4_2"]),
+    "C2Me_TS4-3": ("TS4-3 C2Me", ["C2Me_TS4-3_1", "C2Me_TS4-3_2"]),
+    "C2Me_TS4-5": ("TS4-5 C2Me", [f"C2Me_TS4-5_{c}" for c in "ABD"]),
+    "C2Me_5": ("5 C2Me", [f"C2Me_5_{c}" for c in "ABCD"]),
+    "C2Me_TS5-6": ("TS5-6 C2Me", [f"C2Me_TS5-6_{c}" for c in "ABCD"]),
+    "C2Me_6": ("6 C2Me", [f"C2Me_6_{c}" for c in "ABD"]),
 }
 
 # Edges (node or group keys), with ethylene joining (+) or leaving (-).
@@ -112,35 +113,35 @@ EDGES = [
     ("H2IMes_TS4-5", "H2IMes_5", None),
     ("H2IMes_5", "H2IMes_TS5-6", None),
     ("H2IMes_TS5-6", "H2IMes_6", None),
-    # C1Ph: ethylene binds to 2', metathesis through 4 gives 3, which loses ethylene; the
+    # C2Me: ethylene binds to 2', metathesis through 4 gives 3, which loses ethylene; the
     # alkylidene turns back from 2 to 2', which closes the cycle.
-    ("C1Ph_2p", "C1Ph_3p", "+"),
-    ("C1Ph_3p", "C1Ph_TS3p-4", None),
-    ("C1Ph_TS3p-4", "C1Ph_4", None),
-    ("C1Ph_4", "C1Ph_TS4-3", None),
-    ("C1Ph_TS4-3", "C1Ph_3", None),
-    ("C1Ph_3", "C1Ph_2", "-"),
-    ("C1Ph_2", "C1Ph_TS2p-2", None),
-    ("C1Ph_TS2p-2", "C1Ph_2p", None),
-    ("C1Ph_3p", "C1Ph_TS3p-3", None),
-    ("C1Ph_TS3p-3", "C1Ph_3", None),
-    ("C1Ph_4", "C1Ph_TS4-5", None),
-    ("C1Ph_TS4-5", "C1Ph_5", None),
-    ("C1Ph_5", "C1Ph_TS5-6", None),
-    ("C1Ph_TS5-6", "C1Ph_6", None),
+    ("C2Me_2p", "C2Me_3p", "+"),
+    ("C2Me_3p", "C2Me_TS3p-4", None),
+    ("C2Me_TS3p-4", "C2Me_4", None),
+    ("C2Me_4", "C2Me_TS4-3", None),
+    ("C2Me_TS4-3", "C2Me_3", None),
+    ("C2Me_3", "C2Me_2", "-"),
+    ("C2Me_2", "C2Me_TS2p-2", None),
+    ("C2Me_TS2p-2", "C2Me_2p", None),
+    ("C2Me_3p", "C2Me_TS3p-3", None),
+    ("C2Me_TS3p-3", "C2Me_3", None),
+    ("C2Me_4", "C2Me_TS4-5", None),
+    ("C2Me_TS4-5", "C2Me_5", None),
+    ("C2Me_5", "C2Me_TS5-6", None),
+    ("C2Me_TS5-6", "C2Me_6", None),
 ]
 CYCLE = [
-    "C1Ph_2p",
-    "C1Ph_3p",
-    "C1Ph_TS3p-4",
-    "C1Ph_4",
-    "C1Ph_TS4-3",
-    "C1Ph_3",
-    "C1Ph_2",
-    "C1Ph_TS2p-2",
-    "C1Ph_2p",
+    "C2Me_2p",
+    "C2Me_3p",
+    "C2Me_TS3p-4",
+    "C2Me_4",
+    "C2Me_TS4-3",
+    "C2Me_3",
+    "C2Me_2",
+    "C2Me_TS2p-2",
+    "C2Me_2p",
 ]
-# The energy profile's pathways to the propene complex 6: H2IMes' from its methylidene 2, C1Ph's
+# The energy profile's pathways to the propene complex 6: H2IMes' from its methylidene 2, C2Me's
 # from 2', where its cycle starts, so that it follows the cycle as far as 4.
 PATHWAYS = {
     "H2IMes": [
@@ -153,43 +154,43 @@ PATHWAYS = {
         "H2IMes_TS5-6",
         "H2IMes_6",
     ],
-    "C1Ph": [
-        "C1Ph_2p",
-        "C1Ph_3p",
-        "C1Ph_TS3p-4",
-        "C1Ph_4",
-        "C1Ph_TS4-5",
-        "C1Ph_5",
-        "C1Ph_TS5-6",
-        "C1Ph_6",
+    "C2Me": [
+        "C2Me_2p",
+        "C2Me_3p",
+        "C2Me_TS3p-4",
+        "C2Me_4",
+        "C2Me_TS4-5",
+        "C2Me_5",
+        "C2Me_TS5-6",
+        "C2Me_6",
     ],
 }
-# Where each card goes on the canvas (node or group keys), as a user would drag them: C1Ph's
+# Where each card goes on the canvas (node or group keys), as a user would drag them: C2Me's
 # cycle as a loop, 2' → 3' → 4 along the top and 4 → 3 → 2 back along the bottom, the rotamer
 # TSs between, its decomposition from 4 to the right; H2IMes below, in a row.
 COLUMN, ROW = 240, 170
-C1PH_PLACES = {
-    "C1Ph_2p": (0, 0),
-    "C1Ph_3p": (1, 0),
-    "C1Ph_TS3p-4": (2, 0),
-    "C1Ph_TS2p-2": (0, 1),
-    "C1Ph_TS3p-3": (1, 1),
-    "C1Ph_4": (3, 1),
-    "C1Ph_2": (0, 2),
-    "C1Ph_3": (1, 2),
-    "C1Ph_TS4-3": (2, 2),
-    "C1Ph_TS4-5": (4, 1),
-    "C1Ph_5": (5, 1),
-    "C1Ph_TS5-6": (6, 1),
-    "C1Ph_6": (7, 1),
+C2ME_PLACES = {
+    "C2Me_2p": (0, 0),
+    "C2Me_3p": (1, 0),
+    "C2Me_TS3p-4": (2, 0),
+    "C2Me_TS2p-2": (0, 1),
+    "C2Me_TS3p-3": (1, 1),
+    "C2Me_4": (3, 1),
+    "C2Me_2": (0, 2),
+    "C2Me_3": (1, 2),
+    "C2Me_TS4-3": (2, 2),
+    "C2Me_TS4-5": (4, 1),
+    "C2Me_5": (5, 1),
+    "C2Me_TS5-6": (6, 1),
+    "C2Me_6": (7, 1),
 }
-PLACES = {**C1PH_PLACES, **{key: (i, 4) for i, key in enumerate(PATHWAYS["H2IMes"])}}
-DECOMPOSITION_COLOUR = "#d97706"  # C1Ph's decomposition pathway, apart from its cycle
+PLACES = {**C2ME_PLACES, **{key: (i, 4) for i, key in enumerate(PATHWAYS["H2IMes"])}}
+DECOMPOSITION_COLOUR = "#d97706"  # C2Me's decomposition pathway, apart from its cycle
 
 # At 4, productive metathesis (back to 3 and on) against decomposition by β-H elimination.
 SELECTIVITIES = {
     "H2IMes": ("H2IMes_TS4-3", "H2IMes_TS4-5"),
-    "C1Ph": ("C1Ph_TS4-3", "C1Ph_TS4-5"),
+    "C2Me": ("C2Me_TS4-3", "C2Me_TS4-5"),
 }
 # The paper's: PBE-D3M(BJ)/QZ single points at the PBE/DZ geometries.
 LEVEL = (
@@ -265,8 +266,16 @@ def fetch(entry: dict, folder: Path) -> Path:
     return target
 
 
+def rename_old_files(folder: Path) -> None:
+    """Files cached while the demo still called the catalyst C1Ph get their present names, so
+    nothing is downloaded twice; `fetch` checks each against its SHA-256 as always."""
+    for path in list(folder.glob("C1Ph_*.cml")):
+        path.replace(folder / path.name.replace("C1Ph_", "C2Me_", 1))
+
+
 def fetch_all(manifest: dict, folder: Path) -> None:
     files = manifest["files"]
+    rename_old_files(folder)
     for number, entry in enumerate(files, start=1):
         print(f"[{number}/{len(files)}] {entry['file']}", flush=True)
         fetch(entry, folder)
@@ -387,7 +396,7 @@ def build(api: Api, folder: Path) -> dict:
 
 def _analyses(api: Api, ids: dict[str, str], branch_ids: dict[str, str]) -> dict:
     """The paper's level and free energy, a representative for each group, the energy
-    profile, the turnover of C1Ph's cycle, the selectivities at 4, the rotamer equilibrium,
+    profile, the turnover of C2Me's cycle, the selectivities at 4, the rotamer equilibrium,
     the steric maps, the notes and the view the investigation opens on."""
     options = api("GET", "/energies/options")["levels"]
     level = next(o["key"] for o in options if o["label"] == LEVEL)
@@ -402,13 +411,13 @@ def _analyses(api: Api, ids: dict[str, str], branch_ids: dict[str, str]) -> dict
         api("PATCH", f"/groups/{ids[key]}", {"representative_id": ids[min(members, key=g_qh)]})
 
     # One profile per catalyst: the two have different atoms, so each is read against its own
-    # methylidene 2 (the view opens on C1Ph's; for H2IMes', take "2 H2IMes" as the reference).
-    # C1Ph's two pathways leave out the branch, so the drawer names them by their ends, and
+    # methylidene 2 (the view opens on C2Me's; for H2IMes', take "2 H2IMes" as the reference).
+    # C2Me's two pathways leave out the branch, so the drawer names them by their ends, and
     # the decomposition gets a colour of its own (D195).
-    c1ph_paths = [
+    c2me_paths = [
         {"ids": [ids[k] for k in CYCLE], "branch_id": None, "shown": True},
         {
-            "ids": [ids[k] for k in PATHWAYS["C1Ph"]],
+            "ids": [ids[k] for k in PATHWAYS["C2Me"]],
             "branch_id": None,
             "shown": True,
             "colour": DECOMPOSITION_COLOUR,
@@ -417,7 +426,7 @@ def _analyses(api: Api, ids: dict[str, str], branch_ids: dict[str, str]) -> dict
     profile = api(
         "POST",
         "/energy-profiles",
-        {"name": "C1Ph: cycle and decomposition", "paths": c1ph_paths},
+        {"name": "C2Me: cycle and decomposition", "paths": c2me_paths},
     )
     h2imes = [ids[k] for k in PATHWAYS["H2IMes"]]
     api(
@@ -432,7 +441,7 @@ def _analyses(api: Api, ids: dict[str, str], branch_ids: dict[str, str]) -> dict
         "POST",
         "/turnovers",
         {
-            "name": "Ethylene metathesis, C1Ph",
+            "name": "Ethylene metathesis, C2Me",
             "path": [ids[k] for k in CYCLE],
             "level": level,
             "energy_type": "G_qh",
@@ -460,13 +469,13 @@ def _analyses(api: Api, ids: dict[str, str], branch_ids: dict[str, str]) -> dict
         "POST",
         "/equilibria",
         {
-            "name": "Alkylidene rotamers 2' and 2, C1Ph",
-            "members": [ids["C1Ph_2p"], ids["C1Ph_2"], ids["C1Ph_TS2p-2"]],  # D171a: the TS
+            "name": "Alkylidene rotamers 2' and 2, C2Me",
+            "members": [ids["C2Me_2p"], ids["C2Me_2"], ids["C2Me_TS2p-2"]],  # D171a: the TS
             "level": level,
             "energy_type": "G_qh",
         },
     )
-    _sterics(api, [ids["H2IMes_2"], ids["C1Ph_2"]])
+    _sterics(api, [ids["H2IMes_2"], ids["C2Me_2"]])
     _notes(api, ids, turnover["id"])
     api(
         "PUT",
@@ -474,20 +483,20 @@ def _analyses(api: Api, ids: dict[str, str], branch_ids: dict[str, str]) -> dict
         {
             "level": level,
             "energy_type": "G_qh",
-            "reference_id": ids["C1Ph_2"],
+            "reference_id": ids["C2Me_2"],
             "drawer": {"open": True, "tab": "profile", "profile_id": profile["id"]},
         },
     )
-    return {"paths": c1ph_paths, "reference_id": ids["C1Ph_2"]}
+    return {"paths": c2me_paths, "reference_id": ids["C2Me_2"]}
 
 
 def _notes(api: Api, ids: dict[str, str], turnover_id: str) -> None:
-    """The source and the absent IRC, floating in the space below C1Ph's 4; the turnover's
+    """The source and the absent IRC, floating in the space below C2Me's 4; the turnover's
     result below 2; and why the TS4-5 structures carry W-FREQ-NONSTAT (D85, D87)."""
     body = NOTE.format(source=SOURCE, dz=DZ, qz=QZ, disp=DISPERSION)
     api(
         "POST",
-        f"/nodes/{ids['C1Ph_4']}/notes",
+        f"/nodes/{ids['C2Me_4']}/notes",
         {
             "title": "Source",
             "body": body,
@@ -504,7 +513,7 @@ def _notes(api: Api, ids: dict[str, str], turnover_id: str) -> None:
     span = result["span"] * HARTREE_IN["kcal/mol"]
     api(
         "POST",
-        f"/nodes/{ids['C1Ph_2']}/notes",
+        f"/nodes/{ids['C2Me_2']}/notes",
         {
             "title": "Turnover",
             "body": (
@@ -520,7 +529,7 @@ def _notes(api: Api, ids: dict[str, str], turnover_id: str) -> None:
             "offset_y": 40,
         },
     )
-    for key in ("H2IMes_TS4-5", "C1Ph_TS4-5_A", "C1Ph_TS4-5_B"):
+    for key in ("H2IMes_TS4-5", "C2Me_TS4-5_A", "C2Me_TS4-5_B"):
         api(
             "POST",
             f"/nodes/{ids[key]}/notes",
@@ -566,7 +575,7 @@ def _sterics(api: Api, node_ids: list[str]) -> None:
     """%V_bur and steric maps of the two carbenes at the methylidene 2 (D81), SambVca's
     defaults: a 3.5 Å sphere, Bondi radii × 1.17, no hydrogens."""
     atoms = {i: ligand_atoms(api("GET", f"/nodes/{i}")["xyz"]) for i in node_ids}
-    profile = api("POST", "/steric-profiles", {"name": "H2IMes and C1Ph at the methylidene 2"})
+    profile = api("POST", "/steric-profiles", {"name": "H2IMes and C2Me at the methylidene 2"})
     api("PATCH", f"/steric-profiles/{profile['id']}", {"atoms": atoms})
     api("POST", f"/steric-profiles/{profile['id']}/compute", {"node_ids": node_ids, "maps": True})
 

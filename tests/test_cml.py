@@ -170,12 +170,12 @@ def test_import_a_ts_and_its_single_points(open_client):
     assert plan["program"] == "Gaussian"
     assert plan["chosen_step"] == 6
     assert {n["kind"] for n in plan["names"]} == {"basis"}
-    result = commit(open_client, plan, **named(plan), label="TS2'-2 C1Ph", role="transition_state")
+    result = commit(open_client, plan, **named(plan), label="TS2'-2 C2Me", role="transition_state")
     node_id = result["node_id"]
     calcs = calculations(open_client, node_id)
     assert [c["type"] for c in calcs][-2:] == ["ts_optimization", "frequency"]
     assert calcs[-1]["composite_label"] == "Gaussian PBEPBE/modDZ IEFPCM(chloroform)"
-    assert node(open_client, node_id)["label"] == "TS2'-2 C1Ph"
+    assert node(open_client, node_id)["label"] == "TS2'-2 C2Me"
     # The step movie reads the stored copy again: the first and the final structure.
     response = open_client.get(f"/api/calculations/{calcs[-2]['id']}/steps")
     assert response.status_code == 200, response.text

@@ -24,6 +24,10 @@ artifacts and publishes nothing.
   and reads the coordinates straight from the file into planned nodes that say where they come
   from, so Claude never copies a number. Word files must be saved as PDF first. Pull and
   restart.
+- The showcase demo named its CAAC catalyst C1Ph, but the published files it is built from are the
+  paper's C2Me; its labels now say C2Me. The structures and energies were right and are unchanged.
+  A demo built before keeps the old labels: build it again in a new folder (nothing is
+  downloaded twice).
 - The app says when a Saga minimum became another structure (D342). It compares the bonds with the
   geometry the work started from and names those that formed or broke, with both lengths, in the
   check, the calculation's notes and what Claude is told; Claude then compares it with the nodes

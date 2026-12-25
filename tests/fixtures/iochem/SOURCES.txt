@@ -12,7 +12,7 @@ https://creativecommons.org/licenses/by/4.0/
 The files are unchanged; only their names differ.
 
 File                                   Item (https://iochem-bd.bsc.es/browse/handle/...)
-ts2prime-2_caac1_opt-freq.cml          100/199926  GeomOpt_PBEPBE, TS2'-2, CAAC1 (C1Ph)
+ts2prime-2_caac1_opt-freq.cml          100/199926  GeomOpt_PBEPBE, TS2'-2, CAAC1 (C2Me)
 ts2prime-2_caac1_sp-pbe-d3mbj.cml      100/199841  SP_PBEPBE_GD3MBJ_CHCl3, same structure
 ts2prime-2_caac1_sp-m06l-d3.cml        100/199759  SP_M06L_GD3_CHCl3, same structure
 ethylene_opt-freq.cml                  100/200014  GeomOpt_PBEPBE, ethylene
