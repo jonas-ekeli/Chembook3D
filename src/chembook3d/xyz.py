@@ -44,7 +44,7 @@ class XyzParseError(ValueError):
 
 def _element(token: str) -> str | None:
     """Accept element symbols in any case, or atomic numbers as Gaussian writes them."""
-    if token.isdigit():
+    if token.isdecimal():
         return _BY_NUMBER.get(int(token))
     return _BY_UPPER.get(token.upper())
 

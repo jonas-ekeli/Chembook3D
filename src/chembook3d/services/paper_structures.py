@@ -1,7 +1,8 @@
 """The coordinate sets printed in a paper, its supporting information or a text file (D343,
-A243): found by the app, so that Claude never copies coordinates. A set is a run of coordinate
-lines (`services/paper_lines.py`); what is printed above it says what it is. Page headers and
-footers between its lines are passed over. Nothing is written anywhere.
+A243, D346): found by the app, so that Claude never copies coordinates. A set is a run of
+coordinate lines (`services/paper_lines.py`); what is printed above it says what it is. Page
+headers and footers between its lines are passed over (`services/paper_pages.py`). A set that
+may be wrong or incomplete says so (`services/paper_doubts.py`). Nothing is written anywhere.
 
 The last few files read are kept, by path, size and time of change, as listing a file's sets and
 making nodes of them read the same file."""
@@ -9,34 +10,43 @@ making nodes of them read the same file."""
 import hashlib
 import re
 import threading
-from collections import Counter, OrderedDict
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import numpy as np
-
 from chembook3d import xyz
-from chembook3d.services import inspection, pdfs
-from chembook3d.services.paper_lines import Coordinate, coordinate
+from chembook3d.services import inspection, paper_doubts, pdfs
+from chembook3d.services.paper_doubts import Nearest
+from chembook3d.services.paper_lines import (
+    PLAIN_MINUS,
+    Coordinate,
+    coordinate,
+    ends_with_atom,
+    looks_like_atom,
+)
+from chembook3d.services.paper_pages import EDGE_LINES, PAGE_LABEL, without_furniture
 from chembook3d.services.records import RecordError
 
 HEADING_LINES = 6
 MAX_HEADING = 200  # characters of one heading line
+MAX_LINE = 500  # characters of any line that are read: an atom's line is never longer
 COUNT_WITHIN = 3  # heading lines above the atoms in which a declared atom count is looked for
 MAX_GAP = 5  # unrecognised lines a set short of its declared count may be interrupted by
-EDGE_LINES = 3  # lines at the top and foot of a page that may be its header or footer
-SAME_OFFSET_PAGES = 3  # pages whose bare numbers must agree to be read as page numbers
-OVERLAP = 0.5  # Å: two atoms closer than this cannot be
-ALONE = 4.0  # Å: an atom farther than this from every other is suspect
+MAX_NAME = 60  # characters of a line below the last set that may be a name
 FRACTIONAL = 1.5  # coordinates within this, with atoms overlapping: a cell's fractions
 PER_ANSWER = 60  # sets
 ANSWER_CHARS = 30_000
 CACHED_FILES = 4
 
-_PAGE_LABEL = re.compile(r"(?:S|SI|Page)\s*-?\s*\d+(?:\s+of\s+\d+)?", re.IGNORECASE)
-_CHARGE_MULTIPLICITY = re.compile(r"(-?\d{1,2})\s+([1-9])")
-_CHARGE = re.compile(r"\bcharge\s*[=:]?\s*([+-]?\d+)", re.IGNORECASE)
-_MULTIPLICITY = re.compile(r"\bmultiplicity\s*[=:]?\s*(\d+)", re.IGNORECASE)
+_COUNT = re.compile(r"[0-9]{1,6}")
+_MINUS = str.maketrans(dict.fromkeys(PLAIN_MINUS, "-"))
+_CHARGE_MULTIPLICITY = re.compile(r"([+-]?\d{1,2})\s+([1-9])")
+# "charge = -1", "charge: 1-"; not the 0 of a partial charge 0.35.
+_CHARGE = re.compile(
+    r"\bcharge\s*[=:]?\s*(?:(\d{1,3})\s?([+-])(?!\s*\d)|([+-]?\d{1,3})(?![\d]|[.,]\d))",
+    re.IGNORECASE,
+)
+_MULTIPLICITY = re.compile(r"\bmultiplicity\s*[=:]?\s*(\d{1,2})(?![\d]|[.,]\d)", re.IGNORECASE)
 _FORMULA = re.compile(r"(?:[A-Z][a-z]?\d*){2,}[+-]?")
 _ENERGY_TAIL = re.compile(
     r"[,;]?\s*(?:(?<![\w-])(?:E|G|H|ZPE|SCF)(?:\([^)]*\))?\s*(?:[=:]|-?\d+[.,]\d{3})"
@@ -46,7 +56,22 @@ _ENERGY_TAIL = re.compile(
 )
 _LONG_NUMBER = re.compile(r"-?\d+[.,]\d{4,}(?:\s*(?:hartrees?|a\.?u\.?|Eh)\b)?", re.IGNORECASE)
 _FREQUENCY = re.compile(r"\(?\s*-?\d+(?:\.\d+)?\s*i\s*cm.*$")  # a TS's "(275.02i cm-1)"
-_NO_LABEL = re.compile(r"(?:END|ENDMDL|REMARK\b.*|CONECT\b.*|MODEL\b.*|[-=_*#\s]+)")
+_NO_LABEL = re.compile(r"(?:END|TER\b.*|ENDMDL|REMARK\b.*|CONECT\b.*|MODEL\b.*|[-=_*#.\s]+)")
+# A line of an output's energies, "Thermal correction to Enthalpy= 0.71" or "G (M06) = -886.1".
+_QUANTITY = re.compile(
+    r"(?:zero[- ]point|thermal|sum of electronic|electronic|solvent|solvation|enthalpy|entropy"
+    r"|(?:gibbs )?free energy|imaginary|[EGH]\s*\()[^=:]*[=:]\s*[+-]?\d.*",
+    re.IGNORECASE,
+)
+# A table's heading: "Center Atomic Atomic Coordinates (Angstroms)", "Atom X Y Z".
+_COLUMN = r"(?:atoms?|atomic|cent(?:er|re)|number|no\.?|type|tag|symbol|element|coordinates"
+_COLUMN += r"|\(?(?:angstroms?|Å)\)?|[xyz](?:\s*[/(]\s*(?:Å|angstroms?)\)?)?)"
+_COLUMNS = re.compile(rf"{_COLUMN}(?:\s+{_COLUMN})+", re.IGNORECASE)
+_CONTINUED = re.compile(r"\bcont(?:inued|['’.]?d)\b", re.IGNORECASE)
+_GENERAL = re.compile(  # what may stand above the first set without naming it
+    r"coordinates|geometr|optimi[sz]ed|structures|supporting|supplementary|computational|\bxyz\b",
+    re.IGNORECASE,
+)
 
 
 class PaperFailed(RecordError):
@@ -87,28 +112,30 @@ class _Line:
     found: Coordinate | None
 
 
-# ---------- the lines of the file, without page headers and footers ----------
+@dataclass
+class _Run:
+    """The coordinate lines of one set."""
+
+    rows: list[_Line]
+    end: int  # the line after it
+    declared: int | None
+    interrupted: bool = False  # unrecognised lines stood among them
+    repeats: bool = False  # sets of the declared count follow with nothing between
+
+    @property
+    def found(self) -> list[Coordinate]:
+        return [row.found for row in self.rows]
+
+    @property
+    def atoms(self) -> list[xyz.Atom]:
+        return [row.found.atom for row in self.rows]
+
+    @property
+    def complete(self) -> bool:
+        return self.declared == len(self.rows)
 
 
-def _edges(page: list[str]) -> list[int]:
-    """Where the top and foot lines of a page are, blank lines left out."""
-    filled = [n for n, line in enumerate(page) if line.strip()]
-    return sorted(set(filled[:EDGE_LINES] + filled[-EDGE_LINES:]))
-
-
-def _number_offset(pages: list[list[str]]) -> int | None:
-    """What the bare numbers at the pages' tops or feet differ from their page by, when enough
-    pages agree: then they are page numbers."""
-    offsets: Counter[int] = Counter()
-    for number, page in enumerate(pages, start=1):
-        filled = [line.strip() for line in page if line.strip()]
-        offsets.update({int(t) - number for t in filled[:1] + filled[-1:] if t.isdigit()})
-    common = offsets.most_common(1)
-    return common[0][0] if common and common[0][1] >= SAME_OFFSET_PAGES else None
-
-
-def _shape(text: str) -> str:
-    return re.sub(r"\d+", "#", text.strip())
+# ---------- the lines of the file ----------
 
 
 def _is_formula(text: str) -> bool:
@@ -118,60 +145,50 @@ def _is_formula(text: str) -> bool:
     return all(symbol in xyz.ELEMENTS for symbol in re.findall(r"[A-Z][a-z]?", text))
 
 
-def _could_be_title(text: str) -> bool:
-    text = text.strip()
-    return not (
-        text.isdigit()
-        or coordinate(text)
-        or _is_formula(text)
-        or _CHARGE_MULTIPLICITY.fullmatch(text)
+def _count(text: str) -> int | None:
+    return int(text) if _COUNT.fullmatch(text) else None
+
+
+def _states_charge(line: str) -> bool:
+    text = line.strip().translate(_MINUS)
+    return bool(
+        _CHARGE_MULTIPLICITY.fullmatch(text) or _CHARGE.match(text) or _MULTIPLICITY.match(text)
     )
 
 
-def _running_titles(pages: list[list[str]]) -> set[str]:
-    """The lines, numbers apart, that stand at the top or foot of half of the pages."""
-    seen: Counter[str] = Counter()
-    for page in pages:
-        seen.update({_shape(page[n]) for n in _edges(page) if _could_be_title(page[n])})
-    needed = max(SAME_OFFSET_PAGES, len(pages) // 2)
-    return {shape for shape, count in seen.items() if count >= needed}
+def _never_furniture(line: str) -> bool:
+    """A line that says something about a set, though it be the same on every page. (A bare
+    number that follows the page number is left out all the same.)"""
+    if _count(line) is not None or coordinate(line) or _is_formula(line):
+        return True
+    return _states_charge(line)
 
 
-def _without_furniture(pages: list[list[str]]) -> list[list[str]]:
-    """The pages without their page numbers, running titles and outer blank lines."""
-    offset, titles = _number_offset(pages), _running_titles(pages)
-    cleaned = []
-    for number, page in enumerate(pages, start=1):
-        edges = _edges(page)
-        outer = {edges[0], edges[-1]} if edges else set()
-        furniture = {
-            n
-            for n in edges
-            if _PAGE_LABEL.fullmatch(page[n].strip())
-            or _shape(page[n]) in titles
-            or (n in outer and offset is not None and page[n].strip() == str(number + offset))
-        }
-        kept = [line for n, line in enumerate(page) if n not in furniture]
-        cleaned.append("\n".join(kept).strip("\n").split("\n"))
-    return cleaned
+def _rejoined(page: list[str]) -> list[str]:
+    """The page with an atom line put together again where it was broken after a minus sign."""
+    lines: list[str] = []
+    for text in page:
+        whole = f"{lines[-1]}{text.strip()}" if lines else ""
+        broken = whole and len(text.split()) == 1 and not coordinate(lines[-1])
+        if broken and lines[-1].translate(_MINUS).endswith(" -") and coordinate(whole):
+            lines[-1] = whole
+        else:
+            lines.append(text.strip())
+    return lines
 
 
-def _lines(pages: list[list[str]], numbered: bool) -> list[_Line]:
+def _lines(pages: list[str], numbered: bool) -> list[_Line]:
+    split = [[line[:MAX_LINE] for line in page.splitlines()] for page in pages]
+    if numbered:
+        split = without_furniture(split, _never_furniture)
     return [
-        _Line(number if numbered else None, text.strip(), coordinate(text))
-        for number, page in enumerate(pages, start=1)
-        for text in page
+        _Line(number if numbered else None, text, coordinate(text))
+        for number, page in enumerate(split, start=1)
+        for text in _rejoined(page)
     ]
 
 
 # ---------- the runs of coordinate lines ----------
-
-
-def _declared_count(heading: list[str]) -> int | None:
-    for text in reversed(heading[-COUNT_WITHIN:]):
-        if text.isdigit() and 0 < int(text) <= 100_000:
-            return int(text)
-    return None
 
 
 def _run_length(lines: list[_Line], start: int) -> int:
@@ -182,10 +199,50 @@ def _run_length(lines: list[_Line], start: int) -> int:
     return end - start
 
 
-def _restarted(before: Coordinate, after: Coordinate) -> bool:
+def _declared_count(heading: list[str], lines: list[_Line], start: int) -> int | None:
+    """The atom count printed above the coordinate lines from `start` on: a number that agrees
+    with how many follow each other, else the nearest one."""
+    counts = [_count(text) for text in reversed(heading[-COUNT_WITHIN:])]
+    counts = [count for count in counts if count]
+    if not counts:
+        return None
+    following = _run_length(lines, start)
+    return following if following in counts else counts[0]
+
+
+def _restarted(rows: list[_Line], after: Coordinate) -> bool:
+    """Whether the atom numbers begin again, as another set's do. Numbers in the labels also
+    begin again per element (C1 C2 H1 H2)."""
+    first, before = rows[0].found, rows[-1].found
     if before.serial is None or after.serial is None:
         return False
-    return after.serial == 1 and before.serial >= 1
+    if after.serial > 1 or after.serial > before.serial:
+        return False
+    if not after.in_label:
+        return True
+    if (after.serial, after.atom.element) == (first.serial, first.atom.element):
+        return True
+    counted_on = all(row.found.serial == n for n, row in enumerate(rows, start=1))
+    return counted_on and any(row.found.atom.element != first.atom.element for row in rows)
+
+
+def _new_page(rows: list[_Line], line: _Line) -> bool:
+    return line.page is not None and rows[-1].page != line.page
+
+
+def _overlaps(rows: list[_Line], following: list[_Line]) -> bool:
+    apart = paper_doubts.closest(
+        [row.found.atom for row in rows], [row.found.atom for row in following]
+    )
+    return apart is not None and apart < paper_doubts.OVERLAP
+
+
+def _begins_on_page(rows: list[_Line], lines: list[_Line], n: int) -> bool:
+    """Whether the atoms at the top of a new page are another set: they lie on those before."""
+    end = n
+    while end < len(lines) and lines[end].found and lines[end].page == lines[n].page:
+        end += 1
+    return _overlaps(rows, lines[n:end])
 
 
 def _resumes_at(lines: list[_Line], start: int, missing: int) -> int | None:
@@ -197,36 +254,55 @@ def _resumes_at(lines: list[_Line], start: int, missing: int) -> int | None:
         if line.found:
             return n if _run_length(lines, n) <= missing else None
         passed += bool(line.text)
-        if line.text.isdigit() or passed > MAX_GAP:
+        if _count(line.text) is not None or passed > MAX_GAP:
             return None
     return None
 
 
-def _run(lines: list[_Line], start: int, declared: int | None) -> tuple[list[_Line], int, bool]:
-    """The coordinate lines of the set that begins at `start`, where the reading goes on, and
-    whether unrecognised lines stood among them."""
-    atoms, n, interrupted = [lines[start]], start + 1, False
-    while n < len(lines):
-        line = lines[n]
-        # A second set may follow with nothing in between: at least as long as the first.
-        full = declared is not None and len(atoms) == declared
-        if full and (not line.found or _run_length(lines, n) >= declared):
+def _uncounted(lines: list[_Line], start: int, declared: int | None = None) -> _Run:
+    """The set that begins at `start` when no count says where it ends: at the first other
+    line, where the atom numbers begin again, or where a page begins another set."""
+    rows, n = [lines[start]], start + 1
+    while n < len(lines) and lines[n].found:
+        if _restarted(rows, lines[n].found):
             break
-        if line.found:
-            if declared is None and _restarted(atoms[-1].found, line.found):
-                break
-            atoms.append(line)
+        if _new_page(rows, lines[n]) and _begins_on_page(rows, lines, n):
+            break
+        rows.append(lines[n])
+        n += 1
+    return _Run(rows, n, declared)
+
+
+def _repeats(rows: list[_Line], lines: list[_Line], n: int) -> bool:
+    """Whether the lines that go on after the declared count are more sets of that count: a
+    multiple of it, the next lying on this one. Else the number was no atom count."""
+    count = len(rows)
+    if count < 2 or _run_length(lines, n) % count:
+        return False
+    return _overlaps(rows, lines[n : n + count])
+
+
+def _run(lines: list[_Line], start: int, declared: int | None, repeating: bool) -> _Run:
+    """The set that begins at `start`. `repeating`: it follows one of the same count directly."""
+    if declared is None:
+        return _uncounted(lines, start)
+    rows, n, interrupted = [lines[start]], start + 1, False
+    while n < len(lines) and len(rows) < declared:
+        if lines[n].found:
+            rows.append(lines[n])
             n += 1
-        elif declared is None or len(atoms) >= declared:
-            break
-        elif not line.text:
+        elif not lines[n].text:
             n += 1
         else:
-            resume = _resumes_at(lines, n, declared - len(atoms))
+            resume = _resumes_at(lines, n, declared - len(rows))
             if resume is None:
                 break
             n, interrupted = resume, True
-    return atoms, n, interrupted
+    if len(rows) == declared and n < len(lines) and lines[n].found:
+        if not repeating and not _repeats(rows, lines, n):
+            return _uncounted(lines, start, declared)
+        return _Run(rows, n, declared, interrupted, repeats=True)
+    return _Run(rows, n, declared, interrupted)
 
 
 # ---------- what a set is ----------
@@ -234,131 +310,198 @@ def _run(lines: list[_Line], start: int, declared: int | None) -> tuple[list[_Li
 
 def _label_of(line: str) -> str:
     """The line as a label, or "" when it says something else: a count, a charge, a formula,
-    an energy."""
+    an energy, a table's heading, an atom."""
     text = line.strip()
-    if text.isdigit() or _CHARGE_MULTIPLICITY.fullmatch(text) or _NO_LABEL.fullmatch(text):
+    if text.isdecimal() or _states_charge(text) or _is_formula(text) or looks_like_atom(text):
         return ""
-    if _CHARGE.match(text) or _MULTIPLICITY.match(text):
+    if any(p.fullmatch(text) for p in (_NO_LABEL, _QUANTITY, _COLUMNS)) or _CONTINUED.search(text):
         return ""
-    if _is_formula(text):
-        return ""
+    if ends_with_atom(text):
+        text = " ".join(text.split()[:-4])
     text = _LONG_NUMBER.sub("", _FREQUENCY.sub("", _ENERGY_TAIL.sub("", text)))
     text = re.sub(r"^TITLE\s+|\.pdb$", "", text.strip(" ,;:="))
     return text if any(c.isalpha() for c in text) else ""
 
 
+def _label(heading: list[str]) -> str:
+    """The nearest line above that names the set, else the formula printed there. A bare number
+    names it when it stands too far above for an atom count: a compound's."""
+    formula = ""
+    for above, line in enumerate(reversed(heading), start=1):
+        label = _label_of(line)
+        if label:
+            return label
+        if above > COUNT_WITHIN and _count(line) is not None:
+            return line
+        if coordinate(line):  # a single atom, whose name is what stands above it
+            break
+        formula = formula or (line if above <= HEADING_LINES and _is_formula(line) else "")
+    return formula
+
+
+def _title_between(heading: list[str], new_page: bool) -> str | None:
+    """What names a set that follows another: None when no line does, "" when that is not
+    certain: a few lines at a page break may be a header or footer."""
+    label = _label(heading)
+    if label and new_page and len(heading) <= EDGE_LINES:
+        return ""
+    return label or None
+
+
+def _charge_in(line: str) -> int | None:
+    found = _CHARGE.search(line)
+    if found is None:
+        return None
+    if found.group(1):  # as printed on a formula: "1-", "2+"
+        return int(found.group(2) + found.group(1))
+    return int(found.group(3))
+
+
 def _charge_and_multiplicity(heading: list[str]) -> tuple[int | None, int | None]:
-    """As printed above the set: a line '0 1', or 'Charge = 0 Multiplicity = 1'."""
+    """As printed just above the set: a line '0 1', or 'Charge = 0 Multiplicity = 1'."""
     charge = multiplicity = None
-    for line in heading:
-        pair = _CHARGE_MULTIPLICITY.fullmatch(line.strip())
+    for line in heading[-HEADING_LINES:]:
+        line = line.strip().translate(_MINUS)
+        pair = _CHARGE_MULTIPLICITY.fullmatch(line)
         if pair:
             charge, multiplicity = int(pair.group(1)), int(pair.group(2))
-        found = _CHARGE.search(line)
-        if found:
-            charge = int(found.group(1))
+        found = _charge_in(line)
+        if found is not None:
+            charge = found
         found = _MULTIPLICITY.search(line)
         if found:
             multiplicity = int(found.group(1))
     return charge, multiplicity
 
 
-def _nearest(atoms: list[xyz.Atom]) -> tuple[np.ndarray, np.ndarray]:
-    """Each atom's nearest other atom and how far it is, a block of atoms at a time."""
-    points = np.array([(a.x, a.y, a.z) for a in atoms])
-    partners = np.zeros(len(atoms), dtype=int)
-    distances = np.zeros(len(atoms))
-    for start in range(0, len(atoms), 500):
-        block = points[start : start + 500]
-        apart = np.linalg.norm(block[:, None, :] - points[None, :, :], axis=2)
-        rows = np.arange(len(block))
-        apart[rows, rows + start] = np.inf
-        partners[start : start + 500] = apart.argmin(axis=1)
-        distances[start : start + 500] = apart.min(axis=1)
-    return partners, distances
+def _lost_above(heading: list[str]) -> str | None:
+    """The nearest line above that looks like an atom of the set, with no title between them:
+    energies between may be a page's text in another order."""
+    for text in reversed(heading):
+        if looks_like_atom(text) or ends_with_atom(text):
+            return text
+        if _label_of(text) or _is_formula(text):
+            return None
+    return None
 
 
-def _geometry_doubts(atoms: list[xyz.Atom]) -> list[str]:
-    if len(atoms) < 2:
-        return []
-    partners, distances = _nearest(atoms)
-    doubts = []
-    closest = int(distances.argmin())
-    if distances[closest] < OVERLAP:
-        doubts.append(
-            f"Atoms {closest + 1} and {partners[closest] + 1} are {distances[closest]:.2f} Å "
-            "apart: a sign or digit may be lost in the text."
-        )
-    farthest = int(distances.argmax())
-    if distances[farthest] > ALONE:
-        doubts.append(
-            f"Atom {farthest + 1} ({atoms[farthest].element}) is {distances[farthest]:.1f} Å "
-            "from every other atom: a sign or digit may be lost in the text."
-        )
-    return doubts
+def _lost_below(lines: list[_Line], run: _Run) -> str | None:
+    """The first line after the set, when it looks like an atom of it."""
+    n = run.end
+    while n < len(lines) and not lines[n].text:
+        n += 1
+    if n == len(lines) or lines[n].found:
+        return None
+    return lines[n].text if looks_like_atom(lines[n].text) else None
 
 
-def _doubts(atoms: list[xyz.Atom], declared: int | None, interrupted: bool) -> list[str]:
-    doubts = []
-    if declared is not None and declared != len(atoms):
-        doubts.append(f"The file says {declared} atoms above it; {len(atoms)} were read.")
-    if interrupted:
+def _doubts(
+    run: _Run, heading: list[str], nearest: Nearest | None, lines: list[_Line]
+) -> list[str]:
+    """Every doubt about the set by itself. One that has the atoms its count says misses none."""
+    doubts, found = [], run.found
+    if run.declared is not None and not run.complete:
+        doubts.append(f"The file says {run.declared} atoms above it; {len(run.rows)} were read.")
+    if run.interrupted:
         doubts.append(
             "Lines the app does not read as atoms stand inside the set: check on the page "
             "that none of them is one."
         )
-    return doubts + _geometry_doubts(atoms)
+    if not run.complete:
+        doubts += paper_doubts.of_lost_line(_lost_above(heading), "above")
+        doubts += paper_doubts.of_lost_line(_lost_below(lines, run), "below")
+        doubts += paper_doubts.of_numbering(found)
+        doubts += paper_doubts.of_page_breaks(found, [row.page for row in run.rows])
+    doubts += paper_doubts.of_names(found)
+    return doubts + paper_doubts.of_geometry(run.atoms, heading[-HEADING_LINES:], nearest)
 
 
-def _is_fractional(atoms: list[xyz.Atom]) -> bool:
+def _is_fractional(atoms: list[xyz.Atom], nearest: Nearest | None) -> bool:
     """Fractional coordinates of a crystal's table, printed without uncertainties."""
     largest = max(max(abs(a.x), abs(a.y), abs(a.z)) for a in atoms)
-    return len(atoms) > 4 and largest <= FRACTIONAL and _nearest(atoms)[1].min() < OVERLAP
+    if len(atoms) <= 4 or largest > FRACTIONAL or nearest is None:
+        return False
+    return nearest[1].min() < paper_doubts.OVERLAP
 
 
-def _make_set(
-    number: int, rows: list[_Line], heading: list[str], declared: int | None, interrupted: bool
-) -> CoordinateSet:
-    atoms = [row.found.atom for row in rows]
+def _make_set(number: int, run: _Run, heading: list[str], doubts: list[str]) -> CoordinateSet:
     charge, multiplicity = _charge_and_multiplicity(heading)
-    found = CoordinateSet(
+    return CoordinateSet(
         number=number,
-        atoms=atoms,
-        heading=[line[:MAX_HEADING] for line in heading[-HEADING_LINES:]],
-        page=rows[0].page,
-        last_page=rows[-1].page,
-        declared_atoms=declared,
-        doubts=_doubts(atoms, declared, interrupted),
+        atoms=run.atoms,
+        heading=heading[-HEADING_LINES:],
+        page=run.rows[0].page,
+        last_page=run.rows[-1].page,
+        declared_atoms=run.declared,
+        doubts=doubts,
+        label=_label(heading),
         charge=charge,
         multiplicity=multiplicity,
     )
-    labels = (_label_of(line) for line in reversed(heading))
-    found.label = next((label for label in labels if label), "")[:MAX_HEADING]
-    return found
 
 
-def find_sets(pages: list[str], numbered: bool) -> list[CoordinateSet]:
-    """The coordinate sets in the pages' text. `numbered`: the pages are a PDF's."""
-    split = [page.splitlines() for page in pages]
-    lines = _lines(_without_furniture(split) if numbered else split, numbered)
+def _doubt_as_one(sets: list[CoordinateSet], before: _Run, run: _Run, heading: list[str]) -> None:
+    """Doubts the last two sets when they may be one structure."""
+    if before.complete or run.complete:
+        return
+    first, second = sets[-2:]
+    new_page = second.page is not None and second.page > first.last_page
+    title = _title_between(heading, new_page)
+    why = paper_doubts.one_structure(before.found, run.found, heading, title, new_page)
+    if why:
+        first.doubts.append(f"It may go on in set {second.number}: {why}.")
+        second.doubts.append(f"It may be the rest of set {first.number}: {why}.")
+
+
+def _scan(pages: list[str], numbered: bool) -> tuple[list[CoordinateSet], list[str]]:
+    """The coordinate sets, and the lines after the last."""
+    lines = _lines(pages, numbered)
     sets: list[CoordinateSet] = []
     heading: list[str] = []
+    before: _Run | None = None
     n = 0
     while n < len(lines):
         if not lines[n].found:
             if lines[n].text:
-                heading.append(lines[n].text)
+                heading.append(lines[n].text[:MAX_HEADING])
             n += 1
             continue
-        declared = _declared_count(heading)
-        rows, n, interrupted = _run(lines, n, declared)
-        lone = len(rows) < 2 and declared != 1
-        if lone or _is_fractional([row.found.atom for row in rows]):
-            heading.extend(row.text for row in rows)
+        repeating = before is not None and before.repeats and not heading
+        declared = before.declared if repeating else _declared_count(heading, lines, n)
+        run = _run(lines, n, declared, repeating)
+        n = run.end
+        nearest = paper_doubts.nearest(run.atoms)
+        lone = len(run.rows) < 2 and declared != 1
+        if lone or _is_fractional(run.atoms, nearest):
+            heading.extend(row.text[:MAX_HEADING] for row in run.rows)
             continue
-        sets.append(_make_set(len(sets) + 1, rows, heading, declared, interrupted))
-        heading = []
-    return sets
+        sets.append(_make_set(len(sets) + 1, run, heading, _doubts(run, heading, nearest, lines)))
+        if before is not None:
+            _doubt_as_one(sets, before, run, heading)
+        before, heading = run, []
+    return sets, heading
+
+
+def find_sets(pages: list[str], numbered: bool) -> list[CoordinateSet]:
+    """The coordinate sets in the pages' text. `numbered`: the pages are a PDF's."""
+    return _scan(pages, numbered)[0]
+
+
+def _titles_below(sets: list[CoordinateSet], after: list[str]) -> list[str]:
+    """A note when the names seem to stand below their sets, so that every label is the one of
+    the set before: a name follows the last set, and only general text stands above the first."""
+    if len(sets) < 2 or not after or len(after) > EDGE_LINES or PAGE_LABEL.fullmatch(after[0]):
+        return []
+    first, second = sets[0].label, sets[1].label
+    general = not first or (_GENERAL.search(first) is not None and first != second)
+    name = _label_of(after[0])
+    if not general or not second or not name or len(name) > MAX_NAME:
+        return []
+    return [
+        f"The names may stand below their coordinates in this file (“{name}” follows the last "
+        "set, and only general text stands above the first). Then every label here belongs to "
+        "the set before it: compare formula and label for at least two sets."
+    ]
 
 
 # ---------- reading the file ----------
@@ -403,19 +546,21 @@ def _parse(path: Path) -> PaperFile:
     digest = hashlib.sha256(data).hexdigest()
     if pdfs.is_pdf(path):
         pages = pdfs.page_texts(path)
-        sets = find_sets([text for text, _ in pages], numbered=True)
-        return PaperFile(path.name, digest, len(pages), sets, _text_notes(pages, sets))
+        sets, after = _scan([text for text, _ in pages], numbered=True)
+        notes = _text_notes(pages, sets) + _titles_below(sets, after)
+        return PaperFile(path.name, digest, len(pages), sets, notes)
     try:
         text = inspection.read_text_of(path)
     except inspection.InspectFailed as exc:
         raise PaperFailed(str(exc)) from exc
-    sets = find_sets([text], numbered=False)
-    notes = [] if sets else ["No coordinate sets were found in this file."]
+    sets, after = _scan([text], numbered=False)
+    notes = _titles_below(sets, after) if sets else ["No coordinate sets were found in this file."]
     return PaperFile(path.name, digest, None, sets, notes)
 
 
 def read(path: Path) -> PaperFile:
-    """The file's coordinate sets; a file read before and unchanged is not read again."""
+    """The file's coordinate sets; a file read before and unchanged is not read again. The file
+    is read without the lock, so that a long one holds up no other."""
     if not path.is_file():
         raise PaperFailed(f"{path} is not a file")
     _refuse_packed(path)
@@ -425,8 +570,10 @@ def read(path: Path) -> PaperFile:
     key = (str(path), stat.st_size, stat.st_mtime_ns)
     with _cache_lock:
         found = _cache.get(key)
-        if found is None:
-            found = _cache[key] = _parse(path)
+    if found is None:
+        found = _parse(path)
+    with _cache_lock:
+        _cache[key] = found
         _cache.move_to_end(key)
         while len(_cache) > CACHED_FILES:
             _cache.popitem(last=False)

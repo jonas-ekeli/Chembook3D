@@ -21,8 +21,8 @@ router = APIRouter(prefix="/api/papers")
 def _paper(path: str) -> paper_structures.PaperFile:
     try:
         local = Path(path).expanduser().resolve()
-    except OSError as exc:
-        raise HTTPException(422, f"Cannot read {path}") from exc
+    except (OSError, ValueError, RuntimeError) as exc:  # a NUL in it, "~" of an unknown user
+        raise HTTPException(422, f"Cannot read {path!r}") from exc
     if inside_config(local):  # D312b
         raise HTTPException(422, CONFIG_REFUSED)
     return paper_structures.read(local)
