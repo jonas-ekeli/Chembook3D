@@ -151,6 +151,13 @@ of the values they use:
 - **New conformer equilibrium**: populations and equilibration times between conformers (also
   **Conformer equilibrium…** on a multi-selection).
 
+**Reported by papers** lists each set of values recorded from a paper (see
+[Build a mechanism from a paper](https://github.com/jonas-ekeli/Chembook3D/blob/main/docs/user-guide.md#build-a-mechanism-from-a-paper)). Opening one shows the paper's
+values beside your own relative energies for the same species, each column headed with its level;
+choose your level and energy type above the table. The two are at different levels of theory, so
+compare the pattern, not single numbers; no difference is computed. **Export CSV** saves the
+table, and **Remove these values…** removes the set from its nodes.
+
 **Sterics.** **Compare sterics** on a selection, or in a branch's inspector, computes the buried
 volume and steric maps; **Choose its atoms…** picks the centre and the atoms left out (the other
 ligands). Settings → **Steric maps** sets the map colours.

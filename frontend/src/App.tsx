@@ -45,7 +45,7 @@ import { CanvasPane, type CanvasEnergy, type CanvasContextMenu, type TidySides }
 import { EnergyDrawer, type DrawerPath, type DrawerView } from './components/EnergyDrawer'
 import { downloadBlob, errorText } from './util'
 import { SavedPositions, withPositions } from './savedPositions'
-import { BuildMechanismDialog } from './components/BuildMechanism'
+import { BuildDialog, type BuildKind } from './components/BuildMechanism'
 import type { BuildRun } from './components/ClaudePanel'
 import { HistoryList } from './components/HistoryList'
 import { UndoImportDialog } from './components/UndoImportDialog'
@@ -1265,7 +1265,7 @@ function useFolderCreation({ dialogs, messages, identityVersion, switching }: Op
   // Tells an answer to a dialog since closed or changed.
   const createAttempt = useRef(0)
   // Set by the start page's "Build mechanism from folder…", which makes a new investigation first.
-  const buildAfterCreate = useRef(false)
+  const buildAfterCreate = useRef<BuildKind | null>(null)
 
   /** Closing the folder dialog, or moving on in it: forget the last try to create. */
   const clearCreate = () => {
@@ -1275,11 +1275,11 @@ function useFolderCreation({ dialogs, messages, identityVersion, switching }: Op
   }
   const closePicker = () => {
     clearCreate()
-    buildAfterCreate.current = false
+    buildAfterCreate.current = null
     hide('picker')
   }
-  const createThenBuild = () => {
-    buildAfterCreate.current = true
+  const createThenBuild = (kind: BuildKind) => {
+    buildAfterCreate.current = kind
     show('picker', 'create')
   }
 
@@ -1290,13 +1290,13 @@ function useFolderCreation({ dialogs, messages, identityVersion, switching }: Op
     setCreateProblem(null)
     api.createInvestigation(folder, name).then(
       (inv) => {
-        const build = attempt === createAttempt.current && buildAfterCreate.current
+        const build = attempt === createAttempt.current ? buildAfterCreate.current : null
         if (attempt === createAttempt.current) closePicker()
         // D263a: the live update may open the new investigation before this answer arrives; its
         // build dialog is still wanted then.
         if (!switching.answerStands(version, inv)) return
         switching.opened(inv)
-        if (build) show('building', true)
+        if (build) show('building', build)
       },
       async (err: unknown) => {
         // A folder that holds an investigation already can be opened instead.
@@ -2989,10 +2989,11 @@ function SideSection({ page }: { page: OpenPage }) {
         }
         build={build.buildRun?.folder === investigation.folder ? build.buildRun : null}
         onBuildTaken={() => build.setBuildRun(null)}
-        onBuildMechanism={() => show('building', true)}
+        onBuildMechanism={(kind) => show('building', kind)}
       />
       {windows.building && (
-        <BuildMechanismDialog
+        <BuildDialog
+          kind={windows.building}
           playground={investigation.playground != null}
           onCancel={() => hide('building')}
           onStart={build.startBuild}

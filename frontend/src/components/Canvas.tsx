@@ -85,6 +85,7 @@ import { useStable, useStableOptional } from '../stable'
 import type { Filters, Selection, ViewMode } from '../canvasView'
 import type { Rotation } from '../chem'
 import { nodeName } from '../names'
+import { paperLine } from '../reported'
 
 const NO_BRANCH = '#98a2b3'
 
@@ -139,6 +140,27 @@ function CardEnergyText({ energy, below }: { energy: CardEnergy; below: boolean 
       )}
     </span>
   )
+}
+/** D343, FR-PANEL-18: what a paper reports, on a line of its own, never as the card's energy. */
+function CardPaperLine({ node }: { node: Node }) {
+  const line = paperLine(node.reported)
+  if (!line) return null
+  return (
+    <span className="cnode-paper" title={line.title}>
+      <Icon name="book" /> {line.text}
+    </span>
+  )
+}
+/** The height `CardPaperLine` adds to a card. */
+const PAPER_LINE = 18
+/** A group's grid cell: taller when a member's card has the paper line. */
+function memberCell(mode: ViewMode, members: (Node | undefined)[]) {
+  const cell = MEMBER_CELL[mode]
+  const paper = members.some((member) => member?.reported?.length)
+  return paper ? { w: cell.w, h: cell.h + PAPER_LINE } : cell
+}
+function cardHeightOf(mode: ViewMode, node: Node): number {
+  return CARD_HEIGHT[mode] + (node.reported?.length ? PAPER_LINE : 0)
 }
 const GROUP_HEADER = 48
 /** D193: an expanded sub-investigation's header, the margin round its inside, and the size the
@@ -290,6 +312,7 @@ const StructureNode = memo(function StructureNode({ data, selected }: NodeProps<
         <MoleculeSketch xyz={node.xyz} rotation={node.view_rotation} width={NODE_WIDTH - 24} height={120} />
       )}
       {energy && mode === 'structure' && <CardEnergyText energy={energy} below />}
+      <CardPaperLine node={node} />
       <div className="cnode-meta">
         <span className={`status status-${node.status}`}>{STATUS_LABEL[node.status]}</span>
         {stepName && <span className="cnode-step">{stepName}</span>}
@@ -932,9 +955,9 @@ function boxesOnCanvas({ data, canvasId, expanded }: DrawInput, nodeShown: (node
 type Size = { w: number; h: number }
 
 /** How big a group is taken to be when the box around it is sized. */
-function groupSize(group: Group, { mode, expanded }: DrawInput): Size {
+function groupSize(group: Group, { mode, expanded, data }: DrawInput): Size {
   if (!expanded.has(group.id)) return { w: NODE_WIDTH + 4, h: CARD_HEIGHT[mode] }
-  const cell = MEMBER_CELL[mode]
+  const cell = memberCell(mode, data.nodes.filter((node) => node.group_id === group.id))
   const count = Math.max(1, group.member_ids.length)
   const columns = gridColumns(group.layout, count)
   return { w: columns * cell.w + 16, h: GROUP_HEADER + Math.ceil(count / columns) * cell.h + 8 }
@@ -952,7 +975,7 @@ function boxContents(
   return [
     ...input.data.nodes
       .filter((node) => (node.canvas_id ?? null) === box.id && !node.group_id && !node.on_edge && nodeShown(node))
-      .map((node) => ({ x: node.pos_x, y: node.pos_y, w: NODE_WIDTH, h: cardHeight })),
+      .map((node) => ({ x: node.pos_x, y: node.pos_y, w: NODE_WIDTH, h: cardHeightOf(input.mode, node) })),
     ...input.data.groups
       .filter((group) => (group.canvas_id ?? null) === box.id)
       .map((group) => ({ x: group.pos_x, y: group.pos_y, ...groupSize(group, input) })),
@@ -1089,7 +1112,7 @@ function populationOf({ populations }: Drawing, group: Group) {
 /** The card of a group itself: collapsed, or the box its members are drawn in. */
 function addGroupCard(drawing: Drawing, group: Group, members: Node[], shown: Node[]) {
   const { mode, nodesById, notesByNode } = drawing
-  const cell = MEMBER_CELL[mode]
+  const cell = memberCell(mode, shown)
   const open = drawing.expanded.has(group.id)
   const count = Math.max(1, shown.length)
   const columns = gridColumns(group.layout, count)
@@ -1132,7 +1155,7 @@ function addGroupCard(drawing: Drawing, group: Group, members: Node[], shown: No
  * for them. */
 function addMemberCards(drawing: Drawing, group: Group, shown: Node[]) {
   const open = drawing.expanded.has(group.id)
-  const cell = MEMBER_CELL[drawing.mode]
+  const cell = memberCell(drawing.mode, shown)
   const columns = gridColumns(group.layout, Math.max(1, shown.length))
   shown.forEach((member, index) => {
     if (!open) {

@@ -39,8 +39,14 @@ export function FileBrowser({
   onPickFolder,
   onInspect,
   matching,
+  initialPath,
+  accept,
 }: {
   onPick: (path: string) => void
+  /** The folder listed first (default: the one a file was last picked from). */
+  initialPath?: string
+  /** The files offered, by name (default: all). */
+  accept?: (name: string) => boolean
   /** D97: import every output in the folder shown. */
   onPickFolder?: (path: string) => void
   /** D123c: open files in the Inspect window instead, several as a list (D129). */
@@ -70,15 +76,17 @@ export function FileBrowser({
   }, [])
 
   useEffect(() => {
+    if (initialPath) return go(initialPath)
     api.settings().then(
       (settings) => go(settings.last_import_folder || undefined),
       () => go(),
     )
-  }, [go])
+  }, [go, initialPath])
 
   const needle = filter.trim()
   const matches = nameFilter(needle)
-  const entries = listing?.entries.filter((entry) => matches(entry.name)) ?? []
+  const offered = (entry: FolderListing['entries'][number]) => !entry.is_file || !accept || accept(entry.name)
+  const entries = listing?.entries.filter((entry) => matches(entry.name) && offered(entry)) ?? []
   // D129: the files a filter matches can be looked at one after another, as `inspect *.log` does.
   const matched = needle ? entries.filter((entry) => entry.is_file) : []
 

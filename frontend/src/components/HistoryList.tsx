@@ -1,4 +1,6 @@
 import type { GeometryRows, HistoryEntry } from '../api'
+import { reportedChange } from '../reported'
+import type { ReportedValue } from '../api'
 import { CALCULATION_TYPES, HISTORY_MOST, HISTORY_PAGE, NOTE_CORNER_LABEL, ROLES, speciesChip, STATUSES, type NoteCorner } from '../api'
 import { noteTitle } from '../notes'
 import { hartree, ranges } from '../util'
@@ -416,6 +418,7 @@ function describe(entry: HistoryEntry, names: Names): string {
     return snapshot?.label ? `Deleted “${snapshot.label}”` : 'Deleted'
   }
   const field = entry.field ?? ''
+  if (field === 'reported') return reportedChange(entry.old_value as ReportedValue[], entry.new_value as ReportedValue[])
   if (field === 'geometry') {
     if (entry.old_value == null) return `Coordinates added (${show(field, entry.new_value)})`
     if (entry.new_value == null) return `Coordinates removed (${show(field, entry.old_value)})`

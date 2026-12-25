@@ -101,6 +101,8 @@ NOT_OFFERED = re.compile(
     r"|scan-paths"
     # D343: correcting or removing what a paper reports is the person's, on the page only
     r"|reported-energies/(nodes/[^/]+/)?[^/]+"
+    # D343e: the comparison's CSV is the page's download; compare_reported_energies has the rows
+    r"|reported-energies/[^/]+/table\.csv"
     r"|presence(/.*)?|shutdown)$"  # D107: tabs coming and going, and the Shut down button
 )
 

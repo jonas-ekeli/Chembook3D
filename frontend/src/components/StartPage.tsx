@@ -4,6 +4,7 @@
 // as not found, and any row can be taken off the list (its folder is never touched). D235: each
 // investigation's playgrounds are listed under it, indented, and its menu makes a new one.
 
+import type { BuildKind } from './BuildMechanism'
 import { Fragment, type ReactNode } from 'react'
 import type { PlaygroundRow, RecentInfo, Settings } from '../api'
 import { Icon, type IconName } from '../icons'
@@ -249,8 +250,8 @@ export function StartPage({
   settings: Settings | null
   error: string | null
   onNew: () => void
-  /** D263a: "Build mechanism from folder…": a new investigation, then its start dialog. */
-  onBuild: () => void
+  /** D263a, D343: "Build mechanism from …": a new investigation, then its start dialog. */
+  onBuild: (from: BuildKind) => void
   onOpen: () => void
   onClone: () => void
   onScanEditor: () => void
@@ -302,7 +303,13 @@ export function StartPage({
           icon="spark"
           name="Build mechanism from folder…"
           description="A new investigation that Claude builds from a folder of outputs"
-          onClick={onBuild}
+          onClick={() => onBuild('folder')}
+        />
+        <Action
+          icon="book"
+          name="Build mechanism from a paper…"
+          description="A new investigation that Claude builds from a paper and its supporting information"
+          onClick={() => onBuild('paper')}
         />
         <Action icon="folder" name="Open investigation…" description="A folder on this computer" onClick={onOpen} />
         <Action icon="branch" name="Open from GitHub…" description="Clone a synced investigation" onClick={onClone} />
