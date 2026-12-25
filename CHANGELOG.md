@@ -6,6 +6,11 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- Comparing structures no longer says that a small molecule exchanged hydrogens when it bound (A246).
+  Its atoms were paired by position, so an ethylene could seem to swap hydrogens between its two
+  carbons, and a sum of species was doubted for how far apart its parts lie. When Claude records a
+  paper's energies it is also told which numbers were read off a figure and never looked for by the
+  app. Pull and restart.
 - A pathway can be built on the canvas (D344). **Build** on a pathway in the drawer, already
   pressed for one started from a node, marks its nodes and arrows and puts **+ Next** (or
   **+ Before**) on the nodes it can go on to. The **Continue with** and **Start before** buttons

@@ -256,7 +256,8 @@ def record(
     set_id: str | None = None,
 ) -> dict[str, Any]:
     """Keep a paper's values on nodes, all or nothing. With `set_id` the whole set is replaced
-    on every node, so a node left out loses its value (A243-4)."""
+    on every node, so a node left out loses its value (A243-4). `not_found`: the numbers their
+    page does not hold; `read_by_eye`: those the app did not look for at all."""
     if set_id is not None:
         get_set(session, set_id)
     set_id = set_id or new_id()
@@ -276,6 +277,7 @@ def record(
         "entries": recorded,
         "removed": removed,
         "not_found": [e for e in recorded if e["check"] == "not_in_text"],
+        "read_by_eye": [e["name"] for e in recorded if e["check"] in ("picture", "unchecked")],
     }
 
 

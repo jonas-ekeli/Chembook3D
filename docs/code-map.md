@@ -247,7 +247,7 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 
 ## Atom matching (D113, A59, D243, A176)
 
-- `services/atom_matching.py` matches the end's atoms to the start's numbering: bond graphs by the 3D view's rule, unique-surroundings anchors, growth bond by bond, Hungarian pairing by position for the rest, several starting orientations, handedness of centres; scipy.
+- `services/atom_matching.py` matches the end's atoms to the start's numbering: bond graphs by the 3D view's rule, unique-surroundings anchors, growth bond by bond, Hungarian pairing by position for the rest, several starting orientations, handedness of centres (`repair`), like atoms that took each other's place (`untangle`, A246); scipy.
 - `POST /api/atom-match` in `api/pathway.py` (MCP read tool `match_atoms`), nothing stored.
 - A181's rule lives here too: `changes` (bonds formed and broken under a map), `split_changes` (real ones, within 1.2 × in one geometry and beyond 1.5 × (`OUTER_SCALE`) in the other, and weak ones) and `real_changes`, used by merging, the duplicate check and the folder tools.
 - Saving (D243, A176): `POST /api/atom-match/save` (MCP write tool `renumber_atoms`) is `atom_matching.save_renumbered`: the end's own rows in the match's order, through `nodes.edit_in_place` (no calculations) or `nodes.derive` with the label “end (numbered as start)”. `nodes.edit_in_place` (also every in-place `set_geometry`, so Restore old value too) uses `nodes.reordering` to spot the same atoms in another order and `_renumber_atom_lists` to move the node's `AlignmentSetAtoms` and `StericProfileAtoms` numbers, keeping a current steric result current (`sterics.inputs`).

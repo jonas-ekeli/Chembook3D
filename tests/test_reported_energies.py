@@ -132,6 +132,7 @@ def test_values_are_recorded_checked_replaced_and_corrected(page, tmp_path):  # 
     )
     checks = [e["check"] for e in again["entries"]]
     assert checks == ["text", "text", "not_read", "picture"]
+    assert again["read_by_eye"] == ["TS2"] and again["not_found"] == []  # only the figure's
     assert again["entries"][1]["value"] == pytest.approx(-51.4 / 4.184)
     fewer = _ok(_record(page, [_zero(a), _value(b, "TS1", "12.3")], set_id=done["set_id"]))
     assert fewer["removed"] == 2 and _reported(page, c) == []

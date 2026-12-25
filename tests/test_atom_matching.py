@@ -8,7 +8,7 @@ import pytest
 
 from chembook3d import xyz
 from chembook3d.models import Calculation
-from chembook3d.services import atom_matching, nodes
+from chembook3d.services import atom_matching, nodes, structure_compare
 from chembook3d.services.records import RecordError
 from tests.test_overlay import xyz_text
 from tests.test_pathway import get, history, node, post
@@ -97,6 +97,30 @@ def test_a_hydrogen_moving_to_another_atom_is_found():
     assert result.mapping == truth
     assert result.formed == [(o, h)] and result.broken == [(c, h)]
     assert result.confident
+
+
+def test_a_free_ethylene_keeps_its_hydrogens_on_their_carbons():
+    # T-MAT-06: a sum's ethylene stands apart, so its atoms are paired by position; however it
+    # lies in the complex, no hydrogen may seem to have changed carbon.
+    molecule = frames(FIXTURES / "crest" / "crest_conformers.xyz")[0]
+    ethylene = [
+        ["C", 0.0, 0.0, 0.67], ["H", 0.0, 0.93, 1.24], ["H", 0.0, -0.93, 1.24],
+        ["C", 0.0, 0.0, -0.67], ["H", 0.0, 0.93, -1.24], ["H", 0.0, -0.93, -1.24],
+    ]  # fmt: skip
+    free = [[e, x + 12.0, y, z] for e, x, y, z in ethylene]
+    for seed in range(4):
+        turned, _ = scrambled(ethylene, seed)
+        centre = np.mean([row[1:] for row in turned], axis=0) - [-5.0, 3.0, 0.0]
+        bound = [[e, *map(float, np.array(at) - centre)] for e, *at in turned]
+        result = atom_matching.match([*molecule, *free], [*molecule, *bound])
+        assert result.formed == [] and result.broken == [], seed
+
+        # A sum's species stand at made-up places, so how far they moved is no doubt.
+        parts = [structure_compare.Structure(name, rows) for name, rows in
+                 (("molecule", molecule), ("ethylene", ethylene))]  # fmt: skip
+        whole = structure_compare.Structure("complex", [*molecule, *bound])
+        answer = structure_compare.compare(structure_compare.summed(parts), whole)
+        assert answer["formed"] == answer["broken"] == [] and "doubts" not in answer
 
 
 def test_the_same_numbering_is_kept_and_many_changes_are_doubtful():

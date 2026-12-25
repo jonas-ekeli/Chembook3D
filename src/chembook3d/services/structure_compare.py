@@ -825,7 +825,6 @@ class _MatchedPair:
             match = atom_matching.match(a.rows, b.rows)
         self.mapping = match.mapping
         self.renumbered = not all(i == j for i, j in enumerate(match.mapping))
-        self.doubts = match.doubts  # why the match may be wrong
 
         # The bonds that form and break from A to B, and the weak contacts that do, between
         # 1.2 × and 1.5 × the covalent radii (A181), which count as bonds only when asked for.
@@ -845,6 +844,8 @@ class _MatchedPair:
         self.apart_a = _apart(a)
         self.apart_b = _apart(b, match.mapping)
         self.is_sum = a.parts > 1 or b.parts > 1
+        # Why the match may be wrong; how far a sum's species stand apart says nothing of it.
+        self.doubts = [d for d in match.doubts if not (self.is_sum and d == match.misfit)]
         self.rmsd = None if self.is_sum else match.rmsd
 
     @property
