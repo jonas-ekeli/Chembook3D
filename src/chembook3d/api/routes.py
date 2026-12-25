@@ -184,6 +184,9 @@ class NodeOut(BaseModel):
     # D160: a free species' own concentration ({"kind": "1 M"}, {"kind": "neat", "solvent",
     # "molarity"} or {"kind": "molar", "molarity"} in mol/L); null follows the standard state
     concentration: dict[str, Any] | None = None
+    # D343c: what papers report for this node, never an energy of the app; recorded with
+    # record_reported_energies only
+    reported: list[dict[str, Any]] = []
     created_at: UtcDatetime
     updated_at: UtcDatetime
 
@@ -664,6 +667,7 @@ def _node_out(
         on_edge_only=node.on_edge_only,
         on_edge=scan_edges.on_edge(session, node),
         concentration=node.concentration,
+        reported=list(node.reported),
         created_at=node.created_at,
         updated_at=node.updated_at,
     )

@@ -173,6 +173,9 @@ class Node(Base):
     # D160: a free species' concentration ({"kind": "1 M" | "neat" | "molar", ...}, see
     # `services/concentrations.py`); None follows the investigation's standard state.
     concentration: Mapped[dict[str, Any] | None] = mapped_column(default=None)
+    # D343c: the relative energies papers report for this node, apart from its calculations; no
+    # energy of the app reads them. Entries as `services/reported_energies.py` writes them.
+    reported: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'"))
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
 

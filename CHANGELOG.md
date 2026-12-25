@@ -6,6 +6,13 @@ artifacts and publishes nothing.
 
 ## Unreleased
 
+- A node can keep the energies a paper reports for it (D343), apart from everything computed: no
+  profile, population or warning reads them. Claude records them with the citation, level, zero,
+  printed number, page and place; the app looks for each number in the text of the page named
+  and marks one it does not find, one read from a figure and one that could not be read. Claude
+  can set them beside your own relative energies at one level, without ever subtracting the two.
+  Only relative energies are kept. There is no table in the app yet. Opening an investigation
+  updates its database after backing it up.
 - Claude can make nodes of the coordinates printed in a paper or its supporting information
   (D343). The app finds every coordinate set in a PDF, XYZ or text file, with its page, the
   lines above it and any doubt (atoms missing, atoms on top of each other, a lone atom far off),

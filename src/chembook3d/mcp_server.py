@@ -164,6 +164,7 @@ Rules:
   find_paper_structures lists the sets with their doubts and create_paper_nodes makes nodes of
   them straight from the file (D343); numbers from a paper stay in notes, never as
   calculations.
+  Relative energies a paper reports go into record_reported_energies (D343).
   Check a structure read from a drawing with draw_structure (D233): draw your SMILES, compare
   it with the page, and draw the build again before saving it.
 - Crystal structures (D234): find_crystal_structures searches the open Crystallography Open

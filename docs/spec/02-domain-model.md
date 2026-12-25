@@ -41,6 +41,8 @@ Investigation
  │     ├── group: GroupNode[0..1]          (membership)
  │     ├── derived_from: Node[0..1]        (coordinate edit after calculations, D23)
  │     ├── Geometry (current, 1)
+ │     ├── reported: [energy a paper reports, with citation, level, zero, page][0..n]
+ │     │            (D343c; no calculation: no energy of the app reads it)
  │     └── Calculation[0..n]
  │            ├── LevelOfTheory (+ geometry level → composite)
  │            ├── Results (E, ZPE, H, G, T, P, frequencies, termination …)

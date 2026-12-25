@@ -1929,6 +1929,41 @@ TOOLS: list[ToolSpec] = [
         },
     ),
     T(
+        "record_reported_energies",
+        "write",
+        "POST",
+        "/api/reported-energies",
+        "Keep the relative energies a paper or its supporting information reports on the nodes "
+        "they are for (D343c). What a paper reports is never an energy of the app: no profile, "
+        "population or warning reads it. Relative values only, never absolute ones. Give each "
+        "number exactly as printed, with its page and place; say from_picture when it was read "
+        "off a figure. Never estimate a number you cannot read: give printed null and the "
+        "reason in note. Record a value on the user's own node too only when compare_structures "
+        "or group_structures shows it is the same species as the paper's. One set per "
+        "citation, quantity, level and zero. The app looks for each number in the page's text; "
+        "check again the ones in not_found. All or nothing.",
+    ),
+    T(
+        "list_reported_energies",
+        "read",
+        "GET",
+        "/api/reported-energies",
+        "The energies papers report, as recorded on nodes (D343c), grouped in sets with their "
+        "citation, level and zero, each value with its node, printed number, page and check. "
+        "They are never the app's own energies.",
+    ),
+    T(
+        "compare_reported_energies",
+        "read",
+        "GET",
+        "/api/reported-energies/{set_id}/compare",
+        "One set of reported energies beside the user's own relative energies (D343e) at one "
+        "level, each relative to the same species as zero, in kcal/mol, balanced by the free "
+        "species as on the canvas. The two are at different levels: give each with its level, "
+        "and do not subtract one from the other or put them in one profile. Changes nothing.",
+        help={"set_id": "Id of the set (list_reported_energies)."},
+    ),
+    T(
         "propose_mechanism",
         "write",
         "POST",
