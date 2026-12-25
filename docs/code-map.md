@@ -257,7 +257,7 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 
 Routes for all of these are in `api/pathway.py`.
 
-- `services/steps.py`: reaction steps; `step_of` is the step a node is in, its own or else its group's (D348, `stepOf` in `util.ts`).
+- `services/steps.py`: reaction steps.
 - `services/branches.py`: branches, lineage, split.
 - `services/transitions.py`: edges.
   - "Direct" means neither end is a TS, a group counting as one when its representative is (D53, D111).

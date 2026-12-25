@@ -136,7 +136,7 @@ _Chembook3D specification pack · v1.1 · 2026-09-29. Each requirement has a sta
 | ID | Requirement | Trace | Phase |
 |---|---|---|---|
 | FR-STEP-01 | The user can create, rename, reorder and delete reaction steps. Deleting a step unassigns its nodes. | D3, P2 | 3 |
-| FR-STEP-02 | A node may be assigned to at most one step. | P2 A group member with none of its own is in its group's (D348). | 3 |
+| FR-STEP-02 | A node may be assigned to at most one step. | P2 | 3 |
 | FR-STEP-03 | Each step has notes. | D45 | 3 |
 | FR-BR-01 | The user can create a branch with a name, colour, parent branches and status. | D12, D19 | 3 |
 | FR-BR-02 | "Split into branches" on a node creates N child branches whose parent is that node's branch, and records the split node. | D12 | 3 |
