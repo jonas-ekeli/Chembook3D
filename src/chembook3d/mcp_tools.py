@@ -1108,7 +1108,8 @@ TOOLS: list[ToolSpec] = [
         "/api/hpc-jobs/{server_id}/attempts/{attempt}",
         "Read the state of an enrolled Saga or local HPC pilot attempt, including after a lost "
         "submission reply. A receipt includes the arguments for check_server_job. "
-        "For an uncertain attempt reconcile it with the scheduler before any new submission.",
+        "For an uncertain attempt reconcile it with the scheduler before any new submission; one "
+        "in state submitting may still be under way: ask again in a few minutes.",
     ),
     T(
         "list_saga_node_attempts",
@@ -1119,8 +1120,9 @@ TOOLS: list[ToolSpec] = [
         "first: attempt ID, kind (parent, child, sp, scan), node, request, the attempt it "
         "came from, and state: 'prepared' (never submitted from this app), 'submitted', "
         "'running', how it ended, or 'imported', with the Slurm job ID and any verdict; "
-        "'uncertain' or 'rejected' means no Slurm job came of the submission (never submit it "
-        "again). Before "
+        "'uncertain' or 'rejected' means the submission has no Slurm receipt (never submit it "
+        "again; the detail says what is known), 'submitting' that it may still be under way (ask "
+        "get_prepared_job again in a few minutes). Before "
         "you prepare a job for a node, look here: submit a prepared one with "
         "submit_prepared_job rather than preparing it again, which uses one more of the node "
         "request's starts. Reads this computer's records only; get_prepared_job asks Saga. "
@@ -1172,7 +1174,8 @@ TOOLS: list[ToolSpec] = [
         "optimization or frequency step would not be written, nothing is; `steps_left_out` "
         "lists any other step not written. A request's second minimum takes the node's geometry "
         "from the first when nothing else rests on it, and its second TS child from a first one "
-        "that is not a verified TS (D336). A TS child or unconstrained "
+        "that is not a verified TS (D336); not a minimum whose bonds changed from one whose bonds "
+        "did not (D345). A TS child or unconstrained "
         "minimum is checked as it imports (D272d-e): `verification` says whether it is "
         "verified and why, and what to do next; for a minimum, `changed_bonds` lists the bonds "
         "formed or broken since its work started (D342), and a verified one with any may be "

@@ -15,7 +15,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from chembook3d import saga_records
+from chembook3d import saga_records, saga_slip
 from chembook3d.models import Calculation, HistoryEntry, Node
 from chembook3d.parsers import gaussian
 from chembook3d.remote import saga_prepare
@@ -84,6 +84,7 @@ def retry_start(record: dict, output: str, stopped: dict, stopped_output: str) -
 # ---------- the second parent or TS child of a request (D336) ----------
 
 JOB = {"parent": "parent", "child": "TS child"}  # the kinds that can take the node's geometry
+NOT_REPLACED = "is not replaced (D336)"  # in every refusal that keeps an earlier job's geometry
 
 
 def _kind(record: Any) -> str | None:
@@ -162,11 +163,12 @@ def replaced_by(db, folder: Path, attempt: str, record: dict) -> str | None:
 
 
 def earlier_job(
-    db, folder: Path, attempt: str, record: dict, job_id: str
+    db, folder: Path, attempt: str, record: dict, job_id: str, verdict: dict | None
 ) -> tuple[dict | None, str]:
     """D336: the request's earlier parent or TS child whose end is the node's geometry, as
     `ImportOptions.replaces_earlier` takes it, and "" when this attempt's end may replace it;
-    None and the reason when it may not; None and "" when no other one is on the node."""
+    None and the reason when it may not; None and "" when no other one is on the node.
+    `verdict`: the app's check of this attempt's output."""
     found = job_at_node(db, folder, attempt, record)
     if found is None:
         return None, _moved_away(db, folder, attempt, record)
@@ -174,8 +176,10 @@ def earlier_job(
     kind = _kind(record)
     subject = (
         f"The node's geometry is the end of attempt {earlier}, another {JOB[kind]} of this node "
-        "request, and is not replaced (D336): "
+        f"request, and {NOT_REPLACED}: "
     )
+    if kind == "parent" and (why := _slipped(folder, record, verdict, earlier, optimization)):
+        return None, subject + why
     if kind == "child" and (why := _not_known_wrong(folder, earlier, optimization)):
         return None, subject + why
     why = _not_replaced(db, folder, (attempt, record, job_id), earlier, optimization)
@@ -198,6 +202,55 @@ def _moved_away(db, folder: Path, attempt: str, record: dict) -> str:
         "the node's geometry is not its end, so this result does not take its place (D336). "
         "Report it to the person, who chooses the node's geometry."
     )
+
+
+def _verified(folder: Path, attempt: str, optimization: Calculation) -> bool:
+    """Whether an imported job is verified, by the check of the output it was imported from."""
+    from chembook3d.api import hpc_jobs
+
+    verdict, source = hpc_jobs._verification(folder, attempt) or {}, optimization.source_file
+    return (
+        verdict.get("verified") is True
+        and source is not None
+        and verdict.get("output_sha256") == source.checksum
+    )
+
+
+def _slipped(
+    folder: Path, record: dict, verdict: dict | None, earlier: str, optimization: Calculation
+) -> str:
+    """D345: why the earlier parent keeps the geometry by the bonds, with the next step: it has
+    the bonds its work started with, and the later one has not, or that is not known. "" when
+    the earlier one changed bonds too, or its start cannot be read."""
+    first = (saga_records.load(folder, earlier) or {}).get("prepared") or {}
+    if saga_slip.bond_changes(folder, first, optimization.geometry) != []:
+        return ""
+    changed = saga_slip.bond_changes(folder, record, (verdict or {}).get("frequency_geometry"))
+    if changed == []:
+        return ""
+    found = "whether this result's bonds changed since its start is not known"
+    if changed:
+        found = f"this result's bonds changed since its start, {saga_slip.named(changed)}"
+    on = "Report both to the person and stop this node"
+    if _verified(folder, earlier, optimization):
+        on = f"Go on from attempt {earlier} (prepare_saga_node_sp) and tell the person"
+    return (
+        f"it has the bonds its work started with, and {found}, so it may be another structure "
+        f"than the node (D345). {on}. Do not import this one again: the answer stays the same. "
+        "Only if the person says that this result is the node, undo that attempt's import "
+        "(undo_import) and then import this one."
+    )
+
+
+def stays_refused(db, folder: Path, attempt: str) -> bool:
+    """D345: whether this attempt, imported before, would be refused for its changed bonds now,
+    so that the watcher does not try it again and again."""
+    data = saga_records.load(folder, attempt) or {}
+    record = data.get("prepared") or {}
+    if _kind(record) != "parent":
+        return False
+    found = job_at_node(db, folder, attempt, record)
+    return found is not None and bool(_slipped(folder, record, data.get("verification"), *found))
 
 
 def _not_known_wrong(folder: Path, earlier: str, optimization: Calculation) -> str:
@@ -303,7 +356,9 @@ def _calculations_on(
 ) -> str:
     """Another calculation at that geometry, linked to one of the earlier job's (`ours`), or
     started from it (one that prints no coordinates is at the node's, A15), but none of those
-    kept `beside` it; or a node derived from this one."""
+    kept `beside` it; an IRC of the node, wherever it starts; or a node derived from this one."""
+    if node.irc_calculations:  # D345: `calculations` leaves them out
+        return f"the node's IRC (calculation {node.irc_calculations[0].id}) rests on it"
     tolerance = thermo_settings.tolerance(db)
     for calculation in node.calculations:
         if calculation.id in ours or calculation.id in beside:

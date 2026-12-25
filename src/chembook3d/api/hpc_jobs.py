@@ -1651,8 +1651,8 @@ async def _action(request: Request, server_id: str, attempt: str, operation: str
     elif "freeze_distance" in record:
         result["freeze_distance"] = record["freeze_distance"]
     if record.get("pilot") == _SAGA_NODE and result.get("state") in saga_records.NO_RECEIPT:
-        saga_records.keep_submission(record["folder"], attempt, result)
-        result["next"] = saga_records.NO_RECEIPT_NEXT
+        result.update(saga_records.keep_submission(record["folder"], attempt, result))
+        result["next"] = saga_records.submission_next(result["state"])
     if record.get("pilot") == _SAGA_NODE and result.get("state") == "submitted":
         from chembook3d import saga_watch
 
@@ -3621,11 +3621,17 @@ def _refusal(refused: list[str], found: dict, why: str = "") -> dict:
 
 
 def _node_options(
-    db, folder: Path, attempt: str, record: dict, job_id: str, options: imports.ImportOptions
+    db,
+    folder: Path,
+    attempt: str,
+    record: dict,
+    job_id: str,
+    verdict: dict | None,
+    options: imports.ImportOptions,
 ) -> tuple[imports.ImportOptions, str, str]:
-    """The import options only a Saga node import sets, from the attempt's record: what the job
-    continues, holds or replaces on its node. With the note about its basis set, and why an
-    earlier parent's or TS child's geometry is not replaced (D336)."""
+    """The import options only a Saga node import sets, from the attempt's record and the check
+    of its output: what the job continues, holds or replaces on its node. With the note about its
+    basis set, and why an earlier parent's or TS child's geometry is not replaced (D336, D345)."""
     continued = _scan_start_rows(db, folder, record) or _parent_end_rows(db, record)  # D305
     if continued is not None:
         options = replace(options, continues_scan=continued)
@@ -3636,7 +3642,7 @@ def _node_options(
         options = replace(options, constrained_beside=True)
     note, why = "", ""
     if not options.create_derived:
-        earlier, why = saga_starts.earlier_job(db, folder, attempt, record, job_id)
+        earlier, why = saga_starts.earlier_job(db, folder, attempt, record, job_id, verdict)
         options = replace(options, replaces_earlier=earlier)
     if basis := _parent_basis(db, record):
         options = replace(options, missing_basis=basis)
@@ -3712,7 +3718,7 @@ async def import_node_result(
                 if body.preview:
                     with investigation.sessions.begin() as db:
                         used, _, why = _node_options(
-                            db, investigation.folder, attempt, record, job_id, linked
+                            db, investigation.folder, attempt, record, job_id, verdict, linked
                         )
                         found = irc_ends.plan(db, investigation.folder, staged, used)
                     found.pop("token", None)  # this route stages again; commit_import is not used
@@ -3729,7 +3735,7 @@ async def import_node_result(
                             raise HTTPException(409, "This attempt's output is imported already.")
                         # read in the transaction that writes: what rests on the node counts now
                         used, basis_note, why = _node_options(
-                            db, investigation.folder, attempt, record, job_id, linked
+                            db, investigation.folder, attempt, record, job_id, verdict, linked
                         )
                         routed, _ = irc_ends.routed(db, investigation.folder, staged, used)
                         found = imports.plan(db, staged, routed).as_dict()
@@ -4441,7 +4447,6 @@ async def list_saga_node_attempts(
         left = sum(r["state"] == "imported" for r in rows)
         rows = [r for r in rows if r["state"] != "imported"]
     answer: dict = {"attempts": rows}
-    lost = sum(r["state"] in saga_records.NO_RECEIPT for r in rows)
     if left:
         answer["left_out"] = f"{left} imported attempts; compact=false or a node_id lists them."
     if prepared:
@@ -4450,10 +4455,24 @@ async def list_saga_node_attempts(
             "submit_prepared_job, or check one with get_prepared_job first, rather than "
             "preparing them again."
         )
-    if lost:
-        text = f"{lost} with no Slurm receipt: {saga_records.NO_RECEIPT_NEXT}"
-        answer["next"] = f"{answer['next']} {text}" if prepared else text
+    without = _no_receipt_text([r["state"] for r in rows])
+    if without:
+        answer["next"] = " ".join([*([answer["next"]] if prepared else []), *without])
     return answer
+
+
+def _no_receipt_text(states: list[str]) -> list[str]:
+    """What to do with the listed submissions that have no Slurm receipt (D338, D345)."""
+    lost = sum(state in saga_records.NO_RECEIPT for state in states)
+    waiting = states.count(saga_records.SUBMITTING)
+    return [
+        f"{count} with no Slurm receipt{more}: {following}"
+        for count, more, following in (
+            (lost, "", saga_records.NO_RECEIPT_NEXT),
+            (waiting, " yet", saga_records.SUBMITTING_NEXT),
+        )
+        if count
+    ]
 
 
 def unattended_submission(session, params: dict, saga_jobs: bool) -> bool:

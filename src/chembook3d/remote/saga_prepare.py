@@ -20,7 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 JOB = "min-go_PBEPBE-GD3MBJ_DZ_singlet_CONVER9.jd"
@@ -48,6 +48,14 @@ TS_RETIRED_FIELDS = (
 WRAPPER = "tools/uibkvant-tools/runnable/submit_job_g16-C.01"
 OUTPUT_LIMIT = 65_536
 SUBMIT_TIMEOUT = 60
+SUBMISSION_TAKES = 300  # seconds after its claim in which a submission may still be under way
+# D345: what is known of a submission whose claim has no receipt, while the claim is fresh and
+# after that; the app stores only the second as the submission's end
+UNDER_WAY = (
+    "Submission was claimed less than 5 minutes ago and has no receipt yet, so it may still be "
+    "under way. Check this same attempt again in a few minutes."
+)
+CLAIMED = "Submission was claimed. Reconcile the attempt before taking further action."
 SLURM_REFUSAL = re.compile(
     rb"(?:invalid (?:account|partition|qos|allocation|time limit|node count)\b|"
     rb"job violates accounting/qos policy\b|requested node configuration is not available\b|"
@@ -665,16 +673,23 @@ def verify_signature(request, key):
         raise ValueError("Invalid submission authorization.")
 
 
+def claimed_outcome(claim):
+    """What a claim with no receipt says, or None when there is no claim: the wrapper may still
+    be at work while the claim is fresh (D345). Never that nothing was submitted."""
+    try:
+        age = abs(time.time() - os.lstat(claim).st_mtime)
+    except FileNotFoundError:
+        return None
+    detail = UNDER_WAY if age < SUBMISSION_TAKES else CLAIMED
+    return {"state": "uncertain", "job_id": None, "detail": detail}
+
+
 def saved_outcome(receipt, claim):
-    uncertain = {
-        "state": "uncertain",
-        "job_id": None,
-        "detail": "Submission was claimed. Reconcile the attempt before taking further action.",
-    }
+    uncertain = {"state": "uncertain", "job_id": None, "detail": CLAIMED}
     try:
         stored = json.loads(private_read(receipt))
     except FileNotFoundError:
-        return uncertain if os.path.lexists(claim) else None
+        return claimed_outcome(claim)
     except (OSError, ValueError):
         return uncertain
     # D320d: a node receipt also names its investigation and node; older receipts lack them
@@ -742,9 +757,26 @@ def claim_and_submit(
         os.fsync(directory)
         state, job_id, detail = stage_and_submit(folder, name, data, wrapper, checkpoint, resources)
         outcome = {"state": state, "job_id": job_id, "detail": detail}
-        atomic_write(receipt, json.dumps({**outcome, **(ids or {})}).encode())
-        os.fsync(directory)
+        try:
+            atomic_write(receipt, json.dumps({**outcome, **(ids or {})}).encode())
+        except OSError as exc:
+            return {**record, **without_receipt(outcome, exc)}
+        with suppress(OSError):  # the receipt is written and answers from now on
+            os.fsync(directory)
     return {**record, **outcome}
+
+
+def without_receipt(outcome, error):
+    """D345: the answer when the wrapper ran but its receipt could not be written: the job may
+    run, so it is uncertain, with the Slurm job ID in words, for no receipt proves it."""
+    said = outcome["detail"] or ""
+    if outcome["job_id"]:
+        said = (
+            "Slurm accepted the job as " + outcome["job_id"] + ", so it may be waiting or running "
+            "on Saga, but Chembook cannot follow it."
+        )  # fmt: skip
+    why = " The receipt could not be written (" + (error.strerror or str(error)) + ")."
+    return {"state": "uncertain", "job_id": None, "detail": (said + why).strip()}
 
 
 def review_bytes(review):
@@ -3989,18 +4021,31 @@ def wrapper_log(root, record):
         return None
 
 
+# Ends after which Slurm may start the job again under its own ID (D345)
+REQUEUED_AFTER = {"NODE_FAIL", "BOOT_FAIL", "PREEMPTED"}
+
+
+def in_queue(job_id):
+    """Whether squeue lists the job; None when it could not answer."""
+    out = slurm(["squeue", "-h", "-j", job_id, "-o", "%T"])
+    return None if out is None else bool(out.strip())
+
+
 def job_times(root, record, job_id):
     """D272a: (in_flight, start, end) of a submitted job, from Slurm accounting first, then the
-    queue, then the wrapper log; in flight when nothing can tell."""
+    queue, then the wrapper log; in flight when nothing can tell. After a node failure or a
+    preemption the queue decides, since the job may wait to start again (D345)."""
     out = slurm(["sacct", "-j", job_id, "-X", "-n", "-P", "-o", "State,Start,End"])
     if out and out.strip():
         fields = (out.strip().splitlines()[0].split("|") + ["", "", ""])[:3]
         state = (fields[0].split() or [""])[0].rstrip("+")
         if state in IN_FLIGHT:
             return True, parse_local(fields[1]), None
+        if state in REQUEUED_AFTER and in_queue(job_id) is not False:
+            return True, None, None
         if state:
             return False, parse_local(fields[1]), parse_local(fields[2])
-    queued = slurm(["squeue", "-h", "-j", job_id, "-o", "%T"])
+    queued = in_queue(job_id)
     if queued:
         return True, None, None
     log = wrapper_log(root, record)
@@ -4019,6 +4064,29 @@ def line_resources(line):
     return values if resources_within(values) else dict(RESOURCES)
 
 
+ASKED_AGAIN = 30 * 24 * 3600.0  # seconds after its charge in which a job may still come back
+
+
+def known_end(line):
+    """The times a ledger line keeps of its ended job, or None when Slurm is to be asked. A line
+    from before D345 may hold the end of a run after which Slurm started the job again, so it is
+    asked about once more, unless it is old; `settled` marks one that needs no asking."""
+    if "ended" not in line:
+        return None
+    charged = parse_local(line.get("at"))
+    old = charged is not None and time.time() - charged > ASKED_AGAIN
+    return line["ended"] if old or line.get("settled") is True else None
+
+
+def settle(line, start, end):
+    """Keep in the ledger line when its job ran, now that it ended; times known before stay when
+    Slurm no longer has them."""
+    if "ended" not in line or None not in (start, end):
+        line["ended"] = [start, end]
+    line["settled"] = True
+    return line["ended"]
+
+
 def line_charge(control, root, line, since):
     """What one ledger charge counts in the period from `since`, and whether its job is in
     flight: in flight, the rest of its allocation (nodes x cores x hours of its own record,
@@ -4033,13 +4101,13 @@ def line_charge(control, root, line, since):
         return 0, False
     if outcome["state"] != "submitted":  # until the operator reconciles it
         return held, True
-    if "ended" in line:
-        in_flight, (start, end) = False, line["ended"]
-    else:
+    in_flight, times = False, known_end(line)
+    if times is None:
         record = prepared_node(control, line["attempt"])
-        in_flight, start, end = job_times(root, record, outcome["job_id"])
+        in_flight, *times = job_times(root, record, outcome["job_id"])
         if not in_flight:
-            line["ended"] = [start, end]
+            times = settle(line, *times)
+    start, end = times
     if in_flight:
         used = 0 if start is None else max(0.0, since - start) / 3600
         return max(0, held - math.floor(cores * used)), True

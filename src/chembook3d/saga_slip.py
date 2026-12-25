@@ -74,36 +74,43 @@ def work_start(folder: Path | str, record: dict) -> list[list[Any]] | None:
 # ---------- what the verdict says ----------
 
 
+def bond_changes(folder: Path | str, record: dict, end: list[list[Any]] | None) -> list | None:
+    """The bonds formed or broken between the start of the work behind this minimum and its
+    `end`; None when either is not known."""
+    start = work_start(folder, record) if end else None
+    if start is None or [row[0] for row in start] != [row[0] for row in end]:
+        return None
+    return structure_compare.changed_bonds(start, end)
+
+
 def say_bonds(folder: Path | str, record: dict, verdict: dict) -> None:
     """Add to a minimum's verdict the bonds that changed since its work started
     (`changed_bonds`, empty when none did) and say so in its reason. Any other verdict, or one
     whose start or end is not known, is left as it is."""
-    end = verdict.get("frequency_geometry")
-    if verdict["kind"] != "minimum" or not end:
+    if verdict["kind"] != "minimum":
         return
-    start = work_start(folder, record)
-    if start is None or [row[0] for row in start] != [row[0] for row in end]:
+    changed = bond_changes(folder, record, verdict.get("frequency_geometry"))
+    if changed is None:
         return
-    changed = structure_compare.changed_bonds(start, end)
     verdict["changed_bonds"] = changed
     if changed:
         verdict["reason"] += (
-            f"; bonds changed since the start: {_named(changed)}, so it may be another structure "
+            f"; bonds changed since the start: {named(changed)}, so it may be another structure "
             "than the node (D342)"
         )
     else:
         verdict["reason"] += "; the bonds are the same as at the start"
 
 
-def _named(changed: list[dict]) -> str:
+def named(changed: list[dict]) -> str:
     """The bonds with both lengths: "C8–C11 formed (2.76 → 1.58 Å)"."""
-    named = [
+    bonds = [
         f"{bond['bond']} {bond['change']} ({bond['start']:.2f} → {bond['end']:.2f} Å)"
         for bond in changed[:LISTED]
     ]
     if len(changed) > LISTED:
-        named.append(f"{len(changed) - LISTED} more")
-    return ", ".join(named)
+        bonds.append(f"{len(changed) - LISTED} more")
+    return ", ".join(bonds)
 
 
 def follow_up(request_id: str, left: dict[str, int], usual: str) -> str:
