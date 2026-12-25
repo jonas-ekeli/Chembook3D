@@ -1539,6 +1539,8 @@ def test_enrolled_saga_minimum_requires_review_and_recovers_one_receipt(
             assert status == ("failed" if drop_reply else "done"), submitted.content
             assert submitted.is_error == drop_reply
             assert ("after reconnecting" in submitted.content[0].text) == drop_reply  # D342
+            assert ("it did not finish" in submitted.content[0].text) == drop_reply
+            assert "the app refused" not in submitted.content[0].text
             follow_up = {"server_id": "saga", "job_id": "72410", "path": stage_path}
             for repeat in (False, True):
                 if repeat:

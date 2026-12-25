@@ -1282,6 +1282,15 @@ def describe_submission(session, params: dict) -> tuple[str, str]:
     return _summary(record), record["input"]
 
 
+# D342: no usable reply to a submission came, so the job may run all the same. The status tells
+# it apart from a refusal (`api/live.py`).
+LOST_SUBMISSION = 504
+CHECK_ATTEMPT = (
+    "The job may have been submitted all the same: check the same prepared attempt after "
+    "reconnecting (get_prepared_job), before submitting anything for it."
+)
+
+
 async def _call(
     server_id: str,
     request: dict,
@@ -1313,11 +1322,9 @@ async def _call(
                 "job_pilot", server=server_id, target=target, envelope=envelope, timeout=100
             )
     except client.KeeperError as exc:
-        detail = str(exc)
-        submitting = request["operation"].startswith("submit")
-        if submitting and exc.lost:  # D342: a refusal submitted nothing and stands
-            detail += " Check the same prepared attempt after reconnecting."
-        raise HTTPException(409, detail) from exc
+        if request["operation"].startswith("submit") and exc.lost:
+            raise HTTPException(LOST_SUBMISSION, f"{exc} {CHECK_ATTEMPT}") from exc
+        raise HTTPException(409, str(exc)) from exc  # a refusal submitted nothing and stands
     result = response.get("result")
     if not isinstance(result, dict):
         raise HTTPException(409, "The helper did not return a job result.")

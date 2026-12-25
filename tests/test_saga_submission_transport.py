@@ -109,6 +109,7 @@ def test_only_a_reply_that_did_not_arrive_is_called_lost(monkeypatch, answered, 
         asyncio.run(hpc_jobs._call("saga", request, [], None))
     assert refused.value.detail.startswith(reply["error"])
     assert ("after reconnecting" in refused.value.detail) == lost
+    assert refused.value.status_code == (hpc_jobs.LOST_SUBMISSION if lost else 409)
 
 
 def test_missing_preparation_policy_cannot_expose_the_submission_key():
