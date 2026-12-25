@@ -181,13 +181,12 @@ Where each feature lives: files, records, routes, MCP tools and the decisions be
 - The playbook's "Filling gaps (D265)" section (skipped with `--no-gaps`); the start dialog's "Fill gaps with MACE guesses" (`BuildMechanism.tsx` `gaps`, `GAPS_JOB_LIMIT` 6 h while ticked unless a limit was chosen, A185) and `util.ts` `buildMechanismCommand(folder, literature, gaps)`.
 - Tests: `tests/test_gap_filling.py` (T-MCP-50, T-MCP-58, T-MCP-66, T-MCP-67, T-PANEL-18), `e2e/build-mechanism.spec.ts` (T-UI-120).
 
-## Building a mechanism from a paper (D343, D346, A243)
+## Building a mechanism from a paper (D343, A243)
 
 ### Coordinates printed in a paper
 
-- `services/paper_lines.py` `coordinate`: whether a line of text gives an atom (the line forms of A243: symbol with or without a number, atomic number, Gaussian's orientation rows, PDB ATOM/HETATM, commas); `looks_like_atom` and `ends_with_atom` for a damaged one; the characters read as a minus sign (`PLAIN_MINUS`, `RARE_MINUS`, also used by `reported_energies.py`).
-- `services/paper_structures.py`: `read` (a PDF through `pdfs.page_texts`, other files through `inspection.read_text_of`; the last `CACHED_FILES` kept by path, size and time), `find_sets` (`_run` follows a set, by the declared atom count where there is one, else `_uncounted`; `_label_of`, `_charge_and_multiplicity`, `_doubts`, `_doubt_as_one` for two sets that may be one, `_titles_below`), `listing` (the answer without coordinates, paged).
-- `services/paper_pages.py` `without_furniture`: page numbers, running titles and footers left out. `services/paper_doubts.py`: the doubts themselves (distances, bohr, atom numbers, PDB names, lost lines, page breaks, `one_structure`) and their limits.
+- `services/paper_lines.py` `coordinate`: whether a line of text gives an atom (the line forms of A243: symbol with or without a number, atomic number, Gaussian's orientation rows, PDB ATOM/HETATM, commas).
+- `services/paper_structures.py`: `read` (a PDF through `pdfs.page_texts`, other files through `inspection.read_text_of`; the last `CACHED_FILES` kept by path, size and time), `find_sets` (page numbers and running titles left out by `_without_furniture`; `_run` follows a set, by the declared atom count where there is one; `_label_of`, `_charge_and_multiplicity`, `_doubts`), `listing` (the answer without coordinates, paged).
 - `services/paper_nodes.py` `create`: all or none of the sets asked for (`_checked`: doubts without `anyway`, electron count), as planned nodes tagged "from a paper" with the source in the notes, in a grid right of the canvas (`imports.free_spot`).
 - Routes `GET /api/papers/structures` and `POST /api/papers/structures/nodes` in `api/papers.py` (local page or Claude only); MCP tools `find_paper_structures` and `create_paper_nodes`.
 - Tests: `tests/test_paper_structures.py` (T-MCP-69, T-MCP-70).
