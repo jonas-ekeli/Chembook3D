@@ -65,7 +65,8 @@ makes one. Never make, merge or discard a playground yourself.
       method, an xTB conformer, A194). When both ends land on one structure or return to the
       TS (`returned_to_ts`), say so in the evidence and keep the bond check's result, if any. Use
       `make_node_from_end` only for an end that matches nothing and left the TS (an end
-      settled `as` conformer is another conformer of a node you have: link that).
+      settled `as` conformer is another conformer of a node you have: link that; one with
+      `conformer_of` is a missing conformer: make it).
    Start several mode-follows, then collect their ends. Work through every TS before
    summarising: do not stop while a TS is unsettled and a tool remains to try. A TS still
    unsettled is flagged, never guessed.
