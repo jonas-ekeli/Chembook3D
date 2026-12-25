@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from chembook3d.api import builds
-from chembook3d.services import builder, levels
+from chembook3d.services import builder, imports, levels
 from chembook3d.services.nodes import NodeError, use_calculation_geometry
 from tests import gaussian_text as g
 from tests.test_import import calculations, commit, node, upload
@@ -177,6 +177,24 @@ def test_an_optimization_from_a_geometry_beside_the_node_continues_it(open_clien
     lower = upload(open_client, "X_ff.json", low_result(MACE_END, ELSEWHERE, "GFN-FF"), x)
     assert lower["beside"]["default"] is True and lower["beside"]["alternative"] == "continue"
 
+    # D272c: the retry of a job from the MACE end, stopped on its way, continues it as well (a
+    # Saga import alone says so); by itself it starts at none of the node's geometries.
+    session = open_client.app.state.investigation.sessions
+    text = g.opt_freq(g.moved(g.WATER, 0.4), DFT_END)
+    halfway = rows(g.moved(g.WATER, 0.4))
+    retried = {"attempt": "a" * 32, "first": rows(MACE_END), "last": halfway}
+    staging = imports.Staging()
+    staged = staging.add(text.encode(), "X_retry.log")
+    for link, continues in ((None, False), (retried, True)):
+        with session() as db:
+            options = imports.ImportOptions(target_node_id=x, retried=link)
+            found = imports.plan(db, staged, options)
+            assert (found.continues_from is not None) is continues
+            assert found.derived_offered is not continues
+    [message] = [w["message"] for w in found.warnings if w["code"] == "PRE-OPT"]
+    assert f"through attempt {'a' * 32}, which it retries" in message
+    staging.clear()
+
     plan = upload(open_client, "X_dft.log", g.opt_freq(MACE_END, DFT_END), x)
     assert plan["continues_from"]["beside"] and plan["beside"]["default"] is False
     assert plan["continues_from"]["level_label"] == "MACE MACE-OMOL-0"
@@ -194,6 +212,33 @@ def test_an_optimization_from_a_geometry_beside_the_node_continues_it(open_clien
     }
     assert pre == {"xTB g-xTB": True, "MACE MACE-OMOL-0": True, DFT: False}
     assert [w["code"] for w in node(open_client, x)["warnings"]] == []
+
+    # D336: a later TS child of the same Saga request takes the place of the earlier one (here
+    # the DFT result) when it starts at a structure the node holds, such as the MACE end a
+    # person's chosen structure (D303b) came from; from elsewhere, at another level or with its
+    # atoms in another order it does not, and the plan says why.
+    earlier = {
+        "attempt": "b" * 32,
+        "calculation_id": result["calculation_ids"][0],
+        "kind": "child",
+    }
+    swapped = [[MACE_END[n], ELSEWHERE[n]] for n in (1, 0, 2)]
+    other_level = g.output(g.step("#P PBEPBE/6-31G(d) Opt", [MACE_END, ELSEWHERE], converged=True))
+    for text, kept in (
+        (g.opt_freq(MACE_END, ELSEWHERE), ""),
+        (g.opt_freq(g.moved(g.WATER, 0.5), ELSEWHERE), "import that first and then this one again"),
+        (g.opt_freq(*zip(*swapped, strict=True)), "another order of them"),
+        (other_level, ""),  # a level the node lacks: it continues MACE's (D305)
+    ):
+        staged = staging.add(text.encode(), "X_child.log")
+        with session() as db:
+            options = imports.ImportOptions(target_node_id=x, replaces_earlier=earlier)
+            found = imports.plan(db, staged, options)
+        assert (found.replaces_earlier is None) is bool(kept or found.continues_from)
+        said = {w["code"]: w["message"] for w in found.warnings}
+        assert kept in said.get("NOT-REPLACED", "") and ("NOT-REPLACED" in said) is bool(kept)
+        assert ("SECOND-CHILD" in said) is (found.replaces_earlier is not None)
+    staging.clear()
 
     undo(open_client, import_entry(open_client, "X_dft.log"))
     assert geometry_is(open_client, x, XTB_END)

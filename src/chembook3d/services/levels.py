@@ -184,6 +184,11 @@ def optimizations(node: Node) -> list[Calculation]:
     return sorted(found, key=lambda c: (c.created_at, c.step_index or 0))
 
 
+def held_optimizations(node: Node) -> list[Calculation]:
+    """The node's scans and optimizations with something frozen (D157)."""
+    return [c for c in node.calculations if c.type in OPTIMIZATION_TYPES and c.constraints]
+
+
 def _unheld_frequency(calculation: Calculation) -> bool:
     return (
         calculation.type == CalculationType.FREQUENCY
@@ -201,7 +206,7 @@ def _unheld_frequencies(node: Node, leave_out: Container[str] = ()) -> list[Calc
     optimization that ended on the node's own geometry still is (D204). The link is D255's
     `geometry_source`; a record without one is told by its geometry matching a held
     optimization's end."""
-    held = [c for c in node.calculations if c.type in OPTIMIZATION_TYPES and c.constraints]
+    held = held_optimizations(node)
     tolerance: float | None = None
     found = []
     for c in node.calculations:
@@ -210,13 +215,13 @@ def _unheld_frequencies(node: Node, leave_out: Container[str] = ()) -> list[Calc
         if held:
             if tolerance is None:
                 tolerance = thermo_settings.tolerance(object_session(node))
-            if _at_held_beside(c, held, node, tolerance):
+            if at_held_beside(c, held, node, tolerance):
                 continue
         found.append(c)
     return sorted(found, key=lambda c: (c.created_at, c.step_index or 0))
 
 
-def _at_held_beside(
+def at_held_beside(
     frequency: Calculation, held: list[Calculation], node: Node, tolerance: float
 ) -> bool:
     """D309: the frequency job is at a held optimization whose end is not the node's geometry."""

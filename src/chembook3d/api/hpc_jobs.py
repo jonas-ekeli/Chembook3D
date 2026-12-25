@@ -19,7 +19,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from sqlalchemy import select
 
-from chembook3d import saga_lease, saga_records
+from chembook3d import saga_lease, saga_records, saga_starts
 from chembook3d.api import routes
 from chembook3d.api.remote import _check, _saved
 from chembook3d.api.routes import _investigation
@@ -42,7 +42,7 @@ from chembook3d.remote import (
     saga_verify,
     servers,
 )
-from chembook3d.services import imports, irc_ends, thermo_settings, trajectory
+from chembook3d.services import history, imports, irc_ends, thermo_settings, trajectory
 
 router = APIRouter(prefix="/api/hpc-jobs")
 _TS_PILOT = "local_ts"
@@ -2652,8 +2652,6 @@ async def _top_on_rule(
 
 def _exception_history(investigation, node_id: str, entry: dict) -> None:
     """D303f: the node's history gets an entry when the person approves an exception."""
-    from chembook3d.services import history
-
     with investigation.sessions.begin() as db:
         if db.get(Node, node_id) is not None:
             history.record(db, "node", node_id, "saga_exception", new=entry)
@@ -3331,12 +3329,25 @@ async def _attempt_files(server_id: str, record: dict, folder: Path, suffixes) -
     return {suffix: submission / (stem + suffix) for suffix in suffixes}
 
 
+class NotCopiedYet(HTTPException):
+    """The wrapper log calls the job normal, but the copied output does not have its end: a part
+    is never imported or judged. The watcher looks again (`saga_watch.copy_changes`)."""
+
+    def __init__(self, name: str):
+        super().__init__(
+            409,
+            f"The output {name} is not copied back completely yet, although the wrapper log says "
+            "that it terminated normally; try again later. Nothing was written, and the job is "
+            "not to be resubmitted.",
+        )
+
+
 async def _saga_finished_output(
     server_id: str, attempt: str, record: dict, folder: Path
 ) -> tuple[str, Path]:
     """D271e: copy a finished attempt's wrapper log and output through the scoped helper
     reads. The log must name this Slurm job, report it completed with a normally terminated
-    output copied home, and the output must date from the run."""
+    output copied home, and the output must date from the run and have its end."""
     status = await _node_status(server_id, attempt, record)
     job_id = status.get("job_id")
     if (
@@ -3353,14 +3364,57 @@ async def _saga_finished_output(
         contents, log_meta = checkpoint_ts.read_snapshot(log_path, 1024**2)
         log = contents.decode("utf-8").replace("\r\n", "\n")
         start, _ = preopt_modes.completed_copyback(log, log_path, stem, job_id)
-        _, meta = checkpoint_ts.read_snapshot(output, 64 * 1024**2)
+        copied, meta = checkpoint_ts.read_snapshot(output, 64 * 1024**2)
         if not start <= meta.st_mtime <= log_meta.st_mtime:
             raise ValueError("Cannot attribute the copied output's modification time to this job.")
     except (UnicodeError, OSError) as exc:
         raise HTTPException(409, "The wrapper log or output is missing or unreadable.") from exc
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+    if not saga_starts.copied_whole(copied.decode("utf-8", errors="replace")):
+        raise NotCopiedYet(output.name)
     return job_id, output
+
+
+async def _retry_link(
+    server_id: str, record: dict, output: str, folder: Path
+) -> tuple[dict | None, str]:
+    """D272c: for a retry that goes on from a stopped job's last point, the proved link to that
+    job (`saga_starts.retry_start`), from that job's own output, or its time-limit copy (A220);
+    None and the reason when it cannot be proved; None and "" for any other job."""
+    if not saga_starts.goes_on(record):
+        return None, ""
+    data = saga_records.load(record["folder"], record["retry_of"])
+    stopped = saga_records.prepared(record["folder"], data or {}, server_id)
+    try:
+        if stopped is None:
+            raise ValueError("the stopped attempt is not in this investigation")
+        source = stopped
+        if ", read from its time-limit copy " in record["retry_from"]:
+            name = record["retry_from"].rsplit(" ", 1)[1]
+            if name not in saga_prepare.snapshot_names(stopped):
+                raise ValueError("its time-limit copy is not one of the stopped attempt's")
+            source = {
+                **stopped,
+                "input_name": name.removesuffix(".out") + ".inp",
+                "directory": stopped["directory"].removesuffix("submission")
+                + saga_prepare.SNAPSHOT_DIR,
+            }
+        folder.mkdir()
+        copied = (await _attempt_files(server_id, source, folder, (".out",)))[".out"].read_bytes()
+        # What the helper read, for a retry from the child's own checkpoint; any other retry's
+        # `output_sha256` is the parent's or the scan's, kept from the stopped attempt's record.
+        own = record["retry_from"].endswith("in its own checkpoint")
+        if own and hashlib.sha256(copied).hexdigest() != record.get("output_sha256"):
+            raise ValueError("the stopped attempt's output changed since the retry was prepared")
+        text = copied.decode("utf-8", errors="replace")
+        return saga_starts.retry_start(record, output, stopped, text), ""
+    except (HTTPException, ValueError, LookupError) as exc:
+        reason = getattr(exc, "detail", None) or str(exc)
+        return None, (
+            f"This is the retry of attempt {record['retry_of']}, but that it goes on from there "
+            f"could not be shown: {reason}. Report it to the person; do not resubmit it."
+        )
 
 
 def _provenance(attempt: str, job_id: str, record: dict) -> str:
@@ -3519,13 +3573,57 @@ def _whole_file(found: dict) -> tuple[list[str], list[dict]]:
     return refused, left_out
 
 
-def _refusal(refused: list[str], found: dict) -> dict:
+def _refusal(refused: list[str], found: dict, why: str = "") -> dict:
+    """`why`: what kept a retry, a second parent or a second TS child from being taken onto the
+    node; without it, what the plan says of that (D336)."""
+    why = why or next(
+        (w["message"] for w in found.get("warnings", []) if w.get("code") == "NOT-REPLACED"), ""
+    )
     message = (
         f"The import is refused: {', '.join(refused)} would not be written "
         f"({_geometry_reason(found)}) and a Saga node import never writes part of a file "
         "(D304). Nothing was written."
-    )
+    ) + (f" {why}" if why else "")
     return {"blockers": [message], "message": message}
+
+
+def _node_options(
+    db, folder: Path, attempt: str, record: dict, job_id: str, options: imports.ImportOptions
+) -> tuple[imports.ImportOptions, str, str]:
+    """The import options only a Saga node import sets, from the attempt's record: what the job
+    continues, holds or replaces on its node. With the note about its basis set, and why an
+    earlier parent's or TS child's geometry is not replaced (D336)."""
+    continued = _scan_start_rows(db, folder, record) or _parent_end_rows(db, record)  # D305
+    if continued is not None:
+        options = replace(options, continues_scan=continued)
+    if record.get("kind") == "scan":  # D277, A203: kept on the node
+        options = replace(options, scan_beside=True)
+    if record.get("kind", "parent") == "parent" and saga_prepare.frozen_coordinates(record):
+        # D305: a constrained parent is kept on the node too
+        options = replace(options, constrained_beside=True)
+    note, why = "", ""
+    if not options.create_derived:
+        earlier, why = saga_starts.earlier_job(db, folder, attempt, record, job_id)
+        options = replace(options, replaces_earlier=earlier)
+    if basis := _parent_basis(db, record):
+        options = replace(options, missing_basis=basis)
+        note = (
+            "A step that reads its basis set from the parent's checkpoint "
+            f"(ChkBasis) is taken as {basis}, the parent's basis set (A199)."
+        )
+    return options, note, why
+
+
+def _say_replaced(verdict: dict | None, record: dict, replaced: str | None) -> None:
+    """D336: the verdict names the earlier job of the same kind whose geometry on the node this
+    one took."""
+    if verdict is not None and replaced:
+        verdict["replaced"] = replaced
+        verdict["reason"] += (
+            "; its end replaced the node's earlier geometry, the end of "
+            f"{saga_starts.JOB[record.get('kind', 'parent')]} attempt {replaced}, "
+            "whose calculations are kept beside it (D336)"
+        )
 
 
 async def import_node_result(
@@ -3557,6 +3655,8 @@ async def import_node_result(
         provenance = _provenance(attempt, job_id, record)
         # D272d–e: checked on the bytes imported, and recorded with their digest
         data = output.read_bytes()
+        text = data.decode("utf-8", errors="replace")
+        retried, unproved = await _retry_link(server_id, record, text, Path(folder) / "retried")
         verdict = saga_verify.verify(
             record, data, record.get("bonds"), **_node_basis(investigation, record)
         )
@@ -3579,47 +3679,44 @@ async def import_node_result(
                     beside=output.parent,
                     device=server.name,
                 )
-                used, basis_note = options, ""
-                with investigation.sessions.begin() as db:
-                    basis = _parent_basis(db, record)
-                    continued = _scan_start_rows(
-                        db, investigation.folder, record
-                    ) or _parent_end_rows(db, record)  # D305
-                if continued is not None:
-                    used = replace(used, continues_scan=continued)
-                if record.get("kind") == "scan":  # D277, A203: kept on the node
-                    used = replace(used, scan_beside=True)
-                if record.get("kind", "parent") == "parent" and saga_prepare.frozen_coordinates(
-                    record
-                ):  # D305: a constrained parent is kept on the node too
-                    used = replace(used, constrained_beside=True)
-                if basis:
-                    used = replace(used, missing_basis=basis)
-                    basis_note = (
-                        "A step that reads its basis set from the parent's checkpoint "
-                        f"(ChkBasis) is taken as {basis}, the parent's basis set (A199)."
-                    )
+                linked = replace(options, retried=retried)
                 if body.preview:
                     with investigation.sessions.begin() as db:
+                        used, _, why = _node_options(
+                            db, investigation.folder, attempt, record, job_id, linked
+                        )
                         found = irc_ends.plan(db, investigation.folder, staged, used)
                     found.pop("token", None)  # this route stages again; commit_import is not used
                     refused, found["steps_left_out"] = _whole_file(found)
                     if refused:  # D304: the preview shows the refusal the commit would give
                         found["blockers"] = [
                             *found["blockers"],
-                            _refusal(refused, found)["message"],
+                            _refusal(refused, found, f"{why} {unproved}".strip())["message"],
                         ]
                     return found
                 with _importing:
                     with investigation.sessions.begin() as db:
                         if _imported(db, attempt):
                             raise HTTPException(409, "This attempt's output is imported already.")
+                        # read in the transaction that writes: what rests on the node counts now
+                        used, basis_note, why = _node_options(
+                            db, investigation.folder, attempt, record, job_id, linked
+                        )
                         routed, _ = irc_ends.routed(db, investigation.folder, staged, used)
                         found = imports.plan(db, staged, routed).as_dict()
                         refused, left_out = _whole_file(found)
                         if refused:  # D304
-                            raise HTTPException(422, _refusal(refused, found))
+                            raise HTTPException(
+                                422, _refusal(refused, found, f"{why} {unproved}".strip())
+                            )
                         committed = imports.commit(db, investigation.folder, staged, routed)
+                        replaced = found["replaces_earlier"]
+                        if replaced:  # D336
+                            _say_replaced(verdict, record, replaced["attempt"])
+                            entry = {**replaced, "by": attempt}
+                            history.record(
+                                db, "node", committed.node_id, "saga_geometry_replaced", new=entry
+                            )
                         checked = saga_verify.note(verdict) if verdict else ""
                         for calculation_id in committed.calculation_ids:
                             calculation = db.get(Calculation, calculation_id)
@@ -3701,6 +3798,10 @@ async def verify_saga_node_result(
         )
     _refuse_unknown_atoms(body.bonds, verdict)
     verdict["follow_up"] = _verdict_follow_up(attempt, record, verdict)
+    with investigation.sessions.begin() as db:
+        if _imported(db, attempt):
+            kept = _verification(record["folder"], attempt) or {}
+            _say_replaced(verdict, record, kept.get("replaced"))
     line = saga_verify.note(verdict)
 
     def record_it() -> bool:
@@ -3738,6 +3839,14 @@ async def prepare_saga_node_sp(server_id: str, attempt: str, request: Request):
             409,
             "Import this attempt first; its single point follows a verified TS or minimum "
             "(D272f). Check it with verify_saga_node_result.",
+        )
+    with investigation.sessions.begin() as db:
+        now = saga_starts.replaced_by(db, investigation.folder, attempt, source)
+    if now is not None:
+        raise HTTPException(
+            409,
+            f"The node's geometry is the end of attempt {now}, which replaced this attempt's "
+            "(D336): its single point is prepared from that attempt, not from this one.",
         )
     status = await _node_status(server_id, attempt, source)
     job_id = status.get("job_id")

@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from chembook3d import saga_starts
 from chembook3d.remote import saga_prepare as helper
+from chembook3d.services import geometry
 from tests import gaussian_text as g
 from tests import preopt_fixture
 from tests.hpc_pilot_runner import NODE_GENERATOR
@@ -419,3 +421,52 @@ def test_a_timed_out_parent_retries_from_the_last_point_of_its_time_limit_copy(p
     )
     moved = (Path(again["directory"]) / "guess.xyz").read_text().splitlines()
     assert moved[2].split() == ["O", "0.0000000000", "0.0000000000", "0.1673000000"]
+
+
+# ---------- T-SSH-75: what the app takes from a retry's and a stopped job's outputs ----------
+
+
+def test_a_retry_is_joined_to_the_stopped_job_by_their_outputs():
+    """The retry's first geometry must be the last point of the stopped attempt's own output,
+    with its atoms in order; then it counts as started where that job did."""
+    stopped = {**RECORD, "attempt": "a" * 32}
+    record = {**RECORD, "retry_of": "a" * 32, "retry_from": "the optimization step's last point"}
+
+    def output(start):
+        opt = [g.step(OPT, [start, g.moved(g.WATER, 0.4)])]
+        return g.output(*(g.step("#p B3LYP/ChkBasis Geom=Check SP", [start]) for _ in "abc"), *opt)
+
+    link = saga_starts.retry_start(record, output(LAST), stopped, parent_output())
+    assert link["attempt"] == "a" * 32
+    assert geometry.matches(link["first"], [[a[0], *a[2:]] for a in g.WATER], 1e-4)
+    assert geometry.matches(link["last"], [[a[0], *a[2:]] for a in LAST], 1e-4)
+    for wrong in (g.moved(g.WATER, 0.051), [LAST[1], LAST[0], LAST[2]]):
+        with pytest.raises(ValueError, match="does not start at the last point"):
+            saga_starts.retry_start(record, output(wrong), stopped, parent_output())
+    with pytest.raises(ValueError, match="no optimization point"):
+        saga_starts.retry_start(record, output(LAST), stopped, parent_output(steps=3))
+
+    # Which retries go on from another job's end: a minimum and every TS child, also one from
+    # a scan's top or a chosen structure; not a job repeated from its own start, a single point,
+    # or one kept beside the node's geometry anyway.
+    top, structure = {"scan_attempt": "b" * 32}, {"structure": {}}
+    for kind in ({}, {"kind": "child"}, {"kind": "child", **top}, {"kind": "child", **structure}):
+        assert saga_starts.goes_on({**record, **kind})
+    for other in ({"kind": "sp"}, {"kind": "scan"}, {"freeze": [[1, 2]]}, {"retry_of": None},
+                  {"retry_from": "the job's starting geometry"}):  # fmt: skip
+        assert not saga_starts.goes_on({**record, **other})
+
+
+@pytest.mark.parametrize(
+    ("output", "whole"),
+    [
+        (parent_output(opt_after=(), steps=5), True),
+        (parent_output(opt_after=(), steps=5)[:-120], False),  # cut in its last step
+        # fewer steps than the input has: never held back for that, the checks judge it
+        (parent_output(opt_after=(), steps=4), True),
+        (parent_output(), True),  # it says itself that it failed
+        ("", False),
+    ],
+)
+def test_a_part_of_an_output_is_told_from_one_that_failed(output, whole):
+    assert saga_starts.copied_whole(output) is whole

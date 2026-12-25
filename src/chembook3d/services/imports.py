@@ -334,6 +334,17 @@ class ImportOptions:
     # D305: the same for a Saga constrained parent: its constrained optimization (a TS guess)
     # and the frequency job at its end are kept on the node beside its geometry.
     constrained_beside: bool = False
+    # D272c: the import is the retry of a Saga job whose optimization stopped: {"attempt" (the
+    # stopped one), "first" and "last" (where its optimization started and stopped)}. An
+    # optimization of this file that starts at `last` counts as started at `first`, so the retry
+    # continues what the stopped job would have. The app proves the two outputs join
+    # (`saga_starts.retry_start`); set for the Saga import only.
+    retried: dict[str, Any] | None = None
+    # D336: an earlier parent or TS child of the same Saga request that gave the node its
+    # geometry, which nothing else rests on: {"attempt", "calculation_id" (its optimization),
+    # "kind" ("parent" or "child")}. This file's optimization, at the same level, gives the node
+    # its geometry instead. Set by the app for the Saga import only (`saga_starts.earlier_job`).
+    replaces_earlier: dict[str, Any] | None = None
     # D193: the canvas a new node (or an ensemble's group) goes on: the one open in the app,
     # None for the main canvas. A derived node goes on its parent's.
     canvas_id: str | None = None
@@ -442,6 +453,9 @@ class Plan:
     # D277, D305: a Saga scan or constrained optimization kept on the node beside its geometry,
     # {step}; a single point or frequency job after it at its end is stored as at it (D255).
     held_beside: dict[str, Any] | None = None
+    # D336: the earlier Saga parent or TS child whose geometry on the node this file's replaces,
+    # {step, attempt, calculation_id, kind}; its calculations stay beside the new geometry.
+    replaces_earlier: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -728,12 +742,24 @@ def _finished(step: ParsedStep) -> bool:
     return step.termination == "normal" and step.optimization_converged is not False
 
 
+def _start_rows(
+    step: ParsedStep, retried: dict[str, Any] | None, tolerance: float
+) -> list[list[Any]] | None:
+    """Where an optimization started: its first geometry or, for a retry that goes on from the
+    last point of a stopped Saga job (`ImportOptions.retried`), where that job started."""
+    first = _rows(step.geometries[0]) if step.geometries else None
+    if retried is not None and geometry.matches(first, retried["last"], tolerance):
+        return retried["first"]
+    return first
+
+
 def continued_optimization(
     target: Node,
     steps: list[ParsedStep],
     resolved: dict[int, _Resolved],
     chosen_rows: list[Any],
     tolerance: float,
+    retried: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """D100: a file whose optimization starts from the geometry the node's own optimization
     ended on, at another level, continues that pre-optimization (an xTB pre-optimization
@@ -747,7 +773,7 @@ def continued_optimization(
     for step in steps:
         if step.job_type not in OPTIMIZATION_TYPES or not step.geometries or step.constrained:
             continue
-        first = _rows(step.geometries[0])
+        first = _start_rows(step, retried, tolerance)
         at = next(
             (n for n, rows in enumerate(held) if rows and geometry.matches(first, rows, tolerance)),
             None,
@@ -780,6 +806,7 @@ def continued_scan(
     chosen_rows: list[Any],
     scan: dict[str, Any],
     tolerance: float,
+    retried: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """D277b, A203: a free optimization the Saga helper started from a converged point of a
     held scan on the node (`scan`: that scan's calculation and the rows of its converged
@@ -796,7 +823,7 @@ def continued_scan(
     for step in steps:
         if step.job_type not in OPTIMIZATION_TYPES or not step.geometries or step.constrained:
             continue
-        first = _rows(step.geometries[0])
+        first = _start_rows(step, retried, tolerance)
         if any(
             geometry.matches(first, rows, tolerance) for rows in scan["frames"]
         ) and geometry.matches(_rows(step.final_geometry), chosen_rows, tolerance):
@@ -1264,6 +1291,7 @@ class _StepsPlanner(_Planner):
         self.beside: dict[str, Any] | None = None
         self.replace: dict[str, Any] | None = None
         self.held_step: ParsedStep | None = None
+        self.replaces_earlier: dict[str, Any] | None = None
         self.derived_offered = False
 
         self.step_plans: list[StepPlan] = []
@@ -1395,6 +1423,7 @@ class _StepsPlanner(_Planner):
         - It is added beside the node's geometry, at a level of its own (D246).
         - It continues an optimization on the node, whose geometry becomes this one (D100).
         - It replaces the node's geometry at the same level, when the user asked (D260).
+        - It replaces the geometry an earlier job of its Saga request gave the node (D336).
         - It is kept beside the node's geometry, as the end of a Saga job (D277, D305).
         - It goes to a derived node."""
         continued = self._continued()
@@ -1431,6 +1460,10 @@ class _StepsPlanner(_Planner):
         if self.replace is not None and self.replace["chosen"]:
             self._replace_geometry()
             return
+        self.replaces_earlier = self._earlier_job(continued)
+        if self.replaces_earlier is not None:
+            self._replace_earlier_geometry()
+            return
         self.held_step = self._step_to_hold()
         if self.held_step is not None:
             self._hold_beside()
@@ -1439,8 +1472,9 @@ class _StepsPlanner(_Planner):
 
     def _continued(self) -> dict[str, Any] | None:
         """The calculation on the node that the file's optimization starts from."""
+        retried = self.options.retried
         continued = continued_optimization(
-            self.target, self.steps, self.resolved, self.chosen_rows, self.tolerance
+            self.target, self.steps, self.resolved, self.chosen_rows, self.tolerance, retried
         )
         if continued is None and self.options.continues_scan is not None:
             continued = continued_scan(
@@ -1449,6 +1483,7 @@ class _StepsPlanner(_Planner):
                 self.chosen_rows,
                 self.options.continues_scan,
                 self.tolerance,
+                retried,
             )
         return continued
 
@@ -1468,6 +1503,8 @@ class _StepsPlanner(_Planner):
             start = f"a geometry '{self.target.label}' holds beside its own (D305)"
         else:
             start = f"the geometry of '{self.target.label}'"
+        if self.options.retried is not None:
+            start += f", through attempt {self.options.retried['attempt']}, which it retries"
         self._warn(
             "PRE-OPT",
             f"Step {continued['step']} starts from {start}, optimized at "
@@ -1497,6 +1534,63 @@ class _StepsPlanner(_Planner):
         )
         if blocked:  # the geometry still differs from the node's
             self._offer_derived_node()
+
+    def _earlier_job(self, continued: dict[str, Any] | None) -> dict[str, Any] | None:
+        """D336: the earlier parent or TS child of the same Saga request whose end is the node's
+        geometry (`ImportOptions.replaces_earlier`), when this file's may take its place."""
+        earlier = self.options.replaces_earlier
+        if earlier is None:
+            return None
+        step = _last_free_optimization(self.steps, self.chosen_rows, self.tolerance)
+        why = self._not_in_place_of(earlier, step, continued)
+        if why:
+            self._warn(
+                "NOT-REPLACED",
+                f"The node's geometry is the end of attempt {earlier['attempt']} of the same node "
+                f"request, and is not replaced (D336): {why}",
+            )
+            return None
+        return {"step": step.index, **earlier}
+
+    def _not_in_place_of(
+        self, earlier: dict[str, Any], step: ParsedStep | None, continued: dict[str, Any] | None
+    ) -> str:
+        """Why this file's free optimization `step` does not take the earlier job's place, with
+        the next step; "" when it does: the node's own molecule, at the same level, and for a TS
+        child also from a structure the node holds (`continued`)."""
+        calculation = self.session.get(Calculation, earlier["calculation_id"])
+        if calculation is None or calculation.node_id != self.target.id or step is None:
+            return "this file has no free optimization to replace it with. Report it to the person."
+        if not _same_molecule(self.target, step, self.chosen_rows) or geometry.elements(
+            self.chosen_rows
+        ) != geometry.elements(self.target.geometry):
+            return (
+                "this file has other atoms, another order of them, or another charge or "
+                "multiplicity. Report it to the person."
+            )
+        if earlier["kind"] == "child" and (continued is None or continued["step"] != step.index):
+            return (
+                "this TS optimization does not start where a constrained parent, a scan or a "
+                "pre-optimization on the node ended, so it is not shown to belong to the node. "
+                "When its parent or scan is not imported, import that first and then this one "
+                "again; otherwise report it to the person."
+            )
+        if self.resolved[step.index].identity != levels.fields_of(calculation.level):
+            return "this file is at another level of theory. Report it to the person."
+        return ""
+
+    def _replace_earlier_geometry(self) -> None:
+        earlier = self.replaces_earlier
+        self.node_rows = self.chosen_rows
+        job, code = "parent", "SECOND-PARENT"
+        if earlier["kind"] == "child":
+            job, code = "TS child, which is not a verified TS", "SECOND-CHILD"
+        self._warn(
+            code,
+            f"Step {earlier['step']} gives '{self.target.label}' its geometry in place of the end "
+            f"of attempt {earlier['attempt']}, the earlier {job}, of this node request. The "
+            "calculations of that attempt are kept beside it (D336).",
+        )
 
     def _step_to_hold(self) -> ParsedStep | None:
         """D277, A203: a Saga relaxed scan of this node is kept on it, beside its geometry;
@@ -1804,6 +1898,7 @@ class _StepsPlanner(_Planner):
             replace=self.replace,
             atom_map=self.atom_map,
             held_beside={"step": self.held_step.index} if self.held_step is not None else None,
+            replaces_earlier=self.replaces_earlier,
         )
 
 
@@ -2655,8 +2750,8 @@ class _StepsWriter:
         if self.replacing and self.plan.replace["node_geometry"]:
             # D260; the history keeps the old
             _set(self.session, node, "geometry", self.chosen_rows)
-        if self.plan.continues_from is not None:
-            # D100; the history keeps the old
+        if self.plan.continues_from is not None or self.plan.replaces_earlier is not None:
+            # D100, D336; the history keeps the old
             _set(self.session, node, "geometry", self.chosen_rows)
             if all(
                 self.steps[step_plan.index].optimization_converged is not False
@@ -2703,6 +2798,9 @@ class _StepsWriter:
                 self.source,
                 at.level if at else None,
             )
+            if calculation.start_geometry and self.options.retried is not None:
+                # D168, D272c: a retry started where the job it retries did
+                calculation.start_geometry = _start_rows(step, self.options.retried, tolerance)
             calculation.geometry_source = at
             calculation.atom_map = self.plan.atom_map  # D262c
             self.calculation_ids.append(calculation.id)

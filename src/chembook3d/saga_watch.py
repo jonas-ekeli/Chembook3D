@@ -43,6 +43,7 @@ MAX_HOURS = float(saga_prepare.RESOURCE_BOUNDS["hours"][1])  # A205: a wall time
 ACTIVE = ("submitted", "queued", "running")  # followed; "ended" is not
 LOG_HEAD = 512 * 1024  # bytes of a long wrapper log read from each end
 PROGRESS_TAIL = 1024 * 1024  # bytes of a running output read at each look, at most (A216)
+COPY_LOOKS = 3  # looks at a completed job's output that is not copied back whole, then it ends
 AGENT = "claude"
 
 _paused: dict[str, list[str]] = {}  # investigation folder: servers with no live login
@@ -353,6 +354,11 @@ def ended_text(entry: dict) -> str:
     if ending == "completed" and entry.get("imported"):
         ids = ", ".join(entry["imported"]["calculation_ids"])
         return f"{job} ended: imported (calculations {ids}){_verdict_text(entry)}"
+    if ending == "completed" and (looks := entry.get("copy_looks", 0)) >= COPY_LOOKS:
+        return (
+            f"{job} completed, not imported after {looks} looks: {entry.get('import_error')} "
+            "Use import_saga_node_result once later; if it says the same, report it"
+        )
     if ending == "completed":
         return (
             f"{job} completed, import failed: {entry.get('import_error')} "
@@ -557,6 +563,16 @@ async def _progress(entry: dict, record: dict) -> str | None:
         return None
 
 
+def copy_changes(entry: dict, reason: str) -> dict:
+    """A completed job whose output is not home whole: it is followed on, as running, until
+    `COPY_LOOKS` looks found it so; then it ended, with the reason, and nothing was imported."""
+    looks = entry.get("copy_looks", 0) + 1
+    if looks < COPY_LOOKS and entry["state"] in ACTIVE:
+        waiting = f"ended; its output is not copied back completely (look {looks} of {COPY_LOOKS})"
+        return {"state": "running", "ending": None, "copy_looks": looks, "progress": waiting}
+    return {"import_error": reason, "copy_looks": looks}
+
+
 async def _import(investigation, entry: dict) -> dict:
     from fastapi import HTTPException
 
@@ -572,6 +588,8 @@ async def _import(investigation, entry: dict) -> dict:
         result = await hpc_jobs.import_node_result(
             investigation, entry["server_id"], entry["attempt"], hpc_jobs.SagaImportIn()
         )
+    except hpc_jobs.NotCopiedYet as exc:
+        return copy_changes(entry, exc.detail)
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
@@ -616,7 +634,8 @@ async def _by_slurm(entry: dict, record: dict, log, changes: dict) -> tuple[dict
     said = changes.get("ending")
     # the log confirms the person's own Stop or stop to salvage: nothing to ask
     stopped = said == "cancelled" and (entry.get("stopped") or entry.get("salvaged"))
-    if said not in _LOG_ENDINGS or stopped:
+    copying = "copy_looks" in changes  # the log has its end; only the output is awaited
+    if said not in _LOG_ENDINGS or stopped or copying:
         return changes, False
     try:
         status = await hpc_jobs._node_status(
@@ -782,7 +801,13 @@ async def check(app, now: datetime | None = None, force: bool = False) -> list[d
     logged_in = await _logged_in()
     _paused[folder] = sorted({e["server_id"] for e in active} - logged_in)
     due = [e for e in active if e["server_id"] in logged_in and (force or _due(e, now))]
-    again = [e for e in again if e["server_id"] in logged_in]
+    # one refused (its import was undone, and the node has another geometry now) is tried again
+    # at the next look, not every minute
+    again = [
+        e
+        for e in again
+        if e["server_id"] in logged_in and (not e.get("import_error") or _due(e, now))
+    ]
     looked = []
     quiet = client.QUIET.set(True)  # A69: the watcher's reads are not use of the login
     source = history.SOURCE.set(AGENT)  # an import it makes is Claude's, as if Claude made it
@@ -811,6 +836,7 @@ async def check(app, now: datetime | None = None, force: bool = False) -> list[d
             try:
                 changes = await _import(investigation, entry)
                 if not changes.get("imported"):
+                    update(entry, **changes, checked=_stamp(now))
                     continue
                 # Claude is told again that it ended and was imported
                 looked.append(update(entry, reported=False, **changes))

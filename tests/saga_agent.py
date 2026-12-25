@@ -3,10 +3,9 @@
 `AUTONOMY_GUIDE`) with the MCP tools alone, and decides from what the tools answer: an
 attempt's state, a verdict's reason and `follow_up`, a failure's class and `retry`.
 
-It knows nothing of the simulator, and it does nothing that only the app's page does. Where the
-guides and answers lead nowhere although a way exists, it takes that way; each such place is
-marked `FINDING n`, numbered as in the rehearsal's report, and is taken only with
-`workarounds`. Without them the agent does what it was told, and stops where that ends.
+It knows nothing of the simulator, and it does nothing that only the app's page does. It does what
+it is told and stops where that ends, so a cycle it does not finish shows an answer or a guide that
+leads nowhere: put that right in the app, not by a way around it here.
 """
 
 from __future__ import annotations
@@ -53,8 +52,6 @@ class Task:
     stopped: str = ""  # why the agent gave this node up
     waits: bool = False  # for a job, or for a free place in the budget
     xyz_written: int = 0
-    slipped: bool = False  # its first minimum ended as another structure
-    made_room: bool = False  # it changed the node once for an import the app refused
     attempt: str = ""  # the last attempt it prepared for the node
 
     @property
@@ -70,15 +67,11 @@ class Agent:
         self,
         call_tool: Callable[[str, dict], Awaitable[types.CallToolResult]],
         tasks: list[Task],
-        *,
-        workarounds: bool = True,
     ):
         self._call_tool = call_tool
         self.tasks = tasks
-        self.workarounds = workarounds
         self.heard: list[str] = []  # what the app said at each wake
         self.log: list[tuple[str, dict, Answer]] = []
-        self.went_around: list[int] = []  # the findings it went around, in order
         self.paused = False
         self.checked = False  # it looked at everything since the last job ended
         self.full = False  # a submission of this turn found no free place in the budget
@@ -91,12 +84,6 @@ class Agent:
 
     async def saga(self, name: str, /, **arguments) -> Answer:
         return await self.call(name, server_id=SERVER, **arguments)
-
-    def around(self, finding: int) -> bool:
-        """Whether to go around a finding, noting that it was met."""
-        if self.workarounds:
-            self.went_around.append(finding)
-        return self.workarounds
 
     async def turn(self, message: str = "") -> None:
         if message:
@@ -131,7 +118,7 @@ class Agent:
         elif last["state"] == "imported":
             await self._after_import(task, last, attempts)
         elif last["state"] == "completed":
-            await self._import(task, last, attempts)
+            await self._import(task, last)
         elif last["state"] in ("uncertain", "rejected"):  # the list says: report it
             task.stopped = f"{last['state']}: {last['detail']}"
         else:
@@ -212,54 +199,15 @@ class Agent:
 
     # ---------- an attempt that ended ----------
 
-    async def _import(self, task: Task, last: dict, attempts: list[dict]) -> None:
+    async def _import(self, task: Task, last: dict) -> None:
         """The app could not import a completed job by itself: usually it asks for the names of
         a custom basis set or dispersion correction, which the preview shows."""
         attempt = last["attempt"]
         preview = await self.saga("import_saga_node_result", attempt=attempt, preview=True)
         choices = _names(preview.data, last["kind"]) if preview.ok else {}
         done = await self.saga("import_saga_node_result", attempt=attempt, **choices)
-        if done.ok:
-            return
-        if "differs from the node" in done.text and not task.made_room:
-            task.made_room = True
-            if last["kind"] == "parent" and task.slipped and self.around(3):  # FINDING 3
-                await self._undo_import(task, next(a for a in attempts if a.get("verified")))
-                return
-            if last["kind"] == "child" and last.get("retry_of") and self.around(2):  # FINDING 2
-                await self._move_node(task, preview.data["xyz"], last, attempts)
-                return
-        self._stop_or_wait(task, done)
-
-    async def _undo_import(self, task: Task, attempt: dict) -> None:
-        """Take one attempt's import off the node, which gets back what it had before."""
-        output = attempt["input_name"].replace(".inp", ".out")
-        history = await self.call("get_history", record_id=task.node_id)
-        entry = next(
-            e["id"]
-            for e in history.data
-            if e["undo"] == "import" and e["new_value"]["file"] == output
-        )
-        undone = await self.call("undo_import", entry_id=str(entry), reason="to import it anew")
-        if not undone.ok:
-            task.stopped = undone.text
-
-    async def _move_node(self, task: Task, xyz: str, child: dict, attempts: list[dict]) -> None:
-        """Give the node the geometry its TS child's retry ended at, so that the retry can be
-        imported. Only a node without calculations is moved, so its parent's import is undone
-        for that and made again (it is kept beside the node's geometry). The retry reads its
-        basis set from its checkpoint and gets its name from the parent; imported first, it
-        has none, so the agent gives it, or the profile has a gap at this node."""
-        parent = next(a for a in attempts if a["attempt"] == child["parent_attempt"])
-        await self._undo_import(task, parent)
-        await self.call("set_coordinates", node_id=task.node_id, xyz=xyz)
-        done = await self.saga("import_saga_node_result", attempt=child["attempt"])
         if not done.ok:
             self._stop_or_wait(task, done)
-            return
-        await self.saga("import_saga_node_result", attempt=parent["attempt"])
-        for made in done.data["calculation_ids"]:
-            await self.call("update_calculation", calculation_id=made, basis=OPTIMIZATION_BASIS)
 
     async def _after_failure(self, task: Task, last: dict, attempts: list[dict]) -> None:
         failure = await self.saga("get_saga_node_failure", attempt=last["attempt"])
@@ -270,7 +218,7 @@ class Agent:
         if found["retry"]:
             await self._prepare(task, "retry_saga_node_job", attempt=last["attempt"])
         elif found["class"] == "completed":
-            await self._import(task, last, attempts)
+            await self._import(task, last)
         else:
             task.stopped = f"{found['class']}: {found['evidence']} {found['follow_up']}"
 
@@ -301,12 +249,7 @@ class Agent:
             self._stop_or_wait(task, checked)
             return
         verdict = checked.data
-        if verdict["verified"]:  # the output was not whole at the import, and is now
-            await self._undo_import(task, last)
-            await self.saga("import_saga_node_result", attempt=last["attempt"])
-        elif "steps terminated normally" in verdict["reason"] and self.around(4):  # FINDING 4
-            task.waits = True  # the wrapper called it normal: look once more at the next wake
-        elif "one more minimum with prepare_saga_node_parent" in verdict["follow_up"]:
+        if "one more minimum with prepare_saga_node_parent" in verdict["follow_up"]:
             seed = {
                 "source": f"attempt {last['attempt']}",
                 "reason": "displaced along its one imaginary mode",
@@ -420,7 +363,6 @@ class Agent:
 
     async def _slip(self, task: Task, last: dict, attempts: list[dict], changed: list) -> None:
         """Once more as the request's second parent, from the original guess; then report."""
-        task.slipped = True
         parents = [a for a in attempts if a["kind"] == "parent" and not a.get("retry_of")]
         if len(parents) > 1:
             task.stopped = f"The minimum slipped twice: {changed}"
