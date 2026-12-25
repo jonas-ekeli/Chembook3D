@@ -19,7 +19,7 @@ from chembook3d import local_jobs
 from chembook3d.api import proposals as proposals_api
 from chembook3d.app import create_app
 from chembook3d.mcp_tools import BY_NAME, PANEL_ALLOWED, READ_ONLY_TOOLS, input_schema
-from chembook3d.services import gaps
+from chembook3d.services import gaps, open_steps
 from tests import gaussian_text as g
 from tests.test_local_follow_mode import TS, follow, import_ts, shifted, xyz_of
 from tests.test_local_jobs import (  # noqa: F401 - the fixtures
@@ -215,6 +215,52 @@ def test_a_ts_missing_between_minima_nothing_joins_is_found(page, tmp_path):
     assert not any(near in _ids(h) for h in _holes(_gaps(page), "missing_ts"))
 
 
+def test_an_unlinked_ts_lacks_only_the_edges_it_lacks(page, tmp_path):
+    """T-MCP-66 (A249): a TS joined on one side asks for the other edge only; a TS of another
+    charge or multiplicity is not the missing one; a group of TSs without a representative is a
+    TS, so with both its edges the step is complete."""
+    _playground(page, tmp_path)
+    ts, _ = import_ts(page)
+    near = _node(page, "Near", atoms=shifted(-0.5), role="minimum")
+    apart = _node(page, "Apart", atoms=shifted(0.5), role="minimum")
+    _edge(page, near, ts)
+    (hole,) = _holes(_gaps(page), "missing_ts")
+    assert "the one edge missing, between “TS” and “Apart”" in hole["fill"]
+    _ok(page.patch(f"/api/nodes/{ts}", json={"multiplicity": 3}))
+    for node in (near, apart):
+        _ok(page.patch(f"/api/nodes/{node}", json={"charge": 0, "multiplicity": 1}))
+    (hole,) = _holes(_gaps(page), "missing_ts")
+    assert ts not in _ids(hole) and "planned edge" in hole["fill"]
+
+    twin = _node(page, "Twin", atoms=shifted(0.05), role="transition_state")
+    both = {"member_ids": [ts, twin], "label": "TSs"}
+    group = _ok(page.post("/api/groups/reconnect", json=both))
+    assert group["representative_id"] is None
+    _edge(page, group["id"], apart)
+    assert _gaps(page)["holes"] == []
+    other = _node(page, "Other TS", atoms=shifted(0.1), role="transition_state")
+    between = {"source_id": group["id"], "target_id": other, "confidence": "low", "evidence": "x"}
+    assert "both transition states" in _propose(page, [between]).text
+
+
+def test_the_numbering_with_the_fewest_changes_is_found_early():
+    """T-MCP-66 (A249): a hydrogen that goes from O to N changes two bonds, no numbering fewer,
+    so the shared numbering is taken without a search, and a scrambled one gives the same step."""
+    rows = [["O", 0, 0, 0], ["C", 1.43, 0, 0], ["C", 2.0, 1.4, 0], ["N", 1.1, 2.5, 0]]
+    rows += [["H", 1.8, -0.5, 0.9], ["H", 1.8, -0.5, -0.9], ["H", 2.6, 1.5, 0.9]]
+    rows += [["H", 2.6, 1.5, -0.9], ["H", 0.7, 3.3, 0.4]]
+    before = [*rows, ["H", -0.4, 0.85, 0.0]]
+    after = [*rows, ["H", 0.4, 1.8, 0.0]]
+    order = [9, 3, 7, 1, 5, 0, 8, 2, 6, 4]
+    assert open_steps._fewest_bonds(before, after, 1) == 2
+    a, b, c = (
+        open_steps.Item(None, "", r, 0, 1, None) for r in (before, after, [after[i] for i in order])
+    )
+    same, other = open_steps._change(a, b), open_steps._change(a, c)
+    assert same.mapping == list(range(10)) and same.count == other.count == 2
+    assert other.rmsd == pytest.approx(same.rmsd) and other.bonds() == same.bonds()
+
+
 def test_steps_that_need_no_ts_are_not_holes(page, tmp_path):
     """T-MCP-67: an edge on which a free species or a ligand arm only binds to the metal, and an
     edge that skips over steps there are one by one, are complete; the same species joining the
@@ -286,6 +332,13 @@ def test_a_filled_gap_is_a_planned_mace_guess_with_low_edges_and_ten_a_run(page,
     assert refused.status_code == 422 and "low confidence" in refused.text
     refused = _propose(page, edges, filled=[{"hole": hole["id"], "node_ids": [dft_ts]}])
     assert refused.status_code == 422 and "MACE guesses only" in refused.text
+    # A249: nor is a node the user made a guess of Claude's.
+    drawn = {"label": "Mine", "xyz": xyz_of(shifted(0.1)), "status": "done"}
+    mine = page.post("/api/nodes", json=drawn).json()["id"]
+    refused = _propose(page, edges, filled=[{"hole": hole["id"], "node_ids": [mine]}])
+    assert refused.status_code == 422 and "not a node you built" in refused.text
+    assert page.get(f"/api/nodes/{mine}").json()["status"] == "done"
+    assert page.delete(f"/api/nodes/{mine}").status_code in (200, 204)
     nameless = [{**edges[1], "hole": None}]
     refused = _propose(page, nameless)
     assert refused.status_code == 422 and "names the hole" in refused.text
@@ -380,6 +433,15 @@ def test_a_ts_end_is_read_from_its_mode_follow(page, tmp_path):
     assert _ids(hole) == {ts, apart} and "no edge joins them" in hole["what"]
     assert "not a filled gap" in hole["fill"]
     assert not _holes(_gaps(page), "missing_ts")  # the same edge, said once
+    # A194: an end that is a member of a group names the group, which the edge goes to.
+    wide = _node(page, "Wide", atoms=shifted(0.55), role="minimum")
+    both = {"member_ids": [wide, apart], "label": "Conformers"}
+    conformers = _ok(page.post("/api/groups/reconnect", json=both))["id"]
+    (hole,) = _holes(_gaps(page), "ts_end")
+    assert hole["nodes"][1] == {
+        "id": conformers, "label": "Conformers", "member_id": apart, "member": "Apart",
+    }  # fmt: skip
+    assert "propose the edge to the group" in hole["fill"]
 
     # A237: in a group of TSs the followed one speaks, whichever stands for the group.
     twin = _node(page, "Twin", atoms=shifted(0.05), role="transition_state")
@@ -387,7 +449,7 @@ def test_a_ts_end_is_read_from_its_mode_follow(page, tmp_path):
     group = _ok(page.post("/api/groups/reconnect", json=both))["id"]
     _ok(page.patch(f"/api/groups/{group}", json={"representative_id": twin}))
     (hole,) = _holes(_gaps(page), "ts_end")
-    assert _ids(hole) == {group, apart} and hole["nodes"][0]["member_id"] == ts
+    assert _ids(hole) == {group, conformers} and hole["nodes"][0]["member_id"] == ts
 
 
 def _hole(kind, n, tier=gaps.CERTAIN, weight=0.0) -> gaps.Hole:
@@ -495,13 +557,112 @@ def test_an_irc_end_the_files_optimized_is_no_guess(open_client, tmp_path):
     assert "make_irc_end_node" in hole["fill"] and "(forward)" in hole["fill"]
     assert "mace-omol" not in hole["fill"] and "not a filled gap" in hole["fill"]
 
-    made = _ok(open_client.post(f"/api/nodes/{ts}/irc/forward/node"))
+    # A249: a node of another charge or multiplicity is no match.
+    _node(open_client, "Dication", atoms=g.irc_point("forward", 7), charge=2, multiplicity=3)
+    (hole,) = forward()
+    assert "matches no minimum" in hole["what"]
+
+    make = f"/api/nodes/{ts}/irc/forward/node"
+    made = _ok(open_client.post(make))
     (hole,) = forward()
     assert "no edge joins them" in hole["what"] and "high from the IRC" in hole["fill"]
     end = next(n for n in _ids(hole) if n != ts)
     assert end in json.dumps(made)
-    _edge(open_client, ts, end)
+
+    # A249: every member of a group is compared, not only its representative, and the end is
+    # not made a node twice.
+    far = _node(open_client, "Far", atoms=g.irc_point("forward", 12), role="minimum")
+    both = {"member_ids": [far, end], "label": "Products"}
+    group = _ok(open_client.post("/api/groups/reconnect", json=both))["id"]
+    _ok(open_client.patch(f"/api/groups/{group}", json={"representative_id": far}))
+    (hole,) = forward()
+    assert hole["nodes"][1]["id"] == group and hole["nodes"][1]["member_id"] == end
+    refused = open_client.post(make)
+    assert refused.status_code == 422 and "in the group “Products” already" in refused.text
+    assert open_client.post(make, json={"anyway": True}).status_code == 200
+
+    # A249: joined there, the side its one direction says nothing of is still open.
+    _edge(open_client, ts, group)
     assert forward() == []
+    weak = _gaps(open_client)["weak"]["holes"]
+    assert ["went forward only" in h["what"] for h in weak] == [True]
+
+
+def test_an_irc_with_both_ends_on_one_minimum_links_nothing(open_client, tmp_path):
+    """T-MCP-68 (A249): as a mode-follow's (A240), an IRC's two ends on one structure are listed
+    as weak, not as two edges to it. An end the files optimized is what its optimization gave: a
+    minimum near the path's last point only is not it."""
+    both_ways = g.irc(directions=("forward", "reverse"), points=2, ending="max_points")
+    files = {"TS.out": g.checkpoint_ts(-0.01), "TS_IRC.out": both_ways}
+    _import_files(open_client, tmp_path / "both", files)
+    _node(open_client, "Between", atoms=g.irc_point("forward", 0), role="minimum")
+    found = _gaps(open_client)
+    assert _holes(found, "ts_end") == []
+    assert found["weak"]["why"] == {"both ends of the IRC match the same structure": 2}
+
+    away = g.end_point_opt_freq("forward", 2, -52.46, further=12)
+    _import_files(open_client, tmp_path / "end", {"TS_IRC_forward_END_opt.out": away})
+    forward, reverse = sorted(h["what"] for h in _holes(_gaps(open_client), "ts_end"))
+    assert "forward end of “TS” matches no minimum" in forward
+    assert "reverse end of “TS” matches “Between”" in reverse
+
+
+@pytest.mark.usefixtures("stub_tools")
+def test_a_papers_nodes_and_side_paths_are_no_part_of_the_users_mechanism(page, tmp_path):
+    """T-MCP-72 (D347): with a paper's mechanism in a sub-investigation, its later steps are not
+    the user's chain, and no answer links the user's TS or minima to its nodes; the answers say
+    that they were left out; one the user calculated is theirs. The user's own boxes are one
+    chain when they hold different steps, and stay apart when they hold the same ones."""
+    _playground(page, tmp_path)
+    ts, _ = import_ts(page)
+    near = _node(page, "Near", atoms=shifted(-0.5), role="minimum")
+    apart = _node(page, "Apart", atoms=shifted(0.5), role="minimum")
+    cat = _node(page, "Cat", CATALYST, role="minimum")
+    _edge(page, near, ts)
+    paper = _ok(page.post("/api/sub-investigations", json={"label": "Smith 2024"}))["id"]
+    printed = {"role": "minimum", "canvas_id": paper}
+    theirs = [
+        _node(page, "Paper near", atoms=shifted(-0.49), **printed),
+        _node(page, "Paper apart", atoms=shifted(0.45), **printed),
+        _node(page, "Paper last", CATALYST_H2, **printed),
+    ]
+    for node in theirs[:2]:  # the last by its canvas alone
+        _ok(page.patch(f"/api/nodes/{node}", json={"tags": ["from a paper"]}))
+    steps = [("Start", [cat]), ("Paper 1", theirs[:2]), ("Paper 2", theirs[2:])]
+    _ok(_propose(page, steps=[{"name": name, "ids": ids} for name, ids in steps]))
+
+    found = _gaps(page)
+    assert "3 nodes from a paper were left out" in found["notes"][0]
+    (hole,) = _holes(found, "missing_ts")
+    assert _ids(hole) == {near, apart, ts}
+    assert not any(_ids(h) & set(theirs) for h in found["holes"])
+    follow(page, ts)
+    (hole,) = _holes(_gaps(page), "ts_end")
+    assert _ids(hole) == {ts, apart}
+    partners = _ok(page.post("/api/structures/ts-partners", json={"ts": {"node_id": ts}}))
+    assert partners["searched"]["left_out"]["from a paper"] == 3
+    links = _ok(page.get("/api/mechanism/direct-links"))
+    for answer in (partners, links):
+        assert "left out" in answer["notes"][0]
+        assert not any(node in json.dumps(answer) for node in theirs)
+
+    # The user's own box with the next step continues the chain; one with the same steps does not.
+    box = _ok(page.post("/api/sub-investigations", json={"label": "Second half"}))["id"]
+    last = _node(page, "Last", CATALYST_H2, role="minimum", canvas_id=box)
+    side = _ok(page.post("/api/sub-investigations", json={"label": "Decomposition"}))["id"]
+    lost = _node(page, "Lost", CATALYST, role="minimum", canvas_id=side)
+    dead = _node(page, "Dead", [*CATALYST, ["O", 0, 2, 0]], role="minimum", canvas_id=side)
+    steps = [("Start", [cat, lost]), ("End", [last, dead])]
+    _ok(_propose(page, steps=[{"name": name, "ids": ids} for name, ids in steps]))
+    cycles = {frozenset(_ids(h)) for h in _holes(_gaps(page), "cycle")}
+    assert cycles == {frozenset({cat, last}), frozenset({lost, dead})}
+    # A249: a group without a step is in the one its members share.
+    also = _node(page, "Also last", CATALYST_H2, role="minimum", canvas_id=box)
+    _ok(_propose(page, steps=[{"name": "End", "ids": [also]}]))
+    ends = _ok(_propose(page, groups=[{"label": "Ends", "member_ids": [last, also]}]))
+    group = ends["groups"][0]["id"]
+    cycles = {frozenset(_ids(h)) for h in _holes(_gaps(page), "cycle")}
+    assert frozenset({cat, group}) in cycles
 
 
 def test_ends_of_several_tss_on_one_structure_are_one_fill():

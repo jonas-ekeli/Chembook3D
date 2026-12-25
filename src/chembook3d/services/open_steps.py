@@ -13,13 +13,13 @@ they belong together. `find` looks for such pairs, by structure only, never by e
 4. *Nearest both ways* (`_mutual`): of all conformers of the other molecule, each is the other's
    nearest, so a conformer is paired with the one its own step leads to.
 
-A TS in the investigation that is not linked yet may be the missing one:
-`_link_transition_states` checks the nearest with A184's bond check, and the step then needs
-edges only.
+A TS in the investigation that is not linked on both sides may be the missing one:
+`_link_transition_states` checks the nearest of the same charge and multiplicity with A184's
+bond check, and the step then needs edges only: those the TS lacks (A249).
 """
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any
@@ -51,6 +51,7 @@ class OpenStep:
     rmsd: float
     mapping: list[int] = field(repr=False)  # b's atom for each of a's
     ts_unit: str | None = None  # a TS there is that links the two
+    ts_lacks: list[Item] = field(default_factory=list)  # of a and b, those it is not joined to
 
     @property
     def count(self) -> int:
@@ -89,8 +90,8 @@ def _changes(a: compare.Rows, b: compare.Rows, mapping: list[int]) -> tuple[list
 
 
 def _mapping(a: Item, b: Item) -> list[int] | None:
-    """b's atom for each of a's: the same numbering when one bond changes under it, else Match
-    atoms, ended at the first match that changes one bond."""
+    """b's atom for each of a's: the same numbering when one bond, or as few as can be, change
+    under it, else Match atoms, ended at the first match of that kind."""
     found = _matched(_frozen(a.rows), _frozen(b.rows))
     return None if found is None else list(found)
 
@@ -106,13 +107,58 @@ def _matched(a: tuple, b: tuple) -> tuple[int, ...] | None:
     def one_bond(mapping: list[int]) -> bool:
         return sum(map(len, _changes(a, b, mapping))) == 1
 
-    identity = list(range(len(a)))
-    if geometry.elements(a) == geometry.elements(b) and one_bond(identity):
-        return tuple(identity)
+    if geometry.elements(a) == geometry.elements(b):
+        identity = list(range(len(a)))
+        if one_bond(identity):
+            return tuple(identity)
+    return _fewest_match(a, b, 1, one_bond)  # two molecules: at least one bond changes
+
+
+@lru_cache(maxsize=4096)
+def _ts_matched(a: tuple, ts: tuple) -> tuple[int, ...] | None:
+    """The TS's atom for each of a minimum's, kept as `_matched` is."""
+    return _fewest_match(a, ts, 0, lambda _mapping: False)
+
+
+def _fewest_match(
+    a: tuple, b: tuple, least: int, also: Callable[[list[int]], bool]
+) -> tuple[int, ...] | None:
+    """b's atom for each of a's under which as few bonds change as can (`_fewest_bonds`): no
+    other numbering changes fewer, so the shared one is taken, as Match atoms itself would in the
+    end, and Match atoms stops at the first that also fits well (`GOOD_ENOUGH`), rather than
+    trying every orientation. `also` accepts others."""
+    fewest = _fewest_bonds(a, b, least)
+
+    def changes_fewest(mapping: list[int]) -> bool:
+        return sum(map(len, atom_matching.changes(a, b, mapping))) == fewest
+
+    def enough(mapping: list[int]) -> bool:
+        if also(mapping):
+            return True
+        if not changes_fewest(mapping):
+            return False
+        rmsd = geometry.aligned_rmsd(a, [b[j] for j in mapping])
+        return rmsd is not None and rmsd < atom_matching.GOOD_ENOUGH
+
+    if geometry.elements(a) == geometry.elements(b):
+        identity = list(range(len(a)))
+        if changes_fewest(identity) and not atom_matching.assessed(a, b, identity).inverted:
+            return tuple(identity)
     try:
-        return tuple(atom_matching.match(a, b, enough=one_bond).mapping)
+        return tuple(atom_matching.match(a, b, enough=enough).mapping)
     except RecordError:
         return None
+
+
+def _fewest_bonds(a: compare.Rows, b: compare.Rows, least: int) -> int:
+    """A number of bonds (the 3D view's rule, weak changes too) that no numbering changes fewer
+    than, and at least `least`: a changed bond moves the neighbour counts of its two atoms by
+    one, and the bonds formed less those broken are what b has more than a."""
+    ours, theirs = compare._bond_counts(a).strict, compare._bond_counts(b).strict
+    moved = sum(int(np.abs(ours[kind] - theirs[kind]).sum()) for kind in ours)
+    more = sum(int(theirs[kind].sum() - ours[kind].sum()) for kind in ours) // 2
+    fewest = max((moved + 1) // 2, abs(more), least)
+    return fewest + (fewest - more) % 2
 
 
 def _change(a: Item, b: Item) -> OpenStep | None:
@@ -167,6 +213,11 @@ class _Joined:
             for other in beyond - {unit}:
                 found |= self.molecules.get(other, set())
         return found
+
+    def beside(self, mechanism: Any, unit: str) -> set:
+        """The molecules at the other ends of a unit's edges."""
+        near = mechanism.neighbours(unit)
+        return set().union(*(self.molecules.get(other, set()) for other in near))
 
     @staticmethod
     def _is_ts(mechanism: Any, unit: str) -> bool:
@@ -285,15 +336,28 @@ def _mutual(steps: list[OpenStep], table: dict) -> list[OpenStep]:
     ]
 
 
+def _same_state(item: Item, ts: compare.Structure) -> bool:
+    """Charge and multiplicity agree where both are known."""
+    pairs = ((item.charge, ts.charge), (item.multiplicity, ts.multiplicity))
+    return all(a is None or b is None or a == b for a, b in pairs)
+
+
 def _link_transition_states(
-    steps: list[OpenStep], transition_states: list[tuple[str, compare.Structure]]
+    steps: list[OpenStep],
+    transition_states: list[tuple[str, compare.Structure]],
+    beside: dict[str, set],
+    table: dict,
 ) -> None:
     """Names on each step the unlinked TS that links its two minima by A184's bond check. A TS
-    belongs to one step, so the nearest pairs of a step and a TS are tried first."""
+    belongs to one step, so the nearest pairs of a step and a TS are tried first. `beside`: the
+    molecules each TS's unit is joined to; one joined to a third is another step's (A249)."""
     near = []
     for step in steps:
         shapes = (step.a.shape(), step.b.shape())
+        molecules = {step.a.print_(table), step.b.print_(table)}
         for unit, ts in transition_states:
+            if not _same_state(step.a, ts) or beside[unit] - molecules:
+                continue
             if compare.same_atoms(step.a.rows, ts.rows):
                 shape = compare.signature(ts.rows)
                 near.append(
@@ -308,6 +372,7 @@ def _link_transition_states(
         tried[id(step)] += 1
         if _links(step, ts):
             step.ts_unit = unit
+            step.ts_lacks = [e for e in (step.a, step.b) if e.print_(table) not in beside[unit]]
             taken.add(unit)
 
 
@@ -316,7 +381,11 @@ def _links(step: OpenStep, ts: compare.Structure) -> bool:
     b = compare.Structure(step.b.label, step.b.rows)
     in_a = [step.b.rows[j] for j in step.mapping]
     changed = [*step.formed, *step.broken]
-    return compare._links(a, b, ts, step.mapping, in_a, changed, False)["verdict"] == "links"
+    ts_mapping = _ts_matched(_frozen(a.rows), _frozen(ts.rows))
+    if ts_mapping is None:
+        return False
+    found = compare._links(a, b, ts, step.mapping, in_a, changed, False, list(ts_mapping))
+    return found["verdict"] == "links"
 
 
 def find(
@@ -342,5 +411,6 @@ def find(
         and frozenset((step.a.print_(table), step.b.print_(table))) not in composite
     ]
     found = _mutual(near, table)
-    _link_transition_states(found, transition_states)
+    beside = {unit: joined.beside(mechanism, unit) for unit, _ in transition_states}
+    _link_transition_states(found, transition_states, beside, table)
     return found, note

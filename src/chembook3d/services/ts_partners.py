@@ -46,7 +46,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from chembook3d.models import Calculation, CalculationType, GroupNode, Node, NodeKind, Role
-from chembook3d.services import atom_matching, geometry, levels
+from chembook3d.services import atom_matching, geometry, levels, paper_nodes
 from chembook3d.services import nodes as node_service
 from chembook3d.services import structure_compare as compare
 from chembook3d.services.geometry import Rows
@@ -195,14 +195,16 @@ def from_investigation(
     level: Level | None = None,
 ) -> tuple[list[Candidate], list[Candidate], dict[str, int]]:
     """The true minima (A186: every node with coordinates `left_out` keeps) and the free
-    species; the free species alone, for sums; and how many nodes were left out, by why."""
+    species; the free species alone, for sums; and how many nodes were left out, by why (a
+    paper's under `paper_nodes.TAG`, D347)."""
     groups = {g.id: g.label or "Untitled group" for g in session.scalars(select(GroupNode))}
     candidates, species = [], []
     skipped: Counter = Counter()
+    paper = paper_nodes.of_papers(session)
     for node in node_service.list_nodes(session, with_calculations=True):
         if not node.geometry or node.id == exclude:
             continue
-        why = left_out(node, tolerance)
+        why = paper_nodes.TAG if node.id in paper else left_out(node, tolerance)
         if why is not None:
             skipped[why] += 1
             continue
@@ -529,10 +531,15 @@ def find(
     }
     if level is not None:
         out["level"] = level.label
+    notes = []
     if len(ts.imaginary) > 1:
-        out["notes"] = [
+        notes.append(
             f"“{ts.label}” has {len(ts.imaginary)} imaginary frequencies; the lowest is used."
-        ]
+        )
+    if papers := (skipped or {}).get(paper_nodes.TAG):
+        notes.append(paper_nodes.left_out_note(papers))
+    if notes:
+        out["notes"] = notes
     out["summary"], out["next"] = _words(ts, sides, check, level)
     return out
 
@@ -759,11 +766,16 @@ def unlinked(session: Session) -> list[Node]:
 
 
 def all_ts(session: Session) -> list[Node]:
-    """Every TS node with coordinates, in canvas order."""
+    """Every TS node with coordinates, in canvas order, but a paper's (D347), which have no
+    mode to search along."""
+    paper = paper_nodes.of_papers(session)
     return [
         n
         for n in node_service.list_nodes(session)
-        if n.kind == NodeKind.NODE and n.role == Role.TRANSITION_STATE and n.geometry
+        if n.kind == NodeKind.NODE
+        and n.role == Role.TRANSITION_STATE
+        and n.geometry
+        and n.id not in paper
     ]
 
 
@@ -821,9 +833,11 @@ def brief(found: dict[str, Any]) -> dict[str, Any]:
     return block
 
 
-def batch(blocks: list[dict[str, Any]], total: int, offset: int, seconds: float) -> dict[str, Any]:
+def batch(
+    blocks: list[dict[str, Any]], total: int, offset: int, seconds: float, papers: int = 0
+) -> dict[str, Any]:
     """The answer for several TSs: their blocks, counts by verdict, and `more` when some were
-    left for the next call (A187)."""
+    left for the next call (A187). `papers`: how many nodes of papers were left out (D347)."""
     counts = Counter(b["verdict"] for b in blocks)
     out: dict[str, Any] = {
         "tss": blocks,
@@ -851,4 +865,6 @@ def batch(blocks: list[dict[str, Any]], total: int, offset: int, seconds: float)
         "find_gaps lists it); call with `ts` for one TS's full answer (bonds per side, more "
         "candidates, reasons)."
     )
+    if papers:
+        out["notes"] = [paper_nodes.left_out_note(papers)]
     return out

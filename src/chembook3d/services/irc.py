@@ -705,18 +705,52 @@ def _left_side(sides: list[Side]) -> str:
     return "reverse"
 
 
+def _refuse_known(
+    session: Session, folder: Path, ts: Node, direction: str, end: Calculation, window: float
+) -> None:
+    """A249: refuses an end point that is a node already: one of its charge and multiplicity
+    with its bonds, within `window` Å (a paper's nodes left out, D347)."""
+    from chembook3d.services import follow_mode  # it imports much of the app
+
+    charge = ts.charge if end.charge is None else end.charge
+    multiplicity = ts.multiplicity if end.multiplicity is None else end.multiplicity
+    candidates = follow_mode._node_candidates(session, ts.id, folder)
+    matches = [
+        match
+        for match in follow_mode._matches(end.geometry, charge, multiplicity, candidates)
+        if match["rmsd"] <= window and not follow_mode._is_ts(match)
+    ]
+    if not matches:
+        return
+    first = matches[0]
+    group = f" in the group “{first['group']}”" if "group" in first else ""
+    raise RecordError(
+        f"The {direction} end point is “{first['label']}”{group} already ({first['rmsd']:.2f} Å "
+        f"apart): join “{ts.label or 'the TS'}” to {'that group' if group else 'that node'}, or "
+        "pass anyway to make a node all the same"
+    )
+
+
 def make_node(
-    session: Session, folder: Path, staging: imports.Staging, node_id: str, direction: str
+    session: Session,
+    folder: Path,
+    staging: imports.Staging,
+    node_id: str,
+    direction: str,
+    known_within: float | None = None,
 ) -> str:
     """Q38: an optimized end point becomes a node of its own: its optimization's file, and the
     frequency job's when it is another file, imported again as a new node beside the TS. The
-    IRC keeps its parts; the new node is an ordinary import, undone like one (D102)."""
+    IRC keeps its parts; the new node is an ordinary import, undone like one (D102). Refused
+    when a node is that end point already, within `known_within` Å (None: not looked for)."""
     node = get(session, Node, node_id, "Node")
     found = [c for c in node.irc_calculations if c.irc_direction == direction]
     optimizations = [c for c in found if c.type == CalculationType.OPTIMIZATION]
     if not optimizations:
         raise RecordError(f"The {direction} end point has no optimization to make a node from")
     optimization = optimizations[-1]
+    if known_within is not None and optimization.geometry:
+        _refuse_known(session, folder, node, direction, optimization, known_within)
     frequencies = [
         c
         for c in found

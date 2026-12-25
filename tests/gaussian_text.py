@@ -750,11 +750,13 @@ def irc(
     return output(step(route, [], ts_energy, title="IRC", body=body + lines))
 
 
-def end_point_opt_freq(direction: str, number: int, energy: float, imaginary: bool = False) -> str:
+def end_point_opt_freq(
+    direction: str, number: int, energy: float, imaginary: bool = False, further: int = 1
+) -> str:
     """The optimization and frequency job of an IRC end point (D131): from the IRC's last point
-    on to a structure 0.15 Å further."""
+    on to a structure `further` points of 0.15 Å beyond it."""
     first = irc_point(direction, number)
-    last = irc_point(direction, number + 1)
+    last = irc_point(direction, number + further)
     pbe = "#P PBEPBE/ChkBasis Geom=Check Guess=Read EmpiricalDispersion=GD3BJ"
     frequencies = [60.0, 180.0, 540.0, 880.0, 1250.0, 1420.0, 2950.0, 3050.0, 3100.0]
     if imaginary:

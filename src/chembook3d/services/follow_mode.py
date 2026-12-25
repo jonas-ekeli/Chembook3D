@@ -17,8 +17,10 @@ the group, one matching several conformers of one molecule otherwise for the nea
 medium link); a soft mode (below 100 cm⁻¹) whose end changes no bond and matches nothing
 within 0.5 Å takes the nearest minimum with its bonds within 1.0 Å (medium); A193: so does any
 other end that left the TS (`_wider`, "conformer": another conformer of a molecule there is,
-medium), and `make_node` refuses it. A192: a node or folder file made from another TS's IRC
-end optimization is never an end's match. D267: no match turns a stereocentre into its mirror
+medium), and `make_node` refuses it. A192: a folder file made from another TS's IRC end
+optimization is never an end's match; A249: a node made from one is within 0.5 Å when nothing
+else is (an intermediate between two TSs), marked `irc_end_of`, medium. D347: a paper's nodes
+(`paper_nodes.of_papers`) are left out. D267: no match turns a stereocentre into its mirror
 image (`end_match`); an end that matches nothing but a node reflected (`atom_matching.mirrored`,
 within 0.5 Å) says `mirror_of`: that node's mirror image is missing.
 
@@ -48,6 +50,7 @@ from chembook3d.services import (
     imports,
     irc_ends,
     levels,
+    paper_nodes,
     thermo_settings,
 )
 from chembook3d.services import nodes as node_service
@@ -129,6 +132,18 @@ def _matches(
     return found
 
 
+def _minima(matches: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The matches that are no TS; those made from another TS's IRC end only when there is no
+    other (A249)."""
+    found = [m for m in matches if not _is_ts(m)]
+    return _not_irc_ends(found) or found
+
+
+def _not_irc_ends(matches: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The matches but for the nodes made from another TS's IRC end (A192)."""
+    return [m for m in matches if "irc_end_of" not in m]
+
+
 def _is_ts(entry: dict[str, Any]) -> bool:
     return entry.get("role") == Role.TRANSITION_STATE.value and entry.get("kind") is None
 
@@ -143,10 +158,11 @@ def _node_candidates(
     level: tuple[str, int] | None = None,
 ) -> list[_Candidate]:
     """Every node with coordinates but `exclude` (the TS followed), those A186 shows are no
-    minimum (a scan path, a scan or constrained geometry, an imaginary frequency: A188) and,
-    with the investigation's `folder`, the nodes made from another TS's IRC end optimization
-    (A192); TS nodes among them are told apart by `_is_ts` and never an end's match, nor is a
-    node of no role at a TS node's structure (a single point on it, A193 as A188's files).
+    minimum (a scan path, a scan or constrained geometry, an imaginary frequency: A188) and a
+    paper's nodes (D347); TS nodes among them are told apart by `_is_ts` and never an end's
+    match, nor is a node of no role at a TS node's structure (a single point on it, A193 as
+    A188's files). With the investigation's `folder`, a node made from another TS's IRC end
+    optimization (A192) says so (`irc_end_of`: that TS, A249).
     A194: a node whose structure is only at levels of a lower kind of method than the TS's
     geometry level `level` (id, `levels.method_rank`), an xTB conformer search's member under
     a DFT TS, say, is marked `other_level`."""
@@ -154,8 +170,14 @@ def _node_candidates(
 
     tolerance = thermo_settings.settings(session).duplicate_tolerance
     ends = irc_ends.end_nodes(session, folder, tolerance) if folder is not None else {}
+    paper = paper_nodes.of_papers(session)
     groups = {g.id: g.label for g in session.scalars(select(GroupNode))}
-    every = node_service.list_nodes(session, with_calculations=True)
+    every = [
+        node
+        for node in node_service.list_nodes(session, with_calculations=True)
+        if node.id not in paper
+    ]
+    names = {node.id: node.label or "Untitled node" for node in every}
     at_ts = [
         [list(r) for r in n.geometry]
         for n in every
@@ -166,8 +188,6 @@ def _node_candidates(
         if not node.geometry or node.id == exclude:
             continue
         if ts_partners.left_out(node, tolerance) in HELD:
-            continue
-        if ends.get(node.id, exclude) != exclude:  # A192: another TS's IRC end optimization
             continue
         rows = [list(r) for r in node.geometry]
         role = str(node.role) if node.role else None
@@ -187,6 +207,9 @@ def _node_candidates(
         if node.group_id is not None:
             entry["group_id"] = node.group_id
             entry["group"] = groups.get(node.group_id) or "Untitled group"
+        other_ts = ends.get(node.id, exclude)
+        if other_ts != exclude:
+            entry["irc_end_of"] = names.get(other_ts, "another TS")
         held = ts_partners.held_levels(node) if level is not None else {}
         if (
             level is not None
@@ -371,6 +394,8 @@ def _settle(entry: dict[str, Any]) -> None:
             }
             if all(m.get("other_level") for m in matches):
                 entry["settled"]["other_level"] = True
+            if "irc_end_of" in first:
+                entry["settled"]["irc_end_of"] = first["irc_end_of"]
         else:
             entry["settled"] = {**matches[0], "as": "nearest", "others": len(matches) - 1}
         return
@@ -392,6 +417,14 @@ def _name(match: dict[str, Any]) -> str:
         others = match["others"]
         name += f" and {others} other conformer{'s' if others > 1 else ''} of the same molecule"
     return name
+
+
+def _irc_end_flag(name: str, settled: dict[str, Any]) -> str:
+    return (
+        f"The {SHOWN[name]} end matches {_name(settled)}, made from the IRC end of another TS, "
+        f"“{settled['irc_end_of']}”: an intermediate between the two TSs, so the link is medium "
+        "(A249)."
+    )
 
 
 def _verdict(ends: dict[str, dict[str, Any]], ts_label: str) -> dict[str, Any]:
@@ -466,7 +499,10 @@ def _verdict(ends: dict[str, dict[str, Any]], ts_label: str) -> dict[str, Any]:
                 "confidence": None,
                 "flags": flags,
             }
-        exact = all(settled[n]["as"] in ("one", "group") for n in ENDS)
+        exact = all(
+            settled[n]["as"] in ("one", "group") and "irc_end_of" not in settled[n] for n in ENDS
+        )
+        flags[:0] = [_irc_end_flag(n, settled[n]) for n in ENDS if "irc_end_of" in settled[n]]
         elsewhere = [n for n in ENDS if settled[n].get("other_level")]
         for n in elsewhere:
             flags.insert(
@@ -529,7 +565,8 @@ def _wider(
     """A191, A193: the minima with the end's bonds within SOFT_RMSD, nearest first: an end
     that matches nothing within 0.5 Å but has the bonds of a molecule the folder holds is
     another conformer of it (a MACE end beside a DFT minimum often is), never a new node."""
-    return [m for m in _matches(rows, charge, multiplicity, nodes, SOFT_RMSD) if not _is_ts(m)]
+    found = _matches(rows, charge, multiplicity, nodes, SOFT_RMSD)
+    return [m for m in _not_irc_ends(found) if not _is_ts(m)]
 
 
 def _side(found: "_Job", rows: Rows) -> str | None:
@@ -627,6 +664,8 @@ def ends(session: Session, folder: Path, job_id: str) -> dict[str, Any]:
     soft = abs(float(found.follow.get("wavenumber") or -1e9)) < SOFT_MODE
     # A192: the folder's IRC end optimizations are this TS's ends only, never another's.
     own = _own_irc_stems(found.ts_node)
+    if papers := paper_nodes.of_papers(session):
+        notes.append(paper_nodes.left_out_note(len(papers)))
     for name in ENDS:
         end = found.ends[name]
         rows = _end_rows(found, name)
@@ -637,7 +676,7 @@ def ends(session: Session, folder: Path, job_id: str) -> dict[str, Any]:
             "cycles": end.get("cycles"),
             "energy": end.get("energy"),
             **_bonds(found, name),
-            "matches": [m for m in matched if not _is_ts(m)],
+            "matches": _minima(matched),
         }
         # A188: the side of the mode the end lies on, by the mode's active pairs; one whose
         # active distances are still the TS's ("none") did not leave the TS: it matches
@@ -684,11 +723,9 @@ def ends(session: Session, folder: Path, job_id: str) -> dict[str, Any]:
                     entry["matches"] = [{**near[0], "conformer": True}]
                     entry["settled"] = {**near[0], "as": "conformer"}
                 else:  # D267: a minimum it matches only reflected is another molecule
-                    image = [
-                        m
-                        for m in _matches(atom_matching.mirrored(rows), charge, multiplicity, nodes)
-                        if not _is_ts(m)
-                    ]
+                    mirrored = atom_matching.mirrored(rows)
+                    found_there = _matches(mirrored, charge, multiplicity, nodes)
+                    image = [m for m in _not_irc_ends(found_there) if not _is_ts(m)]
                     if image:
                         entry["mirror_of"] = image[0]
         if name in made:
@@ -720,14 +757,16 @@ def ends(session: Session, folder: Path, job_id: str) -> dict[str, Any]:
             "the folder's outputs whose final structure matches; returned_to_ts: the end "
             "still matches the TS it started from, so it matches nothing (A188); settled: "
             "the one structure the end stands for (A191: `as` one, group when its matches are "
-            "one group's members, nearest of several conformers of one molecule, soft: a "
+            "one group's members (link the group, not the member), nearest of several "
+            "conformers of one molecule, soft: a "
             "soft mode's nearest minimum with its bonds within 1.0 Å, or conformer: any other "
             "end's, another conformer of that molecule; nearest, soft and conformer make a "
-            "link medium). mirror_of: the node an end that matches nothing fits only "
-            "reflected within 0.5 Å (D267: a mirror image is another molecule, so that minimum "
-            "is missing). Energies are the job's own method's, never for comparison. An end "
-            "that matches nothing, not even within 1.0 Å, can become a node with "
-            "make_node_from_end."
+            "link medium). irc_end_of: the match was made from the IRC end of that other TS, "
+            "so it lies between the two TSs (medium). mirror_of: the node an end that matches "
+            "nothing fits only reflected within 0.5 Å (D267: a mirror image is another "
+            "molecule, so that minimum is missing). Energies are the job's own method's, never "
+            "for comparison. An end that matches nothing, not even within 1.0 Å, can become a "
+            "node with make_node_from_end."
         ),
     }
 
@@ -780,9 +819,9 @@ def make_node(
     on its canvas, with the TS's charge and multiplicity, tagged "mode-follow". A converged end
     is imported from the job's result as its optimization (no frequencies); one that did not
     converge is its coordinates only (a partial relaxation is a guess: no calculation).
-    Refused when the end matches a node, unless `anyway`; except that a node this job made
-    earlier with no calculations (D263c made them coordinates only) gets the converged end's
-    optimization when asked again."""
+    Refused when the end is still at the TS (A249), and when it matches a node, unless
+    `anyway`; except that a node this job made earlier with no calculations (D263c made them
+    coordinates only) gets the converged end's optimization when asked again."""
     name = NAMES.get(end.strip().lower())
     if name is None:
         raise local_jobs.LocalJobError(f"The end is + or -, not {end!r}")
@@ -790,12 +829,18 @@ def make_node(
     rows = _end_rows(found, name)
     charge, multiplicity = found.job["charge"], found.job["multiplicity"]
     ts = found.ts_node
+    if _side(found, rows) == "none":
+        raise local_jobs.LocalJobError(
+            f"The {SHOWN[name]} end returned to the TS: its distances along the mode are still "
+            f"those of “{found.ts_label}”, so it is no minimum (A188, A249). Flag that side "
+            "instead"
+        )
     state = found.ends[name]
     converged = bool(state.get("converged"))
     made = dict(found.job.get("made") or {})
     held = session.get(Node, made[name]) if name in made else None
     repair = held if converged and held is not None and not held.calculations else None
-    candidates = _node_candidates(session, ts.id if ts else None)
+    candidates = _node_candidates(session, ts.id if ts else None, folder)
     matches = _matches(rows, charge, multiplicity, candidates)
     tolerance = thermo_settings.settings(session).duplicate_tolerance
     at_ts = _at_a_ts([m for m in matches if _is_ts(m)], converged, tolerance)
