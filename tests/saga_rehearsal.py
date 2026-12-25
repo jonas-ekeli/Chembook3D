@@ -10,6 +10,7 @@ import json
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import Self
 
 import httpx
 import numpy as np
@@ -47,24 +48,15 @@ def xyz_text(elements, positions, comment: str = "") -> str:
     return f"{len(lines)}\n{comment}\n" + "\n".join(lines) + "\n"
 
 
-class Rehearsal:
-    """The app, the cluster and the agent's loop. Use as `async with`."""
+class Stage:
+    """The app with the investigation, and what the person does. Use as `async with`."""
 
-    def __init__(self, local, saga, monkeypatch, tmp_path, **options):
-        self.local, self.saga = local, saga
-        self.monkeypatch, self.tmp_path = monkeypatch, tmp_path
-        self.events: list[str] = []
-        saga_cluster.install_helper(saga, SAGA_WORK)
-        self.cluster = saga_cluster.install(
-            saga, SAGA_WORK, monkeypatch, say=self.events.append, **options
-        )
-        self.library = self.cluster.library
+    def __init__(self, local, saga, tmp_path):
+        self.local, self.saga = local, saga  # of `saga` only its port is used here
+        self.tmp_path = tmp_path
+        self.library = saga_library.metathesis()
         self.ids: dict[str, str] = {}
-        # the stop check answers "wait" at once; the time passes on the cluster's clock
-        monkeypatch.setattr(keep_going, "WAIT", 0.0)
-        self.interruptions: dict[int, Callable[[], object]] = {}  # done before the nth look
-        self.looks = 0
-        self.restarted = None  # the app that `app_restarts` started
+        self.restarted = None  # the app that `Rehearsal.app_restarts` started
 
     # ---------- what the person does ----------
 
@@ -79,7 +71,7 @@ class Rehearsal:
         assert _log_in(self.local, self.saga)["kind"] == "connected"
         assert _allow(self.local).status_code == 200
 
-    async def __aenter__(self) -> Rehearsal:
+    async def __aenter__(self) -> Self:
         self._reach_the_app()
         await self.turn_on()
         return self
@@ -125,28 +117,6 @@ class Rehearsal:
             route = parsed.route
             iops = gaussian.dispersion_iops(route.iops, route.dispersion)
             levels.register_dispersion(db, DISPERSION, route.dispersion or "", iops)
-
-    # ---------- what interrupts the work ----------
-
-    def app_restarts(self) -> None:
-        """The app's process ends and starts anew, and its page opens the investigation. The
-        login stays with the keeper; what the person ticked in the panel is gone."""
-        self.local.__exit__(None, None, None)
-        self.local = self.restarted = _app().__enter__()
-        folder = {"folder": str(self.tmp_path / "inv")}
-        response = self.local.post("/api/investigations/open", json=folder)
-        assert response.status_code == 200, response.text
-        self._reach_the_app()
-
-    def login_ends(self) -> None:
-        """The connection is lost; a new login needs the person's new code."""
-        self.saga.drop_connections()
-
-    def keeper_ends(self) -> None:
-        """The keeper's process ends, and the login with it."""
-        stopping = threading.Thread(target=client.stop_quietly)  # it has an event loop of its own
-        stopping.start()
-        stopping.join()
 
     # ---------- the start: guesses, edges, steps and a branch ----------
 
@@ -200,12 +170,63 @@ class Rehearsal:
                 direction=way,
             )
 
-    # ---------- the agent's turns and the time between them ----------
+    # ---------- what the panel's Stop hook asks after a turn ----------
 
     async def stop_check(self) -> dict:
         body = {"session_id": "rehearsal"}
         response = await self.http.post("/api/claude/stop-check", json=body, headers=HOOK)
         return response.json()
+
+    # ---------- checks against the library ----------
+
+    def energies(self, key: str) -> dict[str, float]:
+        """E(QZ) and G at QZ//DZ of a structure, in hartree, from the library alone."""
+        true = self.library[key]
+        fixed = saga_library.corrections(
+            true.elements, np.asarray(true.positions), list(true.frequencies)
+        )
+        single = true.energies["QZ"]
+        return {"E": single, "G": single + fixed["g"], "H": single + fixed["h"]}
+
+
+class Rehearsal(Stage):
+    """The stage with the simulated cluster in this process, and the agent's loop."""
+
+    def __init__(self, local, saga, monkeypatch, tmp_path, **options):
+        super().__init__(local, saga, tmp_path)
+        self.events: list[str] = []
+        saga_cluster.install_helper(saga, SAGA_WORK)
+        self.cluster = saga_cluster.install(
+            saga, SAGA_WORK, monkeypatch, say=self.events.append, **options
+        )
+        # the stop check answers "wait" at once; the time passes on the cluster's clock
+        monkeypatch.setattr(keep_going, "WAIT", 0.0)
+        self.interruptions: dict[int, Callable[[], object]] = {}  # done before the nth look
+        self.looks = 0
+
+    # ---------- what interrupts the work ----------
+
+    def app_restarts(self) -> None:
+        """The app's process ends and starts anew, and its page opens the investigation. The
+        login stays with the keeper; what the person ticked in the panel is gone."""
+        self.local.__exit__(None, None, None)
+        self.local = self.restarted = _app().__enter__()
+        folder = {"folder": str(self.tmp_path / "inv")}
+        response = self.local.post("/api/investigations/open", json=folder)
+        assert response.status_code == 200, response.text
+        self._reach_the_app()
+
+    def login_ends(self) -> None:
+        """The connection is lost; a new login needs the person's new code."""
+        self.saga.drop_connections()
+
+    def keeper_ends(self) -> None:
+        """The keeper's process ends, and the login with it."""
+        stopping = threading.Thread(target=client.stop_quietly)  # it has an event loop of its own
+        stopping.start()
+        stopping.join()
+
+    # ---------- the agent's turns and the time between them ----------
 
     async def look(self) -> list[dict]:
         """Half an hour passes, or more when nothing happens sooner (the looks between would
@@ -235,14 +256,3 @@ class Rehearsal:
             else:
                 return False
         return True
-
-    # ---------- checks against the library ----------
-
-    def energies(self, key: str) -> dict[str, float]:
-        """E(QZ) and G at QZ//DZ of a structure, in hartree, from the library alone."""
-        true = self.library[key]
-        fixed = saga_library.corrections(
-            true.elements, np.asarray(true.positions), list(true.frequencies)
-        )
-        single = true.energies["QZ"]
-        return {"E": single, "G": single + fixed["g"], "H": single + fixed["h"]}

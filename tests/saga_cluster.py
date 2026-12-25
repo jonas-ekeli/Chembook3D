@@ -49,10 +49,12 @@ UNKNOWN_FORMS = """\
 - the log of a job whose node failed, and whether a requeue appends to it or replaces it
 - whether anything follows Slurm's line in the log of a job stopped at its time limit
 - sacct's Start of a job cancelled while it was pending
+- what the wrapper prints before the receipt, and its exit code when sbatch refuses the job
+- whether a copied output can be seen in part after the log's end (the fault slow_copy)
 """
 HOUR = 3600.0
 NODE = "c1-7"
-WORK = "/cluster/projects/nn1k/project/chembook-pilot"
+WORK = "/cluster/projects/nn0000k/jonas/chembook3d-pilot"  # the form the app asks of a work folder
 SCRATCH = "/cluster/work/users/jonas"
 # Hours a job runs. Short enough for the cycle's 18 jobs to fit a budget of 4000 core-hours,
 # of which each holds 960 (40 cores x 24 h) while it is in flight
