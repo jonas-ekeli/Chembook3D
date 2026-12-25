@@ -4,7 +4,7 @@ pathways, profiles and the energy table with its CSV export. The rules are in
 
 import csv
 import io
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel
@@ -211,6 +211,19 @@ class ProfileIn(BaseModel):
     bsse: bool = False  # D161: add each node's counterpoise BSSE at the level
 
 
+class CandidateIn(BaseModel):
+    """A247: a pathway with one way added, in the place of the pathway `replaces` of `paths`."""
+
+    path: list[str]
+    replaces: int | None = None  # None: the pathway it grows is not in `paths`
+    follow: Literal["after", "before"] | None = None  # walk on from the end it was added at
+    branch_id: str | None = None
+
+
+class ProfileWithCandidatesIn(ProfileIn):
+    candidates: list[CandidateIn] = []  # A247: for the interface's way buttons
+
+
 class TableRowOut(BaseModel):
     """D177: what the screen shows beside a table row; the CSV leaves it out."""
 
@@ -411,14 +424,15 @@ def branch_pathway(branch_id: str, session: DbSession):
 
 
 @router.post("/energies/profile")
-def energy_profile(body: ProfileIn, session: DbSession) -> dict[str, Any]:
-    return pathways.profiles(
-        session,
-        body.paths,
-        body.reference_id,
-        _key(body.level),
-        body.type,
-        energies=Energies(session, bsse=body.bsse),
+def energy_profile(body: ProfileWithCandidatesIn, session: DbSession) -> dict[str, Any]:
+    key, energies = _key(body.level), Energies(session, bsse=body.bsse)
+    if not body.candidates:
+        return pathways.profiles(
+            session, body.paths, body.reference_id, key, body.type, energies=energies
+        )
+    candidates = [pathways.Candidate(**c.model_dump()) for c in body.candidates]
+    return pathways.profiles_with_candidates(
+        session, body.paths, candidates, body.reference_id, key, body.type, energies=energies
     )
 
 

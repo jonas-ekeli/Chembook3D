@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, t
 import { useTheme } from '../theme'
 import {
   api,
+  ApiError,
   captureInvestigation,
   energyTypeName,
   type Branch,
@@ -16,6 +17,7 @@ import {
   type PathPlacement,
   type PathShift,
   type ProfilePath,
+  type ProfileCandidate,
   type ProfilePoint,
   type Profiles,
   type ProfileRequest,
@@ -1010,23 +1012,26 @@ function useWaysOn(canvas: Canvas, { paths, setPaths, opened }: OpenPathways, re
     let current = true
     for (const [ids, branchId] of ends) {
       if (!ids.length) continue
+      const offer = ({ choices, before, transitions }: Pick<Path, 'choices' | 'before' | 'transitions'>) => {
+        if (!current) return
+        const ways = JSON.stringify([choices, before, transitions])
+        setPaths((now) =>
+          now.map((path) =>
+            path.branchId === branchId &&
+            JSON.stringify(path.ids) === JSON.stringify(ids) &&
+            JSON.stringify([path.choices, path.before, path.transitions]) !== ways
+              ? { ...path, choices, before, transitions }
+              : path,
+          ),
+        )
+      }
       api.extendPathway(ids, branchId, false).then(
-        (found) => {
-          if (!current) return
-          const { choices, before, transitions } = answerOf(found)
-          const ways = JSON.stringify([choices, before, transitions])
-          setPaths((now) =>
-            now.map((path) =>
-              path.branchId === branchId &&
-              JSON.stringify(path.ids) === JSON.stringify(ids) &&
-              JSON.stringify([path.choices, path.before, path.transitions]) !== ways
-                ? { ...path, choices, before, transitions }
-                : path,
-            ),
-          )
+        (found) => offer(answerOf(found)),
+        // The server refuses a pathway with a gap (a deleted arrow or node): its old ways and
+        // marked arrows go. A network failure says nothing about them, so they stay.
+        (err: unknown) => {
+          if (err instanceof ApiError && err.status < 500) offer({ choices: [], before: [], transitions: [] })
         },
-        // A pathway through a deleted node is dropped above; nothing to offer meanwhile.
-        () => undefined,
       )
     }
     return () => {
@@ -1037,8 +1042,8 @@ function useWaysOn(canvas: Canvas, { paths, setPaths, opened }: OpenPathways, re
 }
 
 /** D344: the energy each way's node will have on the profile once taken, by `candidateKey`: the
- * drawn pathways and, after them, each listed pathway with one way added are computed as a
- * profile is. Empty while there is nothing to say, or when the server refuses. */
+ * server values each listed pathway with one way added as the profile would be after that click
+ * (A247). Empty while there is nothing to say, or when the server refuses. */
 function useWayEnergies({
   request,
   listed,
@@ -1054,7 +1059,15 @@ function useWayEnergies({
   refreshKey: number
   open: boolean
 }): Map<string, WayEnergy> {
-  const candidates = listed.flatMap(({ path }) => offeredWays(path))
+  const drawn = listed.filter(({ path }) => path.shown)
+  const candidates = listed.flatMap((entry) =>
+    offeredWays(entry.path).map((way) => ({
+      ...way,
+      replaces: drawn.includes(entry) ? drawn.indexOf(entry) : null,
+      follow: way.side,
+      branch_id: entry.path.branchId,
+    })),
+  )
   const reference = request?.reference_id
   const onSomePath =
     !!reference && [...(request?.paths ?? []), ...candidates.map((way) => way.candidate)].some((ids) => ids.includes(reference))
@@ -1062,13 +1075,18 @@ function useWayEnergies({
   const [result, setResult] = useState<{ key: string; points: Map<string, ProfilePoint>; type: string } | null>(null)
 
   useEffect(() => {
-    const asked = JSON.parse(askedKey) as { request: ProfileRequest; candidates: Offered[] } | null
+    type Candidate = Offered & Omit<ProfileCandidate, 'path'>
+    const asked = JSON.parse(askedKey) as { request: ProfileRequest; candidates: Candidate[] } | null
     if (!asked || !open) return
-    const { paths } = asked.request
     let current = true
-    api.profiles({ ...asked.request, paths: [...paths, ...asked.candidates.map((way) => way.candidate)] }).then(
-      (data) =>
-        current && setResult({ key: askedKey, type: data.type, points: wayPoints(data, paths.length, asked.candidates) }),
+    const candidates = asked.candidates.map(({ candidate, replaces, follow, branch_id }) => ({
+      path: candidate,
+      replaces,
+      follow,
+      branch_id,
+    }))
+    api.profiles({ ...asked.request, candidates }).then(
+      (data) => current && setResult({ key: askedKey, type: data.type, points: wayPoints(data, asked.candidates) }),
       () => current && setResult(null),
     )
     return () => {
@@ -1222,12 +1240,16 @@ function useAutosave({
 function useSavedProfiles({
   pathways,
   saved,
+  resumeBuild,
+  onResumed,
   keptReference,
   onShow,
   setError,
 }: {
   pathways: OpenPathways
   saved: DrawerView | undefined
+  resumeBuild?: string[]
+  onResumed?: () => void
   /** D205: the profile's reference while it is on one of its pathways. */
   keptReference: string | null
   /** Forgets what belonged to the profile open before. */
@@ -1255,7 +1277,8 @@ function useSavedProfiles({
         if (!current) return
         const open = saved ? (found.find((profile) => profile.id === saved.profile_id) ?? found[0]) : undefined
         setStored(found)
-        show(open)
+        show(open, open?.id === saved?.profile_id ? resumeBuild : undefined)
+        onResumed?.()
       },
       (err: unknown) => current && setError(errorText(err)),
     )
@@ -1265,9 +1288,11 @@ function useSavedProfiles({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, from what the drawer started with
   }, [])
 
-  /** Open a saved profile (none: no profile). */
-  const show = (profile: EnergyProfile | undefined) => {
-    const next = pathsOf(profile)
+  /** Open a saved profile (none: no profile); the pathway through `building` is built at once. */
+  const show = (profile: EnergyProfile | undefined, building?: string[]) => {
+    const found = pathsOf(profile)
+    const at = found.findIndex((path) => JSON.stringify(path.ids) === JSON.stringify(building))
+    const next = at < 0 ? found : buildingOnly(found, at)
     const reference = profile?.reference_id ?? null
     lastSaved.current = profile ? JSON.stringify({ paths: storedOf(next), reference_id: reference }) : null
     openRef.current = profile?.id ?? null
@@ -1552,6 +1577,8 @@ function useProfileChanges({
   labels,
   selectedId,
   saved,
+  resumeBuild,
+  onResumed,
   asked,
   pathways,
   keptReference,
@@ -1566,6 +1593,8 @@ function useProfileChanges({
   labels: Map<string, string>
   selectedId: string | null
   saved: DrawerView | undefined
+  resumeBuild: string[] | undefined
+  onResumed: (() => void) | undefined
   asked: Request | null | undefined
   pathways: OpenPathways
   keptReference: string | null
@@ -1578,6 +1607,8 @@ function useProfileChanges({
   const profiles = useSavedProfiles({
     pathways,
     saved,
+    resumeBuild,
+    onResumed,
     keptReference,
     onShow: () => {
       selection.setPicked(null)
@@ -2820,6 +2851,10 @@ type EnergyDrawerProps = {
   onTurnover?: (ids: string[], name: string) => void
   /** D105: the tab and the open profile (D190) to start with, as the investigation remembered them. */
   saved?: DrawerView
+  /** A247: the nodes of the pathway that was being built when this drawer replaced another. */
+  resumeBuild?: string[]
+  /** A247: the saved profiles are read and `resumeBuild` is used up. */
+  onResumed?: () => void
   /** D105: the tab and the open profile, whenever they change, to be remembered. */
   onViewChange?: (view: DrawerView) => void
   /** D184: "Start energy pathway here" from a right-click menu or the palette. */
@@ -2850,6 +2885,8 @@ export function EnergyDrawer({
   onPathsChange,
   onTurnover,
   saved,
+  resumeBuild,
+  onResumed,
   onViewChange,
   asked,
   open,
@@ -2899,6 +2936,8 @@ export function EnergyDrawer({
     labels,
     selectedId,
     saved,
+    resumeBuild,
+    onResumed,
     asked,
     pathways,
     keptReference,
